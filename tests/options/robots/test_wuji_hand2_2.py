@@ -21,6 +21,7 @@ from eden.options.robots import (
     WujiHand2Beta2WithMount_R,
 )
 from eden.options.robots.wuji_hand2_2 import _WujiHand2_2
+from eden.utils.mesh import get_link_mesh
 from tests.options.robots.conftest import build_scene, dofs_in_declared_order, link_pose, links_pos, set_dofs
 
 pytestmark = pytest.mark.requires_genesis
@@ -160,6 +161,23 @@ def test_a_hand2_2_class_without_a_floating_file_names_it_for_a_free_base():
     assert Bare(is_fixed_base=True).resolve_runtime_file() == "my_hand.xml"
     with pytest.raises(TypeError, match=r"Bare sets no `floating_file`.*is_fixed_base=True"):
         Bare().resolve_runtime_file()
+
+
+@pytest.mark.parametrize("name", ["skeleton_r", "skeleton_l", "r"])
+def test_each_link_has_one_visual_surface_though_genesis_renders_its_collision_geom_too(env, name):
+    """The MJCF pairs each visual geom with a group-2 collision geom of the same mesh, which Genesis renders as well:
+    every bare-hand link with geometry holds two coincident visual geoms, and ``get_link_mesh`` counts the surface
+    once. (The covered hand adds visual-only cylinders to some links.)"""
+    hand, prefix = env.entities[name], _HANDS[name][1]
+    if name.startswith("skeleton"):
+        with_geometry = [link for link in hand.links if len(link.vgeoms)]
+        assert with_geometry and all(len(link.vgeoms) == 2 for link in with_geometry)
+        for link in with_geometry:
+            assert get_link_mesh(link, use_visual_mesh=True).area == pytest.approx(link.vgeoms[0].get_trimesh().area)
+    beta2_mount = env.entities["beta2_r"].get_link("r_mount")
+    assert get_link_mesh(hand.get_link(f"{prefix}_mount"), use_visual_mesh=True).area == pytest.approx(
+        get_link_mesh(beta2_mount, use_visual_mesh=True).area, rel=1e-3
+    )  # the same plate, rendered once in beta2's URDF
 
 
 @pytest.mark.parametrize(("covered", "skeleton", "prefix"), [("r", "skeleton_r", "r"), ("l", "skeleton_l", "l")])
