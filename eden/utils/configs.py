@@ -700,6 +700,12 @@ class EdenNyxSplatConfig(EdenConfig):
 
     splat_options: NyxSplatOptions | None = None
 
+    def recording_camera(self) -> CameraOptions:
+        """:meth:`EdenConfig.recording_camera` fixed at its pose. A Nyx splat env renders every camera as a Nyx camera
+        sensor, which cannot follow an entity, so the default camera stays where ``cam_pos`` puts it.
+        """
+        return super().recording_camera().model_copy(update={"follow_entity_name": ""})
+
 
 class EdenMimicConfig(EdenRLConfig):
     """

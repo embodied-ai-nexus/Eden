@@ -3742,7 +3742,8 @@ def _run_inference_policy(
     from tqdm import tqdm
 
     import eden as en
-    from eden.options.camera import CameraOptions, CamerasOptions
+    from eden.options.camera import CamerasOptions
+    from eden.utils.configs import EdenConfig
 
     cls = _resolve_extension_policy(policy_name)
     cmd_options = _extension_command_options(cls, entity_name, motion_file, clip_name)
@@ -3767,9 +3768,8 @@ def _run_inference_policy(
         env.build()
     else:
         cameras_options = (
-            CamerasOptions(
-                rec=CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=entity_name)
-            )
+            # The default recording camera, following the policy's entity rather than ``robot``.
+            CamerasOptions(rec=EdenConfig().recording_camera().model_copy(update={"follow_entity_name": entity_name}))
             if record
             else None
         )

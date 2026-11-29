@@ -24,7 +24,7 @@ from eden.envs.nyx_splat import NyxSplatEnvBase, write_nyx_camera_profile  # noq
 from eden.options import BoxOptions, EnvOptions, SceneOptions  # noqa: E402
 from eden.options.camera import CameraOptions, CamerasOptions  # noqa: E402
 from eden.options.splat import NyxSplatOptions, PCDOptions  # noqa: E402
-from eden.utils.configs import EdenNyxSplatConfig  # noqa: E402
+from eden.utils.configs import EdenConfig, EdenNyxSplatConfig  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +100,23 @@ def _construct(splat_options: NyxSplatOptions, **cameras: CameraOptions):
         cameras_options=CamerasOptions(**cameras),
     )
     return env_class_for_config(config).from_config(config, show_viewer=False)  # construction only; no build
+
+
+def test_a_following_camera_is_refused_because_a_nyx_sensor_cannot_follow():
+    """Every camera of a Nyx splat env is a Nyx camera sensor, which moves only by attaching to a link."""
+    with pytest.raises(
+        ValueError, match=r"(?s)Camera 'rec' sets follow_entity_name='box'.*Nyx camera sensor.*cameras_options\.rec"
+    ):
+        _construct(NyxSplatOptions(), rec=CameraOptions(follow_entity_name="box"))
+
+
+def test_the_recording_camera_is_the_default_pose_fixed():
+    """``eden inference --rec`` adds recording_camera(), so a Nyx splat config's must be one the env accepts."""
+    camera = EdenNyxSplatConfig().recording_camera()
+    assert camera.follow_entity_name == ""
+    assert camera.model_copy(update={"follow_entity_name": "robot"}) == EdenConfig().recording_camera()
+    env = _construct(NyxSplatOptions(), rec=camera)
+    env.destroy()
 
 
 def test_env_cameras_get_a_profile_with_the_fov_their_intrinsics_resolve_to():

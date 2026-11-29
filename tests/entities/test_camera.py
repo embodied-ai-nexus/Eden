@@ -481,6 +481,16 @@ def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     assert Camera(None, CameraOptions(), key="wrist").display_name == "'wrist'"
 
 
+def test_a_sensor_camera_that_follows_is_refused_at_construction(env):
+    """A Genesis camera sensor moves only by attaching to a link, so it would render from cam_pos all run."""
+    sensor = CameraOptions(**LOOK, follow_entity_name="cube", sensor_options=RasterizerCameraOptions())
+    with pytest.raises(
+        ValueError,
+        match=r"(?s)Camera 'bad' sets follow_entity_name='cube' on a sensor-backend camera.*remove sensor_options",
+    ):
+        Camera(env, sensor, key="bad")
+
+
 def test_a_splat_composite_on_a_sensor_camera_is_refused_at_construction(env):
     """The splat is composited by segmentation, which a sensor camera cannot render."""
     sensor = CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(), overlays=[SplatComposite.configure()])

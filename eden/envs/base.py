@@ -994,6 +994,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for entity in self.entities.values():
             entity.post_build()
 
+        # After the entities: a following camera measures its offset from its entity in post_build(), which must see
+        # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
             camera.post_build()
 

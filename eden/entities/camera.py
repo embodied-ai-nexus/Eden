@@ -233,6 +233,17 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 "`attach_offset` should be None if `follow_entity_name` is provided"
             )
             assert self._options.attach_quat is None, "`attach_quat` should be None if `follow_entity_name` is provided"
+            if self._options.sensor_options is not None:
+                raise ValueError(
+                    f"Camera {self.display_name} sets follow_entity_name='{self._options.follow_entity_name}' on a "
+                    f"sensor-backend camera (sensor_options={type(self._options.sensor_options).__name__}). A Genesis "
+                    "camera sensor cannot follow an entity: it moves only by attaching to a link.\n"
+                    "Fix: remove sensor_options from this CameraOptions to use the legacy camera backend, which "
+                    "follows; or keep the sensor and mount it with attach_entity_name, attach_link_name, attach_offset "
+                    "and attach_quat; or drop follow_entity_name for a camera fixed at cam_pos.\n"
+                    "Do not drop this check: the sensor would render from cam_pos for the whole run while the entity "
+                    "moves out of view."
+                )
         elif self._options.attach_entity_name != "":
             assert self._options.follow_entity_name == "", (
                 "`follow_entity_name` should be empty if `attach_entity_name` is provided"
