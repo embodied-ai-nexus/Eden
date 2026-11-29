@@ -270,7 +270,8 @@ class EdenConfig(ConfigurableOptions):
         :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
         builds it: a camera in the training config costs every training run its setup (and whatever its overlays
         allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default
-        follows the ``robot`` entity from 1.5 m out, which suits a locomoting robot; a task whose subject is
+        follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot stands at its default root
+        pose, which suits a locomoting robot; a task whose subject is
         elsewhere, or whose recording paints state the scene does not render (a camera overlay,
         :mod:`eden.entities.camera_overlays`), overrides it.
         """

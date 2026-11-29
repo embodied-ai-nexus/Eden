@@ -184,11 +184,14 @@ def test_attached_camera_rides_its_link_with_the_offset(env):
     torch.testing.assert_close(cam.get_pos().reshape(3), expected, atol=1e-4, rtol=0)
 
 
-def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path):
+@pytest.mark.parametrize("num_envs", [1, 2], ids=["one_env", "per_env_poses"])
+def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path, num_envs):
     """The offset is measured from the default root pose, which differs from the morph pose Genesis builds.
 
     The root body sits 0.8 m up in the file, as the G1 pelvis does (0.793 m), so the base stands at 1.3 m during
-    scene.build() and at 0.5 m after it. A camera following from the first renders 0.8 m below cam_pos.
+    scene.build() and at 0.5 m after it. A camera following from the first renders 0.8 m below cam_pos. With two
+    envs rendered separately the camera is batched, one pose per env, as on the batch renderer, and each env's
+    camera follows its own body.
     """
     body = tmp_path / "offset_root.xml"
     body.write_text(
@@ -197,7 +200,7 @@ def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path):
     )
     env = _build_or_skip(
         EdenConfig(
-            env_options=EnvOptions(num_envs=1),
+            env_options=EnvOptions(num_envs=num_envs, env_separate_rigid=num_envs > 1),
             scene_options=SceneOptions(
                 body=EntityOptions(
                     file=str(body),
@@ -210,19 +213,21 @@ def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path):
     )
     try:
         cam, entity = env.cameras["cam"], env.entities["body"]
-        cam_pos = torch.tensor(LOOK["cam_pos"], device=env.device)
+        cam_pos = torch.tensor(LOOK["cam_pos"], device=env.device).expand(num_envs, 3)
         # Genesis moves a following camera when the step's first render syncs the scene, as in a recording loop.
         env.step()
         cam.render_rgb()
-        torch.testing.assert_close(cam.get_pos().reshape(3), cam_pos, atol=1e-4, rtol=0)
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos, atol=1e-4, rtol=0)
 
-        start = entity.get_pos(relative=False).reshape(3)
-        shift = torch.tensor([1.0, -0.5, 0.25], device=env.device)
-        entity.set_pos((start + shift).unsqueeze(0))
+        start = entity.get_pos(relative=False).reshape(num_envs, 3)
+        shift = torch.tensor([[1.0, -0.5, 0.25], [-0.5, 1.0, 0.1]], device=env.device)[:num_envs]
+        entity.set_pos(start + shift)
         env.step()
         cam.render_rgb()
-        torch.testing.assert_close(entity.get_pos(relative=False).reshape(3), start + shift, atol=1e-4, rtol=0)
-        torch.testing.assert_close(cam.get_pos().reshape(3), cam_pos + shift, atol=1e-4, rtol=0)
+        torch.testing.assert_close(
+            entity.get_pos(relative=False).reshape(num_envs, 3), start + shift, atol=1e-4, rtol=0
+        )
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos + shift, atol=1e-4, rtol=0)
     finally:
         env.destroy()
 
