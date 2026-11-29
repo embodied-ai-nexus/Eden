@@ -11,9 +11,12 @@ and middle segments), with their own collision meshes and 95.8 g in all (0.7836 
 weighing data. Upstream models no deformation, and its cover masses are not measurements of an assembled hand.
 ``WujiHand2_2Skeleton_*`` is the bare hand (0.6878 kg): the finger hardware, the palm and the fingertip sensor pads.
 
-Both load upstream's MJCF, not its URDF, because the MJCF excludes the contact pairs that overlap by assembly: 15
-on the bare hand, 344 with the cover. From the URDF, Genesis keeps those pairs, and the covered hand self-collides
-within the first fifth of the way into wuji-sim's fist pose. Assets (MJCF, URDF + STL meshes, MIT-licensed) live under
+Both load upstream's MJCF, not its URDF, for its contact excludes, which a URDF cannot carry. On the bare hand they
+are the 15 pairs that overlap by assembly. With the cover they are 344: 334 pair a cover piece or a fingertip sensor
+pad with another part of the hand, and 237 of the 344 are more than 2 mm apart at the zero pose, so upstream lets the
+cover pass through what it can reach and the hand's self-contact is mostly between its bare links, under the cover.
+From the URDF, Genesis keeps every pair, and the covered hand self-collides within the first fifth of the way into
+wuji-sim's fist pose. Assets (MJCF, URDF + STL meshes, MIT-licensed) live under
 ``hands/wuji_hand2_2`` in the ``Kashu7100/eden_assets`` dataset, converted from ``wuji-technology/wuji-description``
 ``hand2/hand2_2/body``: the bare hand from v2026.11.18, the release ``wuji-sim`` v2026.11.23 pins (unchanged in
 v2026.11.26), and the cover from v2026.11.26, which replaced its provisional cover masses. Eden's MJCF wraps upstream's

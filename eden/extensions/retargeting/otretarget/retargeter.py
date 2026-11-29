@@ -351,9 +351,10 @@ class OTRetargeter(RetargetingBase):
     object_interaction_scale : float
         Multiplier of those weights for object probes (4).
     link_weights : dict[str, float]
-        Per-link ``f_l`` (default 1): ``{regex: weight}`` over the rig's link names, first match wins; each regex must
-        match a link that carries probes (a fixed link whose surface goes to its parent carries none, see
-        ``correspondences``). An object's ``f_l`` is its :attr:`InteractionObject.weight`.
+        Per-link ``f_l`` (default 1): ``{regex: weight}`` over the rig's link names, first match wins; each entry must
+        weigh some probe, so be the first to match a link that carries probes (a fixed part whose surface goes to its
+        parent carries none, see ``correspondences``, nor does a link with no geometry). An object's ``f_l`` is its
+        :attr:`InteractionObject.weight`.
     style_pos_weight, style_rot_weight : float
         ``lambda_pos`` and ``lambda_rot`` (the paper does not publish them).
     style_link_weights : dict[str, float]
@@ -558,16 +559,6 @@ class OTRetargeter(RetargetingBase):
         # -- robot probes ------------------------------------------------------
         # Fixed links no option names hand their surface to the link they are fixed to (see ``correspondences``).
         self.surface_carrier = surface_carrier = self._surface_carriers()
-        for pattern in self.link_weights:
-            matched = [li for li, name in enumerate(kin.link_names) if re.fullmatch(pattern, name)]
-            if all(int(surface_carrier[li]) != li for li in matched):
-                carriers = sorted({kin.link_names[int(surface_carrier[li])] for li in matched})
-                raise ValueError(
-                    f"OTRetargeter: link_weights entry {pattern!r} matches only links fixed to another with no joint "
-                    f"of their own ({[kin.link_names[li] for li in matched]}); they carry no probes, their surface "
-                    f"is on {carriers}, so the weight would apply to nothing. Weight {carriers} instead, or name "
-                    f"the fixed links in a correspondences group to give them probes of their own."
-                )
         excluded = {
             li for li, name in enumerate(kin.link_names) if any(re.fullmatch(p, name) for p in self.probe_exclude_links)
         }
@@ -584,6 +575,7 @@ class OTRetargeter(RetargetingBase):
             self.use_visual_mesh,
         ).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
+        self._refuse_idle_link_weights()
         # Non-penetration rows on one probe per voxel, the voxel shrunk to an eighth of a small link's extent:
         # at 1 cm a 2-4 cm phalanx keeps a handful of rows and a thin pole slips in between them.
         local, carrier = self.robot_probes.local, self.robot_probes.carrier
@@ -618,8 +610,10 @@ class OTRetargeter(RetargetingBase):
                 radius_quantile=self.capsule_radius_quantile,
                 link_names=list(kin.link_names),
                 exclude=[tuple(pair) for pair in self.self_collision_exclude],
-                # A cover pad is filtered like the link it is fixed to, and a pair the asset itself never lets
-                # collide (hand2_2's MJCF: the palm pads against the fingertips closing into them) is not checked.
+                # A cover pad is filtered like the link it is fixed to, and a pair the asset itself never lets collide
+                # is not checked: the simulator skips it too, so a retargeted pose meets the contacts it will be
+                # tracked against. hand2_2's covered MJCF excludes most cover-piece and sensor-pad pairs, overlapping
+                # or not, which leaves its self-contact to the bare links under the cover.
                 link_body=surface_carrier,
                 excluded_pairs=kin.link_contact_exclusions,
             )
@@ -756,6 +750,35 @@ class OTRetargeter(RetargetingBase):
 
         collect(self.addons)
         return named
+
+    def _refuse_idle_link_weights(self) -> None:
+        """Raise for a ``link_weights`` entry that weighs no probe, saying why for each link it matches.
+
+        A weight lands on the probes a link carries, and only where the entry is the first to match the link.
+        """
+        kin, carrier = self.kin, self.surface_carrier
+        probed = set(np.unique(self.robot_probes.carrier).tolist())
+        patterns = list(self.link_weights)
+        for k, pattern in enumerate(patterns):
+            matched = [li for li, name in enumerate(kin.link_names) if re.fullmatch(pattern, name)]
+            first = [li for li in matched if not any(re.fullmatch(p, kin.link_names[li]) for p in patterns[:k])]
+            if any(li in probed for li in first):
+                continue
+            reasons = []
+            for li in matched[:8]:
+                name = kin.link_names[li]
+                earlier = next((p for p in patterns[:k] if re.fullmatch(p, name)), None)
+                if earlier is not None:
+                    reasons.append(f"{name} (entry {earlier!r} weighs it first)")
+                elif int(carrier[li]) != li:
+                    reasons.append(f"{name} (fixed to {kin.link_names[int(carrier[li])]}, which carries its surface)")
+                else:
+                    reasons.append(f"{name} (no surface: no geometry, or probe_exclude_links)")
+            more = f" and {len(matched) - 8} more" if len(matched) > 8 else ""
+            raise ValueError(
+                f"OTRetargeter: link_weights entry {pattern!r} weighs no probe: {', '.join(reasons)}{more}. Point it "
+                f"at the links that carry the surface (a fixed part's is on the link it is fixed to), or drop it."
+            )
 
     def _surface_carriers(self) -> np.ndarray:
         """``(L,)`` per rig link, the link whose probes and capsule carry its surface.

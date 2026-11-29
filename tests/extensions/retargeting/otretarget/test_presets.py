@@ -76,11 +76,17 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
         assert frozenset(("r_thumb_tip_sensor_frame", "r_index_finger_tip_sensor_frame")) in checked  # a pinch
         assert frozenset(("r_palm_middle_cover", "r_middle_finger_proximal_abd")) not in checked  # fixed to r_wrist
         options = PRESETS["oli_wuji"].retargeter_options()
-        # A weight on links that carry no probes would weigh nothing: refused, naming where their surface went.
+        # A weight on links that carry no probes would weigh nothing: refused, saying where each link's surface is.
         with pytest.raises(
-            ValueError, match=r"r_\.\*_tip_sensor_frame.*matches only links fixed.*r_index_finger_distal"
+            ValueError, match=r"'r_\.\*_tip_sensor_frame' weighs no probe.*fixed to r_index_finger_distal"
         ):
             OTRetargeter(env, OTRetargeter.configure(**{**options, "link_weights": {r"r_.*_tip_sensor_frame": 5.0}}))
+        # The tip frames have no geometry and the sensor pads hand theirs up: a fingertip weight written this way
+        # reaches no probe either.
+        with pytest.raises(ValueError, match=r"weighs no probe:.*l_index_finger_tip \(no surface.*and 12 more"):
+            OTRetargeter(env, OTRetargeter.configure(**{**options, "link_weights": {r"[lr]_.*_tip.*": 5.0}}))
+        # Once a probe is weighed, the entry stands.
+        OTRetargeter(env, OTRetargeter.configure(**{**options, "link_weights": {r"[lr]_.*_(distal|tip.*)": 5.0}}))
         # Excluding the palm strips the pads fixed to it too.
         bare = OTRetargeter(env, OTRetargeter.configure(**{**options, "probe_exclude_links": ["r_wrist"]}))
         assert ret.kin.link_index("r_wrist") in ret.robot_probes.carrier

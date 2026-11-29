@@ -358,8 +358,12 @@ the zero pose the fingertips sit 5-6 mm from beta2's), so check a policy trained
 other before reusing it. `WujiHand2_2_*` carries Wuji's cover: 21 rigid pieces fixed to the palm and the finger
 segments, with their own collision meshes and 95.8 g in all (0.7836 kg with the hand, from Wuji's weighing data;
 upstream models no deformation). `WujiHand2_2Skeleton_*` is the bare hand (0.6878 kg). Both load upstream's MJCF
-rather than its URDF: the MJCF excludes the contact pairs that overlap by assembly (344 with the cover, 15 bare),
-which a URDF cannot carry, so from the URDF the covered hand collides with itself on the way into a fist.
+rather than its URDF, for its contact excludes, which a URDF cannot carry: from the URDF the covered hand collides
+with itself on the way into a fist. On the bare hand the excludes are the 15 pairs that overlap by assembly. With the
+cover they are 344, and 334 of them pair a cover piece or a fingertip sensor pad with another part of the hand, most
+of those apart at the zero pose: upstream lets the cover pass through what it can reach, so the covered hand's
+self-contact is mostly between its bare links, under the cover. The otretarget retargeter skips the same pairs in its
+self-collision check.
 
 Upstream's MJCF has no free joint, so a hand2_2 preset left at its default free base loads Eden's `*_floating.xml`
 copy, which adds one on the mount plate, and `is_fixed_base=True` loads upstream's file. `OliWuji` and `G1Wuji`

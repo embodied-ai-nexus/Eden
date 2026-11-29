@@ -269,9 +269,12 @@ _FIST = {
 
 
 @pytest.mark.parametrize("name", _HANDS)
-def test_closing_into_wuji_sims_fist_never_touches_the_hand_itself(env, name):
+def test_closing_into_wuji_sims_fist_brings_no_pair_the_mjcf_keeps_into_contact(env, name):
     """The MJCF's contact excludes reach Genesis: loaded from the URDF, which cannot carry them, the covered hand
     touches itself within the first fifth of the way, and the bare hand near the fist.
+
+    Only the pairs the MJCF keeps can collide. On the covered hand that leaves out most cover-piece and sensor-pad
+    pairs, so this shows the excludes are honoured, not that the cover never meets the fingers.
     """
     hand, prefix = env.entities[name], _HANDS[name][1]
     for alpha in np.linspace(0.0, 1.0, 11):
