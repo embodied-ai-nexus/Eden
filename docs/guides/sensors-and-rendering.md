@@ -40,7 +40,7 @@ cameras_options = CamerasOptions(
 | `cam_extrinsic` | `None` | A 4x4 world-to-camera matrix. When set, it overrides `cam_pos`, `cam_lookat` and `cam_up`. |
 | `cam_near`, `cam_far` | `None` | Clipping planes in meters; `None` keeps the renderer's default. |
 | `model`, `cam_aperture` | `"pinhole"`, `2.0` | Camera model (`"pinhole"` or `"thinlens"`) and aperture. |
-| `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. |
+| `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. `cam_pos` / `cam_lookat` are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves. |
 | `attach_entity_name`, `attach_link_name`, `attach_offset`, `attach_quat` | `""`, `""`, `None`, `None` | Mount the camera on a link. All four go together; the quaternion is wxyz. |
 | `debug` | `False` | A debug camera rasterizes even in a scene that uses the batch renderer. |
 | `overlays` | `[]` | What is painted onto every RGB frame (see [Camera overlays](#camera-overlays)). |

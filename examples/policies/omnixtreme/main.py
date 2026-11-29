@@ -65,7 +65,7 @@ def main():
         observation_options=ObservationManagerOptions(**OmniXtremePolicy.observation_options()),
         cameras_options=CamerasOptions(
             rec=CameraOptions(
-                cam_fov=50.0, follow_entity_name="robot", cam_pos=(1.0, 1.0, 2.5), cam_lookat=(0.0, 0.0, 1.5)
+                cam_fov=50.0, follow_entity_name="robot", cam_pos=(1.0, 1.0, 1.7), cam_lookat=(0.0, 0.0, 0.7)
             ),
         )
         if args.record

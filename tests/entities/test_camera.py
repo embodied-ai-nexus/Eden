@@ -27,8 +27,9 @@ from eden.entities.camera import (
 )
 from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
 from eden.envs.base import EnvBase
-from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
+from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
+from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import FrankaEmikaPanda
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
@@ -181,6 +182,49 @@ def test_attached_camera_rides_its_link_with_the_offset(env):
     link_pos, link_quat = link.get_pos(relative=False).reshape(3), link.get_quat(relative=False).reshape(4)
     expected = link_pos + transform_by_quat(torch.tensor([0.5, 0.0, 0.5], device=env.device), link_quat)
     torch.testing.assert_close(cam.get_pos().reshape(3), expected, atol=1e-4, rtol=0)
+
+
+def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path):
+    """The offset is measured from the default root pose, which differs from the morph pose Genesis builds.
+
+    The root body sits 0.8 m up in the file, as the G1 pelvis does (0.793 m), so the base stands at 1.3 m during
+    scene.build() and at 0.5 m after it. A camera following from the first renders 0.8 m below cam_pos.
+    """
+    body = tmp_path / "offset_root.xml"
+    body.write_text(
+        '<mujoco model="offset_root"><worldbody><body name="root" pos="0 0 0.8"><freejoint/>'
+        '<geom type="box" size="0.1 0.1 0.1"/></body></worldbody></mujoco>'
+    )
+    env = _build_or_skip(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(
+                body=EntityOptions(
+                    file=str(body),
+                    default_root_pos=(0.0, 0.0, 0.5),
+                    material=RigidMaterialOptions(gravity_compensation=1.0),  # stays where it is put
+                )
+            ),
+            cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, debug=True, follow_entity_name="body")),
+        )
+    )
+    try:
+        cam, entity = env.cameras["cam"], env.entities["body"]
+        cam_pos = torch.tensor(LOOK["cam_pos"], device=env.device)
+        # Genesis moves a following camera when the step's first render syncs the scene, as in a recording loop.
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(cam.get_pos().reshape(3), cam_pos, atol=1e-4, rtol=0)
+
+        start = entity.get_pos(relative=False).reshape(3)
+        shift = torch.tensor([1.0, -0.5, 0.25], device=env.device)
+        entity.set_pos((start + shift).unsqueeze(0))
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(entity.get_pos(relative=False).reshape(3), start + shift, atol=1e-4, rtol=0)
+        torch.testing.assert_close(cam.get_pos().reshape(3), cam_pos + shift, atol=1e-4, rtol=0)
+    finally:
+        env.destroy()
 
 
 @pytest.mark.parametrize(

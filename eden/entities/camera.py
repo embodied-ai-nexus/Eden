@@ -328,17 +328,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 f"cam_far must still sit on the correct side of Genesis's default (near < far)."
             )
 
-        # NOTE: moving camera for moving entity
+        # Resolve the followed entity now so a bad name fails before scene.build() compiles anything. The follow
+        # itself is registered in post_build(), once the entity stands at its default root pose.
         if self.follow_entity_name != "":
-            follow_entity = resolve_named_entity(
-                self._env.entities,
-                self.follow_entity_name,
-                hint="CameraOptions.follow_entity_name names it; set it to one of those.",
-            )
-            self._cam.follow_entity(
-                follow_entity._entity,
-                fix_orientation=True,
-            )
+            self._resolve_follow_entity()
 
         if self.attach_entity_name != "":
             attach_entity = resolve_named_entity(
@@ -461,6 +454,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
             overlay.build()
         self._overlays_built = True
 
+    def _resolve_follow_entity(self):
+        return resolve_named_entity(
+            self._env.entities,
+            self.follow_entity_name,
+            hint="CameraOptions.follow_entity_name names it; set it to one of those.",
+        )
+
     def post_build(self):
         if self._overlays:
             self._env.register_post_build_hook(self._build_overlays)
@@ -471,6 +471,14 @@ class Camera(ConfigurableMixin[CameraOptions]):
                     shadow=self._env.env_options.rasterizer_shadows,
                 )
             return
+        # Genesis keeps a following camera at a fixed offset from the entity, measured when follow_entity() is called
+        # on a built camera. Inside scene.build() a floating base still stands at its morph pose, which composes
+        # default_root_pos with the asset's own root-body pose (the G1 pelvis adds z = 0.793), so an offset measured
+        # there leaves the camera that far from cam_pos for the whole run. EnvBase.post_build_setup() runs every
+        # entity's post_build() first, which writes the default root pose, so measuring here makes cam_pos /
+        # cam_lookat the camera's pose while the entity stands at its default root pose.
+        if self.follow_entity_name != "":
+            self._cam.follow_entity(self._resolve_follow_entity()._entity, fix_orientation=True)
 
     def set_attach_transform(self, offset_T) -> None:
         """Replace the camera-to-link attach transform declared via ``attach_offset``/``attach_quat``.
