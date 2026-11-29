@@ -31,6 +31,7 @@ from eden.options.robots import (
     PandaFrankaHand,
     Robotiq2f85,
     UR5e,
+    WujiHand2_2_R,
     WujiHand2Beta2WithMount_L,
     WujiHand2Beta2WithMount_R,
     XArm7XHand1_L,
@@ -159,11 +160,13 @@ def test_half_a_mount_is_fine_where_the_other_half_has_no_rig_default():
     assert FrankaXHand(attach_offset=(0.0, 0.0, 0.05), attach_quat=None).expand()[1]["hand"][2] == (0.0, 0.0, 0.05)
 
 
-def test_an_aligned_hand_on_an_arm_rig_gets_the_cancellation_with_nothing_set():
-    """The next arm + Wuji/MANO rig cannot repeat OliWuji's bug: an aligned hand never takes the 2-tuple."""
-    rig = DexManipulatorOptions(
-        arm=FrankaResearch3(), ee_link="attachment", hand=WujiHand2Beta2WithMount_R(is_fixed_base=False)
-    )
+@pytest.mark.parametrize("hand", [WujiHand2Beta2WithMount_R, WujiHand2_2_R])
+def test_an_aligned_hand_on_an_arm_rig_gets_the_cancellation_with_nothing_set(hand):
+    """The next arm + Wuji/MANO rig cannot repeat OliWuji's bug: an aligned hand never takes the 2-tuple.
+
+    Both Wuji Hand 2 models weld at their preset defaults, which are free bases.
+    """
+    rig = DexManipulatorOptions(arm=FrankaResearch3(), ee_link="attachment", hand=hand())
     _, _, pos, quat = rig.attachments()["hand"]
     assert tuple(pos) == tuple(rig.hand.default_root_pos)
     np.testing.assert_allclose(

@@ -7,35 +7,54 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
+from genesis.utils import geom as gu
 
 from eden.options.robots import (
+    DexManipulatorOptions,
+    FrankaResearch3,
     WujiHand2_2_L,
     WujiHand2_2_R,
     WujiHand2_2Skeleton_L,
     WujiHand2_2Skeleton_R,
     WujiHand2Beta2WithMount_R,
 )
-from tests.options.robots.conftest import build_scene, dofs_in_declared_order, links_pos, set_dofs
+from tests.options.robots.conftest import build_scene, dofs_in_declared_order, link_pose, links_pos, set_dofs
 
 pytestmark = pytest.mark.requires_genesis
 
 _TIPS = ["thumb_tip", "index_finger_tip", "middle_finger_tip", "ring_finger_tip", "pinky_tip"]
-# Entity name -> (options class, joint prefix).
+# Entity name -> (options class, joint prefix, is_fixed_base). The ``free_*`` hands keep the presets' default free
+# base, which loads ``floating_file``; the others load upstream's MJCF, welded to the world.
 _HANDS = {
-    "r": (WujiHand2_2_R, "r"),
-    "l": (WujiHand2_2_L, "l"),
-    "skeleton_r": (WujiHand2_2Skeleton_R, "r"),
-    "skeleton_l": (WujiHand2_2Skeleton_L, "l"),
+    "r": (WujiHand2_2_R, "r", True),
+    "l": (WujiHand2_2_L, "l", True),
+    "skeleton_r": (WujiHand2_2Skeleton_R, "r", True),
+    "skeleton_l": (WujiHand2_2Skeleton_L, "l", True),
+    "free_r": (WujiHand2_2_R, "r", False),
+    "free_skeleton_l": (WujiHand2_2Skeleton_L, "l", False),
 }
 
 
 @pytest.fixture(scope="module")
 def _env():
     hands = {
-        name: cls(is_fixed_base=True, default_root_pos=(0.5 * i, 0.0, 0.3))
-        for i, (name, (cls, _)) in enumerate(_HANDS.items())
+        name: cls(default_root_pos=(0.5 * i, 0.0, 0.3), **({"is_fixed_base": True} if fixed else {}))
+        for i, (name, (cls, _, fixed)) in enumerate(_HANDS.items())
     }
-    return build_scene(**hands, beta2_r=WujiHand2Beta2WithMount_R(is_fixed_base=True, default_root_pos=(2.0, 0.0, 0.3)))
+    # An arm rig with the hand at its preset defaults, as ``test_g1_wuji`` / ``test_oli_wuji`` weld it to the
+    # humanoids. The FR3 flange's +z points out of the arm and the Wuji fingers run along the hand's -z, so the mount
+    # turns the hand half a turn about x; at the identity, beta2 and hand2_2 alike fold back into link5 and link6.
+    arm_rig = DexManipulatorOptions(
+        arm=FrankaResearch3(default_root_pos=(4.0, 0.0, 0.0)),
+        ee_link="attachment",
+        attach_quat=(0.0, 1.0, 0.0, 0.0),
+        hand=WujiHand2_2_R(),
+    )
+    return build_scene(
+        **hands,
+        beta2_r=WujiHand2Beta2WithMount_R(is_fixed_base=True, default_root_pos=(3.0, 0.0, 0.3)),
+        robot=arm_rig,
+    )
 
 
 def _frames(prefix: str) -> list[str]:
@@ -51,7 +70,7 @@ def env(_env):
 @pytest.mark.parametrize("name", _HANDS)
 def test_every_declared_joint_and_frame_resolves_on_the_mount_root(env, name):
     """The fingertip and IMU frames are sites in upstream's MJCF; Eden's MJCF wraps each in a body Genesis keeps."""
-    hand, (cls, prefix) = env.entities[name], _HANDS[name]
+    hand, (cls, prefix, _) = env.entities[name], _HANDS[name]
     declared = cls.model_fields["dofs_name"].default
     assert hand.num_dofs == 20
     assert dofs_in_declared_order(hand, declared) == declared
@@ -59,6 +78,61 @@ def test_every_declared_joint_and_frame_resolves_on_the_mount_root(env, name):
     assert hand.base_link_name == f"{prefix}_mount"
     kept = _frames(prefix)
     assert set(hand.find_named_links_idx_local(kept, preserve_order=True)[0]) == set(kept)
+
+
+@pytest.mark.parametrize("name", _HANDS)
+def test_is_fixed_base_picks_the_mjcf_so_a_default_hand_floats_like_beta2(env, name):
+    """Upstream's MJCF has no free joint: a free hand loads ``floating_file``, whose mount carries one, so a composite
+    rig can weld it as it welds ``WujiHand2Beta2WithMount``. The saved ``file`` stays upstream's either way.
+    """
+    hand, (cls, prefix, fixed) = env.entities[name], _HANDS[name]
+    options = cls(**({"is_fixed_base": True} if fixed else {}))
+    assert options.file == cls.model_fields["file"].default
+    assert options.resolve_runtime_file() == (options.file if fixed else cls.floating_file)
+    assert hand.has_immobile_base is fixed
+    assert [joint.name for joint in hand.free_joints] == ([] if fixed else [f"{prefix}_floating_base"])
+    assert cls().is_fixed_base is False
+
+
+def test_a_default_hand_welds_to_an_arm_flange_and_stays_on_it(env):
+    """The weld removes the floating file's free joint, seats the mount on the flange, and holds it there while the
+    hand tracks its own PD targets without touching the arm.
+    """
+    arm, hand = env.entities["robot"], env.entities["hand"]
+    assert (hand.num_dofs, hand.has_immobile_base, hand.free_joints) == (20, True, [])
+
+    def seat():
+        flange_pos, flange_quat = link_pose(arm, "attachment")
+        mount_pos, mount_quat = link_pose(hand, "r_mount")
+        return mount_pos - flange_pos, gu.quat_to_R(flange_quat).T @ gu.quat_to_R(mount_quat)
+
+    offset0, rot0 = seat()
+    np.testing.assert_allclose(offset0, 0.0, atol=1e-6)
+    flange_pos, flange_quat = link_pose(arm, "attachment")
+    tips = (links_pos(hand, [f"r_{t}" for t in _TIPS]) - flange_pos) @ gu.quat_to_R(flange_quat)
+    assert tips[:, 2].mean() > 0.1  # out along the flange axis, not back along the arm
+    probe = ("r_index_finger_mcp_flex", "r_middle_finger_mcp_flex", "r_thumb_cmc_flex")
+    target = hand.get_dofs_pos().clone()
+    for name in probe:
+        target[:, hand.dofs_name.index(name)] = 0.8
+    hand.control_dofs_pos(target)
+    try:
+        for _ in range(300):
+            env.scene.step()
+        offset, rot = seat()
+        np.testing.assert_allclose(offset, 0.0, atol=1e-4)
+        np.testing.assert_allclose(rot, rot0, atol=1e-4)
+        assert int(hand.get_contacts(with_entity=arm)["valid_mask"].sum()) == 0
+        reached = hand.get_dofs_pos()
+        for name in probe:
+            assert float(reached[0, hand.dofs_name.index(name)]) == pytest.approx(0.8, abs=0.05)
+    finally:
+        hand.control_dofs_pos(torch.zeros_like(target))
+
+
+def test_a_file_of_your_own_loads_as_given():
+    """Only the preset's own ``file`` has a floating copy to switch to."""
+    assert WujiHand2_2_R(file="my_hand.xml").resolve_runtime_file() == "my_hand.xml"
 
 
 @pytest.mark.parametrize(("covered", "skeleton", "prefix"), [("r", "skeleton_r", "r"), ("l", "skeleton_l", "l")])

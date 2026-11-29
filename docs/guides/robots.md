@@ -353,14 +353,23 @@ operating point: the current a task runs the hand at, and so its force limits, b
 
 `WujiHand2_2` is the current revision of the hand and the one Wuji's
 [wuji-sim](https://github.com/wuji-technology/wuji-sim) simulates. Its joint names, axes and limits are
-`WujiHand2Beta2WithMount`'s; the palm's MCP origins, the fingertip frames, the meshes and the inertials differ, so
-check a policy trained on one model in simulation on the other before reusing it. `WujiHand2_2_*` carries Wuji's
-cover: 21 rigid pieces fixed to the palm and the finger segments, with their own collision meshes and 95.8 g in all
-(0.7836 kg with the hand, from Wuji's weighing data; upstream models no deformation). `WujiHand2_2Skeleton_*` is
-the bare hand (0.6878 kg). Both load upstream's MJCF rather than its URDF: the MJCF excludes the contact pairs that
-overlap by assembly (344 with the cover, 15 bare), which a URDF cannot carry, so from the URDF the covered hand
-collides with itself on the way into a fist. The presets use the same motor specs, gains and 1.5 A operating point
-as beta2, with wuji-sim's joint dynamics: the per-joint armature that the specs average (set on the robot, not
+`WujiHand2Beta2WithMount`'s; the palm's MCP origins, the fingertip frames, the meshes and the inertials differ (at
+the zero pose the fingertips sit 5-6 mm from beta2's), so check a policy trained on one model in simulation on the
+other before reusing it. `WujiHand2_2_*` carries Wuji's cover: 21 rigid pieces fixed to the palm and the finger
+segments, with their own collision meshes and 95.8 g in all (0.7836 kg with the hand, from Wuji's weighing data;
+upstream models no deformation). `WujiHand2_2Skeleton_*` is the bare hand (0.6878 kg). Both load upstream's MJCF
+rather than its URDF: the MJCF excludes the contact pairs that overlap by assembly (344 with the cover, 15 bare),
+which a URDF cannot carry, so from the URDF the covered hand collides with itself on the way into a fist.
+
+Upstream's MJCF has no free joint, so a hand2_2 preset left at its default free base loads Eden's `*_floating.xml`
+copy, which adds one on the mount plate, and `is_fixed_base=True` loads upstream's file. A hand2_2 preset therefore
+goes wherever a `WujiHand2Beta2WithMount` preset does: `OliWuji(left_hand=WujiHand2_2_L(),
+right_hand=WujiHand2_2_R())`, `G1Wuji` the same way, or the `hand` of a `DexManipulatorOptions` arm rig. The fingers
+run along the hand's -z, so on a flange whose +z points away from the arm, as FR3's `attachment` does, weld it with
+`attach_quat=(0, 1, 0, 0)`.
+
+The hand2_2 presets use the same motor specs, gains and 1.5 A operating point as beta2, with wuji-sim's joint
+dynamics: the per-joint armature that the specs average (set on the robot, not
 averaged per motor) and zero friction loss and damping, which wuji-sim leaves unidentified. Pass `WujiHand2Beta2`'s
 identified values as `default_dofs_frictionloss` / `default_dofs_damping` to train against them instead.
 

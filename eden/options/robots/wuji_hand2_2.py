@@ -21,7 +21,12 @@ fingertip and IMU sites in empty bodies of the same names, which Genesis keeps a
 
 The model is rooted at the wrist adapter plate (``{r,l}_mount``), so these presets correspond to
 ``WujiHand2Beta2WithMount_*``: the root pose getters and ``default_root_pos`` refer to the plate, and
-``{r,l}_wrist`` is kept as a link so lookups written against the wrist still resolve.
+``{r,l}_wrist`` stays a link (an MJCF keeps every body), so lookups written against the wrist still resolve.
+
+Like every Eden hand, the presets default to a free base, so a composite rig welds them to an arm or a humanoid
+wrist as it does ``WujiHand2Beta2WithMount_*``. Upstream's MJCF has no free joint, so a free hand loads
+``floating_file``, Eden's copy of the same MJCF with a ``<freejoint/>`` on the mount, and ``is_fixed_base=True``
+loads ``file`` itself (see :meth:`_WujiHand2_2.resolve_runtime_file`).
 
 The joint dynamics are wuji-sim's (``wuji_sim/model_overrides.toml`` and ``profiles/mujoco.toml``): per-joint
 armature, the torque limit of a 1.5 A current through each motor's torque constant, and zero joint friction and
@@ -86,9 +91,10 @@ class _WujiHand2_2(RobotOptions):
     # unset.
     current_limit_a: ClassVar[float] = _CURRENT_LIMIT_A
 
-    # The MJCF's root body has no free joint, so standing alone the hand is welded to the world; a composite rig still
-    # welds it to an arm (as ``FrankaHand`` does), since an attached entity is carried by its parent link.
-    is_fixed_base: bool = True
+    # ``file`` is upstream's MJCF, whose mount body carries no joint; ``floating_file`` is the same model with a
+    # ``<freejoint/>`` on the mount. ``is_fixed_base`` (default False, a free hand) picks between them at load.
+    floating_file: ClassVar[str]
+    mjcf_follows_is_fixed_base: ClassVar[bool] = True
 
     default_dofs_pos: dict[str, float] = {"*": 0.0}
 
@@ -105,10 +111,21 @@ class _WujiHand2_2(RobotOptions):
     default_dofs_frictionloss: dict[str, float] = {"*": 0.0}
     default_dofs_damping: dict[str, float] = {"*": 0.0}
 
+    def resolve_runtime_file(self) -> str:
+        """The MJCF to build: ``floating_file`` for a free base on the preset's own ``file``, else ``file``.
+
+        Genesis has no ``fixed`` switch for MJCF, so the base comes from the file. A ``file`` of your own loads as
+        given, and its root body has to agree with ``is_fixed_base`` (the entity raises at build if it does not).
+        """
+        if self.is_fixed_base or self.file != type(self).model_fields["file"].default:
+            return self.file
+        return self.floating_file
+
 
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_r")
 class WujiHand2_2_R(_WujiHand2_2):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_right_with_cover.xml"
+    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_right_with_cover_floating.xml"
 
     # As on ``WujiHand2Beta2_R``: the fingers extend along the model's -Z and the palm normal is +Y, so the hand
     # spawns fingers-up, palm-forward.
@@ -117,9 +134,8 @@ class WujiHand2_2_R(_WujiHand2_2):
 
     dofs_name: list[str] = [f"r_{joint}" for joint in _JOINTS]
 
-    # ``r_wrist`` is a fixed child of the ``r_mount`` root, which Genesis would merge into the base; the tips and
-    # the IMU frame are empty bodies.
-    links_to_keep: list[str] = ["r_wrist", "r_wrist_imu_frame"] + [f"r_{tip}" for tip in _TIPS]
+    # No ``links_to_keep``: Genesis merges fixed links only when it loads a URDF, so ``r_wrist``, the IMU frame and
+    # the tips (empty bodies in Eden's MJCF) stay links.
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="right",
@@ -132,14 +148,13 @@ class WujiHand2_2_R(_WujiHand2_2):
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_l")
 class WujiHand2_2_L(_WujiHand2_2):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_left_with_cover.xml"
+    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_left_with_cover_floating.xml"
 
     # The left hand mirrors the right about the palm plane: the palm normal flips to -Y.
     up: tuple[int, int, int] = (0, 0, -1)
     front: tuple[int, int, int] = (0, -1, 0)
 
     dofs_name: list[str] = [f"l_{joint}" for joint in _JOINTS]
-
-    links_to_keep: list[str] = ["l_wrist", "l_wrist_imu_frame"] + [f"l_{tip}" for tip in _TIPS]
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="left",
@@ -155,8 +170,10 @@ class WujiHand2_2_L(_WujiHand2_2):
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_r")
 class WujiHand2_2Skeleton_R(WujiHand2_2_R):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_right.xml"
+    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_right_floating.xml"
 
 
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_l")
 class WujiHand2_2Skeleton_L(WujiHand2_2_L):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_left.xml"
+    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_left_floating.xml"

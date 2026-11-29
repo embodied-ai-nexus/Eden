@@ -154,8 +154,9 @@ A free joint on any *other* body (a second top-level body, or a free body in a f
 under `<worldbody>`, where Genesis keeps a `world` link first) is not a floating base Eden can pose: load that
 body as its own entity. A welded child is exempt, because attaching removes its base joints.
 
-The robosuite and LIBERO object families rewrite their MJCF from the flag at load (their class sets
-`mjcf_follows_is_fixed_base = True`), so for them the option is the source of truth. `eden view` and `eden
+The robosuite and LIBERO object families rewrite their MJCF from the flag at load, and the Wuji Hand 2 hand2_2
+presets load a floating copy of their MJCF for a free base (each class sets `mjcf_follows_is_fixed_base = True`
+and derives the file in `resolve_runtime_file`), so for them the option is the source of truth. `eden view` and `eden
 arrange` pin or free an entity only where the flag reaches the asset.
 
 For a primitive, `fixed=True` and `is_fixed_base=True` mean the same thing.
