@@ -85,10 +85,14 @@ def evaluate_retarget(
     kin = retargeter.kin
     links = {link.name: link for ent in kin.entities for link in ent.links}
     groups = [retargeter._group(g) for g in retargeter.correspondences]
-    # Robot units: visual-mesh vertices of each group's links, in link frames.
+    # Robot units: visual-mesh vertices of each group's links, in link frames, with those of the links fixed to them
+    # that hand them their surface (a cover pad, a fingertip sensor pad): the surface the solver works with.
+    carried = {}
+    for li, carrier in enumerate(retargeter.surface_carrier):
+        carried.setdefault(kin.link_names[int(carrier)], []).append(kin.link_names[li])
     unit_link, unit_local, unit_id = [], [], []
     for ui, (_, robot_links) in enumerate(groups):
-        for name in robot_links:
+        for name in (part for named in robot_links for part in carried.get(named, [named])):
             link = links[name]
             if len(link.vgeoms) == 0:
                 continue

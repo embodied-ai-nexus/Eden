@@ -211,6 +211,17 @@ class RigKinematics:
         welded[self._joint_link] = False
         return welded
 
+    @property
+    def link_contact_exclusions(self) -> set[tuple[int, int]]:
+        """``{(i, j)}`` with ``i < j``: rig link pairs the asset never lets collide (an MJCF's ``<contact><exclude>``)."""
+        pairs = set()
+        for ent in self.entities:
+            for link, desc in zip(ent._entity.links, ent._entity.desc.links):
+                for other in desc.contact_exclusions:
+                    i, j = self.link_index(link.name), self.link_index(other)
+                    pairs.add((min(i, j), max(i, j)))
+        return pairs
+
     def link_poses(self) -> tuple[np.ndarray, np.ndarray]:
         """World ``(L, 3)`` positions and ``(L, 3, 3)`` orientations of every rig link at the set configuration."""
         pos, quat = [], []

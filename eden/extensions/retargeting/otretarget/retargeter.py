@@ -321,7 +321,7 @@ class OTRetargeter(RetargetingBase):
     min_probes_per_link : int
         Floor on probes per link or human part.
     probe_exclude_links : list[str]
-        Link regexes that carry no probes.
+        Link regexes that carry no probes, the surface of the links fixed to them included.
     use_visual_mesh : bool
         Sample robot probes and fit capsules on visual meshes.
     object_solid_voxel : float
@@ -351,7 +351,8 @@ class OTRetargeter(RetargetingBase):
         Multiplier of those weights for object probes (4).
     link_weights : dict[str, float]
         Per-link ``f_l`` (default 1): ``{regex: weight}`` over the rig's link names, first match wins; each regex must
-        match a link. An object's ``f_l`` is its :attr:`InteractionObject.weight`.
+        match a link that carries probes (a fixed link whose surface goes to its parent carries none, see
+        ``correspondences``). An object's ``f_l`` is its :attr:`InteractionObject.weight`.
     style_pos_weight, style_rot_weight : float
         ``lambda_pos`` and ``lambda_rot`` (the paper does not publish them).
     style_link_weights : dict[str, float]
@@ -554,9 +555,28 @@ class OTRetargeter(RetargetingBase):
 
         # -- robot probes ------------------------------------------------------
         # Fixed links no option names hand their surface to the link they are fixed to (see ``correspondences``).
-        surface_carrier = self._surface_carriers()
+        self.surface_carrier = surface_carrier = self._surface_carriers()
+        for pattern in self.link_weights:
+            matched = [li for li, name in enumerate(kin.link_names) if re.fullmatch(pattern, name)]
+            if all(int(surface_carrier[li]) != li for li in matched):
+                carriers = sorted({kin.link_names[int(surface_carrier[li])] for li in matched})
+                raise ValueError(
+                    f"OTRetargeter: link_weights entry {pattern!r} matches only links fixed to another with no joint "
+                    f"of their own ({[kin.link_names[li] for li in matched]}); they carry no probes, their surface "
+                    f"is on {carriers}, so the weight would apply to nothing. Weight {carriers} instead, or name "
+                    f"the fixed links in a correspondences group to give them probes of their own."
+                )
+        excluded = {
+            li for li, name in enumerate(kin.link_names) if any(re.fullmatch(p, name) for p in self.probe_exclude_links)
+        }
+        # ``probe_exclude_links`` strips a link's whole surface, the parts fixed to it included.
+        exclude_names = [name for li, name in enumerate(kin.link_names) if int(surface_carrier[li]) in excluded]
         self.robot_probes = sample_rig_probes(
-            kin, self.robot_probe_density, self.min_probes_per_link, self.probe_exclude_links, self.use_visual_mesh
+            kin,
+            self.robot_probe_density,
+            self.min_probes_per_link,
+            [re.escape(name) for name in exclude_names],
+            self.use_visual_mesh,
         ).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
         # Non-penetration rows on one probe per voxel, the voxel shrunk to an eighth of a small link's extent:
@@ -577,11 +597,8 @@ class OTRetargeter(RetargetingBase):
                 geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
                 if len(geoms) == 0:
                     continue
-                # A link that hands its surface up gets no capsule, and adds nothing to its carrier's: a capsule is
-                # a coarse stand-in for the bare link, and a few millimetres of cover over a palm would thicken the
-                # whole palm's. hand2_2's own MJCF excludes its palm pads against the fingertips, which close into them.
-                if surface_carrier[li] != li:
-                    continue
+                # A link that hands its surface up keeps a capsule of its own (folded into its carrier's, a few
+                # millimetres of cover would thicken a whole palm), filtered like its carrier: ``link_body`` below.
                 mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
                 if mesh.area > 1e-8:
                     pts[li] = sample_surface(mesh, 20000.0, 64, seed=li)[0]
@@ -596,6 +613,10 @@ class OTRetargeter(RetargetingBase):
                 radius_quantile=self.capsule_radius_quantile,
                 link_names=list(kin.link_names),
                 exclude=[tuple(pair) for pair in self.self_collision_exclude],
+                # A cover pad is filtered like the link it is fixed to, and a pair the asset itself never lets
+                # collide (hand2_2's MJCF: the palm pads against the fingertips closing into them) is not checked.
+                link_body=surface_carrier,
+                excluded_pairs=kin.link_contact_exclusions,
             )
 
         # -- limits ------------------------------------------------------------
@@ -709,7 +730,10 @@ class OTRetargeter(RetargetingBase):
         return tuple(group[0]), tuple(group[1])
 
     def _named_links(self) -> set[str]:
-        """Every rig link an option names: the correspondence groups, ``style_links`` and the add-on options."""
+        """The rig links named outright: in the correspondence groups, ``style_links`` and the add-on options.
+
+        The regex options (``link_weights``, ``probe_exclude_links``, the densities) select links and do not count.
+        """
         links = set(self.kin.link_names)
         named = {link for group in self.correspondences for link in self._group(group)[1]} | set(self.style_links)
 

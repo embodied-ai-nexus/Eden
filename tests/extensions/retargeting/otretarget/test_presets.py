@@ -55,10 +55,10 @@ _FIST = {
     ids=["hand2_2", "skeleton", "beta2"],
 )
 def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
-    """hand2_2's MJCF keeps its cover pads and fingertip sensor frames as links fixed to the hand's own: the preset does
-    not name them, and they hand their surface to those links instead of carrying probes or capsules of their own.
-
-    As separate capsules, the palm pads met the finger roots by three quarters of the way into a fist.
+    """hand2_2's MJCF keeps its cover pads and fingertip sensor pads as links fixed to the hand's own: the preset does
+    not name them, and they hand their probes to those links. Their capsules stay, filtered like the link each is
+    fixed to and by the MJCF's own excludes: unfiltered, the palm pads met the finger roots by three quarters of the
+    way into a fist, and without them the thumb and index sensor pads could close into each other unchecked.
     """
     from eden.utils.geom import segment_closest_points
 
@@ -68,10 +68,23 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
     names = ret.kin.link_names
     named = {link for _, links in PRESETS["oli_wuji"].correspondences for link in links}
     welded = [n for n, w in zip(names, ret.kin.link_welded) if w and n not in named and n.startswith(("l_", "r_"))]
-    on_own = {names[c] for c in ret.robot_probes.carrier} | {names[c] for c in ret.capsules.link}
+    on_own = {names[c] for c in ret.robot_probes.carrier}
     assert not on_own & set(welded), sorted(on_own & set(welded))
+    checked = {frozenset((names[ret.capsules.link[a]], names[ret.capsules.link[b]])) for a, b in ret.capsules.pairs}
     if left is en.robots.WujiHand2_2_L:
         assert {"r_palm_middle_cover", "r_index_finger_tip_sensor_frame"} <= set(welded)
+        assert frozenset(("r_thumb_tip_sensor_frame", "r_index_finger_tip_sensor_frame")) in checked  # a pinch
+        assert frozenset(("r_palm_middle_cover", "r_middle_finger_proximal_abd")) not in checked  # fixed to r_wrist
+        options = PRESETS["oli_wuji"].retargeter_options()
+        # A weight on links that carry no probes would weigh nothing: refused, naming where their surface went.
+        with pytest.raises(
+            ValueError, match=r"r_\.\*_tip_sensor_frame.*matches only links fixed.*r_index_finger_distal"
+        ):
+            OTRetargeter(env, OTRetargeter.configure(**{**options, "link_weights": {r"r_.*_tip_sensor_frame": 5.0}}))
+        # Excluding the palm strips the pads fixed to it too.
+        bare = OTRetargeter(env, OTRetargeter.configure(**{**options, "probe_exclude_links": ["r_wrist"]}))
+        assert ret.kin.link_index("r_wrist") in ret.robot_probes.carrier
+        assert ret.kin.link_index("r_wrist") not in bare.robot_probes.carrier
 
     q = ret._q_tpose.copy()
     for joint, value in _FIST.items():

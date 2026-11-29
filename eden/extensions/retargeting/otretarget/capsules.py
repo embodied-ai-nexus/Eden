@@ -83,6 +83,8 @@ def build_link_capsules(
     exclusion_margin: float = 0.005,
     link_names: list[str] | None = None,
     exclude: list[tuple[str, str]] | None = None,
+    link_body: np.ndarray | None = None,
+    excluded_pairs: set[tuple[int, int]] | frozenset = frozenset(),
 ) -> LinkCapsules:
     """Fit capsules and choose the link pairs to check.
 
@@ -104,6 +106,13 @@ def build_link_capsules(
     exclude : list[tuple[str, str]], optional
         ``(regex_a, regex_b)`` link-name pairs never checked, in either order; for neighbouring links a
         capsule cannot separate (side-by-side fingers, whose capsules overlap as soon as they curl).
+    link_body : np.ndarray, optional
+        ``(L,)`` per link, the link it moves as part of: itself, or for a part fixed to a link (a cover pad, a
+        sensor pad) that link. Adjacency and ``exclude`` are judged on these, so a part is filtered like the link it
+        is fixed to, and never checked against it. Default: every link is its own.
+    excluded_pairs : set[tuple[int, int]]
+        ``(i, j)`` link pairs, ``i < j``, that the asset itself never lets collide (an MJCF's
+        ``<contact><exclude>``); never checked.
     """
     links = sorted(link_points)
     a, b, radius = [], [], []
@@ -115,16 +124,21 @@ def build_link_capsules(
     caps = LinkCapsules(np.array(links), np.array(a), np.array(b), np.array(radius), np.zeros((0, 2), dtype=np.int64))
     ii, jj = np.triu_indices(len(links), k=1)
     li, lj = caps.link[ii], caps.link[jj]
-    # Adjacent links (parent/child, siblings, grandparent) always touch at their joints.
+    body = np.arange(len(link_parent)) if link_body is None else np.asarray(link_body)
+    bi, bj = body[li], body[lj]
+    # Adjacent links (parent/child, siblings, grandparent) always touch at their joints; so do two parts of one body.
     gp = np.where(link_parent >= 0, link_parent[np.maximum(link_parent, 0)], -1)
     adjacent = (
-        (link_parent[li] == lj)
-        | (link_parent[lj] == li)
-        | ((link_parent[li] == link_parent[lj]) & (link_parent[li] >= 0))
-        | (gp[li] == lj)
-        | (gp[lj] == li)
+        (bi == bj)
+        | (link_parent[bi] == bj)
+        | (link_parent[bj] == bi)
+        | ((link_parent[bi] == link_parent[bj]) & (link_parent[bi] >= 0))
+        | (gp[bi] == bj)
+        | (gp[bj] == bi)
     )
     keep = ~adjacent
+    if excluded_pairs:
+        keep &= ~np.array([(min(a, b), max(a, b)) in excluded_pairs for a, b in zip(li, lj)], dtype=bool)
     if exclude:
         if link_names is None:
             raise ValueError("build_link_capsules: exclude needs link_names to match its patterns against.")
@@ -132,7 +146,7 @@ def build_link_capsules(
         for pat_a, pat_b in exclude:
             a = np.array([re.fullmatch(pat_a, n) is not None for n in names])
             b = np.array([re.fullmatch(pat_b, n) is not None for n in names])
-            keep &= ~((a[li] & b[lj]) | (b[li] & a[lj]))
+            keep &= ~((a[bi] & b[bj]) | (b[bi] & a[bj]))
     for pos, rot in reference_poses:
         wa, wb = caps.world(pos, rot)
         ca, cb = segment_closest_points(wa[ii], wb[ii], wa[jj], wb[jj])
