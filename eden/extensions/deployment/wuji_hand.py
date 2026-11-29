@@ -1096,7 +1096,8 @@ class WujiHandDeployment(DeploymentBase):
                 f"The hand gets the robot's current_limit_a ({self._effort_limit.min():g} A) times each motor's "
                 "TORQUE_CONSTANT. A checkpoint whose config.json predates the Wuji Hand 2 calibration (5 N·m force "
                 "limits, kp 50 / kd 5) trained on another hand model, and its gains convert to MIT gains far above "
-                "the firmware's kp 3.0 / kd 0.05: retrain it on WujiHand2Beta2 before running it on the hand."
+                "the firmware's kp 3.0 / kd 0.05: retrain it on the preset for this hand (WujiHand2_2 for hand2_2, "
+                "WujiHand2Beta2 for beta2) before running it on the hand."
             )
         en.logger.warning(
             f"[wuji] The hand's torque ceiling is not the force limit {robot} trained with on {len(differing)} of "

@@ -81,3 +81,17 @@ def test_pairs_the_asset_excludes_are_not_checked():
         excluded_pairs={(0, 2)},
     )
     assert {tuple(sorted(caps.link[p])) for p in caps.pairs} == {(0, 1), (1, 2)}
+
+
+def test_a_fixed_link_between_two_jointed_ones_adds_no_level_to_adjacency():
+    """A (0) -> L (1, fixed to A) -> B (2) -> C (3): with L part of A, C's grandparent body is A, so neither L-C nor
+    A-C is checked, as in a model whose loader merged L into A."""
+    rod = np.stack([np.linspace(0, 0.02, 50), np.zeros(50), np.zeros(50)], 1)
+    parent = np.array([-1, 0, 1, 2])
+    pos = np.array([[0.0, 0, 0], [0.0, 0.5, 0], [0.0, 1.0, 0], [0.0, 1.5, 0]])
+    rot = np.tile(np.eye(3), (4, 1, 1))
+    pts = {i: rod for i in range(4)}
+    merged = build_link_capsules(pts, parent, [(pos, rot)], radius_quantile=1.0, link_body=np.array([0, 0, 2, 3]))
+    assert {tuple(sorted(merged.link[p])) for p in merged.pairs} == set()
+    alone = build_link_capsules(pts, parent, [(pos, rot)], radius_quantile=1.0)
+    assert {tuple(sorted(alone.link[p])) for p in alone.pairs} == {(0, 3)}  # great-grandparent, checked

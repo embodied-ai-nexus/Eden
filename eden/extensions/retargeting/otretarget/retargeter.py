@@ -575,13 +575,13 @@ class OTRetargeter(RetargetingBase):
             [re.escape(name) for name in exclude_names],
             self.use_visual_mesh,
         )
-        # A link's own surface under one of its parts (a phalanx under its cover sleeve) is no probe: the part's
-        # surface, a few millimetres out, is what touches.
-        self._part_meshes = self._parts_in_carrier_frames()
+        # A link and its parts are one body, whose surface is what faces out: a probe facing another of the body's
+        # links within COVER_REACH (a phalanx under its sleeve, the sleeve's inner face over the phalanx) is none.
+        self._body_covers = self._body_covers_of_links()
         keep = np.ones(len(probes), dtype=bool)
-        for li, cover in self._part_meshes.items():
+        for li in self._body_covers:
             own = np.flatnonzero(probes.carrier == li)
-            keep[own[covered(probes.local[own], probes.normals[own], cover)]] = False
+            keep[own[self._buried(li, probes.local[own], probes.normals[own])]] = False
         self.robot_probes = probes.subset(keep).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
         self._refuse_idle_link_weights()
@@ -760,22 +760,47 @@ class OTRetargeter(RetargetingBase):
         collect(self.addons)
         return named
 
-    def _parts_in_carrier_frames(self) -> dict[int, trimesh.Trimesh]:
-        """``{rig link: mesh}`` of the parts handing a link their surface, in that link's frame (T-pose transforms)."""
+    def _to_carrier(self, li: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(R, t)`` taking link ``li``'s frame to its surface carrier's (fixed, so read at the T-pose)."""
+        c = int(self.surface_carrier[li])
+        rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
+        return rot_c.T @ rot_l, rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
+
+    def _body_covers_of_links(self) -> dict[int, trimesh.Trimesh]:
+        """``{rig link: mesh}`` per link of a body with parts: the body's other links, in the carrier's frame.
+
+        A body is a link with the parts that hand it their surface (``correspondences``). A link alone is no body
+        and gets no entry.
+        """
         kin, carrier = self.kin, self.surface_carrier
         links = {link.name: link for ent in kin.entities for link in ent.links}
-        parts: dict[int, list[trimesh.Trimesh]] = {}
+        meshes: dict[int, trimesh.Trimesh] = {}
         for li, name in enumerate(kin.link_names):
-            c = int(carrier[li])
             geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
-            if c == li or len(geoms) == 0:
+            if len(geoms) == 0:
                 continue
             mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
-            rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
-            offset = rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
-            vertices = np.asarray(mesh.vertices) @ (rot_c.T @ rot_l).T + offset
-            parts.setdefault(c, []).append(trimesh.Trimesh(vertices, np.asarray(mesh.faces), process=False))
-        return {c: trimesh.util.concatenate(meshes) for c, meshes in parts.items()}
+            rot, offset = self._to_carrier(li)
+            meshes[li] = trimesh.Trimesh(
+                np.asarray(mesh.vertices) @ rot.T + offset, np.asarray(mesh.faces), process=False
+            )
+        bodies: dict[int, list[int]] = {}
+        for li in meshes:
+            bodies.setdefault(int(carrier[li]), []).append(li)
+        return {
+            li: trimesh.util.concatenate([meshes[other] for other in members if other != li])
+            for members in bodies.values()
+            if len(members) > 1
+            for li in members
+        }
+
+    def _buried(self, li: int, points: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """``(N,)`` whether surface points of link ``li`` (its frame) face another link of its body within reach."""
+        cover = self._body_covers.get(li)
+        if cover is None:
+            return np.zeros(len(points), dtype=bool)
+        rot, offset = self._to_carrier(li)
+        return covered(points @ rot.T + offset, normals @ rot.T, cover)
 
     def _refuse_idle_link_weights(self) -> None:
         """Raise for a ``link_weights`` entry that weighs no probe, saying why for each link it matches.

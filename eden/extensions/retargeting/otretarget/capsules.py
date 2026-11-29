@@ -127,13 +127,15 @@ def build_link_capsules(
     li, lj = caps.link[ii], caps.link[jj]
     body = np.arange(len(link_parent)) if link_body is None else np.asarray(link_body)
     bi, bj = body[li], body[lj]
-    # Adjacent links (parent/child, siblings, grandparent) always touch at their joints; so do two parts of one body.
-    gp = np.where(link_parent >= 0, link_parent[np.maximum(link_parent, 0)], -1)
+    # Adjacent bodies (parent/child, siblings, grandparent) always touch at their joints; so do two parts of one body.
+    # The tree is taken between bodies, so a fixed link between two jointed ones adds no level.
+    parent = np.where(link_parent >= 0, body[np.maximum(link_parent, 0)], -1)
+    gp = np.where(parent >= 0, parent[np.maximum(parent, 0)], -1)
     adjacent = (
         (bi == bj)
-        | (link_parent[bi] == bj)
-        | (link_parent[bj] == bi)
-        | ((link_parent[bi] == link_parent[bj]) & (link_parent[bi] >= 0))
+        | (parent[bi] == bj)
+        | (parent[bj] == bi)
+        | ((parent[bi] == parent[bj]) & (parent[bi] >= 0))
         | (gp[bi] == bj)
         | (gp[bj] == bi)
     )

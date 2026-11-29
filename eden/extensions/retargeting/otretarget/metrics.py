@@ -27,7 +27,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from eden.extensions.retargeting.otretarget.probes import covered
 from eden.utils.geom import quat_to_R
 from eden.utils.mesh import get_link_mesh
 
@@ -87,8 +86,8 @@ def evaluate_retarget(
     links = {link.name: link for ent in kin.entities for link in ent.links}
     groups = [retargeter._group(g) for g in retargeter.correspondences]
     # Robot units: visual-mesh vertices of each group's links, in link frames, with those of the links fixed to them
-    # that hand them their surface (a cover pad, a fingertip sensor pad), less a link's own vertices under those parts:
-    # the surface the solver's probes stand for.
+    # that hand them their surface (a cover pad, a fingertip sensor pad), less the vertices facing another link of the
+    # same body (a phalanx under its sleeve, the sleeve's inner face): the surface the solver's probes stand for.
     carried = {}
     for li, carrier in enumerate(retargeter.surface_carrier):
         carried.setdefault(kin.link_names[int(carrier)], []).append(kin.link_names[li])
@@ -103,9 +102,7 @@ def evaluate_retarget(
             if len(v) > max_vertices_per_link:
                 pick = np.linspace(0, len(v) - 1, max_vertices_per_link).astype(int)
                 v, n = v[pick], n[pick]
-            cover = retargeter._part_meshes.get(kin.link_index(name))
-            if cover is not None:
-                v = v[~covered(v, n, cover)]
+            v = v[~retargeter._buried(kin.link_index(name), v, n)]
             unit_link.append(np.full(len(v), kin.link_index(name)))
             unit_local.append(v)
             unit_id.append(np.full(len(v), ui))
