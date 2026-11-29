@@ -64,6 +64,10 @@ def test_a_part_fixed_to_a_link_is_filtered_like_that_link():
     fingers = r"r_(index|middle)_finger_.*"
     caps = build_link_capsules({i: rod for i in range(4)}, parent, [(pos, rot)], exclude=[(fingers, fingers)], **common)
     assert (2, 3) not in {tuple(sorted(caps.link[p])) for p in caps.pairs}  # the pad's own name matches neither
+    # A pattern naming the pad itself leaves it out too.
+    own = [("r_index_palm_cover", "r_middle_finger_proximal")]
+    caps = build_link_capsules({i: rod for i in range(4)}, parent, [(pos, rot)], exclude=own, **common)
+    assert (2, 3) not in {tuple(sorted(caps.link[p])) for p in caps.pairs}
 
 
 def test_pairs_the_asset_excludes_are_not_checked():

@@ -85,6 +85,13 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
         bare = OTRetargeter(env, OTRetargeter.configure(**{**options, "probe_exclude_links": ["r_wrist"]}))
         assert ret.kin.link_index("r_wrist") in ret.robot_probes.carrier
         assert ret.kin.link_index("r_wrist") not in bare.robot_probes.carrier
+        # Excluding one pad takes its surface, and only its surface, off the palm.
+        padless = OTRetargeter(env, OTRetargeter.configure(**{**options, "probe_exclude_links": ["r_thenar_cover"]}))
+        palm = ret.kin.link_index("r_wrist")
+        assert 0 < int((padless.robot_probes.carrier == palm).sum()) < int((ret.robot_probes.carrier == palm).sum())
+        assert len(ret.robot_probes) - len(padless.robot_probes) == int(
+            (ret.robot_probes.carrier == palm).sum() - (padless.robot_probes.carrier == palm).sum()
+        )
 
     q = ret._q_tpose.copy()
     for joint, value in _FIST.items():

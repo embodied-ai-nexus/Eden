@@ -108,8 +108,9 @@ def build_link_capsules(
         capsule cannot separate (side-by-side fingers, whose capsules overlap as soon as they curl).
     link_body : np.ndarray, optional
         ``(L,)`` per link, the link it moves as part of: itself, or for a part fixed to a link (a cover pad, a
-        sensor pad) that link. Adjacency and ``exclude`` are judged on these, so a part is filtered like the link it
-        is fixed to, and never checked against it. Default: every link is its own.
+        sensor pad) that link. Adjacency is judged on these, and an ``exclude`` pattern matches a part by its own
+        name or its link's, so a part is filtered like the link it is fixed to, never checked against it, and can
+        still be left out by name. Default: every link is its own.
     excluded_pairs : set[tuple[int, int]]
         ``(i, j)`` link pairs, ``i < j``, that the asset itself never lets collide (an MJCF's
         ``<contact><exclude>``); never checked.
@@ -146,7 +147,9 @@ def build_link_capsules(
         for pat_a, pat_b in exclude:
             a = np.array([re.fullmatch(pat_a, n) is not None for n in names])
             b = np.array([re.fullmatch(pat_b, n) is not None for n in names])
-            keep &= ~((a[bi] & b[bj]) | (b[bi] & a[bj]))
+            # A part matches by its own name or by its link's.
+            a_i, a_j, b_i, b_j = a[li] | a[bi], a[lj] | a[bj], b[li] | b[bi], b[lj] | b[bj]
+            keep &= ~((a_i & b_j) | (b_i & a_j))
     for pos, rot in reference_poses:
         wa, wb = caps.world(pos, rot)
         ca, cb = segment_closest_points(wa[ii], wb[ii], wa[jj], wb[jj])

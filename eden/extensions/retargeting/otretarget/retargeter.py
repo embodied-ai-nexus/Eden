@@ -321,7 +321,8 @@ class OTRetargeter(RetargetingBase):
     min_probes_per_link : int
         Floor on probes per link or human part.
     probe_exclude_links : list[str]
-        Link regexes that carry no probes, the surface of the links fixed to them included.
+        Link regexes that carry no probes. A matched link's parts (links fixed to it that hand it their surface, see
+        ``correspondences``) carry none either, and a matched part takes its own surface off the link it is fixed to.
     use_visual_mesh : bool
         Sample robot probes and fit capsules on visual meshes.
     object_solid_voxel : float
@@ -375,7 +376,8 @@ class OTRetargeter(RetargetingBase):
     self_collision_activation : float
         Capsule pairs with clearance below this get a row.
     self_collision_exclude : list
-        ``[regex_a, regex_b]`` link-name pairs left out of self-collision (both orders).
+        ``[regex_a, regex_b]`` link-name pairs left out of self-collision (both orders). A part fixed to a link (see
+        ``correspondences``) matches by its own name or by that link's.
     capsule_radius_quantile : float
         Radius quantile of the capsule fits.
     joint_velocity_limit : float
@@ -569,8 +571,11 @@ class OTRetargeter(RetargetingBase):
         excluded = {
             li for li, name in enumerate(kin.link_names) if any(re.fullmatch(p, name) for p in self.probe_exclude_links)
         }
-        # ``probe_exclude_links`` strips a link's whole surface, the parts fixed to it included.
-        exclude_names = [name for li, name in enumerate(kin.link_names) if int(surface_carrier[li]) in excluded]
+        # ``probe_exclude_links`` strips a matched link's whole surface, the parts fixed to it included, and a matched
+        # part's own surface from the link it is fixed to.
+        exclude_names = [
+            name for li, name in enumerate(kin.link_names) if li in excluded or int(surface_carrier[li]) in excluded
+        ]
         self.robot_probes = sample_rig_probes(
             kin,
             self.robot_probe_density,
