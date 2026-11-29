@@ -28,10 +28,11 @@ from eden.utils.geom import align_up_and_front
 from tests.options.robots.conftest import build_scene, link_pose, links_pos, set_dofs
 
 _TIPS = ["thumb_tip", "index_finger_tip", "middle_finger_tip", "ring_finger_tip", "pinky_tip"]
-# Each Wuji Hand 2 model the rig has to carry, at its preset defaults: (left, right, mass of the pair in kg).
+# Each Wuji Hand 2 model the rig has to carry, at its preset defaults: (left, right, mass of the pair in kg). hand2_2
+# with its cover is the rig's own; beta2 is passed in.
 _HAND_MODELS = {
+    "hand2_2": (WujiHand2_2_L, WujiHand2_2_R, 1.567),  # 0.7836 kg each
     "beta2": (WujiHand2Beta2WithMount_L, WujiHand2Beta2WithMount_R, 1.384),
-    "hand2_2": (WujiHand2_2_L, WujiHand2_2_R, 1.567),  # with the cover, 0.7836 kg each
 }
 # (side, link prefix, flange frame, wrist link, palm-normal sign in the wrist frame). Oli's arms hang
 # along -Z palm inboard: +Y on the right, -Y on the left, the same convention the Wuji ``front`` declares.
@@ -45,14 +46,15 @@ _SIDES = [
 
 
 def test_the_rig_expands_into_the_hand_stripped_oli_and_two_mounted_hands():
-    """Bare wrists, or the moulded hand sits inside the Wuji one; ``WithMount``, or the flange plate is missing."""
+    """Bare wrists, or the moulded hand sits inside the Wuji one; hand2_2 is rooted at its flange plate."""
     rig = OliWuji(base_pos=(0.0, 0.0, 0.903))
     entities, attachments = rig.expand()
     assert {n: type(e).__name__ for n, e in entities.items()} == {
         "robot": "OliNoHands",
-        "left_hand": "WujiHand2Beta2WithMount_L",
-        "right_hand": "WujiHand2Beta2WithMount_R",
+        "left_hand": "WujiHand2_2_L",
+        "right_hand": "WujiHand2_2_R",
     }
+    assert not (entities["left_hand"].is_fixed_base or entities["right_hand"].is_fixed_base)
     assert tuple(entities["robot"].default_root_pos) == (0.0, 0.0, 0.903)
     assert (len(rig.robot_dofs), len(rig.left_hand_dofs), len(rig.right_hand_dofs)) == (31, 20, 20)
     assert rig.right_grasp_links == [f"r_{t}" for t in _TIPS]

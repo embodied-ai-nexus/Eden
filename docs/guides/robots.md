@@ -261,8 +261,8 @@ payload).
 | `XArm7XHand1_L`, `XArm7XHand1_R` | `xarm7_xhand1_l`, `xarm7_xhand1_r` | `Xarm7` + `XHand1_L` / `XHand1_R` | `link_eef` |
 | `KukaSharpa` | `kuka_sharpa` | `Iiwa14` + `SharpaWave_L` | `link7` |
 | `G1Inspire` | `g1_inspire` | `G1Dofs29NoHands` + `InspireRH56DFQ_L` / `_R` | `left_wrist_yaw_link`, `right_wrist_yaw_link` |
-| `G1Wuji` | `g1_wuji` | `G1Dofs29NoHands` + `WujiHand2Beta2WithMount_L` / `_R` | `left_ee_link`, `right_ee_link` |
-| `OliWuji` | `oli_wuji` | `OliNoHands` + `WujiHand2Beta2WithMount_L` / `_R` | `left_hand_mount`, `right_hand_mount` |
+| `G1Wuji` | `g1_wuji` | `G1Dofs29NoHands` + `WujiHand2_2_L` / `_R` | `left_ee_link`, `right_ee_link` |
+| `OliWuji` | `oli_wuji` | `OliNoHands` + `WujiHand2_2_L` / `_R` | `left_hand_mount`, `right_hand_mount` |
 
 `Droid` uses the hand-less Panda, the arm it was tuned on; `Droid(arm=FrankaResearch3())` gives the FR3 pairing.
 The shared pad-only Robotiq 2F85 is what lets `manipulation_lift_box` swap arms with its `--manipulator` flag
@@ -362,11 +362,11 @@ rather than its URDF: the MJCF excludes the contact pairs that overlap by assemb
 which a URDF cannot carry, so from the URDF the covered hand collides with itself on the way into a fist.
 
 Upstream's MJCF has no free joint, so a hand2_2 preset left at its default free base loads Eden's `*_floating.xml`
-copy, which adds one on the mount plate, and `is_fixed_base=True` loads upstream's file. A hand2_2 preset therefore
-goes wherever a `WujiHand2Beta2WithMount` preset does: `OliWuji(left_hand=WujiHand2_2_L(),
-right_hand=WujiHand2_2_R())`, `G1Wuji` the same way, or the `hand` of a `DexManipulatorOptions` arm rig. The fingers
-run along the hand's -z, so on a flange whose +z points away from the arm, as FR3's `attachment` does, weld it with
-`attach_quat=(0, 1, 0, 0)`.
+copy, which adds one on the mount plate, and `is_fixed_base=True` loads upstream's file. `OliWuji` and `G1Wuji`
+carry the covered `WujiHand2_2_*`; pass `left_hand=WujiHand2_2Skeleton_L()` / `right_hand=WujiHand2_2Skeleton_R()`
+for the bare hand, or `WujiHand2Beta2WithMount_*` for beta2. A hand2_2 preset is also the `hand` of a
+`DexManipulatorOptions` arm rig. The fingers run along the hand's -z, so on a flange whose +z points away from the
+arm, as FR3's `attachment` does, weld it with `attach_quat=(0, 1, 0, 0)`.
 
 The hand2_2 presets use the same motor specs, gains and 1.5 A operating point as beta2, with wuji-sim's joint
 dynamics: the per-joint armature that the specs average (set on the robot, not

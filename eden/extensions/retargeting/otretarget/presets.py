@@ -144,19 +144,34 @@ _LEG_STYLE = {
 }
 
 
+def _wuji_palm(prefix: str) -> tuple[str, ...]:
+    """The Wuji Hand 2 (hand2_2) palm: the wrist link and the seven cover pads fixed to it."""
+    pads = ("adductor_pollicis", "thenar", "midpalm", "hypothenar", "palm_index", "palm_middle", "palm_ring")
+    return (f"{prefix}_wrist", *(f"{prefix}_{pad}_cover" for pad in pads))
+
+
 def _wuji_hand(side: str, prefix: str) -> tuple[Group, ...]:
-    """Finger groups of one Wuji Hand2 beta2: proximal (+abduction link), middle, distal (+tip) phalanges."""
+    """Finger groups of one Wuji Hand 2 (hand2_2, with its cover): proximal (+abduction link), middle, distal (+tip).
+
+    Each phalanx takes the cover pieces fixed to its links and, on the distal one, the fingertip sensor frame: the MJCF
+    keeps them as links of their own, each with its collision surface.
+    """
     groups = [
-        ((f"{side}_thumb1",), (f"{prefix}_thumb_proximal", f"{prefix}_thumb_proximal_abd")),
-        ((f"{side}_thumb2",), (f"{prefix}_thumb_middle",)),
-        ((f"{side}_thumb3",), (f"{prefix}_thumb_distal", f"{prefix}_thumb_tip")),
+        (
+            (f"{side}_thumb1",),
+            (f"{prefix}_thumb_proximal", f"{prefix}_thumb_proximal_abd", f"{prefix}_thumb_palm_cover"),
+        ),
+        ((f"{side}_thumb2",), (f"{prefix}_thumb_middle", f"{prefix}_thumb_middle_cover")),
+        ((f"{side}_thumb3",), (f"{prefix}_thumb_distal", f"{prefix}_thumb_tip", f"{prefix}_thumb_tip_sensor_frame")),
     ]
     for f in _FINGERS:
         link = f"{prefix}_{f}_finger" if f != "pinky" else f"{prefix}_pinky"
+        # The pad on the first link: ``{r,l}_{index,middle,ring}_palm_cover``, but ``{r,l}_pinky_proximal_cover``.
+        pad = f"{prefix}_{f}_palm_cover" if f != "pinky" else f"{link}_proximal_cover"
         groups += [
-            ((f"{side}_{f}1",), (f"{link}_proximal", f"{link}_proximal_abd")),
-            ((f"{side}_{f}2",), (f"{link}_middle",)),
-            ((f"{side}_{f}3",), (f"{link}_distal", f"{link}_tip")),
+            ((f"{side}_{f}1",), (f"{link}_proximal", f"{link}_proximal_abd", pad, f"{link}_proximal_abd_cover")),
+            ((f"{side}_{f}2",), (f"{link}_middle", f"{link}_middle_cover")),
+            ((f"{side}_{f}3",), (f"{link}_distal", f"{link}_tip", f"{link}_tip_sensor_frame")),
         ]
     return tuple(groups)
 
@@ -205,7 +220,7 @@ def _g1_groups(wuji: bool) -> tuple[Group, ...]:
             # centre's targets, the forearm end the heel's, the Wuji palm only the knuckle line, and a pole held across
             # the palm was retargeted onto the mount with the fingers curled on air.
             groups[-1] = (groups[-1][0], (*groups[-1][1], f"{s}_wrist_yaw_link", f"{s[0]}_mount"))
-            groups.append(((f"{s}_wrist",), (f"{s[0]}_wrist",)))
+            groups.append(((f"{s}_wrist",), _wuji_palm(s[0])))
             groups += _wuji_hand(s, s[0])
         else:
             # The moulded G1 hand rides on the last wrist link: it takes the whole human hand.
@@ -245,7 +260,7 @@ def _oli_groups(wuji: bool) -> tuple[Group, ...]:
         if wuji:
             # The human palm onto the Wuji palm alone (see _g1_groups).
             groups[-1] = (groups[-1][0], (*groups[-1][1], f"{s}_wrist_roll_link", f"{s}_hand_mount", f"{s[0]}_mount"))
-            groups.append(((f"{s}_wrist",), (f"{s[0]}_wrist",)))
+            groups.append(((f"{s}_wrist",), _wuji_palm(s[0])))
             groups += _wuji_hand(s, s[0])
         else:
             # The moulded Oli hand rides on the last wrist link: it takes the whole human hand.

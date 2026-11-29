@@ -26,10 +26,11 @@ from eden.options.robots.composite.base import weld_quat
 from tests.options.robots.conftest import build_scene, link_pose, links_pos, set_dofs
 
 _TIPS = ["thumb_tip", "index_finger_tip", "middle_finger_tip", "ring_finger_tip", "pinky_tip"]
-# Each Wuji Hand 2 model the rig has to carry, at its preset defaults: (left, right, mass of the pair in kg).
+# Each Wuji Hand 2 model the rig has to carry, at its preset defaults: (left, right, mass of the pair in kg). hand2_2
+# with its cover is the rig's own; beta2 is passed in.
 _HAND_MODELS = {
+    "hand2_2": (WujiHand2_2_L, WujiHand2_2_R, 1.567),  # 0.7836 kg each
     "beta2": (WujiHand2Beta2WithMount_L, WujiHand2Beta2WithMount_R, 1.384),
-    "hand2_2": (WujiHand2_2_L, WujiHand2_2_R, 1.567),  # with the cover, 0.7836 kg each
 }
 # (side, link prefix, world-y sign of the side): the left arm hangs at +y, so its palm faces -y (inboard).
 _SIDES = [("left", "l", +1.0), ("right", "r", -1.0)]
@@ -45,9 +46,10 @@ def test_the_rig_expands_into_the_hand_stripped_g1_and_two_mounted_hands():
     entities, attachments = rig.expand()
     assert {n: type(e).__name__ for n, e in entities.items()} == {
         "robot": "G1Dofs29NoHands",
-        "left_hand": "WujiHand2Beta2WithMount_L",
-        "right_hand": "WujiHand2Beta2WithMount_R",
+        "left_hand": "WujiHand2_2_L",
+        "right_hand": "WujiHand2_2_R",
     }
+    assert not (entities["left_hand"].is_fixed_base or entities["right_hand"].is_fixed_base)
     assert tuple(entities["robot"].default_root_pos) == (0.0, 0.0, 0.793)
     assert (len(rig.robot_dofs), len(rig.left_hand_dofs), len(rig.right_hand_dofs)) == (29, 20, 20)
     assert rig.right_grasp_links == [f"r_{t}" for t in _TIPS]
