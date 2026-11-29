@@ -46,6 +46,7 @@ from eden.extensions.retargeting.otretarget.capsules import build_link_capsules
 from eden.extensions.retargeting.otretarget.channels import Channel, MeshChannel, PlaneChannel
 from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
 from eden.extensions.retargeting.otretarget.probes import (
+    covered,
     sample_human_probes,
     sample_object_probes,
     sample_rig_probes,
@@ -567,13 +568,21 @@ class OTRetargeter(RetargetingBase):
         exclude_names = [
             name for li, name in enumerate(kin.link_names) if li in excluded or int(surface_carrier[li]) in excluded
         ]
-        self.robot_probes = sample_rig_probes(
+        probes = sample_rig_probes(
             kin,
             self.robot_probe_density,
             self.min_probes_per_link,
             [re.escape(name) for name in exclude_names],
             self.use_visual_mesh,
-        ).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
+        )
+        # A link's own surface under one of its parts (a phalanx under its cover sleeve) is no probe: the part's
+        # surface, a few millimetres out, is what touches.
+        self._part_meshes = self._parts_in_carrier_frames()
+        keep = np.ones(len(probes), dtype=bool)
+        for li, cover in self._part_meshes.items():
+            own = np.flatnonzero(probes.carrier == li)
+            keep[own[covered(probes.local[own], probes.normals[own], cover)]] = False
+        self.robot_probes = probes.subset(keep).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
         self._refuse_idle_link_weights()
         # Non-penetration rows on one probe per voxel, the voxel shrunk to an eighth of a small link's extent:
@@ -750,6 +759,23 @@ class OTRetargeter(RetargetingBase):
 
         collect(self.addons)
         return named
+
+    def _parts_in_carrier_frames(self) -> dict[int, trimesh.Trimesh]:
+        """``{rig link: mesh}`` of the parts handing a link their surface, in that link's frame (T-pose transforms)."""
+        kin, carrier = self.kin, self.surface_carrier
+        links = {link.name: link for ent in kin.entities for link in ent.links}
+        parts: dict[int, list[trimesh.Trimesh]] = {}
+        for li, name in enumerate(kin.link_names):
+            c = int(carrier[li])
+            geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
+            if c == li or len(geoms) == 0:
+                continue
+            mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
+            rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
+            offset = rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
+            vertices = np.asarray(mesh.vertices) @ (rot_c.T @ rot_l).T + offset
+            parts.setdefault(c, []).append(trimesh.Trimesh(vertices, np.asarray(mesh.faces), process=False))
+        return {c: trimesh.util.concatenate(meshes) for c, meshes in parts.items()}
 
     def _refuse_idle_link_weights(self) -> None:
         """Raise for a ``link_weights`` entry that weighs no probe, saying why for each link it matches.

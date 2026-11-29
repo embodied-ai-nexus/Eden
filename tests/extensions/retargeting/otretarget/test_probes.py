@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
+import trimesh
 from scipy.spatial.transform import Rotation
 
-from eden.extensions.retargeting.otretarget.probes import RigidProbes
+from eden.extensions.retargeting.otretarget.probes import RigidProbes, covered
 
 
 def test_probes_moved_to_the_link_they_are_fixed_to_keep_their_world_position_and_normal():
@@ -42,3 +43,17 @@ def test_probes_on_links_that_keep_their_carrier_are_unchanged():
     moved = probes.moved_to(np.array([0, 1]), np.zeros((2, 3)), rot)
     np.testing.assert_array_equal(moved.local, local)
     np.testing.assert_array_equal(moved.carrier, probes.carrier)
+
+
+def test_a_surface_point_is_covered_only_by_a_part_just_out_along_its_normal():
+    """A pad 3 mm over a face covers the face under it: not past its edge, not the opposite face, not from 2 cm off."""
+    pad = trimesh.creation.box(extents=(1.0, 1.0, 0.002))
+    pad.apply_translation((0.0, 0.0, 1.004))  # its underside 3 mm above the face z = 1
+    points = np.array([[0.0, 0.0, 1.0], [0.9, 0.9, 1.0], [0.0, 0.0, -1.0]])
+    normals = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
+    np.testing.assert_array_equal(covered(points, normals, pad), [True, False, False])
+
+    far = pad.copy()
+    far.apply_translation((0.0, 0.0, 0.02))
+    np.testing.assert_array_equal(covered(points, normals, far), [False, False, False])
+    assert covered(np.zeros((0, 3)), np.zeros((0, 3)), pad).shape == (0,)

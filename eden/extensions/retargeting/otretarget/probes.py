@@ -94,6 +94,10 @@ class RigidProbes:
         """``(N, 3)`` world positions given carrier poses ``(C, 3)``, ``(C, 3, 3)``."""
         return carrier_pos[self.carrier] + np.einsum("nab,nb->na", carrier_rot[self.carrier], self.local)
 
+    def subset(self, keep: np.ndarray) -> RigidProbes:
+        """The probes where boolean ``keep`` is set."""
+        return RigidProbes(self.local[keep], self.normals[keep], self.carrier[keep], self.area[keep])
+
     def moved_to(self, carrier_of: np.ndarray, carrier_pos: np.ndarray, carrier_rot: np.ndarray) -> RigidProbes:
         """These probes carried by ``carrier_of[carrier]`` instead, re-expressed in that carrier's frame.
 
@@ -105,6 +109,27 @@ class RigidProbes:
         offset = np.einsum("nba,nb->na", carrier_rot[new], carrier_pos[self.carrier] - carrier_pos[new])
         local = np.einsum("nab,nb->na", rel, self.local) + offset
         return RigidProbes(local, np.einsum("nab,nb->na", rel, self.normals), new, self.area.copy())
+
+
+#: How far out along a link's surface normal a part fixed to the link may sit and still cover the surface there: a
+#: cover piece over a phalanx, a sensor pad over a fingertip (2-5 mm on hand2_2).
+COVER_REACH = 0.01
+
+
+def covered(points: np.ndarray, normals: np.ndarray, cover: trimesh.Trimesh, reach: float = COVER_REACH) -> np.ndarray:
+    """``(N,)`` whether each surface point lies under ``cover``: a ray out along its normal meets it within ``reach``.
+
+    ``points``, ``normals`` (outward, unit) and ``cover`` are in one frame. A covered point is surface nothing can
+    touch, so it is no probe: the cover's own surface stands in for it.
+    """
+    mask = np.zeros(len(points), dtype=bool)
+    if len(points) == 0:
+        return mask
+    origins = points + 1e-5 * normals
+    hits, rays, _ = cover.ray.intersects_location(origins, normals, multiple_hits=False)
+    if len(rays):
+        mask[rays[np.linalg.norm(hits - origins[rays], axis=1) <= reach]] = True
+    return mask
 
 
 def sample_rig_probes(
