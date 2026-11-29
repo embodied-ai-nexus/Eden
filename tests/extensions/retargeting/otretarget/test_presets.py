@@ -34,6 +34,58 @@ def test_preset_builds_on_its_rig_and_every_probed_link_has_a_human_part(name):
     assert probed <= grouped, f"links with surface but no human counterpart: {sorted(probed - grouped)}"
 
 
+# wuji-sim v2026.11.23 ``wuji_sim/scene.py`` ``_FIST``, the pose the Wuji hand tests close into.
+_FIST = {
+    "thumb_cmc_flex": 0.625, "thumb_cmc_abd": -1.0, "thumb_mcp": 1.085, "thumb_ip": 1.085,
+    "index_finger_mcp_flex": 1.3, "index_finger_mcp_abd": -0.15, "index_finger_pip": 1.9, "index_finger_dip": 1.1,
+    "middle_finger_mcp_flex": 1.3, "middle_finger_mcp_abd": 0.0, "middle_finger_pip": 1.9, "middle_finger_dip": 1.1,
+    "ring_finger_mcp_flex": 1.3, "ring_finger_mcp_abd": 0.075, "ring_finger_pip": 1.9, "ring_finger_dip": 1.1,
+    "pinky_mcp_flex": 1.3, "pinky_mcp_abd": 0.15, "pinky_pip": 1.9, "pinky_dip": 1.1,
+}  # fmt: skip
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "left, right",
+    [
+        (en.robots.WujiHand2_2_L, en.robots.WujiHand2_2_R),
+        (en.robots.WujiHand2_2Skeleton_L, en.robots.WujiHand2_2Skeleton_R),
+        (en.robots.WujiHand2Beta2WithMount_L, en.robots.WujiHand2Beta2WithMount_R),
+    ],
+    ids=["hand2_2", "skeleton", "beta2"],
+)
+def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
+    """hand2_2's MJCF keeps its cover pads and fingertip sensor frames as links fixed to the hand's own: the preset does
+    not name them, and they hand their surface to those links instead of carrying probes or capsules of their own.
+
+    As separate capsules, the palm pads met the finger roots by three quarters of the way into a fist.
+    """
+    from eden.utils.geom import segment_closest_points
+
+    rig = OliWuji(left_hand=left(), right_hand=right())
+    env = build_env(EdenConfig(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(robot=rig)))
+    ret = OTRetargeter(env, OTRetargeter.configure(**PRESETS["oli_wuji"].retargeter_options()))
+    names = ret.kin.link_names
+    named = {link for _, links in PRESETS["oli_wuji"].correspondences for link in links}
+    welded = [n for n, w in zip(names, ret.kin.link_welded) if w and n not in named and n.startswith(("l_", "r_"))]
+    on_own = {names[c] for c in ret.robot_probes.carrier} | {names[c] for c in ret.capsules.link}
+    assert not on_own & set(welded), sorted(on_own & set(welded))
+    if left is en.robots.WujiHand2_2_L:
+        assert {"r_palm_middle_cover", "r_index_finger_tip_sensor_frame"} <= set(welded)
+
+    q = ret._q_tpose.copy()
+    for joint, value in _FIST.items():
+        q[ret._q_index(f"r_{joint}")] = 0.75 * value
+    ret.kin.set_configuration(q)
+    a, b = ret.capsules.world(*ret.kin.link_poses())
+    i, j = ret.capsules.pairs.T
+    ca, cb = segment_closest_points(a[i], b[i], a[j], b[j])
+    clearance = np.linalg.norm(ca - cb, axis=1) - ret.capsules.radius[i] - ret.capsules.radius[j]
+    hand = np.array([n.startswith("r_") for n in names])[ret.capsules.link]
+    stuck = np.flatnonzero((clearance < 0) & hand[i] & hand[j])
+    assert not len(stuck), [(names[ret.capsules.link[i[s]]], names[ret.capsules.link[j[s]]]) for s in stuck]
+
+
 @pytest.mark.parametrize("name", sorted(PRESETS))
 def test_preset_human_side_names_smplx_joints(name):
     preset = PRESETS[name]

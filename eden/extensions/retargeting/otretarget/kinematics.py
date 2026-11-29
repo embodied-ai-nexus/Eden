@@ -204,6 +204,13 @@ class RigKinematics:
         for ent, qe in zip(self.entities, self.entity_qpos(q)):
             ent.set_qpos(torch.as_tensor(qe, dtype=gs.tc_float, device=self.device).unsqueeze(0))
 
+    @property
+    def link_welded(self) -> np.ndarray:
+        """``(L,)`` whether each link hangs from a parent link with no joint of its own (fixed to it)."""
+        welded = self.link_parent >= 0
+        welded[self._joint_link] = False
+        return welded
+
     def link_poses(self) -> tuple[np.ndarray, np.ndarray]:
         """World ``(L, 3)`` positions and ``(L, 3, 3)`` orientations of every rig link at the set configuration."""
         pos, quat = [], []

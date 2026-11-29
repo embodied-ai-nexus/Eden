@@ -364,14 +364,16 @@ which a URDF cannot carry, so from the URDF the covered hand collides with itsel
 Upstream's MJCF has no free joint, so a hand2_2 preset left at its default free base loads Eden's `*_floating.xml`
 copy, which adds one on the mount plate, and `is_fixed_base=True` loads upstream's file. `OliWuji` and `G1Wuji`
 carry the covered `WujiHand2_2_*`; pass `left_hand=WujiHand2_2Skeleton_L()` / `right_hand=WujiHand2_2Skeleton_R()`
-for the bare hand, or `WujiHand2Beta2WithMount_*` for beta2. A hand2_2 preset is also the `hand` of a
-`DexManipulatorOptions` arm rig. The fingers run along the hand's -z, so on a flange whose +z points away from the
-arm, as FR3's `attachment` does, weld it with `attach_quat=(0, 1, 0, 0)`.
+for the bare hand, or `WujiHand2Beta2WithMount_*` for beta2; the otretarget `g1_wuji` / `oli_wuji` presets take any
+of the three. A hand2_2 preset is also the `hand` of a `DexManipulatorOptions` arm rig. The fingers run along the
+hand's -z, so on a flange whose +z points away from the arm, as FR3's `attachment` does, weld it with
+`attach_quat=(0, 1, 0, 0)`.
 
 The hand2_2 presets use the same motor specs, gains and 1.5 A operating point as beta2, with wuji-sim's joint
-dynamics: the per-joint armature that the specs average (set on the robot, not
-averaged per motor) and zero friction loss and damping, which wuji-sim leaves unidentified. Pass `WujiHand2Beta2`'s
-identified values as `default_dofs_frictionloss` / `default_dofs_damping` to train against them instead.
+dynamics: the per-joint armature that the specs average (set on the robot, not averaged per motor) and zero friction
+loss and damping, which wuji-sim leaves unidentified. Pass `WujiHand2Beta2`'s identified values as
+`default_dofs_frictionloss` / `default_dofs_damping` to train against them instead. This holds for the hands of
+`OliWuji` and `G1Wuji` too, which ran beta2's identified values while they carried beta2.
 
 ## Adding a robot
 

@@ -114,10 +114,21 @@ class _WujiHand2_2(RobotOptions):
     def resolve_runtime_file(self) -> str:
         """The MJCF to build: ``floating_file`` for a free base on the preset's own ``file``, else ``file``.
 
-        Genesis has no ``fixed`` switch for MJCF, so the base comes from the file. A ``file`` of your own loads as
-        given, and its root body has to agree with ``is_fixed_base`` (the entity raises at build if it does not).
+        Genesis has no ``fixed`` switch for MJCF, so the base comes from the file. ``floating_file`` is the floating
+        copy of the ``file`` default of the class that declares it, so any other ``file`` (passed in, or the default
+        of a subclass that sets ``file`` and not ``floating_file``) loads as given, and its root body has to agree
+        with ``is_fixed_base`` (the entity raises at build if it does not).
         """
-        if self.is_fixed_base or self.file != type(self).model_fields["file"].default:
+        if self.is_fixed_base:
+            return self.file
+        owner = next((cls for cls in type(self).__mro__ if "floating_file" in vars(cls)), None)
+        if owner is None:
+            raise TypeError(
+                f"{type(self).__name__} sets no `floating_file`, the copy of its MJCF with a <freejoint/> on the mount "
+                f"that a free base (is_fixed_base=False) loads. Set `floating_file: ClassVar[str] = '...'` on the "
+                f"class, or build it with is_fixed_base=True."
+            )
+        if self.file != owner.model_fields["file"].default:
             return self.file
         return self.floating_file
 

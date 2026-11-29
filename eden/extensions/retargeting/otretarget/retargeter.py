@@ -303,7 +303,11 @@ class OTRetargeter(RetargetingBase):
     hand_entity_names : list[str]
         Entities welded below ``entity_name`` (e.g. ``["left_hand", "right_hand"]``) that form one rig with it.
     correspondences : list
-        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B).
+        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B). A link fixed to
+        its parent with no joint of its own, and named by no option, carries no probes or capsule of its own: its
+        surface goes to the nearest ancestor that has a joint or is named, as a URDF loader merging fixed links
+        would have put it. An MJCF keeps such bodies as links (a hand cover's pads, a fingertip sensor frame), so a
+        group lists the hand's own links and holds the same whether the hand has a cover or not.
     style_links : dict[str, str]
         ``{robot link: human joint}`` tracked by the style cost; the first entry is the rig root.
     human_root_joint : str
@@ -549,9 +553,11 @@ class OTRetargeter(RetargetingBase):
         self._tpose_link_pos, self._tpose_link_rot = kin.link_poses()
 
         # -- robot probes ------------------------------------------------------
+        # Fixed links no option names hand their surface to the link they are fixed to (see ``correspondences``).
+        surface_carrier = self._surface_carriers()
         self.robot_probes = sample_rig_probes(
             kin, self.robot_probe_density, self.min_probes_per_link, self.probe_exclude_links, self.use_visual_mesh
-        )
+        ).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
         # Non-penetration rows on one probe per voxel, the voxel shrunk to an eighth of a small link's extent:
         # at 1 cm a 2-4 cm phalanx keeps a handful of rows and a thin pole slips in between them.
@@ -570,6 +576,11 @@ class OTRetargeter(RetargetingBase):
             for li, name in enumerate(kin.link_names):
                 geoms = links[name].vgeoms if self.use_visual_mesh else links[name].geoms
                 if len(geoms) == 0:
+                    continue
+                # A link that hands its surface up gets no capsule, and adds nothing to its carrier's: a capsule is
+                # a coarse stand-in for the bare link, and a few millimetres of cover over a palm would thicken the
+                # whole palm's. hand2_2's own MJCF excludes its palm pads against the fingertips, which close into them.
+                if surface_carrier[li] != li:
                     continue
                 mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
                 if mesh.area > 1e-8:
@@ -696,6 +707,42 @@ class OTRetargeter(RetargetingBase):
         if len(group) != 2:
             raise ValueError(f"OTRetargeter: correspondence {group!r} must be [[human parts...], [robot links...]].")
         return tuple(group[0]), tuple(group[1])
+
+    def _named_links(self) -> set[str]:
+        """Every rig link an option names: the correspondence groups, ``style_links`` and the add-on options."""
+        links = set(self.kin.link_names)
+        named = {link for group in self.correspondences for link in self._group(group)[1]} | set(self.style_links)
+
+        def collect(value) -> None:
+            if isinstance(value, str):
+                if value in links:
+                    named.add(value)
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    collect(key)
+                    collect(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    collect(item)
+
+        collect(self.addons)
+        return named
+
+    def _surface_carriers(self) -> np.ndarray:
+        """``(L,)`` per rig link, the link whose probes and capsule carry its surface.
+
+        A link fixed to its parent and named by no option hands its surface up, link by link, to the first ancestor
+        that has a joint of its own or is named; every other link carries its own.
+        """
+        kin, named = self.kin, self._named_links()
+        welded = kin.link_welded
+        carrier = np.arange(len(kin.link_names))
+        for li in range(len(carrier)):
+            c = li
+            while welded[c] and kin.link_names[c] not in named:
+                c = int(kin.link_parent[c])
+            carrier[li] = c
+        return carrier
 
     def _q_index(self, joint: str) -> int:
         return self.kin.n_base_q + self.kin.var_names.index(joint) - self.kin.n_base_v

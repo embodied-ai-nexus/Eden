@@ -94,6 +94,18 @@ class RigidProbes:
         """``(N, 3)`` world positions given carrier poses ``(C, 3)``, ``(C, 3, 3)``."""
         return carrier_pos[self.carrier] + np.einsum("nab,nb->na", carrier_rot[self.carrier], self.local)
 
+    def moved_to(self, carrier_of: np.ndarray, carrier_pos: np.ndarray, carrier_rot: np.ndarray) -> RigidProbes:
+        """These probes carried by ``carrier_of[carrier]`` instead, re-expressed in that carrier's frame.
+
+        Only valid where each carrier is rigidly fixed to its new one: the transform between the two is read off the
+        carrier poses ``(C, 3)``, ``(C, 3, 3)`` given, and assumed to hold in every configuration.
+        """
+        new = carrier_of[self.carrier]
+        rel = np.einsum("nba,nbc->nac", carrier_rot[new], carrier_rot[self.carrier])
+        offset = np.einsum("nba,nb->na", carrier_rot[new], carrier_pos[self.carrier] - carrier_pos[new])
+        local = np.einsum("nab,nb->na", rel, self.local) + offset
+        return RigidProbes(local, np.einsum("nab,nb->na", rel, self.normals), new, self.area.copy())
+
 
 def sample_rig_probes(
     kin: RigKinematics,

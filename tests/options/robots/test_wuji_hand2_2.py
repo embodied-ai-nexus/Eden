@@ -4,6 +4,8 @@ root, and a fist that does not collide with itself.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 import pytest
 import torch
@@ -18,6 +20,7 @@ from eden.options.robots import (
     WujiHand2_2Skeleton_R,
     WujiHand2Beta2WithMount_R,
 )
+from eden.options.robots.wuji_hand2_2 import _WujiHand2_2
 from tests.options.robots.conftest import build_scene, dofs_in_declared_order, link_pose, links_pos, set_dofs
 
 pytestmark = pytest.mark.requires_genesis
@@ -133,6 +136,30 @@ def test_a_default_hand_welds_to_an_arm_flange_and_stays_on_it(env):
 def test_a_file_of_your_own_loads_as_given():
     """Only the preset's own ``file`` has a floating copy to switch to."""
     assert WujiHand2_2_R(file="my_hand.xml").resolve_runtime_file() == "my_hand.xml"
+
+
+def test_a_subclass_with_a_file_of_its_own_does_not_inherit_the_floating_copy():
+    """``floating_file`` belongs to the ``file`` of the class that sets it, not to a subclass's own asset."""
+
+    class MyHand(WujiHand2_2_R):
+        file: str = "my_hand.xml"
+
+    class MyFloatingHand(WujiHand2_2_R):
+        file: str = "my_hand.xml"
+        floating_file: ClassVar[str] = "my_hand_floating.xml"
+
+    assert MyHand().resolve_runtime_file() == "my_hand.xml"
+    assert MyFloatingHand().resolve_runtime_file() == "my_hand_floating.xml"
+    assert MyFloatingHand(is_fixed_base=True).resolve_runtime_file() == "my_hand.xml"
+
+
+def test_a_hand2_2_class_without_a_floating_file_names_it_for_a_free_base():
+    class Bare(_WujiHand2_2):
+        file: str = "my_hand.xml"
+
+    assert Bare(is_fixed_base=True).resolve_runtime_file() == "my_hand.xml"
+    with pytest.raises(TypeError, match=r"Bare sets no `floating_file`.*is_fixed_base=True"):
+        Bare().resolve_runtime_file()
 
 
 @pytest.mark.parametrize(("covered", "skeleton", "prefix"), [("r", "skeleton_r", "r"), ("l", "skeleton_l", "l")])
