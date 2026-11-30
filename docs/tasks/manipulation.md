@@ -210,9 +210,12 @@ The task itself is silent. To hear a policy, add a `PianoAudio` sensor and a mic
 example does that:
 
 ```bash
-uv run python examples/projects/manipulation/piano/main.py play --song twinkle_twinkle --vis --play
-uv run python examples/projects/manipulation/piano/main.py play --song twinkle_twinkle --record -o /tmp/twinkle.mp4
+uv run python examples/projects/manipulation/piano/main.py play --vis --play
+uv run python examples/projects/manipulation/piano/main.py play --record -o /tmp/twinkle.mp4
 ```
+
+`play` plays the song and hand the checkpoint was trained with, from the `config.json` saved beside it; `--song` or
+`--hand` changes one of them.
 
 The module docstring of `eden/tasks/piano/config.py` lists every difference from RoboPianist (the free-flying hands,
 actions as offsets from a rest pose, a softer key-press margin, a lighter energy penalty, the rewards dropped and
