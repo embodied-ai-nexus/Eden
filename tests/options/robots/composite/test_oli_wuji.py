@@ -20,20 +20,12 @@ from eden.options.robots import (
     OliWuji,
     WujiHand2_2_L,
     WujiHand2_2_R,
-    WujiHand2Beta2WithMount_L,
-    WujiHand2Beta2WithMount_R,
 )
 from eden.options.robots.composite.base import weld_quat
 from eden.utils.geom import align_up_and_front
 from tests.options.robots.conftest import build_scene, link_pose, links_pos, set_dofs
 
 _TIPS = ["thumb_tip", "index_finger_tip", "middle_finger_tip", "ring_finger_tip", "pinky_tip"]
-# Each Wuji Hand 2 model the rig has to carry, at its preset defaults: (left, right, mass of the pair in kg). hand2_2
-# with its cover is the rig's own; beta2 is passed in.
-_HAND_MODELS = {
-    "hand2_2": (WujiHand2_2_L, WujiHand2_2_R, 1.567),  # 0.7836 kg each
-    "beta2": (WujiHand2Beta2WithMount_L, WujiHand2Beta2WithMount_R, 1.384),
-}
 # (side, link prefix, flange frame, wrist link, palm-normal sign in the wrist frame). Oli's arms hang
 # along -Z palm inboard: +Y on the right, -Y on the left, the same convention the Wuji ``front`` declares.
 _SIDES = [
@@ -93,29 +85,25 @@ def test_the_rig_stands_on_its_humanoids_feet_unless_it_overrides_them():
 # ── built ──────────────────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.fixture(scope="module", params=list(_HAND_MODELS))
-def env(request):
-    """The rig with a pinned pelvis (kinematic checks, not balance), and a naively welded rig beside it, once per
-    Wuji Hand 2 model.
+@pytest.fixture(scope="module")
+def env():
+    """The rig with a pinned pelvis (kinematic checks, not balance), and a naively welded rig beside it.
 
     The naive rig's right weld keeps the alignment in (``attach_quat = mount_quat``, the obvious-looking
     thing to write); its hands do not collide, so their buried geometry cannot disturb the stepping tests.
     """
-    left, right, _ = _HAND_MODELS[request.param]
     naive = OliWuji(
         robot=OliNoHands(is_fixed_base=True, default_root_pos=(3.0, 0.0, 0.903)),
         robot_name="naive",
         left_hand_name="naive_left",
         right_hand_name="naive_right",
-        left_hand=left(collision=False),
-        right_hand=right(collision=False),
+        left_hand=WujiHand2_2_L(collision=False),
+        right_hand=WujiHand2_2_R(collision=False),
     )
     naive_entities, naive_welds = naive.expand()
     naive_welds["naive_right"] = ("naive", naive.right_ee_link, tuple(naive.mount_offset), tuple(naive.mount_quat))
     return build_scene(
-        robot=OliWuji(robot=OliNoHands(is_fixed_base=True), left_hand=left(), right_hand=right()),
-        **naive_entities,
-        attachments_dict=naive_welds,
+        robot=OliWuji(robot=OliNoHands(is_fixed_base=True)), **naive_entities, attachments_dict=naive_welds
     )
 
 
@@ -191,10 +179,10 @@ def test_the_mount_plate_seats_flush_on_the_wrist_flange(env, side, prefix, moun
     assert buried == 0, f"{buried}/{len(plate)} plate vertices inside the wrist hull"
 
 
-def test_each_welded_hand_weighs_what_a_real_one_does(env, request):
-    """The hand's own mass, mount plate included; OliNoHands' bare wrists are pinned in ``test_limx_oli``."""
+def test_each_welded_hand_weighs_what_a_real_one_does(env):
+    """0.7836 kg per hand, cover and mount plate included; OliNoHands' bare wrists are pinned in ``test_limx_oli``."""
     hands = sum(float(env.entities[f"{s}_hand"].get_links_inertial_mass().sum()) for s in ("left", "right"))
-    assert hands == pytest.approx(_HAND_MODELS[request.node.callspec.params["env"]][2], abs=0.02)
+    assert hands == pytest.approx(1.567, abs=0.02)
 
 
 def test_the_hands_collide_with_nothing_of_the_arm_and_track_their_own_pd_targets(env):

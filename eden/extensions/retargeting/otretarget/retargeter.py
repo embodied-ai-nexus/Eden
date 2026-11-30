@@ -304,11 +304,12 @@ class OTRetargeter(RetargetingBase):
     hand_entity_names : list[str]
         Entities welded below ``entity_name`` (e.g. ``["left_hand", "right_hand"]``) that form one rig with it.
     correspondences : list
-        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B). A link fixed to
-        its parent with no joint of its own, and named by no option, carries no probes or capsule of its own: its
-        surface goes to the nearest ancestor that has a joint or is named, as a URDF loader merging fixed links
-        would have put it. An MJCF keeps such bodies as links (a hand cover's pads, a fingertip sensor frame), so a
-        group lists the hand's own links and holds the same whether the hand has a cover or not.
+        ``[[human parts...], [robot links...]]`` groups; one transport plan per group (Sec. III-B). Links fixed to
+        one another within an entity form a rigid body (``RigKinematics.link_rigid_root``). A link of a body that
+        no option names hands its probes to the nearest link above it in the body that is named, else to the body's
+        root, as a URDF loader merging fixed links would have put them. An MJCF keeps such bodies as links (a hand
+        cover's pads, a fingertip sensor frame), so a group lists the hand's own links and holds the same whether
+        the hand has a cover or not.
     style_links : dict[str, str]
         ``{robot link: human joint}`` tracked by the style cost; the first entry is the rig root.
     human_root_joint : str
@@ -326,6 +327,10 @@ class OTRetargeter(RetargetingBase):
         ``correspondences``) carry none either, and a matched part takes its own surface off the link it is fixed to.
     use_visual_mesh : bool
         Sample robot probes and fit capsules on visual meshes.
+    cover_reach : float
+        (m) How far out along a link's surface normal another link of its rigid body may sit and still bury the
+        surface there, so that it carries no probes: a phalanx under its sleeve, the sleeve's inner face (2-6 mm
+        on hand2_2's cover), a palm against its mount plate.
     object_solid_voxel : float
         Voxel size (m) at which an object mesh whose winding-number sign is not reliable is closed into a solid
         before its distance field is baked (:func:`~.channels.watertight_solid`); 0 keeps every scan.
@@ -431,6 +436,7 @@ class OTRetargeter(RetargetingBase):
     min_probes_per_link: int = 24
     probe_exclude_links: list[str] = []
     use_visual_mesh: bool = True
+    cover_reach: float = 0.01
 
     object_solid_voxel: float = 0.004
     sdf_resolution: float = 0.01
@@ -558,7 +564,8 @@ class OTRetargeter(RetargetingBase):
         self._tpose_link_pos, self._tpose_link_rot = kin.link_poses()
 
         # -- robot probes ------------------------------------------------------
-        # Fixed links no option names hand their surface to the link they are fixed to (see ``correspondences``).
+        # The rig's rigid bodies, and in each the link that carries each link's surface (see ``correspondences``).
+        self._rigid_root = kin.link_rigid_root
         self.surface_carrier = surface_carrier = self._surface_carriers()
         excluded = {
             li for li, name in enumerate(kin.link_names) if any(re.fullmatch(p, name) for p in self.probe_exclude_links)
@@ -575,14 +582,14 @@ class OTRetargeter(RetargetingBase):
             [re.escape(name) for name in exclude_names],
             self.use_visual_mesh,
         )
-        # Links fixed to one another are one rigid body, named or not, whose surface is what faces out: a probe facing
-        # another of the body's links within COVER_REACH (a phalanx under its sleeve, the sleeve's inner face over the
-        # phalanx, a palm against its mount plate) is none.
+        # A rigid body's surface is what faces out: a probe facing another of the body's links within ``cover_reach``
+        # (a phalanx under its sleeve, the sleeve's inner face over the phalanx, a palm against its mount plate) is
+        # none.
         self._body_covers = self._body_covers_of_links()
         keep = np.ones(len(probes), dtype=bool)
         for li in self._body_covers:
             own = np.flatnonzero(probes.carrier == li)
-            keep[own[self._buried(li, probes.local[own], probes.normals[own])]] = False
+            keep[own[self.buried(li, probes.local[own], probes.normals[own])]] = False
         self.robot_probes = probes.subset(keep).moved_to(surface_carrier, self._tpose_link_pos, self._tpose_link_rot)
         self._probe_labels = [kin.link_names[c] for c in self.robot_probes.carrier]
         self._refuse_idle_link_weights()
@@ -685,6 +692,7 @@ class OTRetargeter(RetargetingBase):
             "reweight_every": (self.reweight_every >= 1, ">= 1"),
             "collision_margin": (self.collision_margin >= 0, ">= 0"),
             "collision_spacing": (self.collision_spacing > 0, "> 0"),
+            "cover_reach": (self.cover_reach >= 0, ">= 0"),
             "penetration_slack": (self.penetration_slack >= 0, ">= 0"),
             "root_speed_slack": (self.root_speed_slack >= 0, ">= 0"),
             "witness_lateral_cap": (self.witness_lateral_cap >= 1, ">= 1"),
@@ -762,9 +770,8 @@ class OTRetargeter(RetargetingBase):
         return named
 
     def _to_root(self, li: int) -> tuple[np.ndarray, np.ndarray]:
-        """``(R, t)`` taking link ``li``'s frame to its rigid root's (``RigKinematics.link_rigid_root``; fixed, so
-        read at the T-pose)."""
-        c = int(self.kin.link_rigid_root[li])
+        """``(R, t)`` taking link ``li``'s frame to its rigid body's root's (fixed, so read at the T-pose)."""
+        c = int(self._rigid_root[li])
         rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
         return rot_c.T @ rot_l, rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
 
@@ -775,8 +782,7 @@ class OTRetargeter(RetargetingBase):
         or not: naming a part gives it probes of its own but leaves it as bolted on as before. A link alone is no
         body and gets no entry.
         """
-        kin = self.kin
-        root = kin.link_rigid_root
+        kin, root = self.kin, self._rigid_root
         links = {link.name: link for ent in kin.entities for link in ent.links}
         meshes: dict[int, trimesh.Trimesh] = {}
         for li, name in enumerate(kin.link_names):
@@ -798,14 +804,16 @@ class OTRetargeter(RetargetingBase):
             for li in members
         }
 
-    def _buried(self, li: int, points: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """``(N,)`` whether surface points of link ``li`` (its frame) face another link of its rigid body within
-        reach."""
+    def buried(self, li: int, points: np.ndarray, normals: np.ndarray) -> np.ndarray:
+        """``(N,)`` whether surface points of rig link ``li`` (``(N, 3)`` in its frame, with outward unit normals)
+        face another link of its rigid body within ``cover_reach``: surface nothing can touch, which carries no
+        probes.
+        """
         cover = self._body_covers.get(li)
         if cover is None:
             return np.zeros(len(points), dtype=bool)
         rot, offset = self._to_root(li)
-        return covered(points @ rot.T + offset, normals @ rot.T, cover)
+        return covered(points @ rot.T + offset, normals @ rot.T, cover, self.cover_reach)
 
     def _refuse_idle_link_weights(self) -> None:
         """Raise for a ``link_weights`` entry that weighs no probe, saying why for each link it matches.
@@ -839,15 +847,14 @@ class OTRetargeter(RetargetingBase):
     def _surface_carriers(self) -> np.ndarray:
         """``(L,)`` per rig link, the link whose probes and capsule carry its surface.
 
-        A link fixed to its parent and named by no option hands its surface up, link by link, to the first ancestor
-        that has a joint of its own or is named; every other link carries its own.
+        Within its rigid body, a link that no option names hands its surface up, link by link, to the first link
+        that is named or is the body's root; every other link carries its own.
         """
-        kin, named = self.kin, self._named_links()
-        welded = kin.link_welded
+        kin, named, root = self.kin, self._named_links(), self._rigid_root
         carrier = np.arange(len(kin.link_names))
         for li in range(len(carrier)):
             c = li
-            while welded[c] and kin.link_names[c] not in named:
+            while c != root[c] and kin.link_names[c] not in named:
                 c = int(kin.link_parent[c])
             carrier[li] = c
         return carrier

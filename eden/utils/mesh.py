@@ -47,15 +47,6 @@ class ExtendedSupportData(SupportData):
     num_sample_points: int = 0  # n_points
 
 
-def _coincide(a: trimesh.Trimesh, b: trimesh.Trimesh, atol: float = 1e-7) -> bool:
-    """Whether two placed meshes are the same surface: equal faces, and vertices equal to ``atol``."""
-    return (
-        a.vertices.shape == b.vertices.shape
-        and np.array_equal(a.faces, b.faces)
-        and np.allclose(a.vertices, b.vertices, atol=atol)
-    )
-
-
 def get_link_mesh(link: RigidLink, use_visual_mesh: bool = False) -> trimesh.Trimesh:
     """
     Get the mesh of a link.
@@ -70,9 +61,7 @@ def get_link_mesh(link: RigidLink, use_visual_mesh: bool = False) -> trimesh.Tri
     Returns
     -------
     trimesh.Trimesh:
-        Combined mesh of the link. A geom that coincides with one already in it, vertex for vertex, is one surface
-        and goes in once: Genesis renders an MJCF collision geom of group 0-2 as a visual geom too, so a file that pairs
-        each visual geom with a collision geom of the same mesh (Wuji's hand2_2) gives every link two visual copies.
+        Combined mesh of the link
     """
     meshes = []
     if use_visual_mesh:
@@ -89,8 +78,6 @@ def get_link_mesh(link: RigidLink, use_visual_mesh: bool = False) -> trimesh.Tri
             T = T[0]  # NOTE: we use the canonical space so batch can be ignored
         mesh = geom.get_trimesh().copy()  # NOTE: avoid in-place write
         mesh.apply_transform(T)
-        if any(_coincide(mesh, other) for other in meshes):
-            continue
         meshes.append(mesh)
     combined_mesh = trimesh.util.concatenate(meshes)
 

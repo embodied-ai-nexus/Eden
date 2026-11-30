@@ -10,38 +10,12 @@ dataset, converted from the upstream ``wuji-technology/wuji-description``
 
 from typing import ClassVar
 
-from eden.options.actuators import (
-    ActuatorSpecOptions,
-    WujiHand2Actuator,
-    WujiHand2Finger,
-    WujiHand2Flex,
-    WujiHand2Pinky,
-    WujiHand2PinkyFlex,
-    WujiHand2ThumbAbd,
-    WujiHand2ThumbIp,
-    WujiHand2ThumbMcp,
-)
+from eden.options.actuators import ActuatorSpecOptions
 from eden.options.catalog import ROBOT_REGISTRY
 from eden.options.entities import MetadataOptions, RobotOptions
 
-
-# The pen-spin operating point from wuji-mjlab v2026.10.22 ``pen_spin/config/wuji_hand2/hand2_constants.py``,
-# per joint pattern: the motor, and the firmware MIT kd by joint position within the finger. Every joint runs
-# at MIT kp 3.0 and a 1.5 A current limit.
-_PEN_SPIN_MOTORS: dict[str, tuple[type[WujiHand2Actuator], float]] = {
-    ".*_thumb_cmc_flex": (WujiHand2Flex, 0.075),
-    ".*_thumb_cmc_abd": (WujiHand2ThumbAbd, 0.07),
-    ".*_thumb_mcp": (WujiHand2ThumbMcp, 0.05),
-    ".*_thumb_ip": (WujiHand2ThumbIp, 0.05),
-    ".*_(index|middle|ring)_finger_mcp_flex": (WujiHand2Flex, 0.075),
-    ".*_(index|middle|ring)_finger_mcp_abd": (WujiHand2Finger, 0.07),
-    ".*_(index|middle|ring)_finger_(pip|dip)": (WujiHand2Finger, 0.05),
-    ".*_pinky_mcp_flex": (WujiHand2PinkyFlex, 0.075),
-    ".*_pinky_mcp_abd": (WujiHand2Pinky, 0.07),
-    ".*_pinky_(pip|dip)": (WujiHand2Pinky, 0.05),
-}
-_MIT_KP = 3.0
-_CURRENT_LIMIT_A = 1.5
+# The pen-spin operating point (wuji-mjlab's), which hand2_2 runs too.
+from eden.options.robots.wuji_hand2_2 import _CURRENT_LIMIT_A, _MIT_KP, _PEN_SPIN_MOTORS
 
 
 class _WujiHand2Beta2(RobotOptions):

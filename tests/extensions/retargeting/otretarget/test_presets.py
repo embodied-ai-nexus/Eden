@@ -17,6 +17,7 @@ from eden.options import EnvOptions, SceneOptions
 from eden.options.robots.composite import G1Wuji, OliWuji
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
+from tests.support.wuji import WUJI_SIM_FIST
 
 RIGS = {"g1_wuji": G1Wuji, "oli_wuji": OliWuji, "g1": en.robots.G1Dofs29, "oli": en.robots.Oli}
 #: The SOMA rig's joints come from its model file (nvidia/soma-x); point this at SOMA_neutral.npz.
@@ -34,25 +35,14 @@ def test_preset_builds_on_its_rig_and_every_probed_link_has_a_human_part(name):
     assert probed <= grouped, f"links with surface but no human counterpart: {sorted(probed - grouped)}"
 
 
-# wuji-sim v2026.11.23 ``wuji_sim/scene.py`` ``_FIST``, the pose the Wuji hand tests close into.
-_FIST = {
-    "thumb_cmc_flex": 0.625, "thumb_cmc_abd": -1.0, "thumb_mcp": 1.085, "thumb_ip": 1.085,
-    "index_finger_mcp_flex": 1.3, "index_finger_mcp_abd": -0.15, "index_finger_pip": 1.9, "index_finger_dip": 1.1,
-    "middle_finger_mcp_flex": 1.3, "middle_finger_mcp_abd": 0.0, "middle_finger_pip": 1.9, "middle_finger_dip": 1.1,
-    "ring_finger_mcp_flex": 1.3, "ring_finger_mcp_abd": 0.075, "ring_finger_pip": 1.9, "ring_finger_dip": 1.1,
-    "pinky_mcp_flex": 1.3, "pinky_mcp_abd": 0.15, "pinky_pip": 1.9, "pinky_dip": 1.1,
-}  # fmt: skip
-
-
 @pytest.mark.slow
 @pytest.mark.parametrize(
     "left, right",
     [
         (en.robots.WujiHand2_2_L, en.robots.WujiHand2_2_R),
         (en.robots.WujiHand2_2Skeleton_L, en.robots.WujiHand2_2Skeleton_R),
-        (en.robots.WujiHand2Beta2WithMount_L, en.robots.WujiHand2Beta2WithMount_R),
     ],
-    ids=["hand2_2", "skeleton", "beta2"],
+    ids=["hand2_2", "skeleton"],
 )
 def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
     """hand2_2's MJCF keeps its cover pads and fingertip sensor pads as links fixed to the hand's own: the preset does
@@ -70,6 +60,9 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
     welded = [n for n, w in zip(names, ret.kin.link_welded) if w and n not in named and n.startswith(("l_", "r_"))]
     on_own = {names[c] for c in ret.robot_probes.carrier}
     assert not on_own & set(welded), sorted(on_own & set(welded))
+    # A surface goes up only within its rigid body: the rig's weld to the arm is not the hand's.
+    root = ret.kin.link_rigid_root
+    np.testing.assert_array_equal(root[ret.surface_carrier], root)
     checked = {frozenset((names[ret.capsules.link[a]], names[ret.capsules.link[b]])) for a, b in ret.capsules.pairs}
     if left is en.robots.WujiHand2_2_L:
         assert {"r_palm_middle_cover", "r_index_finger_tip_sensor_frame"} <= set(welded)
@@ -107,9 +100,16 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
         )
         assert ret.kin.link_index(pad) in named.robot_probes.carrier
         assert len(named.robot_probes) == len(ret.robot_probes)
+        # Named by no group, the mount still carries its own surface: it is its entity's root, so the wrist link the
+        # rig welds it to is not part of its body.
+        groups = [[h, [link for link in r if link != "r_mount"]] for h, r in options["correspondences"]]
+        unnamed = OTRetargeter(env, OTRetargeter.configure(**{**options, "correspondences": groups}))
+        mount = ret.kin.link_index("r_mount")
+        assert int(unnamed.surface_carrier[mount]) == mount
+        assert mount in unnamed.robot_probes.carrier
 
     q = ret._q_tpose.copy()
-    for joint, value in _FIST.items():
+    for joint, value in WUJI_SIM_FIST.items():
         q[ret._q_index(f"r_{joint}")] = 0.75 * value
     ret.kin.set_configuration(q)
     a, b = ret.capsules.world(*ret.kin.link_poses())

@@ -59,8 +59,7 @@ class OliWuji(HumanoidOptions):
     #: hand2_2 with Wuji's cover, rooted at the flange plate (``{r,l}_mount``). The presets' default
     #: free base, because a welded child is posed by its parent link; no friction override, so a task
     #: that wants grippier fingertips says so itself. ``WujiHand2_2Skeleton_*`` is the bare hand. The joints run
-    #: wuji-sim's dynamics, with zero friction loss and damping, where the beta2 hands this rig carried before ran
-    #: wuji-mjlab's identified values; pass them as ``default_dofs_frictionloss`` / ``default_dofs_damping``.
+    #: wuji-sim's dynamics, with zero friction loss and damping.
     left_hand: RobotOptions = Field(default_factory=WujiHand2_2_L)
     right_hand: RobotOptions = Field(default_factory=WujiHand2_2_R)
 

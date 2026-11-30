@@ -111,12 +111,7 @@ class RigidProbes:
         return RigidProbes(local, np.einsum("nab,nb->na", rel, self.normals), new, self.area.copy())
 
 
-#: How far out along a link's surface normal a part fixed to the link may sit and still cover the surface there: a
-#: cover piece over a phalanx, a sensor pad over a fingertip (2-5 mm on hand2_2).
-COVER_REACH = 0.01
-
-
-def covered(points: np.ndarray, normals: np.ndarray, cover: trimesh.Trimesh, reach: float = COVER_REACH) -> np.ndarray:
+def covered(points: np.ndarray, normals: np.ndarray, cover: trimesh.Trimesh, reach: float) -> np.ndarray:
     """``(N,)`` whether each surface point lies under ``cover``: a ray out along its normal meets it within ``reach``.
 
     ``points``, ``normals`` (outward, unit) and ``cover`` are in one frame. A covered point is surface nothing can

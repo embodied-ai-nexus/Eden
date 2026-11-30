@@ -148,8 +148,8 @@ def _wuji_hand(side: str, prefix: str) -> tuple[Group, ...]:
     """Finger groups of one Wuji Hand 2: proximal (+abduction link), middle, distal (+tip) phalanges.
 
     The links fixed to these with no joint of their own (hand2_2's cover pads and fingertip sensor frames) are left
-    out: the retargeter puts their surface on the link they are fixed to, so the groups hold for the covered hand2_2,
-    the bare one and beta2 alike.
+    out: the retargeter puts their surface on the link they are fixed to, so the groups hold with the cover and
+    without it.
     """
     groups = [
         ((f"{side}_thumb1",), (f"{prefix}_thumb_proximal", f"{prefix}_thumb_proximal_abd")),

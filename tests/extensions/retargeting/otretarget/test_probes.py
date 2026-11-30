@@ -46,14 +46,17 @@ def test_probes_on_links_that_keep_their_carrier_are_unchanged():
 
 
 def test_a_surface_point_is_covered_only_by_a_part_just_out_along_its_normal():
-    """A pad 3 mm over a face covers the face under it: not past its edge, not the opposite face, not from 2 cm off."""
+    """A pad 3 mm over a face covers the face under it: not past its edge, not the opposite face, and from 2.3 cm off
+    only within a reach that long.
+    """
     pad = trimesh.creation.box(extents=(1.0, 1.0, 0.002))
     pad.apply_translation((0.0, 0.0, 1.004))  # its underside 3 mm above the face z = 1
     points = np.array([[0.0, 0.0, 1.0], [0.9, 0.9, 1.0], [0.0, 0.0, -1.0]])
     normals = np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
-    np.testing.assert_array_equal(covered(points, normals, pad), [True, False, False])
+    np.testing.assert_array_equal(covered(points, normals, pad, 0.01), [True, False, False])
 
     far = pad.copy()
     far.apply_translation((0.0, 0.0, 0.02))
-    np.testing.assert_array_equal(covered(points, normals, far), [False, False, False])
-    assert covered(np.zeros((0, 3)), np.zeros((0, 3)), pad).shape == (0,)
+    np.testing.assert_array_equal(covered(points, normals, far, 0.01), [False, False, False])
+    np.testing.assert_array_equal(covered(points, normals, far, 0.03), [True, False, False])
+    assert covered(np.zeros((0, 3)), np.zeros((0, 3)), pad, 0.01).shape == (0,)

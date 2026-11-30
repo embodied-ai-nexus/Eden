@@ -41,7 +41,7 @@ class G1Wuji(HumanoidOptions):
     robot: RobotOptions = Field(default_factory=G1Dofs29NoHands)
     #: hand2_2 with Wuji's cover, rooted at the flange plate, at the presets' default free base (a welded child is
     #: posed by its parent link). ``WujiHand2_2Skeleton_*`` is the bare hand. Zero friction loss and damping, as
-    #: wuji-sim runs the hand, where the beta2 hands this rig carried before ran wuji-mjlab's identified values.
+    #: wuji-sim runs the hand.
     left_hand: RobotOptions = Field(default_factory=WujiHand2_2_L)
     right_hand: RobotOptions = Field(default_factory=WujiHand2_2_R)
 

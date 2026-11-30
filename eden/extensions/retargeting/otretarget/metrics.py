@@ -102,7 +102,7 @@ def evaluate_retarget(
             if len(v) > max_vertices_per_link:
                 pick = np.linspace(0, len(v) - 1, max_vertices_per_link).astype(int)
                 v, n = v[pick], n[pick]
-            v = v[~retargeter._buried(kin.link_index(name), v, n)]
+            v = v[~retargeter.buried(kin.link_index(name), v, n)]
             unit_link.append(np.full(len(v), kin.link_index(name)))
             unit_local.append(v)
             unit_id.append(np.full(len(v), ui))

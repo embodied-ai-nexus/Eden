@@ -1,9 +1,7 @@
 """Wuji Hand 2 (hand2_2) dexterous hand configurations, left and right, with and without the cover.
 
 The current revision of the Wuji Hand 2, and the model Wuji's ``wuji-sim`` simulates: twenty DOFs (5 fingers x
-4), with the same joint names, axes and limits as :mod:`eden.options.robots.wuji_hand2beta2`. The palm's MCP
-origins, the fingertip frames, the meshes and the inertials differ, so check a policy trained on one model in
-simulation on the other before reusing it.
+4), declared in the SDK's finger-major joint order.
 
 ``WujiHand2_2_*`` is the hand with its cover: 21 rigid cover pieces, each fixed to one link (palm pads on the wrist,
 a pad on the thumb's and each finger's first link, sleeves on the thumb's middle segment and each finger's proximal
@@ -22,30 +20,61 @@ wuji-sim's fist pose. Assets (MJCF, URDF + STL meshes, MIT-licensed) live under
 v2026.11.26), and the cover from v2026.11.26, which replaced its provisional cover masses. Eden's MJCF wraps upstream's
 fingertip and IMU sites in empty bodies of the same names, which Genesis keeps as links.
 
-The model is rooted at the wrist adapter plate (``{r,l}_mount``), so these presets correspond to
-``WujiHand2Beta2WithMount_*``: the root pose getters and ``default_root_pos`` refer to the plate, and
-``{r,l}_wrist`` stays a link (an MJCF keeps every body), so lookups written against the wrist still resolve.
+The model is rooted at the wrist adapter plate (``{r,l}_mount``): the root pose getters and ``default_root_pos``
+refer to the plate, and ``{r,l}_wrist`` stays a link (an MJCF keeps every body), so lookups written against the
+wrist still resolve.
 
 Like every Eden hand, the presets default to a free base, so a composite rig welds them to an arm or a humanoid
-wrist as it does ``WujiHand2Beta2WithMount_*``. Upstream's MJCF has no free joint, so a free hand loads
-``floating_file``, Eden's copy of the same MJCF with a ``<freejoint/>`` on the mount, and ``is_fixed_base=True``
-loads ``file`` itself (see :meth:`_WujiHand2_2.resolve_runtime_file`).
+wrist. Upstream's MJCF has no free joint: :meth:`_WujiHand2_2.resolve_runtime_file` gives the root body one at load
+for a free base and none for ``is_fixed_base=True``, and ``file`` stays upstream's either way.
 
 The joint dynamics are wuji-sim's (``wuji_sim/model_overrides.toml`` and ``profiles/mujoco.toml``): per-joint
 armature, the torque limit of a 1.5 A current through each motor's torque constant, and zero joint friction and
-damping, which wuji-sim leaves unidentified. ``WujiHand2Beta2`` instead carries the friction loss and damping
-wuji-mjlab identified on one right hand; pass them as ``default_dofs_frictionloss`` / ``default_dofs_damping``
-to train against them. The gains are the pen-spin operating point the beta2 presets use, which wuji-sim's
+damping, which wuji-sim leaves unidentified. The gains are wuji-mjlab's pen-spin operating point, which wuji-sim's
 pen-spin example also runs this model at. They replace the MJCF's own armature and position-actuator gains.
 """
 
+from functools import partial
 from typing import ClassVar
 
-from eden.options.actuators import ActuatorSpecOptions
+from eden.options.actuators import (
+    ActuatorSpecOptions,
+    WujiHand2Actuator,
+    WujiHand2Finger,
+    WujiHand2Flex,
+    WujiHand2Pinky,
+    WujiHand2PinkyFlex,
+    WujiHand2ThumbAbd,
+    WujiHand2ThumbIp,
+    WujiHand2ThumbMcp,
+)
 from eden.options.catalog import ROBOT_REGISTRY
 from eden.options.entities import MetadataOptions, RobotOptions
-from eden.options.robots.wuji_hand2beta2 import _CURRENT_LIMIT_A, _MIT_KP, _PEN_SPIN_MOTORS
+from eden.options.objects.mjcf_transforms import (
+    add_freejoint_to_root_body,
+    clone_collision_geoms_for_rendering,
+    materialize_xml,
+    remove_freejoint_from_root_body,
+)
 
+
+# The pen-spin operating point from wuji-mjlab v2026.10.22 ``pen_spin/config/wuji_hand2/hand2_constants.py``,
+# per joint pattern: the motor, and the firmware MIT kd by joint position within the finger. Every joint runs
+# at MIT kp 3.0 and a 1.5 A current limit.
+_PEN_SPIN_MOTORS: dict[str, tuple[type[WujiHand2Actuator], float]] = {
+    ".*_thumb_cmc_flex": (WujiHand2Flex, 0.075),
+    ".*_thumb_cmc_abd": (WujiHand2ThumbAbd, 0.07),
+    ".*_thumb_mcp": (WujiHand2ThumbMcp, 0.05),
+    ".*_thumb_ip": (WujiHand2ThumbIp, 0.05),
+    ".*_(index|middle|ring)_finger_mcp_flex": (WujiHand2Flex, 0.075),
+    ".*_(index|middle|ring)_finger_mcp_abd": (WujiHand2Finger, 0.07),
+    ".*_(index|middle|ring)_finger_(pip|dip)": (WujiHand2Finger, 0.05),
+    ".*_pinky_mcp_flex": (WujiHand2PinkyFlex, 0.075),
+    ".*_pinky_mcp_abd": (WujiHand2Pinky, 0.07),
+    ".*_pinky_(pip|dip)": (WujiHand2Pinky, 0.05),
+}
+_MIT_KP = 3.0
+_CURRENT_LIMIT_A = 1.5
 
 # Finger-major, thumb first: the SDK's joint order, and upstream's ``WUJI_HAND2_TASK_NAMES``.
 _JOINTS = tuple(
@@ -94,9 +123,7 @@ class _WujiHand2_2(RobotOptions):
     # unset.
     current_limit_a: ClassVar[float] = _CURRENT_LIMIT_A
 
-    # ``file`` is upstream's MJCF, whose mount body carries no joint; ``floating_file`` is the same model with a
-    # ``<freejoint/>`` on the mount. ``is_fixed_base`` (default False, a free hand) picks between them at load.
-    floating_file: ClassVar[str]
+    # ``resolve_runtime_file`` writes ``is_fixed_base`` into the root body of whatever MJCF ``file`` names.
     mjcf_follows_is_fixed_base: ClassVar[bool] = True
 
     default_dofs_pos: dict[str, float] = {"*": 0.0}
@@ -109,40 +136,36 @@ class _WujiHand2_2(RobotOptions):
         p: m.TORQUE_CONSTANT * _CURRENT_LIMIT_A for p, (m, _) in _PEN_SPIN_MOTORS.items()
     }
 
-    # Per joint, so they replace the motor specs' means (armature) and beta2-identified values (friction loss).
+    # Per joint, so they replace the motor specs' means (armature and friction loss).
     default_dofs_armature: dict[str, float] = {f".*_{joint}": value for joint, value in _ARMATURE.items()}
     default_dofs_frictionloss: dict[str, float] = {"*": 0.0}
     default_dofs_damping: dict[str, float] = {"*": 0.0}
 
     def resolve_runtime_file(self) -> str:
-        """The MJCF to build: ``floating_file`` for a free base on the preset's own ``file``, else ``file``.
+        """``file`` as Genesis should load it: the base from ``is_fixed_base``, and each surface drawn once.
 
-        Genesis has no ``fixed`` switch for MJCF, so the base comes from the file. ``floating_file`` is the floating
-        copy of the ``file`` default of the class that declares it, so any other ``file`` (passed in, or the default
-        of a subclass that sets ``file`` and not ``floating_file``) loads as given, and its root body has to agree
-        with ``is_fixed_base`` (the entity raises at build if it does not).
+        Genesis has no ``fixed`` switch for MJCF, so a free base (the default) puts a free joint on the root body and
+        a fixed one removes any. The MJCF pairs each visual geom with a group-2 collision geom of the same mesh, and
+        Genesis draws a collision geom of group 0-2 as a visual geom too, so each of those moves to group 3, where it
+        still collides and is not drawn. ``groups=()``: no visual copies are made, as none is missing.
         """
-        if self.is_fixed_base:
-            return self.file
-        owner = next((cls for cls in type(self).__mro__ if "floating_file" in vars(cls)), None)
-        if owner is None:
-            raise TypeError(
-                f"{type(self).__name__} sets no `floating_file`, the copy of its MJCF with a <freejoint/> on the mount "
-                f"that a free base (is_fixed_base=False) loads. Set `floating_file: ClassVar[str] = '...'` on the "
-                f"class, or build it with is_fixed_base=True."
-            )
-        if self.file != owner.model_fields["file"].default:
-            return self.file
-        return self.floating_file
+        return materialize_xml(
+            self.file,
+            transforms=(
+                partial(clone_collision_geoms_for_rendering, groups=()),
+                remove_freejoint_from_root_body if self.is_fixed_base else add_freejoint_to_root_body,
+            ),
+            registry=self.registry,
+            dataset=self.dataset,
+            local_dir=self.resolve_local_dir(),
+        )
 
 
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_r")
 class WujiHand2_2_R(_WujiHand2_2):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_right_with_cover.xml"
-    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_right_with_cover_floating.xml"
 
-    # As on ``WujiHand2Beta2_R``: the fingers extend along the model's -Z and the palm normal is +Y, so the hand
-    # spawns fingers-up, palm-forward.
+    # The fingers extend along the model's -Z and the palm normal is +Y, so the hand spawns fingers-up, palm-forward.
     up: tuple[int, int, int] = (0, 0, -1)
     front: tuple[int, int, int] = (0, 1, 0)
 
@@ -162,7 +185,6 @@ class WujiHand2_2_R(_WujiHand2_2):
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_l")
 class WujiHand2_2_L(_WujiHand2_2):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_left_with_cover.xml"
-    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_left_with_cover_floating.xml"
 
     # The left hand mirrors the right about the palm plane: the palm normal flips to -Y.
     up: tuple[int, int, int] = (0, 0, -1)
@@ -184,10 +206,8 @@ class WujiHand2_2_L(_WujiHand2_2):
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_r")
 class WujiHand2_2Skeleton_R(WujiHand2_2_R):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_right.xml"
-    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_right_floating.xml"
 
 
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_l")
 class WujiHand2_2Skeleton_L(WujiHand2_2_L):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_left.xml"
-    floating_file: ClassVar[str] = "hands/wuji_hand2_2/wuji_hand2_2_left_floating.xml"
