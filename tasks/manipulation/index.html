@@ -5213,8 +5213,8 @@ from the <a href="../">task index</a>, which also has the commands every task sh
 </tr>
 <tr>
 <td><a href="#piano"><code>piano</code></a></td>
-<td>Two Wuji Hand 2 (beta2)</td>
-<td><code>--song</code></td>
+<td>Two Wuji Hand 2 (hand2_2, with cover)</td>
+<td><code>--song</code>, <code>--hand</code></td>
 <td>1024</td>
 </tr>
 <tr>
@@ -5413,7 +5413,7 @@ a target orientation given in the wrist-tag frame, holds it there, then chases t
 <p><code>docs/assets/reorient/reorient.mp4</code> is a recording of a trained policy. It was trained before the success-window fix
 above, so reproducing its numbers needs a retrain.</p>
 <h2 id="piano">Piano<a class="headerlink" href="#piano" title="Permanent link">&para;</a></h2>
-<p>Eden's take on RoboPianist's <code>PianoWithShadowHands</code>, with two Wuji Hand 2 (beta2) hands on a simulated 88-key
+<p>Eden's take on RoboPianist's <code>PianoWithShadowHands</code>, with two Wuji Hand 2 (hand2_2) hands on a simulated 88-key
 keyboard. The policy sees the key states of the current control step and the next ten (half a second at 20 Hz
 control over 200 Hz physics), and is paid for pressing the keys that are due, and nothing else, at the moment they are
 due. Each hand is a free body whose 6-axis wrist pose is driven by <code>FreeBasePoseController</code> with its weight carried,
@@ -5421,17 +5421,24 @@ so each hand has 26 action axes (20 finger joints and 6 wrist axes).</p>
 <p><img alt="Two Wuji hands at the piano keyboard" src="../../assets/readme/piano.webp" width="60%" /></p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>piano<span class="w"> </span>--song<span class="w"> </span>twinkle_twinkle
 </span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>piano<span class="w"> </span>--song<span class="w"> </span>chpn-p7.mid<span class="w">          </span><span class="c1"># a MIDI file, by name if it is in the scores directory</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>piano<span class="w"> </span>--checkpoint<span class="w"> </span>logs/piano/&lt;run&gt;/model_&lt;iter&gt;.pt<span class="w"> </span>--rec
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>eden<span class="w"> </span>train<span class="w"> </span>--task<span class="w"> </span>piano<span class="w"> </span>--hand<span class="w"> </span>skeleton<span class="w">             </span><span class="c1"># the bare hand, without its cover</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>eden<span class="w"> </span>inference<span class="w"> </span>--task<span class="w"> </span>piano<span class="w"> </span>--checkpoint<span class="w"> </span>logs/piano/&lt;run&gt;/model_&lt;iter&gt;.pt<span class="w"> </span>--rec
 </span></code></pre></div>
 <p><code>--song</code> takes a built-in song (<code>five_finger_scale</code>, <code>ode_to_joy</code>, <code>twinkle_twinkle</code>, the default) or a <code>.mid</code> file:
 its path, or its file name alone if the file is in the scores directory <code>~/.cache/eden/scores</code> (under
 <code>$XDG_CACHE_HOME</code> when that is set). The file-name form keeps the saved config portable. Where the MIDI file says
 which hand plays what, each hand is placed over its own part. The episode is as long as the score.</p>
+<p><code>--hand</code> picks the hand model: <code>cover</code> (the default, <code>WujiHand2_2_*</code>) has the 21 rigid pads and sleeves of its cover,
+95.8 g in all, and <code>skeleton</code> (<code>WujiHand2_2Skeleton_*</code>) is the bare hand. Both are rooted at the wrist, without the
+mount plate that bolts the hand to an arm, and have the same joints and fingertip frames, so they rest in the same
+place over the keys.</p>
 <p>The task itself is silent. To hear a policy, add a <code>PianoAudio</code> sensor and a microphone at evaluation time; the
 example does that:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>examples/projects/manipulation/piano/main.py<span class="w"> </span>play<span class="w"> </span>--song<span class="w"> </span>twinkle_twinkle<span class="w"> </span>--vis<span class="w"> </span>--play
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>examples/projects/manipulation/piano/main.py<span class="w"> </span>play<span class="w"> </span>--song<span class="w"> </span>twinkle_twinkle<span class="w"> </span>--record<span class="w"> </span>-o<span class="w"> </span>/tmp/twinkle.mp4
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>examples/projects/manipulation/piano/main.py<span class="w"> </span>play<span class="w"> </span>--vis<span class="w"> </span>--play
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>examples/projects/manipulation/piano/main.py<span class="w"> </span>play<span class="w"> </span>--record<span class="w"> </span>-o<span class="w"> </span>/tmp/twinkle.mp4
 </span></code></pre></div>
+<p><code>play</code> plays the song and hand the checkpoint was trained with, from the <code>config.json</code> saved beside it; <code>--song</code> or
+<code>--hand</code> changes one of them.</p>
 <p>The module docstring of <code>eden/tasks/piano/config.py</code> lists every difference from RoboPianist (the free-flying hands,
 actions as offsets from a rest pose, a softer key-press margin, a lighter energy penalty, the rewards dropped and
 added, and annotation-free fingering).</p>

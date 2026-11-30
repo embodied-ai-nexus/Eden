@@ -5775,18 +5775,6 @@ welded hand's mass and not a moulded one as well.</p>
 <td><code>hands/wuji_hand1/</code></td>
 </tr>
 <tr>
-<td><code>WujiHand2Beta2_L</code>, <code>WujiHand2Beta2_R</code></td>
-<td><code>wuji_hand2beta2_l</code>, <code>wuji_hand2beta2_r</code></td>
-<td>20</td>
-<td><code>hands/wuji_hand2beta2/</code></td>
-</tr>
-<tr>
-<td><code>WujiHand2Beta2WithMount_L</code>, <code>WujiHand2Beta2WithMount_R</code></td>
-<td><code>wuji_hand2beta2_with_mount_l</code>, <code>wuji_hand2beta2_with_mount_r</code></td>
-<td>20 (root link is the mount plate)</td>
-<td><code>hands/wuji_hand2beta2/</code></td>
-</tr>
-<tr>
 <td><code>WujiHand2_2_L</code>, <code>WujiHand2_2_R</code></td>
 <td><code>wuji_hand2_2_l</code>, <code>wuji_hand2_2_r</code></td>
 <td>20 (with the cover; root link is the mount plate)</td>
@@ -6059,16 +6047,16 @@ finger motors (<code>WujiHand2Flex</code>, <code>WujiHand2ThumbAbd</code>, <code
 <code>WujiHand2Finger</code>, <code>WujiHand2PinkyFlex</code>, <code>WujiHand2Pinky</code>). The Wuji specs carry the motor's
 <code>TORQUE_CONSTANT</code> (N·m/A) and convert the firmware's MIT gains: <code>JOINT_GAIN(mit_gain)</code> gives the joint-space
 kp or kd, and <code>MIT_GAIN(joint_gain)</code> the reverse. Each is one of the hand's seven motor models and carries the
-mean of upstream's per-joint armature and friction loss over the joints that model drives. Damping stays per joint
-on the robot (<code>_WujiHand2Beta2.default_dofs_damping</code>): upstream does not randomize it, and within the little
-finger's motor model alone it runs from 0 to 1.6e-3 N·m·s/rad. Damping and friction loss were identified on one right hand, and the
-left-hand presets use the same values. The gains
+mean of upstream's per-joint armature and friction loss over the joints that model drives; the friction loss was
+identified on one right hand. Damping is left to the robot, per joint: upstream identified it on the same hand
+without randomizing it, and within the little finger's motor model alone it runs from 0 to 1.6e-3 N·m·s/rad, so a
+per-model mean would misstate it. The hand2_2 presets set it to zero, as wuji-sim does (below). The gains
 convert at 1.91147 A per MIT unit, the factor of Wuji's published pen-spin configuration; firmware v2.13.1 and
 v3.0.0 use 1.98413, so on those versions the hand runs 3.8% stiffer than the simulated gains under legacy MIT;
 deploying with <code>control_mode="mit_v2"</code> (firmware 3.1.0+) programs the joint-space gains directly. The specs hold no
 operating point: the current a task runs the hand at, and so its force limits, belong to the robot
-(<code>_WujiHand2Beta2.current_limit_a</code>, 1.5 A, pen spin's operating point).</p>
-<p><code>WujiHand2_2</code> is the current revision of the hand and the one Wuji's
+(<code>_WujiHand2_2.current_limit_a</code>, 1.5 A, pen spin's operating point).</p>
+<p><code>WujiHand2_2</code> is Eden's Wuji Hand 2: the current revision of the hand and the one Wuji's
 <a href="https://github.com/wuji-technology/wuji-sim">wuji-sim</a> simulates, rooted at the wrist adapter plate (<code>{r,l}_mount</code>).
 <code>WujiHand2_2_*</code> carries Wuji's cover: 21 rigid pieces fixed to the palm and the finger
 segments, with their own collision meshes and 95.8 g in all (0.7836 kg with the hand, from Wuji's weighing data;

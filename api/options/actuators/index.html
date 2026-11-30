@@ -14172,9 +14172,9 @@ the same values), and every joint sits within upstream's domain-randomization ba
 driving one joint takes that joint's value.</p>
 <p><code>DAMPING</code> stays <code>None</code>: upstream identified joint damping per joint on the same hand, from 0 to
 4.3e-3 N<em>m</em>s/rad, and does not randomize it, so a model's mean would move some joints off zero and cut
-others to a third. <code>_WujiHand2Beta2.default_dofs_damping</code> carries the per-joint values.</p>
+others to a third. Damping is the robot's to set per joint (<code>_WujiHand2_2</code> sets zero, as wuji-sim does).</p>
 <p>The current a task runs the hand at, and so its torque ceiling, is the robot's operating point
-(<code>_WujiHand2Beta2.current_limit_a</code>), so <code>EFFORT_LIMIT</code> keeps the base's unknown default.</p>
+(<code>_WujiHand2_2.current_limit_a</code>), so <code>EFFORT_LIMIT</code> keeps the base's unknown default.</p>
 
 
 
