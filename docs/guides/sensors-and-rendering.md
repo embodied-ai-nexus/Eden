@@ -47,9 +47,10 @@ cameras_options = CamerasOptions(
 | `sensor_options` | `None` | Build the camera as a Genesis camera *sensor* instead (see [Camera backends](#camera-backends)). |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
-and lists the scene's entities. Only a legacy camera follows: a Genesis camera sensor moves only by attaching to a
-link, so a camera with `sensor_options`, and every camera in a Nyx splat env, raises at construction when
-`follow_entity_name` is set. `EdenNyxSplatConfig.recording_camera()` is the default recording camera without the follow.
+and lists the scene's entities. A legacy camera follows, and so does a Nyx camera sensor (every camera in a Nyx
+splat env), which Eden moves before each step's first `render_rgb()` or `read()`; a Nyx camera takes one pose for
+every env, so it follows only with `num_envs=1`. Genesis' own camera sensors move only by attaching to a link, so a
+camera with their `sensor_options` raises at build when `follow_entity_name` is set.
 
 ### Reading images
 

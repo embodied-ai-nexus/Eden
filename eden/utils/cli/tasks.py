@@ -3743,7 +3743,7 @@ def _run_inference_policy(
 
     import eden as en
     from eden.options.camera import CamerasOptions
-    from eden.utils.configs import EdenConfig
+    from eden.utils.configs import default_recording_camera
 
     cls = _resolve_extension_policy(policy_name)
     cmd_options = _extension_command_options(cls, entity_name, motion_file, clip_name)
@@ -3767,12 +3767,7 @@ def _run_inference_policy(
         env = env_class_for_config(config).from_config(config, show_viewer=show_viewer, eval_mode=True)
         env.build()
     else:
-        cameras_options = (
-            # The default recording camera, following the policy's entity rather than ``robot``.
-            CamerasOptions(rec=EdenConfig().recording_camera().model_copy(update={"follow_entity_name": entity_name}))
-            if record
-            else None
-        )
+        cameras_options = CamerasOptions(rec=default_recording_camera(entity_name)) if record else None
         env = _build_extension_env(cls, robot_name, entity_name, show_viewer, cmd_options, cameras_options)
 
     # Forward --clip_name to the policy instance using the same signal as the command term

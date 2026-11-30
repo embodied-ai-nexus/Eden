@@ -214,15 +214,6 @@ class NyxSplatEnvBase(EnvBase[EdenNyxSplatConfig]):
         self.cameras: dict[str, Camera] = {}
         for camera_name in self.cameras_options.keys():
             camera_options: CameraOptions = getattr(self.cameras_options, camera_name)
-            if camera_options.follow_entity_name:
-                raise ValueError(
-                    f"Camera '{camera_name}' sets follow_entity_name='{camera_options.follow_entity_name}', and "
-                    f"{type(self).__name__} renders every camera as a Nyx camera sensor, which cannot follow an entity: "
-                    "it moves only by attaching to a link.\n"
-                    f"Fix: drop follow_entity_name from cameras_options.{camera_name} for a camera fixed at cam_pos, or "
-                    "mount it with attach_entity_name, attach_link_name, attach_offset and attach_quat. "
-                    "EdenNyxSplatConfig.recording_camera() gives the fixed default."
-                )
 
             if camera_options.sensor_options is not None:
                 sensor_opts = camera_options.sensor_options

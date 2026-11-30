@@ -481,14 +481,46 @@ def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     assert Camera(None, CameraOptions(), key="wrist").display_name == "'wrist'"
 
 
-def test_a_sensor_camera_that_follows_is_refused_at_construction(env):
+def test_a_genesis_sensor_camera_that_follows_is_refused_at_build():
     """A Genesis camera sensor moves only by attaching to a link, so it would render from cam_pos all run."""
-    sensor = CameraOptions(**LOOK, follow_entity_name="cube", sensor_options=RasterizerCameraOptions())
-    with pytest.raises(
-        ValueError,
-        match=r"(?s)Camera 'bad' sets follow_entity_name='cube' on a sensor-backend camera.*remove sensor_options",
-    ):
-        Camera(env, sensor, key="bad")
+    env = EnvBase.from_config(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(cube=BoxOptions(size=(0.2, 0.2, 0.2))),
+            cameras_options=CamerasOptions(
+                rec=CameraOptions(**LOOK, follow_entity_name="cube", sensor_options=RasterizerCameraOptions())
+            ),
+        ),
+        show_viewer=False,
+    )
+    try:
+        with pytest.raises(
+            ValueError,
+            match=r"(?s)Camera 'rec' sets follow_entity_name='cube' on a RasterizerCameraSensor.*remove sensor_options",
+        ):
+            env.build()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (
+            {"follow_entity_name": "cube", "attach_entity_name": "cube"},
+            r"sets follow_entity_name='cube' and \['attach_entity_name'\]; a camera either follows",
+        ),
+        (
+            {"attach_entity_name": "cube", "attach_link_name": "box_baselink"},
+            r"sets attach_entity_name='cube' but not \['attach_offset', 'attach_quat'\]",
+        ),
+    ],
+    ids=["follow_and_attach", "attach_missing_fields"],
+)
+def test_follow_and_attach_fields_are_checked_at_construction(fields, match):
+    """Raised, not asserted, so the check holds under ``python -O``."""
+    with pytest.raises(ValueError, match=match):
+        Camera(None, CameraOptions(**fields), key="rec")
 
 
 def test_a_splat_composite_on_a_sensor_camera_is_refused_at_construction(env):

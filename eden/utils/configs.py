@@ -207,6 +207,14 @@ def overrides_from_str(text: str) -> dict:
     return data
 
 
+def default_recording_camera(follow_entity_name: str = "robot") -> CameraOptions:
+    """The camera :meth:`EdenConfig.recording_camera` returns, following ``follow_entity_name``: 1.5 m out and 2 m up,
+    looking down at 1 m, measured while the entity stands at its default root pose. ``eden inference --policy``
+    records the policy's own entity with it.
+    """
+    return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=follow_entity_name)
+
+
 class EdenConfig(ConfigurableOptions):
     """
     Base configuration for all Eden environments (EnvBase).
@@ -269,13 +277,13 @@ class EdenConfig(ConfigurableOptions):
         ``eden inference --rec`` adds it; so does any script that records the task and calls
         :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
         builds it: a camera in the training config costs every training run its setup (and whatever its overlays
-        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default
-        follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot stands at its default root
-        pose, which suits a locomoting robot; a task whose subject is
+        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default,
+        :func:`default_recording_camera`, follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot
+        stands at its default root pose, which suits a locomoting robot; a task whose subject is
         elsewhere, or whose recording paints state the scene does not render (a camera overlay,
         :mod:`eden.entities.camera_overlays`), overrides it.
         """
-        return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name="robot")
+        return default_recording_camera()
 
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
@@ -699,12 +707,6 @@ class EdenNyxSplatConfig(EdenConfig):
     """
 
     splat_options: NyxSplatOptions | None = None
-
-    def recording_camera(self) -> CameraOptions:
-        """:meth:`EdenConfig.recording_camera` fixed at its pose. A Nyx splat env renders every camera as a Nyx camera
-        sensor, which cannot follow an entity, so the default camera stays where ``cam_pos`` puts it.
-        """
-        return super().recording_camera().model_copy(update={"follow_entity_name": ""})
 
 
 class EdenMimicConfig(EdenRLConfig):
