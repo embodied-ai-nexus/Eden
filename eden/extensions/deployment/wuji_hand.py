@@ -7,7 +7,7 @@ order is the same for a right and a left hand; the side is a property of the joi
 
 - ``{right,left}_finger{1..5}_joint{1..4}`` (:class:`~eden.options.robots.wuji_hand1.WujiHand1_R` and
   the ``wuji-mjlab`` task models), and
-- ``{r,l}_{thumb_cmc_flex, ..., pinky_dip}`` (:class:`~eden.options.robots.wuji_hand2beta2.WujiHand2Beta2_R`),
+- ``{r,l}_{thumb_cmc_flex, ..., pinky_dip}`` (:class:`~eden.options.robots.wuji_hand2_2.WujiHand2_2_R`),
   whose declaration order is the same finger-major order (upstream ``WUJI_HAND2_TASK_NAMES``).
 
 A :class:`HandTransport` is the wire to one hand: :class:`Hand1Transport` (``wujihandpy``) or
@@ -45,7 +45,7 @@ from eden.extensions.deployment.base import (
 from eden.extensions.deployment.utils.state import RobotCommand, RobotState
 from eden.options.actuators import WujiHand2Actuator
 from eden.options.robots.wuji_hand1 import _WujiHand1
-from eden.options.robots.wuji_hand2beta2 import _WujiHand2Beta2
+from eden.options.robots.wuji_hand2_2 import _WujiHand2_2
 from eden.utils.string import first_few, resolve_matching_names_values
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ EASE_PROFILES = ("cosine", "smoothstep")
 #: ``StatusWord.ext_state`` of a joint whose motor is enabled (``wuji_sdk``: 0 Init, 1 Ready, 2 Enabled, 3 Stopped).
 _HAND2_ENABLED = 2
 
-# Per finger, thumb first: the Hand2Beta2 anatomical joint names in SDK (finger-major) order.
+# Per finger, thumb first: the Wuji Hand 2's anatomical joint names in SDK (finger-major) order.
 _HAND2_ANATOMICAL = (
     ("thumb", ("cmc_flex", "cmc_abd", "mcp", "ip")),
     ("index_finger", ("mcp_flex", "mcp_abd", "pip", "dip")),
@@ -881,7 +881,7 @@ class WujiHandDeployment(DeploymentBase):
     ----------
     hand : {"hand1", "hand2"} | None
         Hardware generation. ``None`` infers it from the robot options (``WujiHand1*`` -> ``"hand1"``,
-        ``WujiHand2Beta2*`` -> ``"hand2"``); any other robot must set it.
+        ``WujiHand2_2*`` -> ``"hand2"``); any other robot must set it.
     serial_number : str
         Hand 2 to connect; empty connects the only hand on the bus.
     stream_mode : {"sync", "thread"}
@@ -962,7 +962,7 @@ class WujiHandDeployment(DeploymentBase):
         if self.hand is None:
             if isinstance(self.robot_options, _WujiHand1):
                 self.hand = "hand1"
-            elif isinstance(self.robot_options, _WujiHand2Beta2):
+            elif isinstance(self.robot_options, _WujiHand2_2):
                 self.hand = "hand2"
             else:
                 raise ValueError(
@@ -1276,4 +1276,4 @@ class WujiHandDeployment(DeploymentBase):
 
 
 bind_deployment(_WujiHand1, "wuji_hand_deployment")
-bind_deployment(_WujiHand2Beta2, "wuji_hand_deployment")
+bind_deployment(_WujiHand2_2, "wuji_hand_deployment")

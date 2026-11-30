@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/teleop/wuji/glove_real_hand.py
@@ -76,7 +76,7 @@ from eden.utils.devices.wuji import protocol as P
 from eden.utils.devices.wuji.glove import load_sdk
 
 CONTROL_DT = 0.02  # 50 Hz control tick; the backend streams sub-targets inside it
-PRESET_FOR_SIDE = {"right": "wuji_hand2beta2_right_dexpilot", "left": "wuji_hand2beta2_left_dexpilot"}
+PRESET_FOR_SIDE = {"right": "wuji_hand2_2_right_dexpilot", "left": "wuji_hand2_2_left_dexpilot"}
 
 GLOVE_WAIT_S = 10.0  # how long to wait for the first tracked hand pose
 GLOVE_FROZEN_S = 0.5  # a pose unchanged for this long is reported as frozen

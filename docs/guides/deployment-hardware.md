@@ -399,7 +399,7 @@ package. It is not on PyPI and no Eden extra installs it: get it from RoboTera w
 ## Wuji Hand 1 and Hand 2
 
 `WujiHandDeployment` (`eden/extensions/deployment/wuji_hand.py`) is bound to `WujiHand1*` and
-`WujiHand2Beta2*`, left and right.
+`WujiHand2_2*`, left and right.
 
 ### Install
 
@@ -436,7 +436,7 @@ simulator.
 - **Side and joint order come from the joint names.** Both SDKs speak 20 angles, finger-major and
   thumb first, the same for either hand. The backend maps `{right,left}_finger{1-5}_joint{1-4}`
   (Hand 1 and the `wuji-mjlab` task models) and `{r,l}_thumb_cmc_flex` … `{r,l}_pinky_dip`
-  (Hand2Beta2) onto that order, so a robot may declare its DOFs in any order. A robot outside those
+  (Hand 2) onto that order, so a robot may declare its DOFs in any order. A robot outside those
   classes must name its generation: `WujiHandDeployment.configure(hand="hand2")`.
 - **Gains are programmed once, at connect.** Hand 2 runs MIT_V2, a joint-space PD loop that computes
   `kp * (q_des - q) + kd * (dq_des - dq)` and clamps it to a torque limit, the same law as the
@@ -459,7 +459,7 @@ simulator.
     !!! note "Hand 2's defaults come from the robot options"
         Left unset, `mit_kp` / `mit_kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
         times `deploy_kp_kd_scale`, and the torque limit to the robot's `default_dofs_force_limits`,
-        the ceiling the policy trained with. For `WujiHand2Beta2` the gains are upstream pen spin's,
+        the ceiling the policy trained with. For `WujiHand2_2` the gains are upstream pen spin's,
         and the limits are 1.5 A through each motor's torque constant. An explicit `effort_limit_a`
         replaces the limits with that current through each joint's `WujiHand2Actuator` spec in
         `dofs_spec` (so it needs the specs), and the deploy warns per joint where the result differs

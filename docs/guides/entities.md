@@ -154,9 +154,10 @@ A free joint on any *other* body (a second top-level body, or a free body in a f
 under `<worldbody>`, where Genesis keeps a `world` link first) is not a floating base Eden can pose: load that
 body as its own entity. A welded child is exempt, because attaching removes its base joints.
 
-The robosuite and LIBERO object families rewrite their MJCF from the flag at load (their class sets
-`mjcf_follows_is_fixed_base = True`), so for them the option is the source of truth. `eden view` and `eden
-arrange` pin or free an entity only where the flag reaches the asset.
+The robosuite and LIBERO object families and the Wuji Hand 2 hand2_2 presets rewrite their MJCF from the flag at load
+(each class sets `mjcf_follows_is_fixed_base = True` and adds or removes the root body's free joint in
+`resolve_runtime_file`), so for them the option is the source of truth. `eden view` and `eden arrange` pin or free an
+entity only where the flag reaches the asset.
 
 For a primitive, `fixed=True` and `is_fixed_base=True` mean the same thing.
 
@@ -455,7 +456,7 @@ The PD gains a policy's position targets are tracked with are **entity options**
 
 ```python
 # one gain for every DOF
-hand = en.robots.WujiHand2Beta2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
+hand = en.robots.WujiHand2_2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
 
 # per joint group: the patterns must not overlap, and should cover every DOF
 robot = en.robots.Oli(

@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py
@@ -15,7 +15,7 @@ period, and reads it back. The hand eases from its measured pose to open, then c
 ``--cycles`` times on a cosine profile, and the script prints how closely it tracked each pose.
 
 **Gains.** The hand runs MIT_V2 (firmware 3.1.0+), a joint-space PD loop, programmed with
-``WujiHand2Beta2``'s own ``default_dofs_kp`` / ``default_dofs_kd`` (N·m/rad, N·m·s/rad) and its
+``WujiHand2_2``'s own ``default_dofs_kp`` / ``default_dofs_kd`` (N·m/rad, N·m·s/rad) and its
 ``default_dofs_force_limits`` as the torque limit. ``--effort-limit`` replaces that limit with each
 motor's torque at the given current; ``--kp-kd-scale`` scales both gains.
 
@@ -44,7 +44,7 @@ from eden.envs.base import RLEnvBase
 from eden.extensions.deployment.base import resolve_dofs_values
 from eden.extensions.deployment.wuji_hand import WujiHandDeployment
 from eden.options import ObservationGroupOptions
-from eden.options.robots.wuji_hand2beta2 import WujiHand2Beta2_L, WujiHand2Beta2_R
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R
 from eden.utils.configs import (
     ActionManagerOptions,
     EdenRLConfig,
@@ -148,7 +148,7 @@ def main():
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)
 
-    robot = WujiHand2Beta2_R() if args.side == "right" else WujiHand2Beta2_L()
+    robot = WujiHand2_2_R() if args.side == "right" else WujiHand2_2_L()
     env = RLEnvBase.from_config(make_config(robot))
     env.build()
     env.reset()

@@ -19,7 +19,7 @@ from eden.extensions.deployment import resolve_deployment_for
 from eden.extensions.deployment import wuji_hand as wh
 from eden.extensions.deployment.utils.state import RobotCommand
 from eden.options.robots.wuji_hand1 import WujiHand1_L, WujiHand1_R
-from eden.options.robots.wuji_hand2beta2 import WujiHand2Beta2_L, WujiHand2Beta2_R, WujiHand2Beta2WithMount_L
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R, WujiHand2_2Skeleton_L
 from eden.utils.string import resolve_matching_names_values
 from tests.support.deploy import ScriptedHandTransport, assert_dofs_looked_up_by_name, deployments, robot_env
 
@@ -27,7 +27,7 @@ N = wh.NUM_JOINTS
 # Reversed: both naming schemes are declared in SDK order, so only a permuted deployment order makes
 # the scatter observable.
 H1_DOFS = list(reversed(WujiHand1_R().dofs_name))
-H2_DOFS = list(reversed(WujiHand2Beta2_L().dofs_name))
+H2_DOFS = list(reversed(WujiHand2_2_L().dofs_name))
 
 
 def _command(dofs_pos) -> RobotCommand:
@@ -37,10 +37,11 @@ def _command(dofs_pos) -> RobotCommand:
 
 @pytest.fixture(scope="module")
 def envs():
-    """``envs(generation)``: a right Hand 1 or a left Hand 2 env, built on first use."""
+    """``envs(generation)``: a right Hand 1, a left or a right Hand 2 env, built on first use."""
     robots = {
         "hand1": lambda: WujiHand1_R(dofs_name=H1_DOFS),
-        "hand2": lambda: WujiHand2Beta2_L(dofs_name=H2_DOFS),
+        "hand2": lambda: WujiHand2_2_L(dofs_name=H2_DOFS),
+        "hand2_right": lambda: WujiHand2_2_R(dofs_name=list(reversed(WujiHand2_2_R().dofs_name))),
     }
     built = {}
 
@@ -62,7 +63,7 @@ def _deployer(generation):
     return fixture
 
 
-hand1, hand2 = _deployer("hand1"), _deployer("hand2")
+hand1, hand2, hand2_right = _deployer("hand1"), _deployer("hand2"), _deployer("hand2_right")
 
 
 def _connected(dep, transport):
@@ -75,7 +76,7 @@ def _connected(dep, transport):
 # --- the joint table (no env) ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("robot_cls", [WujiHand1_R, WujiHand1_L, WujiHand2Beta2_R, WujiHand2Beta2_L])
+@pytest.mark.parametrize("robot_cls", [WujiHand1_R, WujiHand1_L, WujiHand2_2_R, WujiHand2_2_L])
 def test_every_wuji_robot_maps_onto_each_sdk_joint_once_in_declaration_order(robot_cls):
     assert [wh.WUJI_JOINT_IDX[name] for name in robot_cls().dofs_name] == list(range(N))
 
@@ -87,7 +88,7 @@ def test_sdk_joint_ids_map_finger_major():
     assert wh.WUJI_JOINT_IDX["r_index_finger_mcp_abd"] == wh.WUJI_JOINT_IDX["right_finger2_joint2"] == 5
 
 
-@pytest.mark.parametrize("robot_cls", [WujiHand1_R, WujiHand2Beta2WithMount_L])
+@pytest.mark.parametrize("robot_cls", [WujiHand1_R, WujiHand2_2_R, WujiHand2_2Skeleton_L])
 def test_wuji_robots_resolve_to_this_backend(robot_cls):
     assert resolve_deployment_for(robot_cls()) is wh.WujiHandDeployment
 
@@ -95,9 +96,12 @@ def test_wuji_robots_resolve_to_this_backend(robot_cls):
 # --- construction ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("generation", "side"), [("hand1", "right"), ("hand2", "left")])
-def test_side_and_generation_come_from_the_robot(request, generation, side):
-    dep = request.getfixturevalue(generation)()
+@pytest.mark.parametrize(
+    ("robot", "side", "generation"),
+    [("hand1", "right", "hand1"), ("hand2", "left", "hand2"), ("hand2_right", "right", "hand2")],
+)
+def test_side_and_generation_come_from_the_robot(request, robot, side, generation):
+    dep = request.getfixturevalue(robot)()
     assert (dep.side, dep.hand) == (side, generation)
 
 
@@ -164,7 +168,7 @@ def test_hand1_refuses_gains_it_cannot_receive(hand1, options):
 
 def _nominal_sdk(field: str) -> np.ndarray:
     """Hand 2's ``default_dofs_<field>`` resolved over its joints, in SDK order (its ``dofs_name`` order)."""
-    options = WujiHand2Beta2_L()
+    options = WujiHand2_2_L()
     _, names, values = resolve_matching_names_values(getattr(options, f"default_dofs_{field}"), options.dofs_name)
     assert names == options.dofs_name
     return np.array(values)
@@ -199,15 +203,15 @@ def test_hand2_names_the_torque_an_explicit_current_limit_costs(hand2, eden_capl
 
 
 def test_an_explicit_current_limit_needs_every_joints_motor_spec(hand2, monkeypatch):
-    partial = {k: v for k, v in WujiHand2Beta2_L.dofs_spec.items() if "pinky" not in k}
-    monkeypatch.setattr(WujiHand2Beta2_L, "dofs_spec", partial)
+    partial = {k: v for k, v in WujiHand2_2_L.dofs_spec.items() if "pinky" not in k}
+    monkeypatch.setattr(WujiHand2_2_L, "dofs_spec", partial)
     hand2()  # the robot's force limits need no torque constant
     with pytest.raises(ValueError, match=r"effort_limit_a=1 A cannot become.*maps joints \[.*'l_pinky_dip'.*\] to no"):
         hand2(effort_limit_a=1.0)
 
 
 def test_hand2_per_joint_gains_reach_the_sdk_in_its_order(hand2):
-    kp = {name: float(i) for i, name in enumerate(WujiHand2Beta2_L().dofs_name)}  # SDK index as the value
+    kp = {name: float(i) for i, name in enumerate(WujiHand2_2_L().dofs_name)}  # SDK index as the value
     gains = hand2(mit_kp=kp, mit_kd=0.1)._make_transport().gains
     np.testing.assert_allclose(gains.kp, np.arange(N))
     assert gains.kd == [0.1] * N
@@ -242,6 +246,13 @@ def test_hand2_reports_the_gains_it_programs(hand2, options, kp, kd):
 def test_hand1_reports_no_gains_its_position_loop_could_be_compared_by(hand1):
     dep = hand1()
     assert dep.programmed_gains() is None and dep.programmed_torque_limit() is None
+
+
+def test_hand2_programs_wuji_sims_torque_limits(hand2_right):
+    """wuji-sim's ``joint_torque_limit`` (1.5 A through each motor, given to 1e-3 N·m), in SDK order."""
+    gains = hand2_right()._make_transport().gains
+    wuji_sim = [0.620, 0.532, 0.332, 0.200] + [0.620, 0.251, 0.251, 0.251] * 3 + [0.669, 0.167, 0.167, 0.167]
+    np.testing.assert_allclose(gains.effort_limit, wuji_sim, atol=7e-4)  # thumb IP: 1.5 A x 0.1329 = 0.19935
 
 
 def test_a_hand2_robot_without_motor_specs_programs_its_gains_as_it_trained(hand1):
@@ -869,7 +880,7 @@ def test_a_hand_that_stays_out_of_mit_v2_is_never_enabled(fake_sdk):
 def test_a_torque_limit_that_reads_back_different_is_refused_by_joint(fake_sdk):
     sdk = fake_sdk()
     sdk.limit_readback = [1.0] * (N - 1) + [0.8]
-    t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
+    t = _hand2_transport(joint_names=WujiHand2_2_L().dofs_name)
     with pytest.raises(
         RuntimeError, match=r"1 joint\(s\) read back.*l_pinky_dip \(limit N·m.*wrote \(1\.0, 1\.0, 0\.1\), read \(0\.8"
     ):
@@ -958,7 +969,7 @@ def test_a_failed_gain_write_releases_the_hand(fake_sdk):
 def test_nothing_is_streamed_until_every_joint_reports_enabled(fake_sdk):
     sdk = fake_sdk()
     sdk.enable_state = (1, "Ready")
-    t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2Beta2_L().dofs_name)
+    t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2_2_L().dofs_name)
     with pytest.raises(
         RuntimeError, match=r"20 joint\(s\) did not report Enabled.*l_thumb_cmc_flex \(Ready\).*connect_t"
     ):
@@ -979,7 +990,7 @@ def test_a_joint_that_faults_on_enable_refuses_the_run(fake_sdk):
 
 def test_a_joint_that_leaves_enabled_after_connect_is_a_fault(fake_sdk):
     sdk = fake_sdk()
-    t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
+    t = _hand2_transport(joint_names=WujiHand2_2_L().dofs_name)
     t.connect()
     assert t.fault() is None
     sdk.diag_cb(sdk.diag_frame(state=(3, "Stopped"), nids=[24]))
@@ -988,7 +999,7 @@ def test_a_joint_that_leaves_enabled_after_connect_is_a_fault(fake_sdk):
 
 def test_joints_that_never_report_time_out_the_connect_by_name(fake_sdk):
     sdk = fake_sdk(reporting=18)
-    t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2Beta2_L().dofs_name)
+    t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2_2_L().dofs_name)
     with pytest.raises(RuntimeError, match=r"for joints \['l_pinky_pip', 'l_pinky_dip'\].*connect_timeout_s="):
         t.connect()
     assert sdk.disconnected == [t.device_name] and not sdk.enabled
@@ -996,7 +1007,7 @@ def test_joints_that_never_report_time_out_the_connect_by_name(fake_sdk):
 
 def test_a_joint_that_stops_reporting_is_stale(fake_sdk):
     fake_sdk()
-    t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
+    t = _hand2_transport(joint_names=WujiHand2_2_L().dofs_name)
     t.connect()
     assert t.stale() is None
     t._joint_t[3] -= 10.0
@@ -1026,4 +1037,4 @@ def test_hand2_a_later_warning_does_not_unlatch_an_error(fake_sdk):
 
 
 def test_dofs_are_looked_up_by_name_beside_the_sdk_joint_map(hand2):
-    assert_dofs_looked_up_by_name(hand2(ScriptedHandTransport()), WujiHand2Beta2_L())
+    assert_dofs_looked_up_by_name(hand2(ScriptedHandTransport()), WujiHand2_2_L())
