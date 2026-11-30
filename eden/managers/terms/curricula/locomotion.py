@@ -78,7 +78,7 @@ class AverageEpisodeLengthTracker(CurriculumTerm):
         self.average_episode_length.lerp_(current_average, weight)
         self._is_primed = True
 
-    def written_fields(self) -> frozenset[tuple[str, str, str]]:
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
         """Nothing: the tracker only publishes the mean it keeps."""
         return frozenset()
 

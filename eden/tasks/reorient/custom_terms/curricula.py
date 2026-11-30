@@ -71,7 +71,7 @@ class ReorientSuccessCurriculum(CurriculumTerm):
         self._last_success_frac = succeeded.float().mean().item()
         self._last_mean_goals = goals.float().mean().item()
 
-    def written_fields(self) -> frozenset[tuple[str, str, str]]:
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
         """Nothing: it only publishes the value it keeps."""
         return frozenset()
 
@@ -160,7 +160,7 @@ class AdaptiveEpisodeCurriculum(CurriculumTerm):
         """
         return self._value
 
-    def written_fields(self) -> frozenset[tuple[str, str, str]]:
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
         """Nothing: ``ObjectVelocityDisturbance`` reads :attr:`value`; this term writes into no other."""
         return frozenset()
 

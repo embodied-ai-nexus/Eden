@@ -107,7 +107,7 @@ def test_it_declares_the_gains_of_the_assist_term_it_names():
         )
     )
     term = FDRAssistCurriculum(env=env, options=FDRAssistCurriculum.configure(assist_term="object_assist"))
-    assert term.written_fields() == {
+    assert term.controlled_fields() == {
         ("action", "object_assist", "kp"),
         ("action", "object_assist", "kv"),
         ("action", "object_assist", "force_range"),

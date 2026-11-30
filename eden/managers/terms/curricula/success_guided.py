@@ -210,7 +210,7 @@ class SuccessGuidedSampling(CurriculumTerm, ResetConfigSampler):
         self._require_bound("probabilities")
         return self._probs
 
-    def written_fields(self) -> frozenset[tuple[str, str, str]]:
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
         """Nothing: the sampler picks reset configurations and changes no other term."""
         return frozenset()
 
