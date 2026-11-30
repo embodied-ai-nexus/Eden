@@ -447,8 +447,25 @@ class Hand1Transport(HandTransport):
                 en.logger.warning(f"[wuji] Hand 1 disable failed: {e}")
 
 
-#: The first firmware with MIT_V2 (``wuji_sdk`` 2026.11.23 docs).
+#: The first firmware with MIT_V2 (``wuji_sdk`` 2026.11.23 docs): older firmware is refused at connect.
 _MIT_V2_FIRMWARE = (3, 1, 0)
+#: The firmware Wuji's 2026-11-23 release notes ship, the first whose diagnostics cover the device, the host
+#: connection, the finger bus and the joints: older (MIT_V2-capable) firmware connects with a warning.
+_RECOMMENDED_FIRMWARE = (3, 1, 1)
+
+
+def _version(v: tuple[int, ...]) -> str:
+    return ".".join(map(str, v))
+
+
+def firmware_upgrade_steps(sn: str) -> str:
+    """How to update a Wuji Hand 2's firmware, for a message (Wuji Hand quick start, step 3)."""
+    return (
+        "To update it, install the Wuji CLI (`curl -fsSL https://get.wuji.tech/cli | bash`), list what is available "
+        f"with `wuji upgrade --check`, then run `wuji upgrade --sn {sn}`. Do not cut power or unplug the Ethernet cable "
+        "while it flashes: the hand reboots by itself, so wait for its status light to return to white breathing "
+        "before reconnecting."
+    )
 
 
 @dataclass
@@ -491,7 +508,8 @@ _device_seq = itertools.count()
 class Hand2Transport(HandTransport):
     """Wuji Hand 2 via ``wuji_sdk`` in MIT_V2 (upstream ``WujiHand2Driver`` and pen spin's ``Hand2Compat``).
 
-    Connects to ``serial_number`` (or the single hand on the bus), checks that all 20 joints are online,
+    Connects to ``serial_number`` (or the single hand on the bus), checks its firmware (refused below 3.1.0,
+    warned about below 3.1.1, both with :func:`firmware_upgrade_steps`), checks that all 20 joints are online,
     selects MIT_V2 on the disabled joints, programs the gains and the torque limit and reads them back,
     enables the motors and waits until every joint reports Enabled, then streams ``JointCommand(q, 0, 0)``.
     Joint positions arrive on the SDK's ``joint_states`` callback; ``joint_diagnostics`` reports each
@@ -560,6 +578,7 @@ class Hand2Transport(HandTransport):
         en.logger.info(f"[wuji] connected Wuji Hand 2 sn={self._hand.serial_number}, firmware {self._firmware}")
         # Connected from here on: any failure must disable and release the link before propagating.
         try:
+            self._check_firmware()
             if (n_online := self._hand.online_joints_count().get()) != NUM_JOINTS:
                 raise RuntimeError(
                     f"Wuji Hand 2 {sn}: {n_online}/{NUM_JOINTS} joints online. MIT_V2 is selected and programmed for "
@@ -591,11 +610,36 @@ class Hand2Transport(HandTransport):
         )
 
     def _firmware_version(self) -> str:
-        """The hand's firmware version for the connect log; a failed read is logged, never fatal."""
+        """The hand's firmware version for the connect log and :meth:`_check_firmware`; a failed read is not fatal."""
         try:
             return str(self._hand.firmware_version().get())
         except Exception as e:  # noqa: BLE001 - diagnostic only; the mode readback still checks
             return f"unknown ({type(e).__name__}: {e})"
+
+    def _check_firmware(self) -> None:
+        """Refuse firmware without MIT_V2, and warn on firmware older than the release Wuji ships.
+
+        A version string that does not parse (or a failed read) is warned about and left to
+        :meth:`_select_mit_v2`'s mode readback, which refuses a hand that does not switch to MIT_V2.
+        """
+        sn = self._hand.serial_number
+        if (version := _parse_firmware(self._firmware)) is None:
+            en.logger.warning(
+                f"[wuji] Wuji Hand 2 {sn}: could not check its firmware version ({self._firmware}). MIT_V2 needs "
+                f"{_version(_MIT_V2_FIRMWARE)} or later, and the control-mode readback refuses a hand that does not "
+                "switch to it. Check the version with `wuji upgrade --check`."
+            )
+        elif version < _MIT_V2_FIRMWARE:
+            raise RuntimeError(
+                f"Wuji Hand 2 {sn} runs firmware {self._firmware}, and MIT_V2 (the only mode the deploy runs; legacy "
+                f"MIT is deprecated) needs {_version(_MIT_V2_FIRMWARE)} or later. {firmware_upgrade_steps(sn)}"
+            )
+        elif version < _RECOMMENDED_FIRMWARE:
+            en.logger.warning(
+                f"[wuji] Wuji Hand 2 {sn} runs firmware {self._firmware}. It supports MIT_V2, but Wuji's diagnostics "
+                "cover the device, the host connection, the finger bus and the joints only from "
+                f"v{_version(_RECOMMENDED_FIRMWARE)}. {firmware_upgrade_steps(sn)}"
+            )
 
     def _select_mit_v2(self) -> None:
         """Put the disabled hand in MIT_V2, the mode whose units the gains and torque limit are in.
@@ -607,12 +651,6 @@ class Hand2Transport(HandTransport):
         further.
         """
         sn = self._hand.serial_number
-        if (version := _parse_firmware(self._firmware)) and version < _MIT_V2_FIRMWARE:
-            raise RuntimeError(
-                f"Wuji Hand 2 {sn} runs firmware {self._firmware}, and MIT_V2 needs "
-                f"{'.'.join(map(str, _MIT_V2_FIRMWARE))} or later. Update it with `wuji upgrade --sn {sn}` "
-                "(Wuji CLI, https://github.com/wuji-technology/wuji-cli)."
-            )
         if not hasattr(self._sdk.ControlMode, "MitV2"):
             raise RuntimeError(
                 f"wuji_sdk {getattr(self._sdk, '__version__', '(unknown version)')} has no ControlMode.MitV2; "
@@ -624,9 +662,10 @@ class Hand2Transport(HandTransport):
         if (mode := self._hand.control_mode().get()) != want:
             raise RuntimeError(
                 f"Wuji Hand 2 {sn}: control mode reads {mode} after selecting {want}, so the gains and torque "
-                f"limit would be read in another mode's units. MIT_V2 needs firmware "
-                f"{'.'.join(map(str, _MIT_V2_FIRMWARE))} or later (this hand reports {self._firmware}). "
-                "Power-cycle the hand and check the firmware version; do not enable it in this mode."
+                f"limit would be read in another mode's units; do not enable it in this mode. MIT_V2 needs firmware "
+                f"{_version(_MIT_V2_FIRMWARE)} or later (this hand reports {self._firmware}): power-cycle the hand, "
+                f"check the version with `wuji upgrade --check`, and update it if it is older. "
+                f"{firmware_upgrade_steps(sn)}"
             )
 
     def _verify_programmed(self, g: Hand2Gains) -> None:

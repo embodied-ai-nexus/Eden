@@ -406,12 +406,24 @@ package. It is not on PyPI and no Eden extra installs it: get it from RoboTera w
 - **Hand 1** needs `wujihandpy` (`pip install wujihandpy==1.5.1`, the version upstream pins).
 - **Hand 2** needs `wuji_sdk` 2026.11.23 or later, the `wuji` extra: `pip install "eden-world[wuji]"`,
   or `uv sync --inexact --extra wuji` in a checkout. It is Linux-only (manylinux wheels for x86-64 and
-  aarch64); elsewhere the extra installs nothing. The hand needs firmware 3.1.0 or later for MIT_V2.
-  Check it with `wuji upgrade --check` and update with `wuji upgrade --sn <SN>`
-  ([Wuji CLI](https://github.com/wuji-technology/wuji-cli)); do not cut power or unplug the Ethernet
-  cable while it flashes.
+  aarch64); elsewhere the extra installs nothing.
+- **Hand 2 firmware.** The deploy reads the firmware version at connect. It refuses a hand older than
+  3.1.0, which has no MIT_V2, and warns on 3.1.0, which predates the v3.1.1 release whose diagnostics
+  cover the device, the host connection, the finger bus and the joints. Both messages carry the update
+  steps. Update with the [Wuji CLI](https://github.com/wuji-technology/wuji-cli) over the same Ethernet
+  link:
 
-Both are imported at `connect`, so neither is needed to construct the backend or to run it against a
+    ```bash
+    curl -fsSL https://get.wuji.tech/cli | bash   # install `wuji`
+    wuji upgrade --check                          # current and latest firmware of every hand (read-only)
+    wuji upgrade --sn <SN>                        # flash the latest; asks before flashing
+    ```
+
+    Do not cut power or unplug the Ethernet cable while it flashes. The hand reboots by itself; wait for
+    its status light to return to white breathing before reconnecting. MIT_V2's gains reset to 0 on
+    that reboot, and the next connect writes them again.
+
+Both SDKs are imported at `connect`, so neither is needed to construct the backend or to run it against a
 simulator.
 
 !!! note "Wuji SDK telemetry"
@@ -432,8 +444,8 @@ simulator.
   pattern-keyed dict covering all 20) and a torque limit in N·m, programmed with no conversion. The
   legacy MIT mode, whose gains are in firmware units, is deprecated upstream and no longer supported.
 
-    Before writing the gains, the deploy refuses a hand with fewer than 20 joints online or firmware
-    older than 3.1.0, then disables the joints and selects MIT_V2: the hand stays in the mode the last
+    Before writing the gains, the deploy refuses firmware older than 3.1.0 (see the firmware note above)
+    and a hand with fewer than 20 joints online, then disables the joints and selects MIT_V2: the hand stays in the mode the last
     program left it in, and the effort limit is in A in legacy MIT and in N·m in Position and MIT_V2.
     It reads the limits and gains back and refuses to enable the hand if a joint holds other values.
     MIT_V2's gains reset to 0 when the hand reboots, so every connect writes and checks them. After

@@ -857,10 +857,13 @@ def test_a_hand_that_stays_out_of_mit_v2_is_never_enabled(fake_sdk):
     sdk = fake_sdk()
     sdk.mode_sticks = True
     t = _hand2_transport()
-    with pytest.raises(RuntimeError, match=r"reads Position after selecting MitV2.*firmware 3\.1\.0.*Power-cycle"):
+    with pytest.raises(
+        RuntimeError, match=r"reads Position after selecting MitV2.*3\.1\.0.*power-cycle.*--check"
+    ) as exc:
         t.connect()
     assert "enable" not in sdk.calls and not any(c.startswith("effort_limit") for c in sdk.calls)
     assert sdk.disconnected == [t.device_name]
+    assert wh.firmware_upgrade_steps("SN-HAND") in str(exc.value)
 
 
 def test_a_torque_limit_that_reads_back_different_is_refused_by_joint(fake_sdk):
@@ -874,14 +877,42 @@ def test_a_torque_limit_that_reads_back_different_is_refused_by_joint(fake_sdk):
     assert "enable" not in sdk.calls and sdk.disconnected == [t.device_name]
 
 
-def test_older_firmware_is_refused_before_switching_naming_the_upgrade(fake_sdk):
+@pytest.mark.parametrize("firmware", ["v2.13.1", "v3.0.0"])  # what the two lab hands reported before the upgrade
+def test_firmware_without_mit_v2_is_refused_before_anything_is_written(fake_sdk, firmware):
     sdk = fake_sdk()
-    sdk.firmware = "v3.0.0"  # what the right hand reported before its upgrade
-    with pytest.raises(
-        RuntimeError, match=r"runs firmware v3\.0\.0, and MIT_V2 needs 3\.1\.0.*wuji upgrade --sn SN-HAND"
-    ):
-        _hand2_transport().connect()
-    assert not [c for c in sdk.calls if c.startswith("control_mode")] and "enable" not in sdk.calls
+    sdk.firmware = firmware
+    t = _hand2_transport()
+    with pytest.raises(RuntimeError, match=rf"runs firmware {firmware}, and MIT_V2 .* needs 3\.1\.0 or later") as exc:
+        t.connect()
+    assert sdk.calls == ["disable"], "only the teardown's disable: no mode, limit, gain or enable write"
+    assert sdk.disconnected == [t.device_name]
+    assert wh.firmware_upgrade_steps("SN-HAND") in str(exc.value)
+
+
+def test_the_upgrade_steps_name_the_cli_the_device_and_the_power_warning():
+    steps = wh.firmware_upgrade_steps("WH2KA01260918006")
+    assert "curl -fsSL https://get.wuji.tech/cli | bash" in steps and "`wuji upgrade --check`" in steps
+    assert "`wuji upgrade --sn WH2KA01260918006`" in steps
+    assert "Do not cut power or unplug the Ethernet cable" in steps and "white breathing" in steps
+    assert "\n" not in steps
+
+
+def test_firmware_older_than_the_shipped_release_connects_with_the_upgrade_steps(fake_sdk, eden_caplog):
+    sdk = fake_sdk()
+    sdk.firmware = "v3.1.0"
+    _hand2_transport().connect()
+    assert sdk.enabled
+    (warning,) = [r.message for r in eden_caplog.records if "runs firmware v3.1.0" in r.message]
+    assert "supports MIT_V2" in warning and "only from v3.1.1" in warning
+    assert wh.firmware_upgrade_steps("SN-HAND") in warning
+
+
+@pytest.mark.parametrize("firmware", ["v3.1.1", "v3.1.2", "v4.0.0"])
+def test_current_firmware_connects_without_a_firmware_warning(fake_sdk, eden_caplog, firmware):
+    sdk = fake_sdk()
+    sdk.firmware = firmware
+    _hand2_transport().connect()
+    assert sdk.enabled and "wuji upgrade" not in eden_caplog.text
 
 
 @pytest.mark.parametrize(
@@ -899,11 +930,20 @@ def test_an_sdk_without_mit_v2_names_the_version_to_install(fake_sdk):
     assert "enable" not in sdk.calls
 
 
-def test_an_unreadable_firmware_version_is_logged_and_left_to_the_mode_readback(fake_sdk, eden_caplog):
+@pytest.mark.parametrize(
+    ("firmware", "logged"),
+    [(OSError("no such resource"), "unknown (OSError: no such resource)"), ("v3.2.0-rc1", "v3.2.0-rc1")],
+    ids=["unreadable", "unparsed"],
+)
+def test_a_firmware_version_that_cannot_be_checked_is_warned_and_left_to_the_mode_readback(
+    fake_sdk, eden_caplog, firmware, logged
+):
     sdk = fake_sdk()
-    sdk.firmware = OSError("no such resource")
+    sdk.firmware = firmware
     _hand2_transport().connect()
-    assert sdk.enabled and "firmware unknown (OSError: no such resource)" in eden_caplog.text
+    assert sdk.enabled
+    (warning,) = [r.message for r in eden_caplog.records if "could not check its firmware" in r.message]
+    assert f"({logged})" in warning and "`wuji upgrade --check`" in warning
 
 
 def test_a_failed_gain_write_releases_the_hand(fake_sdk):
