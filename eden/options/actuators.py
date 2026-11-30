@@ -368,10 +368,10 @@ class WujiHand2Actuator(ActuatorSpecOptions):
 
     ``DAMPING`` stays ``None``: upstream identified joint damping per joint on the same hand, from 0 to
     4.3e-3 N*m*s/rad, and does not randomize it, so a model's mean would move some joints off zero and cut
-    others to a third. ``_WujiHand2Beta2.default_dofs_damping`` carries the per-joint values.
+    others to a third. Damping is the robot's to set per joint (``_WujiHand2_2`` sets zero, as wuji-sim does).
 
     The current a task runs the hand at, and so its torque ceiling, is the robot's operating point
-    (``_WujiHand2Beta2.current_limit_a``), so ``EFFORT_LIMIT`` keeps the base's unknown default.
+    (``_WujiHand2_2.current_limit_a``), so ``EFFORT_LIMIT`` keeps the base's unknown default.
     """
 
     TORQUE_CONSTANT: ClassVar[float] = 0.0  # [N*m/A]

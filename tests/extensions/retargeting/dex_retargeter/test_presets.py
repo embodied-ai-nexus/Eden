@@ -21,8 +21,8 @@ def test_preset_side_is_the_side_of_the_hand_it_builds(name):
 @pytest.mark.requires_genesis
 @pytest.mark.parametrize("name", sorted(n for n in HAND_PRESETS if n.startswith("wuji_")))
 def test_a_wuji_hand2_preset_solves_on_a_hand_rooted_at_its_wrist_link(name):
-    """Each Wuji Hand 2 model is rooted at the wrist link its preset measures from, the frame the glove reports in:
-    hand2_2 drops its mount plate (``with_mount=False``) to be, as beta2's unmounted hand is.
+    """The Wuji Hand 2 is rooted at the wrist link its preset measures from, the frame the glove reports in: hand2_2
+    drops its mount plate (``with_mount=False``) to be.
     """
     pytest.importorskip("nlopt")  # the optional ``dex-retargeter`` extra
     from eden.extensions.retargeting.dex_retargeter import DexRetargeter

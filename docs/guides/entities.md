@@ -456,7 +456,7 @@ The PD gains a policy's position targets are tracked with are **entity options**
 
 ```python
 # one gain for every DOF
-hand = en.robots.WujiHand2Beta2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
+hand = en.robots.WujiHand2_2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
 
 # per joint group: the patterns must not overlap, and should cover every DOF
 robot = en.robots.Oli(
