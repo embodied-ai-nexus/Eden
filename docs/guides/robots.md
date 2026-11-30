@@ -342,10 +342,10 @@ kp or kd, and `MIT_GAIN(joint_gain)` the reverse. Each is one of the hand's seve
 mean of upstream's per-joint armature and friction loss over the joints that model drives. Damping stays per joint
 on the robot (`_WujiHand2Beta2.default_dofs_damping`): upstream does not randomize it, and within the little
 finger's motor model alone it runs from 0 to 1.6e-3 N·m·s/rad. Damping and friction loss were identified on one right hand, and the
-left-hand presets use the same values. The gains
-convert at 1.91147 A per MIT unit, the factor of Wuji's published pen-spin configuration; firmware v2.13.1 and
-v3.0.0 use 1.98413, so on those versions the hand runs 3.8% stiffer than the simulated gains under legacy MIT;
-deploying with `control_mode="mit_v2"` (firmware 3.1.0+) programs the joint-space gains directly. The specs hold no
+left-hand presets use the same values. `WujiHand2Beta2`'s
+default gains are pen spin's firmware MIT gains converted at 1.91147 A per MIT unit, the factor of Wuji's
+published pen-spin configuration. The deploy runs the hand in MIT_V2 (firmware 3.1.0+), which takes those
+joint-space gains as they are, so the conversion only records where the numbers came from. The specs hold no
 operating point: the current a task runs the hand at, and so its force limits, belong to the robot
 (`_WujiHand2Beta2.current_limit_a`, 1.5 A, pen spin's operating point).
 

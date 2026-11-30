@@ -37,21 +37,10 @@ def _command(dofs_pos) -> RobotCommand:
 
 @pytest.fixture(scope="module")
 def envs():
-    """``envs(generation)``: a right Hand 1 or a left Hand 2 env, built on first use.
-
-    ``hand2_uncalibrated`` is the left Hand 2 as a ``config.json`` saved before the Wuji Hand 2 calibration rebuilds
-    it: kp 50, kd 5, 5 N·m force limits and armature 5e-4 on every joint.
-    """
+    """``envs(generation)``: a right Hand 1 or a left Hand 2 env, built on first use."""
     robots = {
         "hand1": lambda: WujiHand1_R(dofs_name=H1_DOFS),
         "hand2": lambda: WujiHand2Beta2_L(dofs_name=H2_DOFS),
-        "hand2_uncalibrated": lambda: WujiHand2Beta2_L(
-            dofs_name=H2_DOFS,
-            default_dofs_kp={"*": 50.0},
-            default_dofs_kd={"*": 5.0},
-            default_dofs_force_limits={"*": 5.0},
-            default_dofs_armature={"*": 5.0e-4},
-        ),
     }
     built = {}
 
@@ -73,7 +62,7 @@ def _deployer(generation):
     return fixture
 
 
-hand1, hand2, hand2_uncalibrated = _deployer("hand1"), _deployer("hand2"), _deployer("hand2_uncalibrated")
+hand1, hand2 = _deployer("hand1"), _deployer("hand2")
 
 
 def _connected(dep, transport):
@@ -116,7 +105,7 @@ def test_an_unrecognised_robot_must_name_its_generation(hand1, monkeypatch):
     monkeypatch.setattr(wh, "_WujiHand1", type("NotThisRobot", (), {}))
     with pytest.raises(ValueError, match=r"configure\(hand='hand1'\)"):
         hand1()
-    assert hand1(hand="hand2", mit_kp=3.0, mit_kd=0.05).hand == "hand2"
+    assert hand1(hand="hand2").hand == "hand2"
 
 
 def test_mixed_sides_are_refused_naming_the_joints(hand1, monkeypatch):
@@ -137,8 +126,6 @@ def test_a_joint_mapped_twice_names_the_duplicate_and_the_gap(hand1, monkeypatch
     [
         ({"stream_mode": "Thread"}, r"stream_mode='Thread' is not one of \('sync', 'thread'\)"),
         ({"hand": "Hand2"}, r"hand='Hand2' is not one of"),
-        ({"control_mode": "mitv2"}, r"control_mode='mitv2' is not one of \('mit', 'mit_v2'\)"),
-        ({"control_mode": "mit_v2", "require_all_joints": False}, r"needs all 20 joints online.*control_mode='mit'"),
         ({"servo_hz": 0.0}, "servo_hz must be a positive number"),
         ({"effort_limit_a": -1.0}, "effort_limit_a must be a positive number"),
         ({"vel_lowpass_hz": 0.0}, "vel_lowpass_hz must be a positive number"),
@@ -150,8 +137,6 @@ def test_a_joint_mapped_twice_names_the_duplicate_and_the_gap(hand1, monkeypatch
     ids=[
         "stream_mode",
         "hand",
-        "control_mode",
-        "mit_v2_partial_hand",
         "servo_hz",
         "effort_limit",
         "vel_lowpass",
@@ -174,11 +159,6 @@ def test_hand1_refuses_gains_it_cannot_receive(hand1, options):
         hand1(**options)
 
 
-def test_hand1_refuses_a_hand2_control_mode(hand1):
-    with pytest.raises(ValueError, match=r"control_mode='mit_v2' selects a Wuji Hand 2 impedance mode"):
-        hand1(control_mode="mit_v2")
-
-
 # --- gains -----------------------------------------------------------------------------------
 
 
@@ -190,59 +170,47 @@ def _nominal_sdk(field: str) -> np.ndarray:
     return np.array(values)
 
 
-# Upstream pen spin's firmware gains, SDK order: kp 3.0, kd by joint position within each finger.
-MIT_KP = np.full(N, 3.0)
-MIT_KD = np.array([0.075, 0.07, 0.05, 0.05] * 5)
+def _limit_warnings(caplog) -> list[str]:
+    return [r.message for r in caplog.records if "torque limit is not" in r.message]
 
 
-def test_hand2_programs_the_nominal_gains_in_mit_units_by_default(hand2):
-    """The robot's joint-space gains, converted through its motor specs, are upstream's firmware gains."""
-    gains = hand2(deploy_kp_kd_scale=0.5)._make_transport().gains
-    np.testing.assert_allclose(gains.kp, 0.5 * MIT_KP)
-    np.testing.assert_allclose(gains.kd, 0.5 * MIT_KD)
-    assert gains.effort_limit == [1.5] * N, "the robot's current_limit_a, which its force limits trained at"
+def test_hand2_programs_the_robots_joint_space_gains_and_trained_force_limits(hand2, eden_caplog):
+    """MIT_V2 takes N·m/rad and N·m, so the hand gets exactly the gains and torque ceiling the policy trained with."""
+    dep = hand2(deploy_kp_kd_scale=0.5)
+    gains = dep._make_transport().gains
+    np.testing.assert_allclose(gains.kp, 0.5 * _nominal_sdk("kp"))
+    np.testing.assert_allclose(gains.kd, 0.5 * _nominal_sdk("kd"))
+    np.testing.assert_allclose(gains.effort_limit, _nominal_sdk("force_limits"))
+    np.testing.assert_allclose(dep.to_sdk(dep.programmed_torque_limit()), gains.effort_limit)
+    assert not _limit_warnings(eden_caplog)
 
 
-def _ceiling_warnings(caplog) -> list[str]:
-    return [r.message for r in caplog.records if "torque ceiling" in r.message]
-
-
-@pytest.mark.parametrize("control_mode", ["mit", "mit_v2"])
-def test_hand2_names_the_torque_an_explicit_current_limit_costs(hand2, eden_caplog, control_mode):
-    hand2(control_mode=control_mode, effort_limit_a=1.0)
-    (warning,) = _ceiling_warnings(eden_caplog)
+def test_hand2_names_the_torque_an_explicit_current_limit_costs(hand2, eden_caplog):
+    gains = hand2(effort_limit_a=1.0)._make_transport().gains
+    np.testing.assert_allclose(gains.effort_limit, _nominal_sdk("force_limits") / 1.5)  # trained at 1.5 A
+    (warning,) = _limit_warnings(eden_caplog)
     assert "on 20 of 20 joints" in warning
     assert "l_pinky_mcp_flex (trained 0.669 N·m, hand 0.446 N·m, 67%)" in warning  # 0.4461 N·m/A at 1.5 A, then 1 A
-    assert "effort_limit_a=1 A" in warning and "predates" not in warning, "no checkpoint is at fault here"
+    assert "effort_limit_a=1 A" in warning
 
     eden_caplog.clear()
-    hand2(control_mode=control_mode, effort_limit_a=1.5)
-    hand2(control_mode=control_mode)
-    assert not _ceiling_warnings(eden_caplog), "1.5 A is the current the robot's force limits are derived from"
+    hand2(effort_limit_a=1.5)
+    assert not _limit_warnings(eden_caplog), "1.5 A is the current the robot's force limits are derived from"
 
 
-def test_hand2_warns_when_a_pre_calibration_checkpoint_would_run_on_the_hand(hand2_uncalibrated, eden_caplog):
-    """Its config.json trained at 5 N·m and kp 50: the hand gives a fraction of the torque at MIT gains far above 3.0."""
-    gains = hand2_uncalibrated()._make_transport().gains
-    assert min(gains.kp) > 50.0, "kp 50 N·m/rad is over 50 MIT units on every motor"
-    (warning,) = _ceiling_warnings(eden_caplog)
-    assert "on 20 of 20 joints" in warning and "l_pinky_mcp_flex (trained 5 N·m, hand 0.669 N·m, 13%)" in warning
-    assert "predates the Wuji Hand 2 calibration" in warning
-
-
-def test_hand2_refuses_specs_that_leave_joints_unconverted(hand2, monkeypatch):
+def test_an_explicit_current_limit_needs_every_joints_motor_spec(hand2, monkeypatch):
     partial = {k: v for k, v in WujiHand2Beta2_L.dofs_spec.items() if "pinky" not in k}
     monkeypatch.setattr(WujiHand2Beta2_L, "dofs_spec", partial)
-    with pytest.raises(ValueError, match=r"maps joints \[.*'l_pinky_dip'.*\] to no WujiHand2Actuator spec"):
-        hand2()
+    hand2()  # the robot's force limits need no torque constant
+    with pytest.raises(ValueError, match=r"effort_limit_a=1 A cannot become.*maps joints \[.*'l_pinky_dip'.*\] to no"):
+        hand2(effort_limit_a=1.0)
 
 
 def test_hand2_per_joint_gains_reach_the_sdk_in_its_order(hand2):
     kp = {name: float(i) for i, name in enumerate(WujiHand2Beta2_L().dofs_name)}  # SDK index as the value
-    gains = hand2(mit_kp=kp, mit_kd=0.1, effort_limit_a=1.5)._make_transport().gains
+    gains = hand2(mit_kp=kp, mit_kd=0.1)._make_transport().gains
     np.testing.assert_allclose(gains.kp, np.arange(N))
     assert gains.kd == [0.1] * N
-    assert gains.effort_limit == [1.5] * N
 
 
 @pytest.mark.parametrize(
@@ -251,63 +219,34 @@ def test_hand2_per_joint_gains_reach_the_sdk_in_its_order(hand2):
         ({"deploy_kp_kd_scale": 0.5}, 0.5 * _nominal_sdk("kp"), 0.5 * _nominal_sdk("kd")),
         (
             {
-                "mit_kp": 3.0,
-                "mit_kd": {
-                    ".*_(mcp|cmc)_flex": 0.075,
-                    ".*_(mcp|cmc)_abd": 0.07,
-                    ".*_(thumb_mcp|thumb_ip|pip|dip)": 0.05,
-                },
+                "mit_kp": 2.0,
+                "mit_kd": {".*_(mcp|cmc)_flex": 0.06, ".*_(mcp|cmc)_abd": 0.05, ".*_(thumb_mcp|ip|pip|dip)": 0.04},
             },
-            _nominal_sdk("kp"),
-            _nominal_sdk("kd"),
+            np.full(N, 2.0),
+            np.array([0.06, 0.05, 0.04, 0.04] * 5),
         ),
     ],
-    ids=["scaled_nominal", "explicit_upstream"],
+    ids=["scaled_nominal", "explicit"],
 )
-def test_hand2_reports_the_gains_it_programs_in_joint_space(hand2, options, kp, kd):
-    """``eden deploy`` compares slots with these, so they are in the policy's units, not the firmware's."""
+def test_hand2_reports_the_gains_it_programs(hand2, options, kp, kd):
+    """``eden deploy`` compares slots with these; MIT_V2's gains are already in the policy's units."""
     dep = hand2(**options)
+    gains = dep._make_transport().gains
     programmed_kp, programmed_kd = dep.programmed_gains()
     np.testing.assert_allclose(dep.to_sdk(programmed_kp), kp)
     np.testing.assert_allclose(dep.to_sdk(programmed_kd), kd)
-
-
-def test_a_hand2_robot_without_motor_specs_must_give_mit_gains(hand1):
-    """A Hand 1 robot run as a Hand 2 has no WujiHand2Actuator specs to convert its joint-space gains through."""
-    with pytest.raises(ValueError, match=r"configure\(mit_kp=3\.0, mit_kd=0\.05\)"):
-        hand1(hand="hand2")
-    dep = hand1(hand="hand2", mit_kp=3.0, mit_kd=0.05)
-    gains = dep._make_transport().gains
-    assert gains.kp == [3.0] * N
-    assert gains.effort_limit == [1.0] * N, "no specs say what current the robot trained at"
-    assert dep.programmed_gains() is None  # no spec says what 3.0 is in joint space
+    np.testing.assert_allclose(gains.kp, kp)
+    np.testing.assert_allclose(gains.kd, kd)
 
 
 def test_hand1_reports_no_gains_its_position_loop_could_be_compared_by(hand1):
-    assert hand1().programmed_gains() is None
+    dep = hand1()
+    assert dep.programmed_gains() is None and dep.programmed_torque_limit() is None
 
 
-def test_mit_v2_programs_the_robots_joint_space_gains_and_trained_force_limits(hand2):
-    """MIT_V2 takes N·m/rad and N·m, so the hand gets exactly the gains and torque ceiling the policy trained with."""
-    dep = hand2(control_mode="mit_v2", deploy_kp_kd_scale=0.5)
-    gains = dep._make_transport().gains
-    assert gains.control_mode == "mit_v2" and gains.effort_unit == "N·m"
-    np.testing.assert_allclose(gains.kp, 0.5 * _nominal_sdk("kp"))
-    np.testing.assert_allclose(gains.kd, 0.5 * _nominal_sdk("kd"))
-    np.testing.assert_allclose(gains.effort_limit, _nominal_sdk("force_limits"))
-    programmed_kp, programmed_kd = dep.programmed_gains()
-    np.testing.assert_allclose(dep.to_sdk(programmed_kp), gains.kp)
-    np.testing.assert_allclose(dep.to_sdk(programmed_kd), gains.kd)
-
-
-def test_mit_v2_turns_an_explicit_current_limit_into_each_motors_torque(hand2):
-    gains = hand2(control_mode="mit_v2", effort_limit_a=1.0)._make_transport().gains
-    np.testing.assert_allclose(gains.effort_limit, _nominal_sdk("force_limits") / 1.5)  # trained at 1.5 A
-
-
-def test_mit_v2_programs_a_robot_without_motor_specs_as_it_trained(hand1):
+def test_a_hand2_robot_without_motor_specs_programs_its_gains_as_it_trained(hand1):
     """No conversion is needed, so a spec-less robot needs no explicit gains; only a current limit has no torque."""
-    dep = hand1(hand="hand2", control_mode="mit_v2")
+    dep = hand1(hand="hand2")
     gains = dep._make_transport().gains
     robot = dep._env.entities["robot"]
     np.testing.assert_allclose(dep.from_sdk(gains.kp), robot.get_default_dofs_kp(dep.dofs_name)[0].cpu().numpy())
@@ -316,7 +255,7 @@ def test_mit_v2_programs_a_robot_without_motor_specs_as_it_trained(hand1):
     )
     assert dep.programmed_gains() is not None
     with pytest.raises(ValueError, match=r"effort_limit_a=1 A cannot become an MIT_V2 torque limit.*unset"):
-        hand1(hand="hand2", control_mode="mit_v2", effort_limit_a=1.0)
+        hand1(hand="hand2", effort_limit_a=1.0)
 
 
 # --- the control tick ------------------------------------------------------------------------
@@ -715,7 +654,9 @@ class FakeWujiSdk:
         self.limits: list[float | None] = [None] * N
         self.params: list[tuple[float, float] | None] = [None] * N
         self.limit_readback: list[float | None] | None = None  # overrides what effort_limit().get() returns
-        self.firmware: object = "v3.1.0"
+        self.firmware: object = "v3.1.2"
+        self.enable_state = (2, "Enabled")  # the status word every online joint reports after enable()
+        self.enable_errors: dict[int, int] = {}  # nid -> the fault code that joint reports on enable()
         self.sent: list[list[float]] = []
         self.diag_cb = None
         sdk = self
@@ -796,6 +737,8 @@ class FakeWujiSdk:
             def enable(self):
                 sdk.calls.append("enable")
                 sdk.enabled = True
+                if sdk.diag_cb is not None:
+                    sdk.diag_cb(sdk.diag_frame(state=sdk.enable_state, errors=sdk.enable_errors))
 
             def disable(self):
                 sdk.calls.append("disable")
@@ -832,6 +775,18 @@ class FakeWujiSdk:
             ControlMode=SimpleNamespace(Mit="Mit", Position="Position", MitV2="MitV2"),
         )
 
+    def diag_frame(self, state=(2, "Enabled"), errors=None, nids=None, temp=40.0):
+        """A ``joint_diagnostics`` frame: every online joint (or ``nids``) in ``state``, ``errors`` by nid."""
+        nids = [5 * (i // 4) + i % 4 + 1 for i in range(self.online)] if nids is None else nids
+        errors = errors or {}
+        status = SimpleNamespace(ext_state=state[0], ext_state_name=state[1])
+        return SimpleNamespace(
+            joints=[
+                SimpleNamespace(nid=n, mcu_temp_c_fb=temp, error_code_current=errors.get(n, 0), status_word=status)
+                for n in nids
+            ]
+        )
+
     def read_online(self, values):
         """A per-joint readback: offline joints (the last ones here) read ``None``."""
         return [v if i < self.online else None for i, v in enumerate(values)]
@@ -846,14 +801,13 @@ def fake_sdk(monkeypatch):
     def install(devices=(("SN-HAND", FakeWujiSdk.HAND),), online=N, reporting=None):
         sdk = FakeWujiSdk([FakeWujiSdk.device(sn, kind) for sn, kind in devices], online, reporting)
         monkeypatch.setitem(sys.modules, "wuji_sdk", sdk.module)
-        monkeypatch.setattr(wh, "_HAND2_ARM_DELAY_S", 0.0)
         return sdk
 
     return install
 
 
-def _hand2_transport(control_mode="mit", **kwargs) -> wh.Hand2Transport:
-    gains = wh.Hand2Gains(kp=[1.0] * N, kd=[0.1] * N, effort_limit=[1.0] * N, control_mode=control_mode)
+def _hand2_transport(**kwargs) -> wh.Hand2Transport:
+    gains = wh.Hand2Gains(kp=[1.0] * N, kd=[0.1] * N, effort_limit=[1.0] * N)
     return wh.Hand2Transport(wh.StreamOptions(), gains, **kwargs)
 
 
@@ -885,62 +839,48 @@ def test_each_hand_disconnects_only_its_own_connection(fake_sdk):
 def test_an_incomplete_hand_is_refused_and_released(fake_sdk):
     sdk = fake_sdk(online=16)
     t = _hand2_transport()
-    with pytest.raises(RuntimeError, match=r"16/20 joints online.*require_all_joints=False"):
+    with pytest.raises(RuntimeError, match=r"16/20 joints online.*wuji device list"):
         t.connect()
     assert sdk.disconnected == [t.device_name] and not sdk.enabled
 
 
-def test_hand2_selects_mit_mode_on_disabled_joints_before_writing_the_current_limit(fake_sdk, eden_caplog):
-    """In Position mode the same limit would be N·m, and the firmware's position loop would ignore the gains."""
+def test_hand2_selects_mit_v2_on_disabled_joints_before_writing_the_torque_limit(fake_sdk, eden_caplog):
+    """In legacy MIT the same limit would be amperes, and MIT_V2's gains are stored apart from MIT's."""
     sdk = fake_sdk()
     _hand2_transport().connect()
-    assert sdk.calls == ["disable", "control_mode Mit", "effort_limit in Mit", "mit_params", "enable"]
-    assert "sn=SN-HAND, firmware v3.1.0" in eden_caplog.text
+    assert sdk.calls == ["disable", "control_mode MitV2", "effort_limit in MitV2", "mit_params", "enable"]
+    assert "sn=SN-HAND, firmware v3.1.2" in eden_caplog.text
+    assert "MIT_V2: kp 1-1 N·m/rad, kd 0.1-0.1 N·m·s/rad, torque limit 1-1 N·m" in eden_caplog.text
 
 
-def test_a_hand_that_stays_out_of_mit_mode_is_never_enabled(fake_sdk):
+def test_a_hand_that_stays_out_of_mit_v2_is_never_enabled(fake_sdk):
     sdk = fake_sdk()
     sdk.mode_sticks = True
     t = _hand2_transport()
-    with pytest.raises(RuntimeError, match=r"control mode reads Position after selecting Mit.*Power-cycle"):
+    with pytest.raises(RuntimeError, match=r"reads Position after selecting MitV2.*firmware 3\.1\.0.*Power-cycle"):
         t.connect()
     assert "enable" not in sdk.calls and not any(c.startswith("effort_limit") for c in sdk.calls)
     assert sdk.disconnected == [t.device_name]
 
 
-def test_a_current_limit_that_reads_back_different_is_refused_by_joint(fake_sdk):
+def test_a_torque_limit_that_reads_back_different_is_refused_by_joint(fake_sdk):
     sdk = fake_sdk()
     sdk.limit_readback = [1.0] * (N - 1) + [0.8]
     t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
     with pytest.raises(
-        RuntimeError, match=r"1 joint\(s\) read back.*l_pinky_dip .*wrote \(1\.0, 1\.0, 0\.1\), read \(0\.8"
+        RuntimeError, match=r"1 joint\(s\) read back.*l_pinky_dip \(limit N·m.*wrote \(1\.0, 1\.0, 0\.1\), read \(0\.8"
     ):
         t.connect()
     assert "enable" not in sdk.calls and sdk.disconnected == [t.device_name]
 
 
-def test_mit_v2_writes_its_torque_limit_in_mit_v2_mode(fake_sdk, eden_caplog):
+def test_older_firmware_is_refused_before_switching_naming_the_upgrade(fake_sdk):
     sdk = fake_sdk()
-    _hand2_transport("mit_v2").connect()
-    assert sdk.calls == ["disable", "control_mode MitV2", "effort_limit in MitV2", "mit_params", "enable"]
-    assert "mit_v2, effort limit 1-1 N·m" in eden_caplog.text
-
-
-def test_mit_v2_on_older_firmware_points_back_to_legacy_mit(fake_sdk):
-    sdk = fake_sdk()
-    sdk.mode_sticks = True
+    sdk.firmware = "v3.0.0"  # what the right hand reported before its upgrade
     with pytest.raises(
-        RuntimeError, match=r"reads Position after selecting MitV2.*firmware 3\.1\.0.*control_mode='mit'"
+        RuntimeError, match=r"runs firmware v3\.0\.0, and MIT_V2 needs 3\.1\.0.*wuji upgrade --sn SN-HAND"
     ):
-        _hand2_transport("mit_v2").connect()
-    assert "enable" not in sdk.calls
-
-
-def test_mit_v2_is_refused_before_switching_on_firmware_that_reports_an_older_version(fake_sdk):
-    sdk = fake_sdk()
-    sdk.firmware = "v2.13.1"  # what a real Hand 2 on that firmware reports
-    with pytest.raises(RuntimeError, match=r"runs firmware v2\.13\.1, and MIT_V2 needs 3\.1\.0.*control_mode='mit'"):
-        _hand2_transport("mit_v2").connect()
+        _hand2_transport().connect()
     assert not [c for c in sdk.calls if c.startswith("control_mode")] and "enable" not in sdk.calls
 
 
@@ -951,21 +891,15 @@ def test_firmware_versions_parse_or_defer_to_the_mode_readback(version, parsed):
     assert wh._parse_firmware(version) == parsed
 
 
-def test_mit_v2_on_an_sdk_without_it_names_the_version_to_install(fake_sdk):
+def test_an_sdk_without_mit_v2_names_the_version_to_install(fake_sdk):
     sdk = fake_sdk()
     sdk.module.ControlMode = SimpleNamespace(Mit="Mit", Position="Position")
     with pytest.raises(RuntimeError, match=r"no ControlMode\.MitV2.*wuji-sdk 2026\.11\.23"):
-        _hand2_transport("mit_v2").connect()
+        _hand2_transport().connect()
     assert "enable" not in sdk.calls
 
 
-def test_offline_joints_are_skipped_in_the_readback(fake_sdk):
-    sdk = fake_sdk(online=16)
-    _hand2_transport(require_all_joints=False).connect()
-    assert sdk.enabled
-
-
-def test_an_unreadable_firmware_version_is_logged_not_fatal(fake_sdk, eden_caplog):
+def test_an_unreadable_firmware_version_is_logged_and_left_to_the_mode_readback(fake_sdk, eden_caplog):
     sdk = fake_sdk()
     sdk.firmware = OSError("no such resource")
     _hand2_transport().connect()
@@ -981,22 +915,50 @@ def test_a_failed_gain_write_releases_the_hand(fake_sdk):
     assert sdk.disconnected == [t.device_name]
 
 
+def test_nothing_is_streamed_until_every_joint_reports_enabled(fake_sdk):
+    sdk = fake_sdk()
+    sdk.enable_state = (1, "Ready")
+    t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2Beta2_L().dofs_name)
+    with pytest.raises(
+        RuntimeError, match=r"20 joint\(s\) did not report Enabled.*l_thumb_cmc_flex \(Ready\).*connect_t"
+    ):
+        t.connect()
+    assert t._pub is None and sdk.disconnected == [t.device_name] and not sdk.enabled
+
+
+def test_a_joint_that_faults_on_enable_refuses_the_run(fake_sdk):
+    """A joint enabled with MIT_V2 gains still at 0 reports MitV2GainsUninitialized instead of enabling."""
+    sdk = fake_sdk()
+    sdk.enable_state = (3, "Stopped")
+    sdk.enable_errors = {2: 0x2124}
+    t = _hand2_transport()
+    with pytest.raises(RuntimeError, match=r"joint 'sdk\[1\]' \(nid=2\) error 0x2124 .* while enabling.*reconnect"):
+        t.connect()
+    assert t._pub is None and sdk.disconnected == [t.device_name]
+
+
+def test_a_joint_that_leaves_enabled_after_connect_is_a_fault(fake_sdk):
+    sdk = fake_sdk()
+    t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
+    t.connect()
+    assert t.fault() is None
+    sdk.diag_cb(sdk.diag_frame(state=(3, "Stopped"), nids=[24]))
+    assert t.fault() == "joints left Enabled: ['l_pinky_dip (Stopped)']"
+
+
 def test_joints_that_never_report_time_out_the_connect_by_name(fake_sdk):
     sdk = fake_sdk(reporting=18)
     t = _hand2_transport(feedback_timeout_s=0.05, joint_names=WujiHand2Beta2_L().dofs_name)
-    with pytest.raises(
-        RuntimeError, match=r"for joints \['l_pinky_pip', 'l_pinky_dip'\].*connect_timeout_s=.*require_all"
-    ):
+    with pytest.raises(RuntimeError, match=r"for joints \['l_pinky_pip', 'l_pinky_dip'\].*connect_timeout_s="):
         t.connect()
     assert sdk.disconnected == [t.device_name] and not sdk.enabled
 
 
-def test_a_partial_hand_watches_the_joints_that_report(fake_sdk):
-    """Joints that never report are not stale; a watched joint that stops reporting is."""
-    fake_sdk(online=16)
-    t = _hand2_transport(require_all_joints=False, joint_names=WujiHand2Beta2_L().dofs_name)
+def test_a_joint_that_stops_reporting_is_stale(fake_sdk):
+    fake_sdk()
+    t = _hand2_transport(joint_names=WujiHand2Beta2_L().dofs_name)
     t.connect()
-    assert t._watched.sum() == 16 and t.stale() is None
+    assert t.stale() is None
     t._joint_t[3] -= 10.0
     assert t.stale() == "joint feedback stale for ['l_thumb_ip']"
     t._last_state_t -= 10.0
@@ -1007,19 +969,19 @@ def test_hand2_faults_dismiss_warnings_and_latch_errors(fake_sdk):
     sdk = fake_sdk()
     t = _hand2_transport()
     t.connect()
-    sdk.diag_cb(SimpleNamespace(joints=[SimpleNamespace(nid=2, mcu_temp_c_fb=40.0, error_code_current=1)]))
+    sdk.diag_cb(sdk.diag_frame(nids=[2], errors={2: 1}, temp=40.0))
     assert t.fault() is None  # a warning is logged once, then dismissed
-    sdk.diag_cb(SimpleNamespace(joints=[SimpleNamespace(nid=7, mcu_temp_c_fb=41.0, error_code_current=9)]))
+    sdk.diag_cb(sdk.diag_frame(nids=[7], errors={7: 9}, temp=41.0))
     assert t.fault() == "joint 'sdk[5]' (nid=7) error 0x0009 E9 [error]  ()"
-    assert t.temp_summary() == "40.0-41.0 C (mean 40.5)"
+    assert t.temp_summary() == "40.0-41.0 C (mean 40.0)"  # 19 joints at 40 C since enable(), nid 7 at 41 C
 
 
 def test_hand2_a_later_warning_does_not_unlatch_an_error(fake_sdk):
     sdk = fake_sdk()
     t = _hand2_transport()
     t.connect()
-    sdk.diag_cb(SimpleNamespace(joints=[SimpleNamespace(nid=7, mcu_temp_c_fb=40.0, error_code_current=9)]))
-    sdk.diag_cb(SimpleNamespace(joints=[SimpleNamespace(nid=7, mcu_temp_c_fb=40.0, error_code_current=1)]))
+    sdk.diag_cb(sdk.diag_frame(nids=[7], errors={7: 9}))
+    sdk.diag_cb(sdk.diag_frame(nids=[7], errors={7: 1}))
     assert t.fault() == "joint 'sdk[5]' (nid=7) error 0x0009 E9 [error]  ()"
 
 

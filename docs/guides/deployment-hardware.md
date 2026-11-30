@@ -404,9 +404,12 @@ package. It is not on PyPI and no Eden extra installs it: get it from RoboTera w
 ### Install
 
 - **Hand 1** needs `wujihandpy` (`pip install wujihandpy==1.5.1`, the version upstream pins).
-- **Hand 2** needs `wuji_sdk`, the `wuji` extra: `pip install "eden-world[wuji]"`, or
-  `uv sync --inexact --extra wuji` in a checkout. It is Linux-only (manylinux wheels for x86-64 and
-  aarch64); elsewhere the extra installs nothing.
+- **Hand 2** needs `wuji_sdk` 2026.11.23 or later, the `wuji` extra: `pip install "eden-world[wuji]"`,
+  or `uv sync --inexact --extra wuji` in a checkout. It is Linux-only (manylinux wheels for x86-64 and
+  aarch64); elsewhere the extra installs nothing. The hand needs firmware 3.1.0 or later for MIT_V2.
+  Check it with `wuji upgrade --check` and update with `wuji upgrade --sn <SN>`
+  ([Wuji CLI](https://github.com/wuji-technology/wuji-cli)); do not cut power or unplug the Ethernet
+  cable while it flashes.
 
 Both are imported at `connect`, so neither is needed to construct the backend or to run it against a
 simulator.
@@ -423,49 +426,39 @@ simulator.
   (Hand 1 and the `wuji-mjlab` task models) and `{r,l}_thumb_cmc_flex` … `{r,l}_pinky_dip`
   (Hand2Beta2) onto that order, so a robot may declare its DOFs in any order. A robot outside those
   classes must name its generation: `WujiHandDeployment.configure(hand="hand2")`.
-- **Gains are programmed once, at connect.** Hand 2 takes `mit_kp` / `mit_kd` (one value, or a
-  pattern-keyed dict covering all 20) and a current limit `effort_limit_a`, in the units of its
-  `control_mode`:
-    - `"mit"` (default, any firmware): legacy MIT. Gains are in firmware MIT units and the limit is
-      a current in A.
-    - `"mit_v2"` (firmware 3.1.0+ and `wuji-sdk` 2026.11.23+): gains are in N·m/rad and N·m·s/rad and
-      the limit is a torque in N·m, so the robot's own gains and force limits are programmed with no
-      conversion. All 20 joints must be online.
+- **Gains are programmed once, at connect.** Hand 2 runs MIT_V2, a joint-space PD loop that computes
+  `kp * (q_des - q) + kd * (dq_des - dq)` and clamps it to a torque limit, the same law as the
+  simulated joint PD actuator. It takes `mit_kp` / `mit_kd` in N·m/rad and N·m·s/rad (one value, or a
+  pattern-keyed dict covering all 20) and a torque limit in N·m, programmed with no conversion. The
+  legacy MIT mode, whose gains are in firmware units, is deprecated upstream and no longer supported.
 
-    Before writing the gains, the deploy disables the joints and selects the mode: the effort limit is
-    in A in MIT mode and in N·m in Position and MIT_V2, and the hand stays in the mode the last program
-    left it in. It then reads the limits and gains back and refuses to enable the hand if an online
-    joint holds other values. The connect log names the firmware version. Legacy MIT needs `wuji-sdk`
-    2026.11.9 or later. Hand 1 runs its own position loop, so it refuses `deploy_kp_kd_scale`, gains
-    and `control_mode`; soften it with `effort_limit_a` (default 0.5 A). Both refuse
+    Before writing the gains, the deploy refuses a hand with fewer than 20 joints online or firmware
+    older than 3.1.0, then disables the joints and selects MIT_V2: the hand stays in the mode the last
+    program left it in, and the effort limit is in A in legacy MIT and in N·m in Position and MIT_V2.
+    It reads the limits and gains back and refuses to enable the hand if a joint holds other values.
+    MIT_V2's gains reset to 0 when the hand reboots, so every connect writes and checks them. After
+    `enable()` it waits up to `connect_timeout_s` for every joint's status word to read Enabled, and
+    refuses the run on a timeout or a fault (a joint enabled with zero gains reports
+    `MitV2GainsUninitialized`, 0x2124). During the run a joint that leaves Enabled is a fault. The
+    connect log names the firmware version. Hand 1 runs its own position loop, so it refuses
+    `deploy_kp_kd_scale` and gains; soften it with `effort_limit_a` (default 0.5 A). Both refuse
     `--disable_joints`.
 
     !!! note "Hand 2's defaults come from the robot options"
         Left unset, `mit_kp` / `mit_kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
-        times `deploy_kp_kd_scale`. In `"mit_v2"` those are programmed as they are. In `"mit"` they
-        are converted from N·m/rad to MIT units through each joint's `WujiHand2Actuator` spec in
-        `dofs_spec` (divided by `TORQUE_CONSTANT` x 1.9115 A per unit); for `WujiHand2Beta2` that is
-        upstream pen spin's kp 3.0 and kd 0.075 / 0.07 / 0.05 / 0.05 on joints 1-4 of each finger.
-        Firmware v2.13.1 and v3.0.0 convert at 1.98413 A per unit, so in `"mit"` those hands run 3.8%
-        stiffer than the simulated gains; `"mit_v2"` has no such factor. The deploy reports the
-        programmed gains in joint space and warns per slot whose training gains differ. In `"mit"`, a
-        robot with no such specs must set `mit_kp` and `mit_kd`, and its slots are compared with the
-        boot slot instead.
+        times `deploy_kp_kd_scale`, and the torque limit to the robot's `default_dofs_force_limits`,
+        the ceiling the policy trained with. For `WujiHand2Beta2` the gains are upstream pen spin's,
+        and the limits are 1.5 A through each motor's torque constant. An explicit `effort_limit_a`
+        replaces the limits with that current through each joint's `WujiHand2Actuator` spec in
+        `dofs_spec` (so it needs the specs), and the deploy warns per joint where the result differs
+        from the trained limit. The deploy reports the programmed gains in joint space and warns per
+        slot whose training gains differ.
 
-        In `"mit"`, `effort_limit_a` defaults to the robot's `current_limit_a`, the current its force
-        limits were trained at (1.5 A for `WujiHand2Beta2`, upstream pen spin's operating point), or
-        to 1.0 A for a robot that declares none. In `"mit_v2"`, the torque limit defaults to the
-        robot's `default_dofs_force_limits`, and an explicit `effort_limit_a` becomes each joint's
-        torque through its motor's `TORQUE_CONSTANT` (so it needs the specs). At connect the deploy
-        compares the torque ceiling it programs with the deployed robot's `default_dofs_force_limits`
-        and warns per joint where they differ, with the share of the trained ceiling the hand gets. In
-        either mode that catches an explicit `effort_limit_a`. In `"mit"` it also catches a checkpoint
-        replayed from a `config.json` saved before the Wuji Hand 2 calibration (kp 50, kd 5, 5 N·m on
-        every joint): its gains convert to MIT kp 59 to 235 and kd 5.9 to 23.5, against the firmware's
-        3.0 / 0.05, and at 1.5 A the hand gives 3% to 13% of the torque it trained with. Retrain such a
-        checkpoint on the calibrated hand before running it live. `"mit_v2"` programs that checkpoint's
-        5 N·m as its limit, so the check stays silent there. In `"mit"` without motor specs the ceiling
-        in N·m is unknown and is not checked.
+    !!! warning "A checkpoint runs at the gains and limits it trained with"
+        MIT_V2 programs a checkpoint's own gains and force limits. A `config.json` saved before the
+        Wuji Hand 2 calibration (kp 50, kd 5, 5 N·m on every joint) therefore runs the hand at kp 50
+        and up to 5 N·m, where legacy MIT clipped it at 1.5 A. Retrain such a checkpoint on the
+        calibrated hand before running it live.
 
 - **Streaming.** `stream_mode="sync"` (default) interpolates `servo_hz` (default 200) sub-targets
   across each control period and blocks until the period's deadline, chained from the previous one,
