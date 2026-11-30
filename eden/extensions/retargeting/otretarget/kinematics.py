@@ -212,6 +212,23 @@ class RigKinematics:
         return welded
 
     @property
+    def link_rigid_root(self) -> np.ndarray:
+        """``(L,)`` per link, the link it moves rigidly with: up through fixed joints, within its own entity.
+
+        The weld that attaches a child entity is the rig's, not the asset's, so an attached entity's root is its own.
+        """
+        entity = np.empty(len(self.link_names), dtype=np.int64)
+        for e, links in enumerate(self._entity_link_slices):
+            entity[links] = e
+        welded, root = self.link_welded, np.arange(len(self.link_names))
+        for li in range(len(root)):
+            c = li
+            while welded[c] and entity[self.link_parent[c]] == entity[c]:
+                c = int(self.link_parent[c])
+            root[li] = c
+        return root
+
+    @property
     def link_contact_exclusions(self) -> set[tuple[int, int]]:
         """``{(i, j)}`` with ``i < j``: rig link pairs the asset never lets collide (an MJCF's ``<contact><exclude>``)."""
         pairs = set()

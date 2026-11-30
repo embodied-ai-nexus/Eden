@@ -98,6 +98,15 @@ def test_the_wuji_preset_takes_each_hand_and_lets_it_close(left, right):
         assert len(ret.robot_probes) - len(padless.robot_probes) == int(
             (ret.robot_probes.carrier == palm).sum() - (padless.robot_probes.carrier == palm).sum()
         )
+        # Naming a part gives it probes of its own and leaves the surface as it was: it is still bolted on, so its
+        # underside and the fingertip under it stay buried. Weighting it then works.
+        pad = "r_index_finger_tip_sensor_frame"
+        groups = [[h, r + [pad] if "r_index_finger_distal" in r else r] for h, r in options["correspondences"]]
+        named = OTRetargeter(
+            env, OTRetargeter.configure(**{**options, "correspondences": groups, "link_weights": {pad: 2.0}})
+        )
+        assert ret.kin.link_index(pad) in named.robot_probes.carrier
+        assert len(named.robot_probes) == len(ret.robot_probes)
 
     q = ret._q_tpose.copy()
     for joint, value in _FIST.items():

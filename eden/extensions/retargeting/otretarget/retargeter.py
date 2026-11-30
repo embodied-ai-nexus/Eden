@@ -575,8 +575,9 @@ class OTRetargeter(RetargetingBase):
             [re.escape(name) for name in exclude_names],
             self.use_visual_mesh,
         )
-        # A link and its parts are one body, whose surface is what faces out: a probe facing another of the body's
-        # links within COVER_REACH (a phalanx under its sleeve, the sleeve's inner face over the phalanx) is none.
+        # Links fixed to one another are one rigid body, named or not, whose surface is what faces out: a probe facing
+        # another of the body's links within COVER_REACH (a phalanx under its sleeve, the sleeve's inner face over the
+        # phalanx, a palm against its mount plate) is none.
         self._body_covers = self._body_covers_of_links()
         keep = np.ones(len(probes), dtype=bool)
         for li in self._body_covers:
@@ -760,19 +761,22 @@ class OTRetargeter(RetargetingBase):
         collect(self.addons)
         return named
 
-    def _to_carrier(self, li: int) -> tuple[np.ndarray, np.ndarray]:
-        """``(R, t)`` taking link ``li``'s frame to its surface carrier's (fixed, so read at the T-pose)."""
-        c = int(self.surface_carrier[li])
+    def _to_root(self, li: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(R, t)`` taking link ``li``'s frame to its rigid root's (``RigKinematics.link_rigid_root``; fixed, so
+        read at the T-pose)."""
+        c = int(self.kin.link_rigid_root[li])
         rot_c, rot_l = self._tpose_link_rot[c], self._tpose_link_rot[li]
         return rot_c.T @ rot_l, rot_c.T @ (self._tpose_link_pos[li] - self._tpose_link_pos[c])
 
     def _body_covers_of_links(self) -> dict[int, trimesh.Trimesh]:
-        """``{rig link: mesh}`` per link of a body with parts: the body's other links, in the carrier's frame.
+        """``{rig link: mesh}`` per link of a rigid body: the body's other links, in the body root's frame.
 
-        A body is a link with the parts that hand it their surface (``correspondences``). A link alone is no body
-        and gets no entry.
+        A rigid body is the links fixed to one another within an entity (``RigKinematics.link_rigid_root``), named
+        or not: naming a part gives it probes of its own but leaves it as bolted on as before. A link alone is no
+        body and gets no entry.
         """
-        kin, carrier = self.kin, self.surface_carrier
+        kin = self.kin
+        root = kin.link_rigid_root
         links = {link.name: link for ent in kin.entities for link in ent.links}
         meshes: dict[int, trimesh.Trimesh] = {}
         for li, name in enumerate(kin.link_names):
@@ -780,13 +784,13 @@ class OTRetargeter(RetargetingBase):
             if len(geoms) == 0:
                 continue
             mesh = get_link_mesh(links[name], use_visual_mesh=self.use_visual_mesh)
-            rot, offset = self._to_carrier(li)
+            rot, offset = self._to_root(li)
             meshes[li] = trimesh.Trimesh(
                 np.asarray(mesh.vertices) @ rot.T + offset, np.asarray(mesh.faces), process=False
             )
         bodies: dict[int, list[int]] = {}
         for li in meshes:
-            bodies.setdefault(int(carrier[li]), []).append(li)
+            bodies.setdefault(int(root[li]), []).append(li)
         return {
             li: trimesh.util.concatenate([meshes[other] for other in members if other != li])
             for members in bodies.values()
@@ -795,11 +799,12 @@ class OTRetargeter(RetargetingBase):
         }
 
     def _buried(self, li: int, points: np.ndarray, normals: np.ndarray) -> np.ndarray:
-        """``(N,)`` whether surface points of link ``li`` (its frame) face another link of its body within reach."""
+        """``(N,)`` whether surface points of link ``li`` (its frame) face another link of its rigid body within
+        reach."""
         cover = self._body_covers.get(li)
         if cover is None:
             return np.zeros(len(points), dtype=bool)
-        rot, offset = self._to_carrier(li)
+        rot, offset = self._to_root(li)
         return covered(points @ rot.T + offset, normals @ rot.T, cover)
 
     def _refuse_idle_link_weights(self) -> None:
