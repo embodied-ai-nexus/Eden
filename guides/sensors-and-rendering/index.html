@@ -5607,7 +5607,7 @@ flange:</p>
 <tr>
 <td><code>follow_entity_name</code></td>
 <td><code>""</code></td>
-<td>Follow an entity, keeping the camera's orientation.</td>
+<td>Follow an entity, keeping the camera's orientation. <code>cam_pos</code> / <code>cam_lookat</code> are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves.</td>
 </tr>
 <tr>
 <td><code>attach_entity_name</code>, <code>attach_link_name</code>, <code>attach_offset</code>, <code>attach_quat</code></td>
@@ -5632,7 +5632,10 @@ flange:</p>
 </tbody>
 </table>
 <p><code>follow_entity_name</code> and the <code>attach_*</code> fields exclude each other. An entity name that does not exist raises at build
-and lists the scene's entities.</p>
+and lists the scene's entities. A legacy camera follows, and so does a Nyx camera sensor (every camera in a Nyx
+splat env), which Eden moves before each step's first <code>render_rgb()</code> or <code>read()</code>; a Nyx camera takes one pose for
+every env, so it follows only with <code>num_envs=1</code>. Genesis' own camera sensors move only by attaching to a link, so a
+camera with their <code>sensor_options</code> raises at build when <code>follow_entity_name</code> is set.</p>
 <h3 id="reading-images">Reading images<a class="headerlink" href="#reading-images" title="Permanent link">&para;</a></h3>
 <p>On a built env, a camera renders on demand:</p>
 <table>
