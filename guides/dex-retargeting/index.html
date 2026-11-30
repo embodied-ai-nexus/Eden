@@ -5246,6 +5246,16 @@ detector uses. Importing <code>eden.extensions.retargeting</code> or the preset 
 <td><code>WujiHand2Beta2_L</code></td>
 <td>as above, left hand</td>
 </tr>
+<tr>
+<td><code>wuji_hand2_2_right_dexpilot</code></td>
+<td><code>WujiHand2_2_R(with_mount=False)</code></td>
+<td>as above; hand2_2 with its cover, rooted at <code>r_wrist</code></td>
+</tr>
+<tr>
+<td><code>wuji_hand2_2_left_dexpilot</code></td>
+<td><code>WujiHand2_2_L(with_mount=False)</code></td>
+<td>as above, left hand</td>
+</tr>
 </tbody>
 </table>
 <p>Each preset's robot is a fixed-base hand at <code>default_root_pos=(0.0, 0.0, 0.2)</code>. Build a one-env scene with it and
@@ -5527,7 +5537,8 @@ CLI, its name to <code>POSITION_PRESET_NAMES</code> if it is a position preset.<
 </tbody>
 </table>
 <p>The Wuji Glove recipes (<code>examples/recipes/teleop/wuji/</code>) drive a Wuji hand through the
-<code>wuji_hand2beta2_*_dexpilot</code> presets; see <a href="../teleoperation/">Teleoperation</a>.</p>
+<code>wuji_hand2beta2_*_dexpilot</code> presets, or the <code>wuji_hand2_2_*_dexpilot</code> ones with <code>--model hand2_2</code>; see
+<a href="../teleoperation/">Teleoperation</a>.</p>
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../retargeting/">Retargeting</a>: <code>eden retarget dex</code> and the full-body backends.</li>

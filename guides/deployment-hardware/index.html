@@ -6050,8 +6050,8 @@ package. It is not on PyPI and no Eden extra installs it: get it from RoboTera w
 <li>The hand has no IMU: <code>read_state</code> reports an identity orientation.</li>
 </ul>
 <h2 id="wuji-hand-1-and-hand-2">Wuji Hand 1 and Hand 2<a class="headerlink" href="#wuji-hand-1-and-hand-2" title="Permanent link">&para;</a></h2>
-<p><code>WujiHandDeployment</code> (<code>eden/extensions/deployment/wuji_hand.py</code>) is bound to <code>WujiHand1*</code> and
-<code>WujiHand2Beta2*</code>, left and right.</p>
+<p><code>WujiHandDeployment</code> (<code>eden/extensions/deployment/wuji_hand.py</code>) is bound to <code>WujiHand1*</code>,
+<code>WujiHand2Beta2*</code> and <code>WujiHand2_2*</code>, left and right.</p>
 <h3 id="install_1">Install<a class="headerlink" href="#install_1" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Hand 1</strong> needs <code>wujihandpy</code> (<code>pip install wujihandpy==1.5.1</code>, the version upstream pins).</li>
@@ -6097,7 +6097,7 @@ and <code>control_mode</code>; soften it with <code>effort_limit_a</code> (defau
 <p>Left unset, <code>mit_kp</code> / <code>mit_kd</code> default to the robot's <code>default_dofs_kp</code> / <code>default_dofs_kd</code>
 times <code>deploy_kp_kd_scale</code>. In <code>"mit_v2"</code> those are programmed as they are. In <code>"mit"</code> they
 are converted from N·m/rad to MIT units through each joint's <code>WujiHand2Actuator</code> spec in
-<code>dofs_spec</code> (divided by <code>TORQUE_CONSTANT</code> x 1.9115 A per unit); for <code>WujiHand2Beta2</code> that is
+<code>dofs_spec</code> (divided by <code>TORQUE_CONSTANT</code> x 1.9115 A per unit); for <code>WujiHand2Beta2</code> and <code>WujiHand2_2</code> that is
 upstream pen spin's kp 3.0 and kd 0.075 / 0.07 / 0.05 / 0.05 on joints 1-4 of each finger.
 Firmware v2.13.1 and v3.0.0 convert at 1.98413 A per unit, so in <code>"mit"</code> those hands run 3.8%
 stiffer than the simulated gains; <code>"mit_v2"</code> has no such factor. The deploy reports the
@@ -6105,7 +6105,7 @@ programmed gains in joint space and warns per slot whose training gains differ. 
 robot with no such specs must set <code>mit_kp</code> and <code>mit_kd</code>, and its slots are compared with the
 boot slot instead.</p>
 <p>In <code>"mit"</code>, <code>effort_limit_a</code> defaults to the robot's <code>current_limit_a</code>, the current its force
-limits were trained at (1.5 A for <code>WujiHand2Beta2</code>, upstream pen spin's operating point), or
+limits were trained at (1.5 A for <code>WujiHand2Beta2</code> and <code>WujiHand2_2</code>, upstream pen spin's operating point), or
 to 1.0 A for a robot that declares none. In <code>"mit_v2"</code>, the torque limit defaults to the
 robot's <code>default_dofs_force_limits</code>, and an explicit <code>effort_limit_a</code> becomes each joint's
 torque through its motor's <code>TORQUE_CONSTANT</code> (so it needs the specs). At connect the deploy

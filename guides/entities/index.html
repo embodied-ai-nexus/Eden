@@ -6238,9 +6238,10 @@ the <em>base link</em>, the first link Genesis builds:</p>
 <p>A free joint on any <em>other</em> body (a second top-level body, or a free body in a file that authors geoms directly
 under <code>&lt;worldbody&gt;</code>, where Genesis keeps a <code>world</code> link first) is not a floating base Eden can pose: load that
 body as its own entity. A welded child is exempt, because attaching removes its base joints.</p>
-<p>The robosuite and LIBERO object families rewrite their MJCF from the flag at load (their class sets
-<code>mjcf_follows_is_fixed_base = True</code>), so for them the option is the source of truth. <code>eden view</code> and <code>eden
-arrange</code> pin or free an entity only where the flag reaches the asset.</p>
+<p>The robosuite and LIBERO object families and the Wuji Hand 2 hand2_2 presets rewrite their MJCF from the flag at load
+(each class sets <code>mjcf_follows_is_fixed_base = True</code> and adds or removes the root body's free joint in
+<code>resolve_runtime_file</code>), so for them the option is the source of truth. <code>eden view</code> and <code>eden arrange</code> pin or free an
+entity only where the flag reaches the asset.</p>
 <p>For a primitive, <code>fixed=True</code> and <code>is_fixed_base=True</code> mean the same thing.</p>
 <h2 id="poses-and-frames">Poses and frames<a class="headerlink" href="#poses-and-frames" title="Permanent link">&para;</a></h2>
 <h3 id="which-frame-relativefalse-vs-relativetrue">Which frame? <code>relative=False</code> vs <code>relative=True</code><a class="headerlink" href="#which-frame-relativefalse-vs-relativetrue" title="Permanent link">&para;</a></h3>

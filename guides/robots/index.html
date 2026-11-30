@@ -5786,6 +5786,18 @@ welded hand's mass and not a moulded one as well.</p>
 <td>20 (root link is the mount plate)</td>
 <td><code>hands/wuji_hand2beta2/</code></td>
 </tr>
+<tr>
+<td><code>WujiHand2_2_L</code>, <code>WujiHand2_2_R</code></td>
+<td><code>wuji_hand2_2_l</code>, <code>wuji_hand2_2_r</code></td>
+<td>20 (with the cover; root link is the mount plate)</td>
+<td><code>hands/wuji_hand2_2/</code></td>
+</tr>
+<tr>
+<td><code>WujiHand2_2Skeleton_L</code>, <code>WujiHand2_2Skeleton_R</code></td>
+<td><code>wuji_hand2_2_skeleton_l</code>, <code>wuji_hand2_2_skeleton_r</code></td>
+<td>20 (bare; root link is the mount plate)</td>
+<td><code>hands/wuji_hand2_2/</code></td>
+</tr>
 </tbody>
 </table>
 <div class="admonition warning">
@@ -5944,13 +5956,13 @@ payload).</p>
 <tr>
 <td><code>G1Wuji</code></td>
 <td><code>g1_wuji</code></td>
-<td><code>G1Dofs29NoHands</code> + <code>WujiHand2Beta2WithMount_L</code> / <code>_R</code></td>
+<td><code>G1Dofs29NoHands</code> + <code>WujiHand2_2_L</code> / <code>_R</code></td>
 <td><code>left_ee_link</code>, <code>right_ee_link</code></td>
 </tr>
 <tr>
 <td><code>OliWuji</code></td>
 <td><code>oli_wuji</code></td>
-<td><code>OliNoHands</code> + <code>WujiHand2Beta2WithMount_L</code> / <code>_R</code></td>
+<td><code>OliNoHands</code> + <code>WujiHand2_2_L</code> / <code>_R</code></td>
 <td><code>left_hand_mount</code>, <code>right_hand_mount</code></td>
 </tr>
 </tbody>
@@ -6056,6 +6068,32 @@ v3.0.0 use 1.98413, so on those versions the hand runs 3.8% stiffer than the sim
 deploying with <code>control_mode="mit_v2"</code> (firmware 3.1.0+) programs the joint-space gains directly. The specs hold no
 operating point: the current a task runs the hand at, and so its force limits, belong to the robot
 (<code>_WujiHand2Beta2.current_limit_a</code>, 1.5 A, pen spin's operating point).</p>
+<p><code>WujiHand2_2</code> is the current revision of the hand and the one Wuji's
+<a href="https://github.com/wuji-technology/wuji-sim">wuji-sim</a> simulates, rooted at the wrist adapter plate (<code>{r,l}_mount</code>).
+<code>WujiHand2_2_*</code> carries Wuji's cover: 21 rigid pieces fixed to the palm and the finger
+segments, with their own collision meshes and 95.8 g in all (0.7836 kg with the hand, from Wuji's weighing data;
+upstream models no deformation). <code>WujiHand2_2Skeleton_*</code> is the bare hand (0.6878 kg). Both load upstream's MJCF
+rather than its URDF, for its contact excludes, which a URDF cannot carry: from the URDF the covered hand collides
+with itself on the way into a fist. On the bare hand the excludes are the 15 pairs that overlap by assembly. With the
+cover they are 344, and 334 of them pair a cover piece or a fingertip sensor pad with another part of the hand, most
+of those apart at the zero pose: upstream lets the cover pass through what it can reach, so the covered hand's
+self-contact is mostly between its bare links, under the cover. The otretarget retargeter skips the same pairs in its
+self-collision check.</p>
+<p>Upstream's MJCF has no free joint, so at load a hand2_2 preset adds one on the mount plate for its default free base,
+and none for <code>is_fixed_base=True</code>. The same step moves the MJCF's group-2 collision geoms, each a copy of a visual
+geom's mesh, to group 3, so Genesis collides with them and does not draw each surface twice. <code>OliWuji</code> and <code>G1Wuji</code>
+carry the covered <code>WujiHand2_2_*</code>; pass <code>left_hand=WujiHand2_2Skeleton_L()</code> / <code>right_hand=WujiHand2_2Skeleton_R()</code>
+for the bare hand, which the otretarget <code>g1_wuji</code> / <code>oli_wuji</code> presets take too. A hand2_2 preset is also the <code>hand</code>
+of a <code>DexManipulatorOptions</code> arm rig. The fingers run along the hand's -z, so on a flange whose +z points away from
+the arm, as FR3's <code>attachment</code> does, weld it with <code>attach_quat=(0, 1, 0, 0)</code>.</p>
+<p>A hand used on its own wants its root at the wrist: <code>with_mount=False</code> drops the 69 g plate at load and roots the
+hand at <code>{r,l}_wrist</code>, so the root pose and <code>default_root_pos</code> refer to the wrist, the frame the Wuji Glove reports
+in. The <code>wuji_hand2_2_*_dexpilot</code> dex-retargeter presets use it, and so can a task that places a free hand by its
+wrist, such as the piano task.</p>
+<p>The hand2_2 presets run wuji-mjlab's pen-spin gains at a 1.5 A current limit, with wuji-sim's joint dynamics: the
+per-joint armature that the motor specs average (set on the robot, not averaged per motor) and zero friction loss
+and damping, which wuji-sim leaves unidentified. To train against identified values, pass them as
+<code>default_dofs_frictionloss</code> / <code>default_dofs_damping</code>, on the hands of <code>OliWuji</code> and <code>G1Wuji</code> too.</p>
 <h2 id="adding-a-robot">Adding a robot<a class="headerlink" href="#adding-a-robot" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Get the asset.</strong> Put the URDF / MJCF (and its meshes) where <code>file</code> can reach it: a local path while you
