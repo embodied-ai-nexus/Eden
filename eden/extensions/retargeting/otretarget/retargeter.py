@@ -299,7 +299,7 @@ class OTRetargeter(RetargetingBase):
     Rationale and measurements for the options that depart from the paper:
     ``examples/recipes/retargeting/otretarget/README.md``.
 
-    Parameters
+    Attributes
     ----------
     hand_entity_names : list[str]
         Entities welded below ``entity_name`` (e.g. ``["left_hand", "right_hand"]``) that form one rig with it.

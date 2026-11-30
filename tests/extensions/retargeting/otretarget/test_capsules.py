@@ -50,13 +50,14 @@ def test_excluded_name_pairs_are_not_checked_in_either_order():
 
 def test_a_part_fixed_to_a_link_is_filtered_like_that_link():
     """A pad on link 1 (``link_body`` 1): never against link 1 itself or link 1's neighbours, nor against a link
-    ``exclude`` pairs with link 1's name; still against a link far from link 1."""
+    ``exclude`` pairs with link 1's name; still against a link far from link 1.
+    """
     rod = np.stack([np.linspace(0, 0.2, 50), np.zeros(50), np.zeros(50)], 1)
     parent = np.array([-1, 0, -1, 1])  # 0 - 1, a lone link 2, and pad 3 fixed to 1
     pos = np.array([[0.0, 0, 0], [0.0, 0.5, 0], [0.0, 1.0, 0], [0.0, 1.5, 0]])
     rot = np.tile(np.eye(3), (4, 1, 1))
     names = ["r_wrist", "r_index_finger_proximal", "r_middle_finger_proximal", "r_index_palm_cover"]
-    common = dict(radius_quantile=1.0, link_names=names, link_body=np.array([0, 1, 2, 1]))
+    common = {"radius_quantile": 1.0, "link_names": names, "link_body": np.array([0, 1, 2, 1])}
     caps = build_link_capsules({i: rod for i in range(4)}, parent, [(pos, rot)], **common)
     kept = {tuple(sorted(caps.link[p])) for p in caps.pairs}
     assert (1, 3) not in kept and (0, 3) not in kept  # its own link, and that link's parent
@@ -85,7 +86,8 @@ def test_pairs_the_asset_excludes_are_not_checked():
 
 def test_a_fixed_link_between_two_jointed_ones_adds_no_level_to_adjacency():
     """A (0) -> L (1, fixed to A) -> B (2) -> C (3): with L part of A, C's grandparent body is A, so neither L-C nor
-    A-C is checked, as in a model whose loader merged L into A."""
+    A-C is checked, as in a model whose loader merged L into A.
+    """
     rod = np.stack([np.linspace(0, 0.02, 50), np.zeros(50), np.zeros(50)], 1)
     parent = np.array([-1, 0, 1, 2])
     pos = np.array([[0.0, 0, 0], [0.0, 0.5, 0], [0.0, 1.0, 0], [0.0, 1.5, 0]])
