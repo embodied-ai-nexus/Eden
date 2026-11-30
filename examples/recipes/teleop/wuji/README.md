@@ -110,7 +110,7 @@ raw glove data in a scene.
 **`glove_teleop.py`** — input and output in one viewer. The glove's live hand skeleton is
 drawn as debug spheres **25 cm to the left**, turned to face the same way as the robot
 (fingers up, palm forward) so the mimicry is readable at a glance, and the **Wuji Hand 2**
-beside it (beta2, or hand2_2 with `--model hand2_2`) is driven by the retargeted pose. Both fingertip sets carry the same
+(hand2_2, with its cover) beside it is driven by the retargeted pose. Both fingertip sets carry the same
 contact markers, so a grasp shows up on the operator's hand *and* on the robot finger it
 maps to. `--no-skeleton` hides the operator's hand if you only want the robot.
 
@@ -124,9 +124,10 @@ glove.keypoints()  ->  retarget (--retargeter)  ->  control_dofs_pos
 hand, ~0.2 ms a frame, and it follows every joint. `--retargeter dexpilot` is Eden's
 `DexRetargeter`, which matches **fingertip vectors only**. On a human-sized hand that leaves
 the PIP / DIP joints under-constrained: a half-curled fingertip can also be reached by
-bending the MCP alone, and on synthetic curls dexpilot does exactly that (index MCP/PIP/DIP
-34/40/29 deg -> 28/45/23, middle -> 54/7/1), where the vendor solver returns 34/48/31 and
-43/30/32. Prefer `wuji` for the Wuji Hand 2; dexpilot is the route to *other* hands.
+bending the MCP alone, and on synthetic curls dexpilot does exactly that (measured on the
+beta2 model this recipe drove before hand2_2, whose fingertips sit within 1.5 mm of hand2_2's:
+index MCP/PIP/DIP 34/40/29 deg -> 28/45/23, middle -> 54/7/1), where the vendor solver returns
+34/48/31 and 43/30/32. Prefer `wuji` for the Wuji Hand 2; dexpilot is the route to *other* hands.
 
 The dexpilot preset's `scaling_factor` is **1.05**, not the 1.5 typical of larger robot
 hands: the Wuji Hand 2's straight wrist-to-tip reach is 1.0-1.1x the glove's default hand,
@@ -139,8 +140,7 @@ triangle), because a MediaPipe detection arrives in an arbitrary camera frame. T
 output is already anchored to the hand, so that estimate is a **constant** —
 `eden.utils.devices.wuji.protocol.HAND_TO_MANO`, pinned against the upstream procedure in
 `tests/utils/devices/wuji/test_protocol.py`. Swap `--preset` (or the `HAND_PRESETS` entry) to drive a
-different dexterous hand (with `--retargeter dexpilot`); `--side left` drives the left one, and `--model hand2_2`
-the current Wuji Hand 2 model in place of beta2 (`glove_real_hand.py` takes `--model` too).
+different dexterous hand (with `--retargeter dexpilot`); `--side left` drives the left one.
 
 **`glove_real_hand.py`** — the same loop, driving a **real** Wuji Hand 2 through
 `WujiHandDeployment` (the backend `examples/recipes/deployment/real_wuji_hand2.py` uses).
