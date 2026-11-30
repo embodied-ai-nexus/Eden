@@ -371,6 +371,11 @@ for the bare hand, which the otretarget `g1_wuji` / `oli_wuji` presets take too.
 of a `DexManipulatorOptions` arm rig. The fingers run along the hand's -z, so on a flange whose +z points away from
 the arm, as FR3's `attachment` does, weld it with `attach_quat=(0, 1, 0, 0)`.
 
+A hand used on its own wants its root at the wrist: `with_mount=False` drops the 69 g plate at load and roots the
+hand at `{r,l}_wrist`, so the root pose and `default_root_pos` refer to the wrist, the frame the Wuji Glove reports
+in. The `wuji_hand2_2_*_dexpilot` dex-retargeter presets use it, and so can a task that places a free hand by its
+wrist, such as the piano task.
+
 The hand2_2 presets run wuji-mjlab's pen-spin gains at a 1.5 A current limit, with wuji-sim's joint dynamics: the
 per-joint armature that the motor specs average (set on the robot, not averaged per motor) and zero friction loss
 and damping, which wuji-sim leaves unidentified. To train against identified values, pass them as

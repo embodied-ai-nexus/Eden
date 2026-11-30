@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2, robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/teleop/wuji/glove_real_hand.py
@@ -75,7 +75,8 @@ from eden.utils.devices.wuji import protocol as P
 from eden.utils.devices.wuji.glove import load_sdk
 
 CONTROL_DT = 0.02  # 50 Hz control tick; the backend streams sub-targets inside it
-PRESET_FOR_SIDE = {"right": "wuji_hand2beta2_right_dexpilot", "left": "wuji_hand2beta2_left_dexpilot"}
+#: Wuji Hand 2 models with a dexpilot preset per side, ``wuji_{model}_{side}_dexpilot``.
+WUJI_MODELS = ("hand2beta2", "hand2_2")
 
 # The hand's own firmware MIT gains (see real_wuji_hand2.py).
 MIT_KP, MIT_KD = 3.0, 0.05
@@ -143,6 +144,9 @@ def wait_for_pose(glove: WujiGlove, frame: str) -> torch.Tensor:
 def main() -> None:
     parser = ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--side", default="right", choices=["left", "right"], help="hand to teleoperate")
+    parser.add_argument(
+        "--model", default="hand2beta2", choices=WUJI_MODELS, help="Wuji Hand 2 model the hand is (dexpilot's FK)"
+    )
     parser.add_argument("--glove-sn", default=None, help="glove serial number (default: the only glove found)")
     parser.add_argument("--hand-sn", default="", help="hand serial number (default: the only hand found)")
     parser.add_argument(
@@ -158,7 +162,7 @@ def main() -> None:
     args = parser.parse_args()
 
     # The backend is WujiHandDeployment, so the preset is always the Wuji Hand 2 of --side.
-    preset = HAND_PRESETS[PRESET_FOR_SIDE[args.side]]
+    preset = HAND_PRESETS[f"wuji_{args.model}_{args.side}_dexpilot"]
 
     # CPU by default: this env does no physics, only the dexpilot solver's FK, which syncs the
     # device ~13 times per evaluation -- 8 ms a frame on CPU vs 106 ms on GPU (the 20 ms tick).

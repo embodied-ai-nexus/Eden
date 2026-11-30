@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [robot.wuji_hand2beta2, deploy.real_robot]
+capabilities: [robot.wuji_hand2beta2, robot.wuji_hand2_2, deploy.real_robot]
 hardware: real-robot
 optional_deps: [wuji]
 run: WUJI_TELEMETRY_DISABLE=1 uv run python examples/recipes/deployment/real_wuji_hand2.py
@@ -15,7 +15,7 @@ period, and reads it back. The hand eases from its measured pose to open, then c
 ``--cycles`` times on a cosine profile, and the script prints how closely it tracked each pose.
 
 **Gains.** The hand is programmed with the MIT gains its firmware ships with (kp 3.0, kd 0.05 on
-every joint), not with the pen-spin gains the backend converts from ``WujiHand2Beta2``'s
+every joint), not with the pen-spin gains the backend converts from the robot's
 ``default_dofs_kp`` / ``default_dofs_kd`` when ``mit_kp`` / ``mit_kd`` are left unset. On firmware
 3.1.0+, ``--control-mode mit_v2`` programs the same gains converted to N·m/rad through each joint's
 motor spec, and ``--effort-limit`` becomes each motor's torque at that current.
@@ -45,6 +45,7 @@ from eden.envs.base import RLEnvBase
 from eden.extensions.deployment.base import resolve_dofs_values
 from eden.extensions.deployment.wuji_hand import WujiHandDeployment
 from eden.options import ObservationGroupOptions
+from eden.options.robots.wuji_hand2_2 import WujiHand2_2_L, WujiHand2_2_R
 from eden.options.robots.wuji_hand2beta2 import WujiHand2Beta2_L, WujiHand2Beta2_R
 from eden.utils.configs import (
     ActionManagerOptions,
@@ -55,6 +56,14 @@ from eden.utils.configs import (
 )
 
 CONTROL_DT = 0.02  # 50 Hz policy rate; the backend streams 200 Hz sub-targets inside each tick
+
+# Robot options per (--model, --side). Both models share the joint names, SDK order and motor specs.
+ROBOTS = {
+    ("hand2beta2", "right"): WujiHand2Beta2_R,
+    ("hand2beta2", "left"): WujiHand2Beta2_L,
+    ("hand2_2", "right"): WujiHand2_2_R,
+    ("hand2_2", "left"): WujiHand2_2_L,
+}
 
 # The hand's own firmware MIT gains, read back from a Hand 2 with ``hand.mit_params().get()``.
 MIT_KP, MIT_KD = 3.0, 0.05
@@ -126,6 +135,9 @@ def main():
     parser = argparse.ArgumentParser(description="Open and close a real Wuji Hand 2")
     parser.add_argument("--side", type=str, default="right", choices=["right", "left"], help="Which hand is connected")
     parser.add_argument(
+        "--model", type=str, default="hand2beta2", choices=["hand2beta2", "hand2_2"], help="Wuji Hand 2 model it is"
+    )
+    parser.add_argument(
         "--serial-number", type=str, default="", help="Hand to connect; empty connects the only hand on the bus"
     )
     parser.add_argument("--cycles", type=int, default=3, help="Number of close/open cycles")
@@ -151,7 +163,7 @@ def main():
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)
 
-    robot = WujiHand2Beta2_R() if args.side == "right" else WujiHand2Beta2_L()
+    robot = ROBOTS[args.model, args.side]()
     env = RLEnvBase.from_config(make_config(robot))
     env.build()
     env.reset()

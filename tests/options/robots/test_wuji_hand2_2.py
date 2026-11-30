@@ -25,24 +25,29 @@ from tests.support.wuji import WUJI_SIM_FIST
 pytestmark = pytest.mark.requires_genesis
 
 _TIPS = ["thumb_tip", "index_finger_tip", "middle_finger_tip", "ring_finger_tip", "pinky_tip"]
-# Entity name -> (options class, joint prefix, is_fixed_base). The ``free_*`` hands keep the presets' default free
-# base, a free joint on the mount; the others are welded to the world.
+# Entity name -> (options class, joint prefix, is_fixed_base, with_mount). The ``free_*`` hands keep the presets'
+# default free base, a free joint on the root; the others are welded to the world. The ``wrist_*`` hands drop the
+# mount plate and are rooted at the wrist.
 _HANDS = {
-    "r": (WujiHand2_2_R, "r", True),
-    "l": (WujiHand2_2_L, "l", True),
-    "skeleton_r": (WujiHand2_2Skeleton_R, "r", True),
-    "skeleton_l": (WujiHand2_2Skeleton_L, "l", True),
-    "free_r": (WujiHand2_2_R, "r", False),
-    "free_skeleton_l": (WujiHand2_2Skeleton_L, "l", False),
+    "r": (WujiHand2_2_R, "r", True, True),
+    "l": (WujiHand2_2_L, "l", True, True),
+    "skeleton_r": (WujiHand2_2Skeleton_R, "r", True, True),
+    "skeleton_l": (WujiHand2_2Skeleton_L, "l", True, True),
+    "free_r": (WujiHand2_2_R, "r", False, True),
+    "free_skeleton_l": (WujiHand2_2Skeleton_L, "l", False, True),
+    "wrist_r": (WujiHand2_2_R, "r", True, False),
+    "free_wrist_skeleton_l": (WujiHand2_2Skeleton_L, "l", False, False),
 }
+
+
+def _options(name: str, **overrides):
+    cls, _, fixed, mount = _HANDS[name]
+    return cls(**({"is_fixed_base": True} if fixed else {}), **({} if mount else {"with_mount": False}), **overrides)
 
 
 @pytest.fixture(scope="module")
 def _env():
-    hands = {
-        name: cls(default_root_pos=(0.5 * i, 0.0, 0.3), **({"is_fixed_base": True} if fixed else {}))
-        for i, (name, (cls, _, fixed)) in enumerate(_HANDS.items())
-    }
+    hands = {name: _options(name, default_root_pos=(0.5 * i, 0.0, 0.3)) for i, name in enumerate(_HANDS)}
     # An arm rig with the hand at its preset defaults, as ``test_g1_wuji`` / ``test_oli_wuji`` weld it to the
     # humanoids. The FR3 flange's +z points out of the arm and the Wuji fingers run along the hand's -z, so the mount
     # turns the hand half a turn about x; at the identity, the hand folds back into link5 and link6.
@@ -66,25 +71,26 @@ def env(_env):
 
 
 @pytest.mark.parametrize("name", _HANDS)
-def test_every_declared_joint_and_frame_resolves_on_the_mount_root(env, name):
-    """The fingertip and IMU frames are sites in upstream's MJCF; Eden's MJCF wraps each in a body Genesis keeps."""
-    hand, (cls, prefix, _) = env.entities[name], _HANDS[name]
+def test_every_declared_joint_and_frame_resolves_on_the_root(env, name):
+    """The fingertip and IMU frames are sites in upstream's MJCF; Eden's MJCF wraps each in a body Genesis keeps. The
+    root is the mount plate, or the wrist without it.
+    """
+    hand, (cls, prefix, _, mount) = env.entities[name], _HANDS[name]
     declared = cls.model_fields["dofs_name"].default
     assert hand.num_dofs == 20
     assert dofs_in_declared_order(hand, declared) == declared
-    assert hand.base_link_name == f"{prefix}_mount"
+    assert hand.base_link_name == f"{prefix}_{'mount' if mount else 'wrist'}"
     kept = _frames(prefix)
     assert set(hand.find_named_links_idx_local(kept, preserve_order=True)[0]) == set(kept)
 
 
 @pytest.mark.parametrize("name", _HANDS)
-def test_is_fixed_base_decides_whether_the_mount_carries_a_free_joint(env, name):
-    """Upstream's MJCF has no free joint: a free hand (the default) gets one on the mount at load, so a composite rig
+def test_is_fixed_base_decides_whether_the_root_carries_a_free_joint(env, name):
+    """Upstream's MJCF has no free joint: a free hand (the default) gets one on its root at load, so a composite rig
     can weld it. The saved ``file`` stays upstream's either way.
     """
-    hand, (cls, _, fixed) = env.entities[name], _HANDS[name]
-    options = cls(**({"is_fixed_base": True} if fixed else {}))
-    assert options.file == cls.model_fields["file"].default
+    hand, (cls, _, fixed, _) = env.entities[name], _HANDS[name]
+    assert _options(name).file == cls.model_fields["file"].default
     assert hand.has_immobile_base is fixed
     assert len(hand.free_joints) == (0 if fixed else 1)
     assert cls().is_fixed_base is False
@@ -158,6 +164,24 @@ def test_genesis_draws_each_surface_once_and_still_collides_with_it(env, name):
     assert len(hand.geoms) == len(list(source.iter("geom"))) - len(visual)
     if name.startswith("skeleton"):  # one visual mesh per link; the covered hand adds visual-only cylinders
         assert all(len(link.vgeoms) == len(link.geoms) for link in hand.links)
+
+
+def test_without_the_mount_the_hand_is_the_same_hand_rooted_at_its_wrist(env):
+    """``with_mount=False`` drops the 69 g plate and puts the wrist where the root was asked to be; every frame keeps
+    its place against the wrist, and the fist still brings no kept pair into contact (the fist test covers it).
+    """
+    mounted, bare = env.entities["r"], env.entities["wrist_r"]
+    for hand in (mounted, bare):
+        set_dofs(hand, {})
+    np.testing.assert_allclose(
+        link_pose(bare, "r_wrist")[0], (0.5 * list(_HANDS).index("wrist_r"), 0.0, 0.3), atol=1e-6
+    )
+    rel = [links_pos(h, _frames("r")) - links_pos(h, _frames("r"))[:1] for h in (mounted, bare)]
+    # Upstream turns the wrist 8e-6 rad from the plate, which goes with the plate: 1 um at the fingertips.
+    np.testing.assert_allclose(rel[0], rel[1], atol=1e-5)
+    masses = [sum(float(link.get_mass()) for link in h.links) for h in (mounted, bare)]
+    np.testing.assert_allclose(masses, [0.7836, 0.7146], atol=1e-6)
+    assert "r_mount" not in {link.name for link in bare.links}
 
 
 @pytest.mark.parametrize(("covered", "skeleton", "prefix"), [("r", "skeleton_r", "r"), ("l", "skeleton_l", "l")])

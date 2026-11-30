@@ -22,7 +22,8 @@ fingertip and IMU sites in empty bodies of the same names, which Genesis keeps a
 
 The model is rooted at the wrist adapter plate (``{r,l}_mount``): the root pose getters and ``default_root_pos``
 refer to the plate, and ``{r,l}_wrist`` stays a link (an MJCF keeps every body), so lookups written against the
-wrist still resolve.
+wrist still resolve. ``with_mount=False`` drops the plate at load and roots the hand at ``{r,l}_wrist``, which is
+where a hand used on its own (a fixed hand over a task, a glove-driven hand) wants its root.
 
 Like every Eden hand, the presets default to a free base, so a composite rig welds them to an arm or a humanoid
 wrist. Upstream's MJCF has no free joint: :meth:`_WujiHand2_2.resolve_runtime_file` gives the root body one at load
@@ -55,6 +56,7 @@ from eden.options.objects.mjcf_transforms import (
     clone_collision_geoms_for_rendering,
     materialize_xml,
     remove_freejoint_from_root_body,
+    root_at_child_body,
 )
 
 
@@ -126,6 +128,11 @@ class _WujiHand2_2(RobotOptions):
     # ``resolve_runtime_file`` writes ``is_fixed_base`` into the root body of whatever MJCF ``file`` names.
     mjcf_follows_is_fixed_base: ClassVar[bool] = True
 
+    # Whether the model keeps the wrist adapter plate (``{r,l}_mount``, 69 g) as its root, the flange a rig welds to
+    # an arm. False drops it at load and roots the hand at ``{r,l}_wrist``, with the root pose and
+    # ``default_root_pos`` referring to the wrist, the frame the Wuji Glove reports its skeleton in.
+    with_mount: bool = True
+
     default_dofs_pos: dict[str, float] = {"*": 0.0}
 
     default_dofs_kp: dict[str, float] = {p: m.JOINT_GAIN(_MIT_KP) for p, (m, _) in _PEN_SPIN_MOTORS.items()}
@@ -142,17 +149,20 @@ class _WujiHand2_2(RobotOptions):
     default_dofs_damping: dict[str, float] = {"*": 0.0}
 
     def resolve_runtime_file(self) -> str:
-        """``file`` as Genesis should load it: the base from ``is_fixed_base``, and each surface drawn once.
+        """``file`` as Genesis should load it: the root from ``with_mount``, the base from ``is_fixed_base``, and each
+        surface drawn once.
 
-        Genesis has no ``fixed`` switch for MJCF, so a free base (the default) puts a free joint on the root body and
-        a fixed one removes any. The MJCF pairs each visual geom with a group-2 collision geom of the same mesh, and
-        Genesis draws a collision geom of group 0-2 as a visual geom too, so each of those moves to group 3, where it
-        still collides and is not drawn. ``groups=()``: no visual copies are made, as none is missing.
+        Without the mount, the plate's body goes and ``{r,l}_wrist`` becomes the root. Genesis has no ``fixed``
+        switch for MJCF, so a free base (the default) puts a free joint on the root body and a fixed one removes any.
+        The MJCF pairs each visual geom with a group-2 collision geom of the same mesh, and Genesis draws a collision
+        geom of group 0-2 as a visual geom too, so each of those moves to group 3, where it still collides and is not
+        drawn. ``groups=()``: no visual copies are made, as none is missing.
         """
         return materialize_xml(
             self.file,
             transforms=(
                 partial(clone_collision_geoms_for_rendering, groups=()),
+                *(() if self.with_mount else (root_at_child_body,)),
                 remove_freejoint_from_root_body if self.is_fixed_base else add_freejoint_to_root_body,
             ),
             registry=self.registry,
