@@ -161,6 +161,8 @@ All hands default to a free base. Each class name ends in `_L` or `_R`; the regi
 | `WujiHand1Simplified_L`, `WujiHand1Simplified_R` | `wuji_hand1_simplified_l`, `wuji_hand1_simplified_r` | 20 (primitive collision) | `hands/wuji_hand1/` |
 | `WujiHand2Beta2_L`, `WujiHand2Beta2_R` | `wuji_hand2beta2_l`, `wuji_hand2beta2_r` | 20 | `hands/wuji_hand2beta2/` |
 | `WujiHand2Beta2WithMount_L`, `WujiHand2Beta2WithMount_R` | `wuji_hand2beta2_with_mount_l`, `wuji_hand2beta2_with_mount_r` | 20 (root link is the mount plate) | `hands/wuji_hand2beta2/` |
+| `WujiHand2_2_L`, `WujiHand2_2_R` | `wuji_hand2_2_l`, `wuji_hand2_2_r` | 20 (with the cover; root link is the mount plate) | `hands/wuji_hand2_2/` |
+| `WujiHand2_2Skeleton_L`, `WujiHand2_2Skeleton_R` | `wuji_hand2_2_skeleton_l`, `wuji_hand2_2_skeleton_r` | 20 (bare; root link is the mount plate) | `hands/wuji_hand2_2/` |
 
 !!! warning "The Inspire RH56 hands are marked unstable"
     `eden/options/robots/inspire_rh56.py` flags its base class as a placeholder whose setup is unstable: the
@@ -259,8 +261,8 @@ payload).
 | `XArm7XHand1_L`, `XArm7XHand1_R` | `xarm7_xhand1_l`, `xarm7_xhand1_r` | `Xarm7` + `XHand1_L` / `XHand1_R` | `link_eef` |
 | `KukaSharpa` | `kuka_sharpa` | `Iiwa14` + `SharpaWave_L` | `link7` |
 | `G1Inspire` | `g1_inspire` | `G1Dofs29NoHands` + `InspireRH56DFQ_L` / `_R` | `left_wrist_yaw_link`, `right_wrist_yaw_link` |
-| `G1Wuji` | `g1_wuji` | `G1Dofs29NoHands` + `WujiHand2Beta2WithMount_L` / `_R` | `left_ee_link`, `right_ee_link` |
-| `OliWuji` | `oli_wuji` | `OliNoHands` + `WujiHand2Beta2WithMount_L` / `_R` | `left_hand_mount`, `right_hand_mount` |
+| `G1Wuji` | `g1_wuji` | `G1Dofs29NoHands` + `WujiHand2_2_L` / `_R` | `left_ee_link`, `right_ee_link` |
+| `OliWuji` | `oli_wuji` | `OliNoHands` + `WujiHand2_2_L` / `_R` | `left_hand_mount`, `right_hand_mount` |
 
 `Droid` uses the hand-less Panda, the arm it was tuned on; `Droid(arm=FrankaResearch3())` gives the FR3 pairing.
 The shared pad-only Robotiq 2F85 is what lets `manipulation_lift_box` swap arms with its `--manipulator` flag
@@ -348,6 +350,36 @@ v3.0.0 use 1.98413, so on those versions the hand runs 3.8% stiffer than the sim
 deploying with `control_mode="mit_v2"` (firmware 3.1.0+) programs the joint-space gains directly. The specs hold no
 operating point: the current a task runs the hand at, and so its force limits, belong to the robot
 (`_WujiHand2Beta2.current_limit_a`, 1.5 A, pen spin's operating point).
+
+`WujiHand2_2` is the current revision of the hand and the one Wuji's
+[wuji-sim](https://github.com/wuji-technology/wuji-sim) simulates, rooted at the wrist adapter plate (`{r,l}_mount`).
+`WujiHand2_2_*` carries Wuji's cover: 21 rigid pieces fixed to the palm and the finger
+segments, with their own collision meshes and 95.8 g in all (0.7836 kg with the hand, from Wuji's weighing data;
+upstream models no deformation). `WujiHand2_2Skeleton_*` is the bare hand (0.6878 kg). Both load upstream's MJCF
+rather than its URDF, for its contact excludes, which a URDF cannot carry: from the URDF the covered hand collides
+with itself on the way into a fist. On the bare hand the excludes are the 15 pairs that overlap by assembly. With the
+cover they are 344, and 334 of them pair a cover piece or a fingertip sensor pad with another part of the hand, most
+of those apart at the zero pose: upstream lets the cover pass through what it can reach, so the covered hand's
+self-contact is mostly between its bare links, under the cover. The otretarget retargeter skips the same pairs in its
+self-collision check.
+
+Upstream's MJCF has no free joint, so at load a hand2_2 preset adds one on the mount plate for its default free base,
+and none for `is_fixed_base=True`. The same step moves the MJCF's group-2 collision geoms, each a copy of a visual
+geom's mesh, to group 3, so Genesis collides with them and does not draw each surface twice. `OliWuji` and `G1Wuji`
+carry the covered `WujiHand2_2_*`; pass `left_hand=WujiHand2_2Skeleton_L()` / `right_hand=WujiHand2_2Skeleton_R()`
+for the bare hand, which the otretarget `g1_wuji` / `oli_wuji` presets take too. A hand2_2 preset is also the `hand`
+of a `DexManipulatorOptions` arm rig. The fingers run along the hand's -z, so on a flange whose +z points away from
+the arm, as FR3's `attachment` does, weld it with `attach_quat=(0, 1, 0, 0)`.
+
+A hand used on its own wants its root at the wrist: `with_mount=False` drops the 69 g plate at load and roots the
+hand at `{r,l}_wrist`, so the root pose and `default_root_pos` refer to the wrist, the frame the Wuji Glove reports
+in. The `wuji_hand2_2_*_dexpilot` dex-retargeter presets use it, and so can a task that places a free hand by its
+wrist, such as the piano task.
+
+The hand2_2 presets run wuji-mjlab's pen-spin gains at a 1.5 A current limit, with wuji-sim's joint dynamics: the
+per-joint armature that the motor specs average (set on the robot, not averaged per motor) and zero friction loss
+and damping, which wuji-sim leaves unidentified. To train against identified values, pass them as
+`default_dofs_frictionloss` / `default_dofs_damping`, on the hands of `OliWuji` and `G1Wuji` too.
 
 ## Adding a robot
 

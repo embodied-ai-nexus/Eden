@@ -109,8 +109,8 @@ raw glove data in a scene.
 
 **`glove_teleop.py`** — input and output in one viewer. The glove's live hand skeleton is
 drawn as debug spheres **25 cm to the left**, turned to face the same way as the robot
-(fingers up, palm forward) so the mimicry is readable at a glance, and the **Wuji Hand 2
-(beta2)** beside it is driven by the retargeted pose. Both fingertip sets carry the same
+(fingers up, palm forward) so the mimicry is readable at a glance, and the **Wuji Hand 2**
+beside it (beta2, or hand2_2 with `--model hand2_2`) is driven by the retargeted pose. Both fingertip sets carry the same
 contact markers, so a grasp shows up on the operator's hand *and* on the robot finger it
 maps to. `--no-skeleton` hides the operator's hand if you only want the robot.
 
@@ -139,7 +139,8 @@ triangle), because a MediaPipe detection arrives in an arbitrary camera frame. T
 output is already anchored to the hand, so that estimate is a **constant** —
 `eden.utils.devices.wuji.protocol.HAND_TO_MANO`, pinned against the upstream procedure in
 `tests/utils/devices/wuji/test_protocol.py`. Swap `--preset` (or the `HAND_PRESETS` entry) to drive a
-different dexterous hand (with `--retargeter dexpilot`); `--side left` drives the left one.
+different dexterous hand (with `--retargeter dexpilot`); `--side left` drives the left one, and `--model hand2_2`
+the current Wuji Hand 2 model in place of beta2 (`glove_real_hand.py` takes `--model` too).
 
 **`glove_real_hand.py`** — the same loop, driving a **real** Wuji Hand 2 through
 `WujiHandDeployment` (the backend `examples/recipes/deployment/real_wuji_hand2.py` uses).

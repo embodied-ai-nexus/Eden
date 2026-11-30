@@ -2,7 +2,7 @@
 
 ---
 tier: recipe
-capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2]
+capabilities: [teleop.wuji_glove, retarget.hand, robot.wuji_hand2beta2, robot.wuji_hand2_2]
 hardware: cpu
 optional_deps: [wuji]
 run: uv run python examples/recipes/teleop/wuji/glove_teleop.py
@@ -43,6 +43,7 @@ Usage:
     uv run python examples/recipes/teleop/wuji/glove_teleop.py
     uv run python examples/recipes/teleop/wuji/glove_teleop.py --side left
     uv run python examples/recipes/teleop/wuji/glove_teleop.py --retargeter dexpilot
+    uv run python examples/recipes/teleop/wuji/glove_teleop.py --model hand2_2   # hand2_2 with its cover
 """
 
 import time
@@ -63,7 +64,8 @@ from eden.utils.devices.wuji import protocol as P
 from eden.utils.devices.wuji.glove import load_sdk
 
 FPS = 60.0
-PRESET_FOR_SIDE = {"right": "wuji_hand2beta2_right_dexpilot", "left": "wuji_hand2beta2_left_dexpilot"}
+#: Wuji Hand 2 models with a dexpilot preset per side, ``wuji_{model}_{side}_dexpilot``.
+WUJI_MODELS = ("hand2beta2", "hand2_2")
 # The operator's wrist, parked 25 cm to the left of the robot at the height the preset
 # spawns its hand root (0.2 m), so the two hands sit side by side.
 HAND_ORIGIN = np.array([0.0, 0.25, 0.2])
@@ -105,9 +107,9 @@ def finger_pressure(glove: WujiGlove) -> np.ndarray:
     return np.array([zone_peak(zones[finger].numpy()) for finger in P.FINGERS])
 
 
-def resolve_preset(name: str | None, side: str, retargeter: str) -> HandPreset:
+def resolve_preset(name: str | None, side: str, retargeter: str, model: str = "hand2beta2") -> HandPreset:
     """The ``--preset`` to drive, checked against ``--side`` and ``--retargeter`` before anything is built."""
-    default = PRESET_FOR_SIDE[side]
+    default = f"wuji_{model}_{side}_dexpilot"
     if retargeter == "wuji" and name not in (None, default):
         raise SystemExit(
             f"--preset {name!r} needs --retargeter dexpilot: the vendor solver (--retargeter wuji) only drives the "
@@ -158,10 +160,13 @@ def main() -> None:
         "--retargeter", default="wuji", choices=["wuji", "dexpilot"], help="glove -> hand joint mapping (see above)"
     )
     parser.add_argument(
+        "--model", default="hand2beta2", choices=WUJI_MODELS, help="Wuji Hand 2 model to simulate and drive"
+    )
+    parser.add_argument(
         "--preset",
         default=None,
         choices=sorted(HAND_PRESETS),
-        help="dexpilot preset (default: the Wuji Hand 2 matching --side)",
+        help="dexpilot preset (default: the Wuji Hand 2 of --model matching --side)",
     )
     parser.add_argument("--seconds", type=float, default=0.0, help="run for this long (0 = until Ctrl-C)")
     parser.add_argument(
@@ -175,7 +180,7 @@ def main() -> None:
     parser.add_argument("--gpu", action="store_true", help="run on the GPU instead of the CPU (slower here)")
     args = parser.parse_args()
 
-    preset = resolve_preset(args.preset, args.side, args.retargeter)
+    preset = resolve_preset(args.preset, args.side, args.retargeter, args.model)
 
     # CPU by default: one hand steps faster there (0.8 vs 1.7 ms), and the dexpilot solver's FK,
     # which syncs the device ~13 times per evaluation, takes 8 ms a frame vs 106 ms on GPU.
