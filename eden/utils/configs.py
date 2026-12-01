@@ -139,6 +139,37 @@ def saved_config_qualname(data: dict) -> str | None:
     return f"{module_name}.{class_name}" if module_name and class_name else None
 
 
+def config_qualname(config: Any) -> str:
+    """The ``module.Class`` of ``config``, in the form :func:`saved_config_qualname` reads off a saved one."""
+    config_class = type(config)
+    return f"{config_class.__module__}.{config_class.__name__}"
+
+
+def same_config_class(saved: str, current: str) -> bool:
+    """Whether a saved config class ``saved`` is ``current`` (both ``module.Class``): the task-identity test.
+
+    The exact class is a task's identity. Task mods edit a config without changing its class, so they count as one
+    task; a separately registered task whose config subclasses another's (``ManipulationLiftBoxRGBConfig`` of
+    ``ManipulationLiftBoxConfig``) is another task. Equal class names also match when either module is ``__main__``:
+    a config class defined in a script is ``__main__.Class`` when the script runs directly and ``module.Class`` when
+    something imports it, and both are the same class.
+
+    ``eden inference`` / ``eden deploy`` use it to check a checkpoint's ``config.json`` against ``--task``, and the
+    training runners to decide whether a checkpoint's env state is this task's to restore.
+    """
+    if saved == current:
+        return True
+    saved_module, _, saved_class = saved.rpartition(".")
+    current_module, _, current_class = current.rpartition(".")
+    return saved_class == current_class and "__main__" in (saved_module, current_module)
+
+
+def saved_training_config(checkpoint: str) -> str | None:
+    """The ``config.json`` its training run saved beside ``checkpoint``, or ``None`` for a loose checkpoint."""
+    sibling = os.path.join(os.path.dirname(os.path.abspath(checkpoint)), "config.json")
+    return sibling if os.path.exists(sibling) else None
+
+
 def overrides_from_str(text: str) -> dict:
     """Parse one ``--override`` argument — an inline YAML (or JSON) mapping — into a dict.
 
@@ -174,6 +205,14 @@ def overrides_from_str(text: str) -> dict:
             f"'env_options: {{num_envs: 64}}'. To load overrides from a .json/.yaml file, use --config."
         )
     return data
+
+
+def default_recording_camera(follow_entity_name: str = "robot") -> CameraOptions:
+    """The camera :meth:`EdenConfig.recording_camera` returns, following ``follow_entity_name``: 1.5 m out and 2 m up,
+    looking down at 1 m, measured while the entity stands at its default root pose. ``eden inference --policy``
+    records the policy's own entity with it.
+    """
+    return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=follow_entity_name)
 
 
 class EdenConfig(ConfigurableOptions):
@@ -238,12 +277,13 @@ class EdenConfig(ConfigurableOptions):
         ``eden inference --rec`` adds it; so does any script that records the task and calls
         :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
         builds it: a camera in the training config costs every training run its setup (and whatever its overlays
-        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default
-        follows the ``robot`` entity from 1.5 m out, which suits a locomoting robot; a task whose subject is
+        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default,
+        :func:`default_recording_camera`, follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot
+        stands at its default root pose, which suits a locomoting robot; a task whose subject is
         elsewhere, or whose recording paints state the scene does not render (a camera overlay,
         :mod:`eden.entities.camera_overlays`), overrides it.
         """
-        return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name="robot")
+        return default_recording_camera()
 
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.

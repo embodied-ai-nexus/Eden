@@ -83,9 +83,9 @@ dependencies = [
   # recorder backend, and `eden lerobot convert` input. Prebuilt wheels bundle libhdf5; 3.11 is the first with
   # CPython 3.12 wheels.
   "h5py>=3.11.0",
-  # Deliberately spans both checkpoint layouts: 3.x saves one `model_state_dict`, 4.x/5.x
+  # Deliberately spans both checkpoint layouts: 3.x saves one `model_state_dict`, 4.x to 6.x
   # split it into `actor_state_dict`/`critic_state_dict`. Eden reads both — the legacy
-  # converter migrates a 3.x checkpoint into a 4.x/5.x runner (verified end to end against
+  # converter migrates a 3.x checkpoint into a 4.x to 6.x runner (verified end to end against
   # both real releases), and the version probes in `eden/envs/wrappers/rsl_rl_env.py` route
   # by structure. `run.json` records which version wrote a run so a cross-version replay
   # fails with a message naming both. The floor could be raised since migration works,
@@ -227,7 +227,18 @@ sonic-viz = [
 # usage events to a third-party analytics host. Set `WUJI_TELEMETRY_DISABLE=1` in the
 # environment to turn it off; Eden does not set it for you.
 wuji = [
-  "wuji-sdk>=2026.8.17; sys_platform == 'linux'"
+  "wuji-sdk>=2026.11.23; sys_platform == 'linux'"
+]
+# LimX low-level SDK for the Oli deployment backend (`eden/extensions/deployment/limx_oli.py`).
+# 4.1.2 ships manylinux_2_29 wheels for x86_64 and aarch64 and no sdist; the only Windows wheel
+# is 4.1.0, and there is none for macOS. As with `wuji`, the Linux marker keeps the universal
+# lockfile resolvable on the darwin-arm64 and win32-AMD64 `required-environments`; elsewhere
+# the extra installs nothing and the backend raises its install hint at connect.
+# limxsdk depends on the CPU `onnxruntime`, which shares its package directory with
+# `onnxruntime-gpu`: combined with the `onnx-gpu` extra, reinstall the GPU wheel last (the ONNX
+# runtime section of docs/guides/deployment-hardware.md).
+limx = [
+  "limxsdk>=4.1.2; sys_platform == 'linux'"
 ]
 vis = [
   "plyfile",

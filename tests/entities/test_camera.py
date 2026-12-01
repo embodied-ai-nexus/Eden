@@ -27,8 +27,9 @@ from eden.entities.camera import (
 )
 from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
 from eden.envs.base import EnvBase
-from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
+from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
+from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import FrankaEmikaPanda
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
@@ -181,6 +182,54 @@ def test_attached_camera_rides_its_link_with_the_offset(env):
     link_pos, link_quat = link.get_pos(relative=False).reshape(3), link.get_quat(relative=False).reshape(4)
     expected = link_pos + transform_by_quat(torch.tensor([0.5, 0.0, 0.5], device=env.device), link_quat)
     torch.testing.assert_close(cam.get_pos().reshape(3), expected, atol=1e-4, rtol=0)
+
+
+@pytest.mark.parametrize("num_envs", [1, 2], ids=["one_env", "per_env_poses"])
+def test_a_following_camera_keeps_cam_pos_from_the_default_root_pose(tmp_path, num_envs):
+    """The offset is measured from the default root pose, which differs from the morph pose Genesis builds.
+
+    The root body sits 0.8 m up in the file, as the G1 pelvis does (0.793 m), so the base stands at 1.3 m during
+    scene.build() and at 0.5 m after it. A camera following from the first renders 0.8 m below cam_pos. With two
+    envs rendered separately the camera is batched, one pose per env, as on the batch renderer, and each env's
+    camera follows its own body.
+    """
+    body = tmp_path / "offset_root.xml"
+    body.write_text(
+        '<mujoco model="offset_root"><worldbody><body name="root" pos="0 0 0.8"><freejoint/>'
+        '<geom type="box" size="0.1 0.1 0.1"/></body></worldbody></mujoco>'
+    )
+    env = _build_or_skip(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=num_envs, env_separate_rigid=num_envs > 1),
+            scene_options=SceneOptions(
+                body=EntityOptions(
+                    file=str(body),
+                    default_root_pos=(0.0, 0.0, 0.5),
+                    material=RigidMaterialOptions(gravity_compensation=1.0),  # stays where it is put
+                )
+            ),
+            cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, debug=True, follow_entity_name="body")),
+        )
+    )
+    try:
+        cam, entity = env.cameras["cam"], env.entities["body"]
+        cam_pos = torch.tensor(LOOK["cam_pos"], device=env.device).expand(num_envs, 3)
+        # Genesis moves a following camera when the step's first render syncs the scene, as in a recording loop.
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos, atol=1e-4, rtol=0)
+
+        start = entity.get_pos(relative=False).reshape(num_envs, 3)
+        shift = torch.tensor([[1.0, -0.5, 0.25], [-0.5, 1.0, 0.1]], device=env.device)[:num_envs]
+        entity.set_pos(start + shift)
+        env.step()
+        cam.render_rgb()
+        torch.testing.assert_close(
+            entity.get_pos(relative=False).reshape(num_envs, 3), start + shift, atol=1e-4, rtol=0
+        )
+        torch.testing.assert_close(cam.get_pos().reshape(num_envs, 3), cam_pos + shift, atol=1e-4, rtol=0)
+    finally:
+        env.destroy()
 
 
 @pytest.mark.parametrize(
@@ -430,6 +479,48 @@ def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     camera = Camera(None, CameraOptions())
     assert camera.display_name == f"(uid {camera._uid})"
     assert Camera(None, CameraOptions(), key="wrist").display_name == "'wrist'"
+
+
+def test_a_genesis_sensor_camera_that_follows_is_refused_at_build():
+    """A Genesis camera sensor moves only by attaching to a link, so it would render from cam_pos all run."""
+    env = EnvBase.from_config(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(cube=BoxOptions(size=(0.2, 0.2, 0.2))),
+            cameras_options=CamerasOptions(
+                rec=CameraOptions(**LOOK, follow_entity_name="cube", sensor_options=RasterizerCameraOptions())
+            ),
+        ),
+        show_viewer=False,
+    )
+    try:
+        with pytest.raises(
+            ValueError,
+            match=r"(?s)Camera 'rec' sets follow_entity_name='cube' on a RasterizerCameraSensor.*remove sensor_options",
+        ):
+            env.build()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (
+            {"follow_entity_name": "cube", "attach_entity_name": "cube"},
+            r"sets follow_entity_name='cube' and \['attach_entity_name'\]; a camera either follows",
+        ),
+        (
+            {"attach_entity_name": "cube", "attach_link_name": "box_baselink"},
+            r"sets attach_entity_name='cube' but not \['attach_offset', 'attach_quat'\]",
+        ),
+    ],
+    ids=["follow_and_attach", "attach_missing_fields"],
+)
+def test_follow_and_attach_fields_are_checked_at_construction(fields, match):
+    """Raised, not asserted, so the check holds under ``python -O``."""
+    with pytest.raises(ValueError, match=match):
+        Camera(None, CameraOptions(**fields), key="rec")
 
 
 def test_a_splat_composite_on_a_sensor_camera_is_refused_at_construction(env):
