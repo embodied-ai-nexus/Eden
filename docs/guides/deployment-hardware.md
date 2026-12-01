@@ -440,7 +440,7 @@ simulator.
   classes must name its generation: `WujiHandDeployment.configure(hand="hand2")`.
 - **Gains are programmed once, at connect.** Hand 2 runs MIT_V2, a joint-space PD loop that computes
   `kp * (q_des - q) + kd * (dq_des - dq)` and clamps it to a torque limit, the same law as the
-  simulated joint PD actuator. It takes `mit_kp` / `mit_kd` in N·m/rad and N·m·s/rad (one value, or a
+  simulated joint PD actuator. It takes `kp` / `kd` in N·m/rad and N·m·s/rad (one value, or a
   pattern-keyed dict covering all 20) and a torque limit in N·m, programmed with no conversion. The
   legacy MIT mode, whose gains are in firmware units, is deprecated upstream and no longer supported.
 
@@ -451,13 +451,13 @@ simulator.
     MIT_V2's gains reset to 0 when the hand reboots, so every connect writes and checks them. After
     `enable()` it waits up to `connect_timeout_s` for every joint's status word to read Enabled, and
     refuses the run on a timeout or a fault (a joint enabled with zero gains reports
-    `MitV2GainsUninitialized`, 0x2124). During the run a joint that leaves Enabled is a fault. The
+    `MitV2GainsUninitialized`, 0x2124). During the run a joint that leaves Enabled stops it. The
     connect log names the firmware version. Hand 1 runs its own position loop, so it refuses
     `deploy_kp_kd_scale` and gains; soften it with `effort_limit_a` (default 0.5 A). Both refuse
     `--disable_joints`.
 
     !!! note "Hand 2's defaults come from the robot options"
-        Left unset, `mit_kp` / `mit_kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
+        Left unset, `kp` / `kd` default to the robot's `default_dofs_kp` / `default_dofs_kd`
         times `deploy_kp_kd_scale`, and the torque limit to the robot's `default_dofs_force_limits`,
         the ceiling the policy trained with. For `WujiHand2_2` the gains are upstream pen spin's,
         and the limits are 1.5 A through each motor's torque constant. An explicit `effort_limit_a`
@@ -466,11 +466,16 @@ simulator.
         from the trained limit. The deploy reports the programmed gains in joint space and warns per
         slot whose training gains differ.
 
-    !!! warning "A checkpoint runs at the gains and limits it trained with"
-        MIT_V2 programs a checkpoint's own gains and force limits. A `config.json` saved before the
-        Wuji Hand 2 calibration (kp 50, kd 5, 5 N·m on every joint) therefore runs the hand at kp 50
-        and up to 5 N·m, where legacy MIT clipped it at 1.5 A. Retrain such a checkpoint on the
-        calibrated hand before running it live.
+    !!! warning "A torque limit above 1.5 A through the motor is refused"
+        MIT_V2 programs a checkpoint's own gains and force limits, so the deploy refuses, before it
+        connects, a torque limit above 1.5 A times the torque constant of the motor in that SDK slot
+        (0.167 to 0.669 N·m), whether it comes from the robot's force limits or from `effort_limit_a`.
+        1.5 A is the highest current Wuji's own MIT_V2 configurations program (the "Base"
+        configuration of its best practices for firmware 3.1.0+); Wuji publishes no motor rating, and
+        the firmware clamps a higher limit to a per-joint ceiling it does not publish. A `config.json`
+        saved before the Wuji Hand 2 calibration (kp 50, kd 5, 5 N·m on every joint) is refused this
+        way: retrain such a checkpoint on `WujiHand2_2` before running it live. The deploy does not
+        clip the limit instead, which would run the policy at a torque it never trained with.
 
 - **Streaming.** `stream_mode="sync"` (default) interpolates `servo_hz` (default 200) sub-targets
   across each control period and blocks until the period's deadline, chained from the previous one,
@@ -480,7 +485,8 @@ simulator.
   spins faster than the control rate.
 - **Safety.** Lost joint feedback always stops the run (raising `DeployStop`): on Hand 2 a joint
   feed older than `stale_after_s` (default 0.5 s), on Hand 1 a position read that gets no answer
-  within it. A latched hardware fault stops it unless `stop_on_fault=False`. Both are checked
+  within it. So does a Hand 2 joint whose status word leaves Enabled after the connect. A latched
+  hardware fault stops it unless `stop_on_fault=False`. All are checked
   before every control tick (hold, INIT and policy alike) and before every waypoint of `ease_to`.
   `clip_targets_to_joint_limits` clamps every target to the built robot's range, `ease_to`
   included.

@@ -16,8 +16,10 @@ period, and reads it back. The hand eases from its measured pose to open, then c
 
 **Gains.** The hand runs MIT_V2 (firmware 3.1.0+), a joint-space PD loop, programmed with
 ``WujiHand2_2``'s own ``default_dofs_kp`` / ``default_dofs_kd`` (N·m/rad, N·m·s/rad) and its
-``default_dofs_force_limits`` as the torque limit. ``--effort-limit`` replaces that limit with each
-motor's torque at the given current; ``--kp-kd-scale`` scales both gains.
+``default_dofs_force_limits`` as the torque limit: 1.5 A through each joint's motor, the "Base"
+configuration of Wuji's MIT_V2 best practices and more than the 1.0 A this demo ran at before MIT_V2.
+``--effort-limit`` replaces that limit with each motor's torque at the given current (at most 1.5 A;
+``--effort-limit 0.8`` is Wuji's setting for a first power-on); ``--kp-kd-scale`` scales both gains.
 
 **Stopping.** Ctrl-C, a fault or lost feedback ends the run and disables the motors, so the
 fingers go limp wherever they are. ``--closure`` scales the fist (0 = open, 1 = full); start low.

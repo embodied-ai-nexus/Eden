@@ -33,7 +33,8 @@ eases from its measured pose to the glove's pose at confirmation over ``--ease-s
 script presses START (``request_start``) so the deployment sends its targets rather than holding.
 
 **Gains.** The hand runs MIT_V2 (firmware 3.1.0+) with the robot's own ``default_dofs_kp`` /
-``default_dofs_kd`` and force limits, as in ``real_wuji_hand2.py``.
+``default_dofs_kd`` and force limits, as in ``real_wuji_hand2.py``: 1.5 A through each joint's motor,
+where the recipe ran 1.0 A before MIT_V2. ``--effort-limit`` lowers it.
 
 **Stopping.** Ctrl-C, a hand fault or lost hand feedback disables the motors (the fingers go limp
 where they are). A glove whose pose stops updating is *not* a stop: the hand holds the last target

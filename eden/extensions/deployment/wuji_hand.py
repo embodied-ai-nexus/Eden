@@ -43,7 +43,16 @@ from eden.extensions.deployment.base import (
     resolve_dofs_values,
 )
 from eden.extensions.deployment.utils.state import RobotCommand, RobotState
-from eden.options.actuators import WujiHand2Actuator
+from eden.options.actuators import (
+    WujiHand2Actuator,
+    WujiHand2Finger,
+    WujiHand2Flex,
+    WujiHand2Pinky,
+    WujiHand2PinkyFlex,
+    WujiHand2ThumbAbd,
+    WujiHand2ThumbIp,
+    WujiHand2ThumbMcp,
+)
 from eden.options.robots.wuji_hand1 import _WujiHand1
 from eden.options.robots.wuji_hand2_2 import _WujiHand2_2
 from eden.utils.string import first_few, resolve_matching_names_values
@@ -57,6 +66,17 @@ _SDK_JOINTS = tuple(f"sdk[{i}]" for i in range(NUM_JOINTS))  # joint names when 
 
 #: The easing curves :meth:`HandTransport.ease_to` knows: upstream's ``home`` and its start-pose ramp.
 EASE_PROFILES = ("cosine", "smoothstep")
+
+#: Hand 2's motor in each SDK slot (finger-major, thumb first), whatever motors the robot options model.
+_HAND2_SDK_MOTORS: tuple[type[WujiHand2Actuator], ...] = (
+    (WujiHand2Flex, WujiHand2ThumbAbd, WujiHand2ThumbMcp, WujiHand2ThumbIp)
+    + (WujiHand2Flex, WujiHand2Finger, WujiHand2Finger, WujiHand2Finger) * 3
+    + (WujiHand2PinkyFlex, WujiHand2Pinky, WujiHand2Pinky, WujiHand2Pinky)
+)
+#: The highest current any of Wuji's MIT_V2 configurations programs (docs.wuji.tech, Wuji Hand best practices,
+#: firmware 3.1.0+: the "Base" configuration, 1.5 A times each joint's torque constant on every joint). Wuji
+#: publishes no motor rating, and the firmware clamps a higher limit silently, to a ceiling it does not publish.
+_HAND2_MAX_CURRENT_A = 1.5
 
 #: ``StatusWord.ext_state`` of a joint whose motor is enabled (``wuji_sdk``: 0 Init, 1 Ready, 2 Enabled, 3 Stopped).
 _HAND2_ENABLED = 2
@@ -176,6 +196,10 @@ class HandTransport:
 
     def stale(self) -> str | None:
         """Why the joint feedback can no longer be trusted (a lost link), or ``None``."""
+        return None
+
+    def disabled(self) -> str | None:
+        """Which joints stopped following commands since the connect (motors no longer enabled), or ``None``."""
         return None
 
     def clock(self) -> float:
@@ -562,14 +586,34 @@ class Hand2Transport(HandTransport):
         # Per joint, the last status word's ext_state and its name (-1: none reported yet).
         self._ext_state = np.full(NUM_JOINTS, -1)
         self._ext_state_name = ["none reported"] * NUM_JOINTS
-        # Set once every joint has reported Enabled; from then on a joint that leaves Enabled is a fault.
+        # Set once every joint has reported Enabled; from then on a joint that leaves Enabled is reported by
+        # :meth:`disabled`.
         self._armed = False
+
+    def _reset_connection_state(self) -> None:
+        """Forget what the previous connection reported, so a reconnect waits for its own Enabled and faults.
+
+        A joint's state from before the last disconnect would otherwise read Enabled and let the connect stream
+        before the joints have re-enabled, and an error the hand reported then (cleared by the power-cycle its
+        message asks for) would refuse the new connection.
+        """
+        with self._state_lock:
+            self._latest[:] = 0.0
+            self._joint_t[:] = -np.inf
+            self._last_state_t = 0.0
+            self._errors.clear()
+            self._temps.clear()
+            self._dismissed.clear()
+            self._ext_state[:] = -1
+            self._ext_state_name[:] = ["none reported"] * NUM_JOINTS
+            self._armed = False
 
     def connect(self) -> None:
         from eden.utils.devices.wuji.glove import load_sdk
 
         self._sdk = wuji_sdk = load_sdk()
         self._mgr = wuji_sdk.SdkManager.instance()
+        self._reset_connection_state()
         sn = self.serial_number or self._only_hand_on_the_bus()
         self._hand = self._mgr.connect(
             sn=sn, device_name=self.device_name, options=wuji_sdk.ConnectOptions(enable_bridge=False)
@@ -779,11 +823,15 @@ class Hand2Transport(HandTransport):
                 self._dismissed.add((nid, code))
                 continue
             return f"{joint} error {detail}"
-        if self._armed:
-            with self._state_lock:
-                states, names = self._ext_state.copy(), list(self._ext_state_name)
-            if left := [f"{self.joint_names[i]} ({names[i]})" for i in np.flatnonzero(states != _HAND2_ENABLED)]:
-                return f"joints left Enabled: {first_few(left)}"
+        return None
+
+    def disabled(self) -> str | None:
+        if not self._armed:
+            return None
+        with self._state_lock:
+            states, names = self._ext_state.copy(), list(self._ext_state_name)
+        if left := [f"{self.joint_names[i]} ({names[i]})" for i in np.flatnonzero(states != _HAND2_ENABLED)]:
+            return f"joints left Enabled: {first_few(left)}"
         return None
 
     def stale(self) -> str | None:
@@ -849,12 +897,12 @@ class WujiHandDeployment(DeploymentBase):
     the XHand's (neither SDK reports one), optionally low-passed (``vel_lowpass_hz``).
 
     **Gains are programmed once at connect, never per command.** Hand 2 runs MIT_V2 (firmware 3.1.0+), a
-    joint-space PD loop in the robot options' units: it takes ``mit_kp`` / ``mit_kd`` [N·m/rad, N·m·s/rad]
+    joint-space PD loop in the robot options' units: it takes ``kp`` / ``kd`` [N·m/rad, N·m·s/rad]
     (default the payload's nominal gains: the robot's ``default_dofs_kp`` / ``default_dofs_kd`` times
     ``deploy_kp_kd_scale``) and a torque limit [N·m] (default the robot's ``default_dofs_force_limits``),
     all programmed as they are. Hand 1 runs its own position loop and has no gain to set. So
     ``disable_joints`` (which works by zeroing command gains) is refused for both, and
-    ``deploy_kp_kd_scale`` / ``mit_kp`` / ``mit_kd`` for Hand 1.
+    ``deploy_kp_kd_scale`` / ``kp`` / ``kd`` for Hand 1.
 
     **Loop order.** The base control tick (:meth:`DeploymentBase.step`, the operator state machine
     every backend runs) with this backend's hooks: :meth:`check_safety` first, then the command is
@@ -892,15 +940,18 @@ class WujiHandDeployment(DeploymentBase):
         Joint current limit, A. Hand 1: ``None`` is 0.5 (upstream's default). Hand 2: a set value becomes
         each joint's MIT_V2 torque limit through its motor's ``TORQUE_CONSTANT`` (so the robot needs
         ``WujiHand2Actuator`` specs); ``None`` programs the robot's ``default_dofs_force_limits``, the
-        ceiling the policy trained with.
+        ceiling the policy trained with. Either way a limit above 1.5 A through the hand's motor (the most
+        Wuji's MIT_V2 configurations program) is refused.
     lowpass_cutoff_hz : float
         Hand 1's target low-pass cutoff.
-    mit_kp, mit_kd : float | dict[str, float] | None
+    kp, kd : float | dict[str, float] | None
         Hand 2's MIT_V2 gains (the SDK's ``mit_params``), N·m/rad and N·m·s/rad: one value for every joint,
-        or a pattern-keyed dict covering all 20. ``None``: the payload's nominal gains.
+        or a pattern-keyed dict covering all 20. ``None``: the payload's nominal gains. (Before MIT_V2 these
+        were ``mit_kp`` / ``mit_kd``, in firmware MIT units; :meth:`configure` refuses the old names.)
     stop_on_fault : bool
-        :meth:`check_hand` raises :class:`DeployStop` on a latched hand fault. Stale joint feedback
-        stops the run regardless: a policy must never run on a frozen reading.
+        :meth:`check_hand` raises :class:`DeployStop` on a latched hand fault. Stale joint feedback and a
+        Hand 2 joint that leaves Enabled stop the run regardless: a policy must never run on a frozen reading
+        or on a limp joint.
     stale_after_s : float
         Hand 2: joint feedback older than this is stale. ``connect_timeout_s`` bounds the wait for
         the first fresh reading at connect. Hand 1: the timeout of each joint-position read.
@@ -926,13 +977,26 @@ class WujiHandDeployment(DeploymentBase):
     servo_hz: float = 200.0
     effort_limit_a: float | None = None
     lowpass_cutoff_hz: float = 3.0
-    mit_kp: float | dict[str, float] | None = None
-    mit_kd: float | dict[str, float] | None = None
+    kp: float | dict[str, float] | None = None
+    kd: float | dict[str, float] | None = None
     stop_on_fault: bool = True
     stale_after_s: float = 0.5
     vel_lowpass_hz: float | None = None
     clip_targets_to_joint_limits: bool = False
     auto_yaw_align: bool = False
+
+    @classmethod
+    def configure(cls, **kwargs):
+        # The legacy-MIT names, refused by name: a value carried over would be read in other units.
+        if old := [k for k in ("mit_kp", "mit_kd") if k in kwargs]:
+            raise ValueError(
+                f"{cls.__name__}.configure got {', '.join(f'{k}={kwargs[k]!r}' for k in old)}, but mit_kp / mit_kd are "
+                "gone. They were legacy-MIT gains in firmware units, and Hand 2 now runs MIT_V2, whose gains are joint-space: "
+                "pass kp= / kd= in N·m/rad and N·m·s/rad, or leave them unset to program the robot's default_dofs_kp "
+                "/ default_dofs_kd. Do not copy an MIT value across (MIT kp 3.0 is 0.64 to 2.6 N·m/rad depending on "
+                "the motor); convert one with its motor spec's JOINT_GAIN."
+            )
+        return super().configure(**kwargs)
 
     def __init__(self, env: EnvBase, options: DeploymentOptions) -> None:
         self._transport: HandTransport | None = None
@@ -974,8 +1038,9 @@ class WujiHandDeployment(DeploymentBase):
         self._reject_unforwarded_gain_options()
         if self.hand == "hand2":
             self._effort_limit = self._resolve_hand2_torque_limit()
-            self._mit_kp = self._resolve_gain("mit_kp", self.mit_kp, self.default_dof_kp)
-            self._mit_kd = self._resolve_gain("mit_kd", self.mit_kd, self.default_dof_kd)
+            self._check_hand2_torque_ceiling()
+            self._kp = self._resolve_gain("kp", self.kp, self.default_dof_kp)
+            self._kd = self._resolve_gain("kd", self.kd, self.default_dof_kd)
 
         self.stream = StreamOptions(mode=self.stream_mode, servo_hz=self.servo_hz, interp_s=self.control_dt)
         if self.stream_mode == "sync":
@@ -1026,11 +1091,11 @@ class WujiHandDeployment(DeploymentBase):
             )
         if self.hand != "hand1":
             return
-        if self.deploy_kp_kd_scale != 1.0 or self.mit_kp is not None or self.mit_kd is not None:
+        if self.deploy_kp_kd_scale != 1.0 or self.kp is not None or self.kd is not None:
             raise ValueError(
                 f"{owner}: Wuji Hand 1 runs its own position loop (wujihandpy realtime controller), so gains cannot "
-                f"reach it; got deploy_kp_kd_scale={self.deploy_kp_kd_scale:g}, mit_kp={self.mit_kp!r}, "
-                f"mit_kd={self.mit_kd!r}. To soften it, lower the current limit instead: "
+                f"reach it; got deploy_kp_kd_scale={self.deploy_kp_kd_scale:g}, kp={self.kp!r}, "
+                f"kd={self.kd!r}. To soften it, lower the current limit instead: "
                 f"{owner}.configure(effort_limit_a=0.3)."
             )
 
@@ -1038,7 +1103,7 @@ class WujiHandDeployment(DeploymentBase):
         """Hand 2's MIT_V2 gains, already in joint space (a policy's units); ``None`` for Hand 1."""
         if self.hand != "hand2":
             return None
-        return self._mit_kp.copy(), self._mit_kd.copy()
+        return self._kp.copy(), self._kd.copy()
 
     def programmed_torque_limit(self) -> np.ndarray | None:
         """Hand 2's per-DOF MIT_V2 torque limit [N·m], deployment order; ``None`` for Hand 1 (a current limit)."""
@@ -1070,6 +1135,42 @@ class WujiHandDeployment(DeploymentBase):
                 "unset to program the robot's force limits."
             )
         return torque
+
+    def _check_hand2_torque_ceiling(self) -> None:
+        """Refuse a torque limit above ``_HAND2_MAX_CURRENT_A`` through the motor of any joint.
+
+        The limit comes from the policy's own ``config.json`` unless ``effort_limit_a`` is set, so this is what stops
+        a checkpoint trained on another hand model (the pre-calibration 5 N·m) from running the hand at its limits.
+        """
+        ceiling = _HAND2_MAX_CURRENT_A * np.array([m.TORQUE_CONSTANT for m in _HAND2_SDK_MOTORS])
+        limit = self.to_sdk(self._effort_limit)
+        over = [
+            f"{name} ({lim:.3g} N·m, ceiling {cap:.3g} N·m)"
+            for name, lim, cap in zip(self.sdk_joint_names, limit, ceiling, strict=True)
+            if lim > cap * (1 + 1e-3)
+        ]
+        if not over:
+            return
+        owner, robot = type(self).__name__, type(self.robot_options).__name__
+        if self.effort_limit_a is not None:
+            source = f"effort_limit_a={self.effort_limit_a:g} A"
+            fix = (
+                f"Set effort_limit_a to {_HAND2_MAX_CURRENT_A:g} or less, or leave it unset for the robot's force "
+                "limits."
+            )
+        else:
+            source = f"robot {robot}'s default_dofs_force_limits"
+            fix = (
+                "A replayed policy's force limits come from its config.json, and a checkpoint saved before the Wuji "
+                "Hand 2 calibration (5 N·m force limits, kp 50 / kd 5) trained on another hand model: retrain it on "
+                "WujiHand2_2. Otherwise set default_dofs_force_limits within the ceiling, or effort_limit_a."
+            )
+        raise ValueError(
+            f"{owner}: {source} would give the Hand 2 a torque limit above {_HAND2_MAX_CURRENT_A:g} A through its "
+            f"motor on {len(over)} of {NUM_JOINTS} joints: {first_few(over)}. {_HAND2_MAX_CURRENT_A:g} A is the "
+            f"highest current Wuji's own MIT_V2 configurations program. {fix} Clipping the limit to the ceiling "
+            "instead would run the policy at a torque it never trained with."
+        )
 
     def _hand2_torque_constants(self) -> np.ndarray:
         """Each deployment DOF's motor ``TORQUE_CONSTANT`` [N·m/A], from its ``WujiHand2Actuator`` in ``dofs_spec``."""
@@ -1151,8 +1252,8 @@ class WujiHandDeployment(DeploymentBase):
                 stale_after_s=self.stale_after_s,
             )
         gains = Hand2Gains(
-            kp=self.to_sdk(self._mit_kp).tolist(),
-            kd=self.to_sdk(self._mit_kd).tolist(),
+            kp=self.to_sdk(self._kp).tolist(),
+            kd=self.to_sdk(self._kd).tolist(),
             effort_limit=self.to_sdk(self._effort_limit).tolist(),
         )
         return Hand2Transport(
@@ -1230,9 +1331,11 @@ class WujiHandDeployment(DeploymentBase):
     # --- the control tick --------------------------------------------------------------------
 
     def check_hand(self) -> None:
-        """Raise :class:`DeployStop` on stale joint feedback, or a latched hand fault (``stop_on_fault``)."""
+        """Raise :class:`DeployStop` on stale feedback, joints that left Enabled, or a latched fault (``stop_on_fault``)."""
         if stale := self.transport.stale():
             raise DeployStop(f"hand feedback lost: {stale}")
+        if disabled := self.transport.disabled():
+            raise DeployStop(f"hand stopped following commands: {disabled}")
         if self.stop_on_fault and (fault := self.transport.fault()):
             raise DeployStop(f"hand fault: {fault}")
 
