@@ -147,7 +147,8 @@ different dexterous hand (with `--retargeter dexpilot`); `--side left` drives th
 Each 50 Hz tick retargets the newest glove pose, writes the 20 targets, and `step(None)`
 streams 200 Hz sub-targets and reads the hand back. Nothing moves until the glove is
 tracking; the hand then eases to your pose over `--ease-seconds` (2 s) and follows. It runs
-on the hand's firmware MIT gains (kp 3, kd 0.05) at a 1 A current limit, and prints the
+in MIT_V2 (firmware 3.1.0+) with the robot's own gains and force limits (1.5 A through each
+joint's motor, up from 1.0 A before MIT_V2; `--effort-limit` lowers it), and prints the
 tracking error once a second. Ctrl-C, a hand fault or lost hand feedback disables the motors
 (the fingers go limp); a glove pose that stops updating only holds the last target.
 `--dry-run` retargets and prints without connecting the hand.

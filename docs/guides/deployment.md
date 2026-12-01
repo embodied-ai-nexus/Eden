@@ -1069,7 +1069,7 @@ env.reset()
 
 dep = WujiHandDeployment(
     env,
-    WujiHandDeployment.configure(entity_name="robot", mit_kp=MIT_KP, mit_kd=MIT_KD, clip_targets_to_joint_limits=True),
+    WujiHandDeployment.configure(entity_name="robot", effort_limit_a=args.effort_limit, clip_targets_to_joint_limits=True),
 )
 dep.connect()
 try:

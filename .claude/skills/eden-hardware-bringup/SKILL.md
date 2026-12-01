@@ -19,7 +19,8 @@ through its own backend (`--entity_name`, `--part_option PART.OPTION=VALUE`).
 
 Read the robot's section of `docs/guides/deployment-hardware.md` and do exactly what it says: the SDK, the
 network interface or address, the remote. The SDKs live outside the lockfile, so a plain `uv sync` removes them;
-sync with `--inexact`. ONNX policies (the G1's Holosoma safety slot) need the `onnx` or `onnx-gpu` extra, never both.
+sync with `--inexact`. A Wuji Hand 2 also needs firmware 3.1.0 or later: run `wuji upgrade --check` and follow
+the section's update steps before connecting. ONNX policies (the G1's Holosoma safety slot) need the `onnx` or `onnx-gpu` extra, never both.
 
 ## 2. Check the state mapping
 

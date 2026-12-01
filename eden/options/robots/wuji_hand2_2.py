@@ -121,8 +121,8 @@ _ARMATURE = {
 class _WujiHand2_2(RobotOptions):
     dofs_spec: ClassVar[dict[str, type[ActuatorSpecOptions]]] = {p: m for p, (m, _) in _PEN_SPIN_MOTORS.items()}
 
-    # The current the force limits below are set at. ``WujiHandDeployment`` programs it when ``effort_limit_a`` is
-    # unset.
+    # The current the force limits below are set at. ``WujiHandDeployment`` programs the force limits themselves as
+    # MIT_V2's torque limit.
     current_limit_a: ClassVar[float] = _CURRENT_LIMIT_A
 
     # ``resolve_runtime_file`` writes ``is_fixed_base`` into the root body of whatever MJCF ``file`` names.
