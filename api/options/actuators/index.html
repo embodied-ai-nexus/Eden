@@ -14151,18 +14151,16 @@ above the physical single-joint value (0.0835).</p>
 
 
         <p>Wuji Hand 2 finger actuator base: an MIT-impedance servo driven through <code>wuji_sdk</code>.</p>
-<p>The firmware takes kp / kd in MIT units and a current limit in amperes. One MIT unit is
+<p>Legacy MIT firmware took kp / kd in MIT units and a current limit in amperes. One MIT unit is
 <code>AMPS_PER_MIT_UNIT</code> A, and <code>TORQUE_CONSTANT</code> is the joint-side output torque per ampere, so a
-joint-space gain is the MIT gain times <code>AMPS_PER_MIT_UNIT * TORQUE_CONSTANT</code>. Values from wuji-mjlab
+joint-space gain is the MIT gain times <code>AMPS_PER_MIT_UNIT * TORQUE_CONSTANT</code>. The presets use
+:meth:<code>JOINT_GAIN</code> to derive their default gains from pen spin's MIT gains; the deploy runs the hand in
+MIT_V2 (firmware 3.1.0+), whose gains are already in joint space, and converts nothing. Values from wuji-mjlab
 v2026.10.22 <code>tasks/pen_spin/config/wuji_hand2/hand2_constants.py</code>; upstream does not name the motors,
 so the subclasses are named by the joints they drive.</p>
 <p><code>AMPS_PER_MIT_UNIT</code> is 1.91147, the factor of Wuji's published pen-spin configuration, so the simulated
-gains reproduce that training setup. Firmware v2.13.1 and v3.0.0 convert an MIT command to a current
-reference at 1.98413 A per unit, so on those versions the hand's kp and kd are 3.8% above the joint-space
-gains here. The deploy converts through the same factor, so it programs the trained MIT gains either way.
-To model those firmware versions instead, subclass each motor with <code>AMPS_PER_MIT_UNIT = 1.98413</code>.
-<code>WujiHandDeployment</code> with <code>control_mode="mit_v2"</code> (firmware 3.1.0+) programs joint-space gains, so no
-factor applies there.</p>
+gains reproduce that training setup. (Legacy-MIT firmware v2.13.1 and v3.0.0 converted at 1.98413 A per
+unit.)</p>
 <p>Each subclass is one of the hand's seven motor models, as Wuji groups them. <code>ROTOR_INERTIA</code> (with
 <code>GEAR_RATIO</code> 1, so it is the joint-side armature, as the LimX specs encode theirs) and <code>FRICTIONLOSS</code>
 are the mean of upstream's per-joint values over the joints that model drives. Upstream's armature is
@@ -14296,13 +14294,13 @@ others to a third. Damping is the robot's to set per joint (<code>_WujiHand2_2</
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/options/actuators.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380">380</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381">381</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-382">382</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-383">383</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-380"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380"></a><span class="nd">@classmethod</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-381"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381"></a><span class="k">def</span><span class="w"> </span><span class="nf">JOINT_GAIN</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">mit_gain</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-382"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-382" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-382"></a><span class="w">    </span><span class="sd">"""The joint-space kp [N*m/rad] or kd [N*m*s/rad] of an MIT-unit gain."""</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-383"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-383" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-383"></a>    <span class="k">return</span> <span class="n">mit_gain</span> <span class="o">*</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_joint_gain_per_mit_unit</span><span class="p">()</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-378">378</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-379">379</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380">380</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381">381</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-378"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-378" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-378"></a><span class="nd">@classmethod</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-379"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-379" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-379"></a><span class="k">def</span><span class="w"> </span><span class="nf">JOINT_GAIN</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">mit_gain</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-380"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-380"></a><span class="w">    </span><span class="sd">"""The joint-space kp [N*m/rad] or kd [N*m*s/rad] of an MIT-unit gain."""</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__span-0-381"><a id="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381" name="eden.options.actuators.WujiHand2Actuator.JOINT_GAIN--source--__codelineno-0-381"></a>    <span class="k">return</span> <span class="n">mit_gain</span> <span class="o">*</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_joint_gain_per_mit_unit</span><span class="p">()</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -14331,13 +14329,13 @@ others to a third. Damping is the robot's to set per joint (<code>_WujiHand2_2</
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/options/actuators.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385">385</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386">386</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-387">387</a></span>
-<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-388">388</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-385"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385"></a><span class="nd">@classmethod</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-386"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386"></a><span class="k">def</span><span class="w"> </span><span class="nf">MIT_GAIN</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">joint_gain</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-387"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-387" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-387"></a><span class="w">    </span><span class="sd">"""The MIT-unit gain of a joint-space kp or kd; the inverse of :meth:`JOINT_GAIN`."""</span>
-</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-388"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-388" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-388"></a>    <span class="k">return</span> <span class="n">joint_gain</span> <span class="o">/</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_joint_gain_per_mit_unit</span><span class="p">()</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-383">383</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-384">384</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385">385</a></span>
+<span class="normal"><a href="#eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386">386</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-383"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-383" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-383"></a><span class="nd">@classmethod</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-384"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-384" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-384"></a><span class="k">def</span><span class="w"> </span><span class="nf">MIT_GAIN</span><span class="p">(</span><span class="bp">cls</span><span class="p">,</span> <span class="n">joint_gain</span><span class="p">:</span> <span class="nb">float</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">float</span><span class="p">:</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-385"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-385"></a><span class="w">    </span><span class="sd">"""The MIT-unit gain of a joint-space kp or kd; the inverse of :meth:`JOINT_GAIN`."""</span>
+</span><span id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__span-0-386"><a id="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386" name="eden.options.actuators.WujiHand2Actuator.MIT_GAIN--source--__codelineno-0-386"></a>    <span class="k">return</span> <span class="n">joint_gain</span> <span class="o">/</span> <span class="bp">cls</span><span class="o">.</span><span class="n">_joint_gain_per_mit_unit</span><span class="p">()</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
