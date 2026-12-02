@@ -166,6 +166,10 @@ class GradedPhaseGraph:
         self._steps += 1
         for manager in self._managers:
             manager.sync_device_fields()
+        # The contact marks a step outdated are cleared on the host, which a captured contact read cannot do (see
+        # ContactStaleness): a replay reads the marks of its own step, a write since the step included.
+        if self._env.contact_staleness is not None:
+            self._env.contact_staleness.sync()
         replaced = self._replaced_terms()
         fingerprint = self._baked_fingerprint()
         if self._graph is None:

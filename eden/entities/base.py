@@ -16,7 +16,8 @@ morph at creation time and raises from ``set_pos`` / ``set_quat``, as does
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Callable, Iterator, MutableMapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -28,8 +29,8 @@ from genesis.engine import state_change
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.engine.materials.base import Material
 from genesis.typing import UnitVec4FType, Vec3FType
+from genesis.utils import misc
 from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
-from genesis.utils.misc import no_read_guard
 
 import eden as en
 from eden._logging import collapse_repeated_genesis_warnings
@@ -49,21 +50,79 @@ if TYPE_CHECKING:
     from eden.envs.base import EnvBase
 
 
-class _ReadersLifted(dict):
-    """Genesis' registry of array readers (``state_change._ARRAY_READERS``) as a ``TrackedCache`` sees it inside
-    :func:`last_step_read`: no reader for any array, so the cache hands out its views as they stand. A kernel launch
-    looks its readers up by item, which reaches the registry itself, so a refresh inside the block runs as it would.
+class _PermissiveReaders(MutableMapping):
+    """A registry of Genesis array readers (``state_change._ARRAY_READERS``, or the one ``qd_to_torch`` holds) as
+    :func:`last_step_read` installs it: on a thread inside the block, a reader still runs (refreshing an array a refresh
+    computes) and the read then goes on, so a step output that no refresh computes reads as it stands. On any other
+    thread, and for a lookup by item (a kernel launch's), it is the registry itself. Every write reaches the registry,
+    so the arrays tracked or untracked meanwhile stay so after the block.
     """
 
-    def __init__(self, readers: dict) -> None:
-        super().__init__()
-        self._readers = readers
+    def __init__(self, readers: MutableMapping) -> None:
+        self.readers = readers
 
     def get(self, key, default=None):
-        return default
+        read = self.readers.get(key, default)
+        if read is None or read is default or getattr(_lifted, "depth", 0) == 0:
+            return read
+
+        def read_as_it_stands() -> bool:
+            read()
+            return True
+
+        return read_as_it_stands
 
     def __getitem__(self, key):
-        return self._readers[key]
+        return self.readers[key]
+
+    def __setitem__(self, key, value) -> None:
+        self.readers[key] = value
+
+    def __delitem__(self, key) -> None:
+        del self.readers[key]
+
+    def __iter__(self):
+        return iter(self.readers)
+
+    def __len__(self) -> int:
+        return len(self.readers)
+
+
+#: How deep the current thread is in :func:`last_step_read` (``depth``), the threads inside it in all, and the lock that
+#: installs and restores the permissive registries.
+_lifted = threading.local()
+_lift_lock = threading.Lock()
+_lift_count = 0
+
+
+def _install_permissive_readers() -> None:
+    readers = getattr(state_change, "_ARRAY_READERS", None)
+    if not isinstance(readers, MutableMapping):
+        raise RuntimeError(
+            "eden.entities.base.last_step_read: genesis.engine.state_change has no `_ARRAY_READERS` mapping any more, "
+            "so the guard on the contact arrays cannot be lifted and a contact read after a state write would return "
+            "None. Genesis renamed or restructured it: update last_step_read to how TrackedCache.get now decides "
+            "whether an array is readable."
+        )
+    if not hasattr(misc, "_array_readers"):
+        raise RuntimeError(
+            "eden.entities.base.last_step_read: genesis.utils.misc has no `_array_readers` any more, so the guard on "
+            "copies of a solver array cannot be lifted and a force read after a state write would return None. "
+            "Genesis renamed or restructured it: update last_step_read to how qd_to_torch now decides whether an "
+            "array is readable."
+        )
+    state_change._ARRAY_READERS = _PermissiveReaders(readers)
+    # None while Genesis' own `no_read_guard` is open, where every read goes on already
+    if misc._array_readers is not None:
+        misc._array_readers = _PermissiveReaders(misc._array_readers)
+
+
+def _restore_readers() -> None:
+    # Only a registry still the one installed: Genesis may have registered its own since (`register_readers`)
+    for module, name in ((state_change, "_ARRAY_READERS"), (misc, "_array_readers")):
+        installed = getattr(module, name)
+        if isinstance(installed, _PermissiveReaders):
+            setattr(module, name, installed.readers)
 
 
 @contextmanager
@@ -74,26 +133,31 @@ def last_step_read() -> Iterator[None]:
     until the next step computes it anew: a reset of one env, or a pose an interval event writes, would leave every
     env's contacts unreadable for the observations of the same step and the actions of the next. Eden's step-output
     getters read inside this block instead, so they return what the last step left: its value in every env the write
-    did not touch, and the previous episode's last value in an env just reset, as genesis-world 1.4 returned them. A
-    pose or a velocity is never read inside it: Genesis refreshes those as they are read.
+    did not touch, and the previous episode's last value in an env just reset, as genesis-world 1.4 returned them.
 
-    Two guards are lifted: the one on copies of a solver array (``no_read_guard``), and the one on the views of the
-    contact arrays a ``TrackedCache`` holds, which reads ``genesis.engine.state_change._ARRAY_READERS`` itself.
+    Only the refusal is lifted. Every reader of an array still runs first, so an array Genesis derives from the state
+    (a link pose, a velocity) read inside the block is refreshed from the latest write, as outside it. And only on the
+    thread inside the block: another thread (the interactive viewer's) reads under the guard meanwhile.
+
+    The readers live in two registries: the one the views of the contact arrays a ``TrackedCache`` holds consult
+    (``genesis.engine.state_change._ARRAY_READERS``), and the one ``qd_to_torch`` consults for a copy of a solver array
+    (``genesis.utils.misc._array_readers``). The first thread to enter installs a wrapper over each
+    (:class:`_PermissiveReaders`), and the last to leave restores them.
     """
-    readers = getattr(state_change, "_ARRAY_READERS", None)
-    if not isinstance(readers, dict):
-        raise RuntimeError(
-            "eden.entities.base.last_step_read: genesis.engine.state_change has no `_ARRAY_READERS` dict any more, so "
-            "the guard on the contact arrays cannot be lifted and a contact read after a state write would return "
-            "None. Genesis renamed or restructured it: update last_step_read to how TrackedCache.get now decides "
-            "whether an array is readable."
-        )
-    state_change._ARRAY_READERS = _ReadersLifted(readers)
+    global _lift_count
+    with _lift_lock:
+        if _lift_count == 0:
+            _install_permissive_readers()
+        _lift_count += 1
+    _lifted.depth = getattr(_lifted, "depth", 0) + 1
     try:
-        with no_read_guard():
-            yield
+        yield
     finally:
-        state_change._ARRAY_READERS = readers
+        _lifted.depth -= 1
+        with _lift_lock:
+            _lift_count -= 1
+            if _lift_count == 0:
+                _restore_readers()
 
 
 class ContactStaleness:
@@ -104,8 +168,12 @@ class ContactStaleness:
     1.5 keeps until the next step: :meth:`Entity._query_contacts` drops them from the read instead. An eager subscriber
     to the solver's change log marks each env a write of the configuration reaches. A write of the model (a weld added
     or deleted, a randomized mass) leaves the contacts as 1.4 did, though Genesis 1.5 refuses to read them after
-    it. The marks hold until the change log next commits, which every substep of a step does, and are dropped from
-    then on. Nothing here reads back to the host.
+    it. The marks hold until the change log next commits, which every substep of a step does.
+
+    The marks live in one device buffer, which :meth:`stale_envs` always returns, so that a read captured into a CUDA
+    graph (the graded phase) reads the marks of each replay's step. Clearing the marks a step outdated is a host
+    decision, which :meth:`sync` makes: an eager read makes it first, a captured read cannot (the graph would replay
+    the branch the capture took), so the env syncs before the graded phase (``RLEnvBase.step``), outside the graph.
 
     The change log counts its commits in ``_n_commits`` and offers no public count: a step counter of the simulator
     would not do, since a reset sets it back to zero after the reset's own write was marked.
@@ -130,10 +198,14 @@ class ContactStaleness:
         self._marked_at = self._changelog._n_commits
         self._changelog.subscribe(Subscriber(frozenset({StateChange.GEOMETRY}), self._on_change))
 
-    def _on_change(self, change: StateChange, envs_idx=None, **indices) -> None:
+    def sync(self) -> None:
+        """Clear the marks once the change log committed since they were made, in place."""
         if self._changelog._n_commits != self._marked_at:  # the marks predate a step
             self._is_written.zero_()
             self._marked_at = self._changelog._n_commits
+
+    def _on_change(self, change: StateChange, envs_idx=None, **indices) -> None:
+        self.sync()
         if envs_idx is None:
             self._is_written.fill_(True)
         else:
@@ -141,10 +213,10 @@ class ContactStaleness:
 
     def stale_envs(self) -> torch.Tensor:
         """``(n_envs,)`` bool: the envs written since the solver last stepped, whose contacts are of an old
-        configuration.
+        configuration. Always the same buffer, synced first unless a CUDA graph is being captured (see the class).
         """
-        if self._changelog._n_commits != self._marked_at:
-            return torch.zeros_like(self._is_written)
+        if not (self._is_written.is_cuda and torch.cuda.is_current_stream_capturing()):
+            self.sync()
         return self._is_written
 
 

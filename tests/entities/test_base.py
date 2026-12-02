@@ -443,3 +443,48 @@ def test_step_outputs_stay_readable_after_one_env_is_reset(resting_boxes):
     after = box.get_links_net_contact_force()
     torch.testing.assert_close(after[1:], before[1:])
     assert box.get_dofs_force() is not None
+
+
+def test_a_pose_read_inside_last_step_read_follows_the_latest_write(resting_boxes):
+    """Only the refusal of a step output is lifted: a link pose read in the block is refreshed from the write."""
+    from eden.entities.base import last_step_read
+
+    env, box = resting_boxes, resting_boxes.entities["box"]
+    moved = torch.tensor([[0.3, -0.2, 1.0]], device=env.device)
+    box.set_pos(moved, envs_idx=torch.tensor([1], device=env.device))
+    with last_step_read():
+        torch.testing.assert_close(box.get_pos()[1:2], moved)
+
+
+def test_another_thread_reads_under_the_guard_while_one_is_inside_last_step_read(resting_boxes):
+    """The interactive viewer's thread must not read a step output as it stands because the main thread does."""
+    import threading
+
+    from eden.entities.base import last_step_read
+
+    env, box = resting_boxes, resting_boxes.entities["box"]
+    env.scene.reset(state=env.reset_state, envs_idx=torch.tensor([0], device=env.device))
+    seen = {}
+
+    def read_on_another_thread() -> None:
+        seen["force"] = box.entity.get_links_net_contact_force()
+
+    with last_step_read():
+        assert box.entity.get_links_net_contact_force() is not None
+        thread = threading.Thread(target=read_on_another_thread)
+        thread.start()
+        thread.join()
+    assert "force" in seen and seen["force"] is None
+
+
+def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
+    from genesis.engine import state_change
+    from genesis.utils import misc
+
+    from eden.entities.base import last_step_read
+
+    readers, copy_readers = state_change._ARRAY_READERS, misc._array_readers
+    with pytest.raises(ValueError, match="inside"):
+        with last_step_read(), last_step_read():
+            raise ValueError("inside")
+    assert state_change._ARRAY_READERS is readers and misc._array_readers is copy_readers
