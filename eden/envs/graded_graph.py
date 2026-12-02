@@ -166,6 +166,7 @@ class GradedPhaseGraph:
         self._steps += 1
         for manager in self._managers:
             manager.sync_device_fields()
+        self._env.sync_device_fields()
         replaced = self._replaced_terms()
         fingerprint = self._baked_fingerprint()
         if self._graph is None:

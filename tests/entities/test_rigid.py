@@ -216,6 +216,12 @@ def test_base_pose_in_state_reads_the_reset_pose_as_a_copy(pose_env):
     assert one_quat.shape == (1, 4)
 
 
+def test_base_pose_in_state_refuses_a_moving_base(pose_env):
+    """A snapshot holds a free body's pose as its joint's coordinates, which this does not read."""
+    with pytest.raises(ValueError, match=r"entity 'box' has a moving base.*'box'\.get_pos\(\) / get_quat\(\)"):
+        pose_env.entities["box"].get_base_pose_in_state(pose_env.reset_state)
+
+
 def test_base_pose_in_state_refuses_a_state_of_another_scene(pose_env, attach_env):
     """Both scenes have a RigidSolver, so only the scene check keeps another scene's link rows out."""
     with pytest.raises(ValueError, match=r"another scene than the one that holds entity 'fixed_box'"):

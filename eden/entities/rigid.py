@@ -38,7 +38,7 @@ from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 import eden as en
 from eden.utils.contacts import aggregate_grouped_contacts, resolve_local_link_idx
-from eden.entities.base import Entity, last_step_read
+from eden.entities.base import Entity
 from eden.entities.dofs_default_mixin import DofDefaultsMixin
 from eden.entities.support_mixin import PLACEMENT_MARGIN, SupportSurfaceMixin, _kernel_broad_phase
 from eden.options.actuators import ActuatorSpecOptions
@@ -2351,7 +2351,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         This is the actuator/PD contribution only, already clipped to the force range —
         use :meth:`get_dofs_force` for the total internal force. A target set since that step
-        shows in the force of the next one.
+        shows in the force of the next one. An env whose configuration was written since that step (a reset, a
+        teleport) reads zero until its next step (:mod:`eden.entities.step_outputs`).
 
         Parameters
         ----------
@@ -2369,12 +2370,16 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             dofs_idx_local = self._genesis_dofs_idx
         else:
             dofs_idx_local = _genesis_selection(dofs_idx_local)
-        with last_step_read():
-            force = self._entity.get_dofs_control_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx)
+        force = self._read_step_output(
+            lambda: self._entity.get_dofs_control_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), envs_idx
+        )
         return _row_major_selection(force, dofs_idx_local)
 
     def get_dofs_force(self, dofs_idx_local=None, envs_idx=None):
-        """Get the total internal force acting on the entity's dofs.
+        """Get the total internal force acting on the entity's dofs over the last physics step.
+
+        An env whose configuration was written since that step (a reset, a teleport) reads zero until its next step
+        (:mod:`eden.entities.step_outputs`).
 
         Parameters
         ----------
@@ -2392,8 +2397,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             dofs_idx_local = self._genesis_dofs_idx
         else:
             dofs_idx_local = _genesis_selection(dofs_idx_local)
-        with last_step_read():
-            force = self._entity.get_dofs_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx)
+        force = self._read_step_output(
+            lambda: self._entity.get_dofs_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), envs_idx
+        )
         return _row_major_selection(force, dofs_idx_local)
 
     def get_dofs_vel(self, dofs_idx_local=None, envs_idx=None):
@@ -2791,9 +2797,17 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 f"entity '{self.name}', so its link rows belong to other bodies. Fix: pass a scene.get_state() of "
                 f"the env that built '{self.name}', such as that env's env.reset_state."
             )
-        links = self.solver.links
-        base = links[self.entity.base_link_idx]
-        if not (base.parent_idx == -1 and base.is_fixed):
+        # Genesis' own numbering of the fixed roots (`KinematicSolver.build`), -1 for a link that is not one
+        fixed_root_idx = getattr(self.solver, "_links_fixed_root_idx", None)
+        if fixed_root_idx is None:
+            raise RuntimeError(
+                f"RigidEntity.get_base_pose_in_state: {type(self.solver).__name__} has no `_links_fixed_root_idx` "
+                "(each link's row among the fixed roots of a snapshot) any more. Genesis renamed or restructured it: "
+                "update get_base_pose_in_state in eden/entities/rigid.py to how Genesis' KinematicSolver now numbers "
+                "its fixed roots."
+            )
+        i_r = int(fixed_root_idx[self.entity.base_link_idx])
+        if i_r < 0:
             raise ValueError(
                 f"RigidEntity.get_base_pose_in_state: entity '{self.name}' has a moving base, whose pose a snapshot "
                 "holds as its free joint's coordinates, not as a link pose. Only a fixed base's pose is read here; "
@@ -2810,8 +2824,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 "has changed. Fix: update get_base_pose_in_state in eden/entities/rigid.py to the arrays that "
                 "Genesis' Solver.data now names for the fixed root poses."
             )
-        # The fixed roots are numbered in the order of their links, as Genesis' KinematicSolver numbers them
-        i_r = sum(1 for link in links[: base.idx] if link.parent_idx == -1 and link.is_fixed)
         rows = sanitize_envs_idx(envs_idx, self._env.num_envs)
         # A copy: the snapshot's own rows are what every later reset restores.
         pos, quat = (
@@ -2979,16 +2991,12 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         acc : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The link linear accelerations.
         """
-        acc = self._entity.get_links_acc(
-            links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx, relative=relative
+        acc = self._read_step_output(
+            lambda: self._entity.get_links_acc(
+                links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx, relative=relative
+            ),
+            envs_idx,
         )
-        if acc is None:
-            raise RuntimeError(
-                f"RigidEntity.get_links_acc: the link accelerations of entity '{self.name}' are unknown until the "
-                "next step: Genesis computes them with a kernel that reads the last step's accelerations, and "
-                "refuses that read after any write to the state (a reset, a pose an event sets), in any env. Read them "
-                "in the graded phase of the step (a metric, a termination, a reward), which runs before any such write."
-            )
         return _row_major_selection(acc, ls_idx_local)
 
     def get_links_acc_ang(self, ls_idx_local=None, envs_idx=None):
@@ -3006,10 +3014,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         acc_ang : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The link angular accelerations, in rad/s^2.
         """
-        with last_step_read():
-            acc_ang = self._entity.get_links_acc_ang(
-                links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx
-            )
+        acc_ang = self._read_step_output(
+            lambda: self._entity.get_links_acc_ang(links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx),
+            envs_idx,
+        )
         return _row_major_selection(acc_ang, ls_idx_local)
 
     def get_links_inertial_mass(self, ls_idx_local=None, envs_idx=None) -> torch.Tensor:
@@ -3084,7 +3092,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         """Return the net contact force on each of the entity's links, in world coordinates.
 
         Covers direct external contacts only — constraint and actuator forces are not
-        included. Values come from the most recent ``scene.step()``. Unlike the other
+        included. Values come from the most recent ``scene.step()``; an env whose configuration was written
+        since (a reset, a teleport) reads zero until its next step (:mod:`eden.entities.step_outputs`). Unlike the other
         link accessors this one takes no indices: it always returns every link, for
         every environment.
 
@@ -3093,8 +3102,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         force : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The net contact force on each link, in N.
         """
-        with last_step_read():
-            return self._entity.get_links_net_contact_force()
+        return self._read_step_output(self._entity.get_links_net_contact_force)
 
     def get_contacts(
         self, with_entity: Entity | None = None, exclude_self_contact: bool = False, *, is_padded: bool = False
