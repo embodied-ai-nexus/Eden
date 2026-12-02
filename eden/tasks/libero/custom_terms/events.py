@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
+import numpy as np
 import torch
+from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils.geom import inv_quat, inv_transform_by_quat, transform_by_quat, transform_quat_by_quat
 
+from eden.constants import EventMode
 from eden.managers.event_manager import EVENT_TERM_REGISTRY, EventTerm
 from eden.options.objects.libero import LiberoFlatStove
 from eden.options.robots.libero import LIBERO_ROBOT_ENTITY_NAME, LiberoPanda
@@ -452,20 +455,55 @@ class LiberoFixedStateReset(EventTerm):
 class LiberoStoveBurnerVisualization(EventTerm):
     """Mirror the flat-stove button state into its red burner indicator.
 
-    Upstream LIBERO represents the indicator as a MuJoCo site whose alpha is
-    toggled from the ``button`` joint position. Genesis does not import that
-    site as visual geometry, so Eden composes an equivalent collision-free
-    scene entity and moves it into or out of view through public entity APIs.
+    Upstream LIBERO represents the indicator as a MuJoCo site whose alpha is toggled from the ``button`` joint
+    position. Genesis does not import that site as visual geometry, so Eden composes an equivalent: a collision-free
+    square lying on the burner (``LiberoBurnerIndicatorOptions``), whose surface is a dynamic texture
+    (``gs.textures.DynamicTexture``) with two variants, :attr:`OFF` (transparent) and :attr:`ON` (a red disc on
+    transparent corners). See :meth:`indicator_surface`.
 
-    A pose setter drops every contact of the environments it writes (Genesis clears the contacts found at the old
-    pose), so the indicator is written only where it has to change: where the button crossed the threshold, and
-    after a reset, which may have moved the fixed-base stove.
+    The interval term switches the variant each env shows, which writes no pose: the rigid solver's step outputs (the
+    robot's forces, every contact) stay readable in an env whose stove toggled (:mod:`eden.entities.step_outputs`). The
+    reset term also places the square on the burner, since the fixed state a reset restores may move the fixed-base
+    stove; the reset writes those envs' state anyway.
+
+    Only Genesis' rasterizer draws a dynamic texture: :meth:`build` refuses a camera of another backend (a Nyx camera),
+    and Genesis refuses the batch renderer and the ray tracer when the scene builds. A transparent texel shows the
+    geometry behind it from genesis-world commit 7472e1a6 on (genesis-world#3924); the 1.5.0 release shows the
+    background instead.
     """
 
     stove_entity_name: str = ""
     indicator_entity_name: str = ""
+    #: Where the indicator waits before the first reset places it, out of every camera's view
     hidden_z_offset: ClassVar[float] = -10.0
+    #: The resolution of the indicator's texture
+    resolution: ClassVar[int] = 64
+    #: The variants of the texture, by name: the first is what every env shows at build and after a reset
+    OFF: ClassVar[str] = "off"
+    ON: ClassVar[str] = "on"
+    color: ClassVar[tuple[int, int, int]] = (230, 13, 13)
     priority: int = 300
+
+    @classmethod
+    def indicator_surface(cls):
+        """The indicator's surface: a dynamic diffuse texture showing :attr:`OFF` or :attr:`ON` per env."""
+        import genesis as gs
+
+        half = (cls.resolution - 1) / 2.0
+        yy, xx = np.mgrid[: cls.resolution, : cls.resolution]
+        disc = (xx - half) ** 2 + (yy - half) ** 2 <= half**2
+        on = np.zeros((cls.resolution, cls.resolution, 4), dtype=np.uint8)
+        on[disc] = (*cls.color, 255)
+        off = np.zeros_like(on)
+        return gs.surfaces.Default(
+            diffuse_texture=gs.textures.DynamicTexture(
+                resolution=(cls.resolution, cls.resolution),
+                variants={
+                    cls.OFF: gs.textures.ImageTexture(image_array=off),
+                    cls.ON: gs.textures.ImageTexture(image_array=on),
+                },
+            )
+        )
 
     def build(self) -> None:
         if not self.stove_entity_name or not self.indicator_entity_name:
@@ -473,6 +511,18 @@ class LiberoStoveBurnerVisualization(EventTerm):
 
         stove = self.resolve_entity(self.stove_entity_name)
         self.resolve_entity(self.indicator_entity_name)
+        others = {
+            name: type(camera.options.sensor_options).__name__
+            for name, camera in self._env.cameras.items()
+            if camera.options.sensor_options is not None
+            and not isinstance(camera.options.sensor_options, RasterizerCameraOptions)
+        }
+        if others:
+            raise ValueError(
+                f"LIBERO stove indicator {self.indicator_entity_name!r} is a dynamic texture, which only Genesis' "
+                f"rasterizer draws, but cameras {others} render with another backend: they would show the stove "
+                "without its indicator. Give them sensor_options=RasterizerCameraOptions(...) (or none), or drop them."
+            )
         dof_names, button_dofs_idx_local = stove.find_named_dofs_idx_local(
             LiberoFlatStove.button_joint_name,
             preserve_order=True,
@@ -499,36 +549,23 @@ class LiberoStoveBurnerVisualization(EventTerm):
             dtype=torch.float32,
             device=self.device,
         )
-        self._hidden_offset = torch.tensor(
-            (0.0, 0.0, self.hidden_z_offset),
-            dtype=torch.float32,
-            device=self.device,
-        )
-        # What the indicator of each environment shows: 1 lit, 0 hidden, -1 not written since the last reset
-        self._shown = torch.full((self.num_envs,), -1, dtype=torch.int8, device=self.device)
-
-    def post_reset(self, envs_idx: slice | torch.Tensor) -> None:
-        self._shown[envs_idx] = -1
 
     def compute(self, envs_idx: slice | torch.Tensor | None = None) -> None:
         stove = self.resolve_entity(self.stove_entity_name)
-        button_pos = stove.get_dofs_pos(dofs_idx_local=self._button_dofs_idx_local).squeeze(1)
-        burner_pos = stove.get_links_pos(ls_idx_local=self._burner_links_idx_local, relative=False).squeeze(1)
-        burner_quat = stove.get_links_quat(ls_idx_local=self._burner_links_idx_local, relative=False).squeeze(1)
-        local_pos = self._burner_local_pos.unsqueeze(0).expand_as(burner_pos)
-        visible_pos = burner_pos + transform_by_quat(local_pos, burner_quat)
-        is_lit = (button_pos >= LiberoFlatStove.on_threshold).to(torch.int8)
-        target_pos = torch.where(is_lit.bool().unsqueeze(1), visible_pos, visible_pos + self._hidden_offset)
-
-        # A mask over every environment rather than the indices of those to write, which would need a device sync
-        written = torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
-        written[sanitize_envs_idx(envs_idx, self.num_envs)] = True
-        written &= self._shown != is_lit
-        self._shown.copy_(torch.where(written, is_lit, self._shown))
-
         indicator = self.resolve_entity(self.indicator_entity_name)
-        indicator.set_pos(target_pos, envs_idx=written, relative=False)
-        indicator.set_quat(burner_quat, envs_idx=written, relative=False)
+        # A mask over every environment rather than the indices of those to write, which would need a device sync
+        selected = torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
+        selected[sanitize_envs_idx(envs_idx, self.num_envs)] = True
+        if self.mode == EventMode.RESET:
+            burner_pos = stove.get_links_pos(ls_idx_local=self._burner_links_idx_local, relative=False).squeeze(1)
+            burner_quat = stove.get_links_quat(ls_idx_local=self._burner_links_idx_local, relative=False).squeeze(1)
+            local_pos = self._burner_local_pos.unsqueeze(0).expand_as(burner_pos)
+            indicator.set_pos(burner_pos + transform_by_quat(local_pos, burner_quat), envs_idx=selected, relative=False)
+            indicator.set_quat(burner_quat, envs_idx=selected, relative=False)
+        button_pos = stove.get_dofs_pos(dofs_idx_local=self._button_dofs_idx_local).squeeze(1)
+        is_lit = button_pos >= LiberoFlatStove.on_threshold
+        indicator.entity.set_texture(variant=self.ON, envs_idx=selected & is_lit)
+        indicator.entity.set_texture(variant=self.OFF, envs_idx=selected & ~is_lit)
 
 
 __all__ = [

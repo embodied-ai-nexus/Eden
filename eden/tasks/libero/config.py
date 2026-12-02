@@ -16,16 +16,14 @@ from eden.managers.terms.actions.task_space_actions import OperationalSpaceContr
 from eden.managers.terms.observations.camera import rgb_image
 from eden.managers.terms.observations.proprio import DofsPos
 from eden.options.camera import CameraOptions, CamerasOptions
-from eden.options.entities import CylinderOptions
 from eden.options.envs import EnvOptions
 from eden.options.managers.actions import ActionManagerOptions
 from eden.options.managers.events import EventManagerOptions
 from eden.options.managers.metrics import MetricManagerOptions
 from eden.options.managers.observations import ObservationGroupOptions, ObservationManagerOptions
 from eden.options.managers.terminations import TerminationManagerOptions
-from eden.options.objects.libero import LiberoFlatStove, LiberoObjectOptions
+from eden.options.objects.libero import LiberoBurnerIndicatorOptions, LiberoFlatStove, LiberoObjectOptions
 from eden.options.robots.libero import LIBERO_ROBOT_ENTITY_NAME, LiberoPanda
-from eden.options.surfaces import EmissionSurfaceOptions
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.libero.catalog import get_suite_task_names, get_task_spec
 from eden.tasks.libero.custom_terms.actions import LiberoPandaGripperController
@@ -174,14 +172,9 @@ class LiberoTaskMod(TaskMod):
             # raises and names both knobs when they disagree.
             config.env_options.num_envs = len(init_ids)
         indicators = {
-            f"{entity_name}_burner_indicator": CylinderOptions(
-                radius=0.0625,
-                height=0.001,
+            f"{entity_name}_burner_indicator": LiberoBurnerIndicatorOptions(
                 default_root_pos=(0.0, 0.0, LiberoStoveBurnerVisualization.hidden_z_offset),
-                fixed=True,
-                batch_fixed_verts=True,
-                collision=False,
-                surface=EmissionSurfaceOptions(color=(0.9, 0.05, 0.05, 1.0)),
+                surface=LiberoStoveBurnerVisualization.indicator_surface(),
             )
             for entity_name, category_name in task_spec.entity_categories.items()
             if category_name == LiberoFlatStove.category_name
