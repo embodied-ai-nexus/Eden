@@ -36,7 +36,7 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   the graph can differ in its last bits.
 * ``stale_contacts`` — the ``contacts`` box, whose reward counts its contacts per env, and an env whose pose is
   written (in place) between the physics step and the graded phase on every third step, a different env each time.
-  The write drops that env's contacts until its next step (``ContactStaleness``). Reports the steps whose replayed
+  The write drops that env's contacts until its next step (``eden.entities.step_outputs``). Reports the steps whose replayed
   reward kept or dropped the wrong envs' contacts, and any error.
 """
 
