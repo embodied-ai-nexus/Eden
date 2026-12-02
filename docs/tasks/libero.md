@@ -26,6 +26,18 @@ policy on LIBERO in Eden, including a generalist policy served by a remote serve
 
 The task defines no rewards: it is an evaluation task, not an RL training task.
 
+### The stove indicator renders through the rasterizer only
+
+A task with a flat stove shows a red disc on the burner while the stove is on, as upstream LIBERO's indicator site
+does. It is a square (`LiberoBurnerIndicatorOptions`) whose dynamic texture (`gs.textures.DynamicTexture`) switches
+between a transparent and a red variant per env (`LiberoStoveBurnerVisualization`), so turning the stove on writes no
+pose: the robot's forces and contacts stay readable in that step. Two consequences:
+
+- Only Genesis' rasterizer draws a dynamic texture. A stove task refuses a Nyx camera when the env builds, and
+  Genesis refuses the batch renderer and the ray tracer.
+- It needs genesis-world commit `7472e1a6` or later: the 1.5.0 release draws a transparent texel as the background,
+  so a dark square would show around every burner.
+
 ## Fixed-state bundles
 
 LIBERO evaluates every task from a fixed set of initial states. Eden resets from a **fixed-state bundle** per task,

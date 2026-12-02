@@ -9,10 +9,14 @@ import eden  # noqa: F401 - isolate the DDP rank before importing Torch
 import numpy as np
 import pytest
 
+import genesis as gs
+
 from eden.constants import EventMode
+from eden.options.objects.libero import LiberoBurnerIndicatorOptions
 from eden.options.robots.libero import LIBERO_ROBOT_ENTITY_NAME, LiberoPanda
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.libero.catalog import get_suite_task_names, get_task_spec
+from eden.tasks.libero.custom_terms.events import LiberoStoveBurnerVisualization
 from eden.tasks.libero.config import (
     LIBERO_POLICY_HORIZON_STEPS,
     LIBERO_RESET_WARMUP_STEPS,
@@ -99,7 +103,13 @@ def test_cameras_use_the_family_agentview_pose_and_the_wrist_link():
 def test_flat_stove_adds_an_indicator_entity_and_its_events():
     config = TASK_REGISTRY.build("libero", task_name=STOVE_TASK_NAME, init_ids="7")
 
-    assert getattr(config.scene_options, INDICATOR).collision is False
+    indicator = getattr(config.scene_options, INDICATOR)
+    assert isinstance(indicator, LiberoBurnerIndicatorOptions) and indicator.collision is False
+    # A dynamic texture switching between the two variants the visualization names, "off" first: what every env
+    # shows at build and after a reset
+    texture = indicator.surface.diffuse_texture
+    assert isinstance(texture, gs.textures.DynamicTexture)
+    assert list(texture.variants) == [LiberoStoveBurnerVisualization.OFF, LiberoStoveBurnerVisualization.ON]
     reset = getattr(config.event_options, f"{INDICATOR}_reset")
     assert reset.mode == EventMode.RESET
     assert reset.priority > config.event_options.libero_fixed_state.priority  # after the fixed state lands

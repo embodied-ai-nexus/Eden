@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 # isort: off
@@ -22,6 +23,7 @@ import torch
 from genesis.utils.geom import transform_by_quat
 
 from eden.options.managers.events import EventManagerOptions
+from eden.constants import EventMode
 from eden.options.robots.libero import LIBERO_ROBOT_ENTITY_NAME, LiberoPanda
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.libero.catalog import get_task_spec
@@ -223,31 +225,76 @@ def test_fixed_state_rejects_a_fixture_descriptor_missing_a_joint(env, tmp_path)
 # --------------------------------------------------------------------------------------------------------------
 
 
-def test_stove_indicator_shows_at_the_burner_only_when_the_button_is_on(env):
-    stove, indicator = env.entities["flat_stove_1"], env.entities["flat_stove_1_burner_indicator"]
+def _indicator_term(env, mode=EventMode.RESET):
     term = LiberoStoveBurnerVisualization(
         env=env,
         options=LiberoStoveBurnerVisualization.configure(
-            stove_entity_name="flat_stove_1", indicator_entity_name="flat_stove_1_burner_indicator"
+            mode=mode, stove_entity_name="flat_stove_1", indicator_entity_name="flat_stove_1_burner_indicator"
         ),
     )
     term.build()
+    return term
+
+
+def _indicator_alpha(indicator) -> list[int]:
+    """The opacity at the centre of the texture each env's indicator shows: 255 lit, 0 off."""
+    texture = indicator.entity.get_texture()
+    return texture[:, texture.shape[1] // 2, texture.shape[2] // 2, 3].tolist()
+
+
+def test_stove_indicator_lies_on_the_burner_and_shows_the_button_state(env):
+    stove, indicator = env.entities["flat_stove_1"], env.entities["flat_stove_1_burner_indicator"]
     burner = torch.as_tensor(stove.find_named_links_idx_local(["burner"])[1], dtype=torch.int32)
 
-    _set_dofs(stove, ["button"], [[0.5], [0.5]])  # the on-threshold itself counts as on
-    term.compute()
-    visible = indicator.get_pos()
+    _set_dofs(stove, ["button"], [[0.5], [0.49]])  # the on-threshold itself counts as on
+    _indicator_term(env).compute()
     burner_pos, burner_quat = (
         stove.get_links_pos(ls_idx_local=burner)[:, 0],
         stove.get_links_quat(ls_idx_local=burner)[:, 0],
     )
-    torch.testing.assert_close(torch.linalg.vector_norm(visible - burner_pos, dim=1), torch.full((2,), 0.022))
+    torch.testing.assert_close(
+        torch.linalg.vector_norm(indicator.get_pos() - burner_pos, dim=1), torch.full((2,), 0.022)
+    )
     torch.testing.assert_close(indicator.get_quat(), burner_quat)
+    assert _indicator_alpha(indicator) == [255, 0]
 
-    _set_dofs(stove, ["button"], [[0.49], [0.49]])
-    term.compute(envs_idx=torch.tensor([1]))
-    torch.testing.assert_close(indicator.get_pos()[0], visible[0])  # env 0 was not selected
-    torch.testing.assert_close(indicator.get_pos()[1], visible[1] + torch.tensor([0.0, 0.0, -10.0]))
+    _set_dofs(stove, ["button"], [[0.49], [0.5]])
+    _indicator_term(env, EventMode.INTERVAL).compute(envs_idx=torch.tensor([1]))
+    assert _indicator_alpha(indicator) == [255, 255]  # env 0 was not selected
+
+
+def test_stove_indicator_refuses_a_camera_the_rasterizer_does_not_draw_for(env, monkeypatch):
+    """A Nyx camera would show the stove without its indicator: only Genesis' rasterizer draws a dynamic texture.
+
+    gs-nyx-plugin is not installed here, so the camera is a stand-in carrying a non-rasterizer sensor option.
+    """
+
+    class NyxCameraOptions:
+        pass
+
+    nyx = types.SimpleNamespace(options=types.SimpleNamespace(sensor_options=NyxCameraOptions()))
+    monkeypatch.setitem(env.cameras, "nyx_view", nyx)
+    with pytest.raises(ValueError, match=r"only Genesis' rasterizer.*'nyx_view': 'NyxCameraOptions'"):
+        _indicator_term(env)
+
+
+def test_switching_the_stove_indicator_leaves_the_robots_step_outputs_readable(env):
+    """The indicator switches a texture variant, which writes no pose: a rigid body moved after physics would zero the
+    robot's forces in its env until the next step (``eden.entities.step_outputs``).
+    """
+    stove, robot = env.entities["flat_stove_1"], env.entities[LIBERO_ROBOT_ENTITY_NAME]
+    term = _indicator_term(env, EventMode.INTERVAL)
+    _set_dofs(stove, ["button"], [[0.0], [0.5]])
+    # A torque the step applies, so the control force it reports is not zero (the command persists: undone below)
+    robot.control_dofs_force(torch.full((env.num_envs, robot.num_dofs), 1.0))
+    try:
+        env.scene.step()
+        before = robot.get_dofs_control_force()
+        assert before.abs().sum(dim=1).min() > 0
+        term.compute()
+        torch.testing.assert_close(robot.get_dofs_control_force(), before)
+    finally:
+        robot.control_dofs_force(torch.zeros((env.num_envs, robot.num_dofs)))
 
 
 # --------------------------------------------------------------------------------------------------------------

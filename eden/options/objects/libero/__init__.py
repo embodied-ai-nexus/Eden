@@ -152,6 +152,28 @@ class LiberoFlatStove(LiberoObjectOptions):
     on_threshold: ClassVar[float] = 0.5
 
 
+class LiberoBurnerIndicatorOptions(EntityOptions):
+    """The flat stove's burner indicator: a 0.125 m square with texture coordinates spanning [0, 1], which
+    ``LiberoStoveBurnerVisualization`` lays on the burner and draws a red disc on through a dynamic texture.
+
+    Upstream LIBERO has a site there, which Genesis does not import as geometry. A mesh rather than a primitive: a
+    ``gs.morphs.Plane`` is drawn as a floor, once for every env at the pose of its first frame, and the box and the
+    cylinder carry no texture coordinates. Not a LIBERO object: the task adds one per flat stove.
+    """
+
+    registry: str = "Kashu7100"
+    dataset: str = "eden_libero"
+    assets_subdir: ClassVar[str] = "libero"
+    file: str = "articulated_objects/flat_stove/stove_burner/burner_indicator.obj"
+    is_fixed_base: bool = True
+    # Placed per env, on the burner of that env's stove
+    batch_fixed_verts: bool = True
+    collision: bool = False
+    # Kept as authored: a single square, whose texture coordinates the texture fills
+    convexify: bool = False
+    decimate: bool = False
+
+
 @LIBERO_OBJECT_REGISTRY.register(name="glazed_rim_porcelain_ramekin")
 class LiberoGlazedRimPorcelainRamekin(LiberoObjectOptions):
     file: str = "stable_scanned_objects/glazed_rim_porcelain_ramekin/glazed_rim_porcelain_ramekin.xml"
@@ -317,6 +339,7 @@ __all__ = [
     "LiberoCookies",
     "LiberoCreamCheese",
     "LiberoDeskCaddy",
+    "LiberoBurnerIndicatorOptions",
     "LiberoFlatStove",
     "LiberoFloorWorkspace",
     "LiberoGlazedRimPorcelainRamekin",
