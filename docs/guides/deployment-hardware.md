@@ -15,6 +15,7 @@ which needs no SDK.
 | [Franka Panda / FR3](#franka-panda-and-fr3) | `FrankaPandaDeployment` | `panda_py` | keyboard |
 | [RoboTera XHand](#robotera-xhand) | `RoboTeraXHandDeployment` | `xhand_controller` | keyboard |
 | [Wuji Hand 1 / Hand 2](#wuji-hand-1-and-hand-2) | `WujiHandDeployment` | `wujihandpy` / `wuji_sdk` | keyboard |
+| [Sharpa Wave](#sharpa-wave) | `SharpaWaveDeployment` | `sharpa` (from `/opt/sharpa-wave-sdk`) | keyboard |
 
 Every SDK is imported at `connect()` (or guarded at import), so a missing one never breaks
 `import eden`; the backend raises with an install hint when it connects.
@@ -500,6 +501,69 @@ simulator.
   scene after each read (a camera-tracked object) and `check_safety()` to add its own stop
   conditions. `use_transport(transport)` swaps the hardware for a simulator, for sim-to-sim through
   the same code path: any `HandTransport` built with the deployment's `dep.stream`.
+
+## Sharpa Wave
+
+`SharpaWaveDeployment` (`eden/extensions/deployment/sharpa_wave.py`) is bound to `SharpaWave_R` and
+`SharpaWave_L`, and so to the `hand` part of `KukaSharpa`. The rig's arm has no backend, so deploy
+the hand alone with `--entity_name hand`.
+
+!!! warning "Not yet run on a hand"
+    The backend has been tested against a fake SDK only. Before a policy runs on it, check on the
+    hand what `start()` and `stop()` do to the fingers, whether the SDK's joint velocities are
+    measured, how often the joint state arrives, and that the left hand's joints move in the
+    URDF's directions.
+
+### Install
+
+- **The SDK is Sharpa's `sharpa-wave-sdk` deb**, which installs to `/opt/sharpa-wave-sdk`. It ships
+  one native `sharpa` module per Python version (3.10 to 3.13) and no wheel, so nothing goes into
+  the venv: at `connect` the backend puts `/opt/sharpa-wave-sdk/python` on `sys.path` and imports
+  it. Set `SHARPA_SDK_ROOT` to the root of another SDK build (the directory holding `python/` and
+  `lib/`) to use that one instead.
+- The host tactile package (`sharpa-wave-sdk-cuda`) is not needed: the backend connects with
+  tactile sensing off.
+
+### Address
+
+- **The hands have their own subnet.** The SDK's default hand addresses are `192.168.10.10` and
+  `192.168.10.20`, and the hands announce themselves by UDP from there. A host with no address on
+  that subnet gets ARP replies from the hands but discovers nothing. Add one on the interface the
+  hands are cabled to, for example `sudo ip addr add 192.168.10.240/24 dev enp14s0` (the address
+  does not survive a reboot). `192.168.10.240` is the tactile host the SDK's `config.yaml` names.
+- **Only one SDK client can hold a hand.** Close the SharpaWave app, whose `wave_sdk` backend keeps
+  running while the app is open, before `eden deploy`.
+
+### Behaviour
+
+- **The side picks the hand.** The SDK speaks 22 angles in the order `SharpaWave_R` / `_L` declare
+  their joints, for either side, and the backend maps the robot's joint names onto it, so a robot may
+  declare its DOFs in any order. With `serial_number` unset it connects to the one discovered hand
+  whose reported side matches the robot's joint names. It refuses two hands of that side (pin one
+  with `serial_number`) and a pinned hand of the other side.
+- **The firmware runs the position loop.** `connect` selects position mode and programs
+  `speed_coeff` (default 0.5) and `current_coeff` (default 0.3), the values `sharpa-rl-lab` deploys
+  its in-hand rotation policy at. Both are shares of the firmware's maximum, in (0, 1], with no
+  known mapping to N·m/rad. The backend reads them back and refuses a hand that holds other values;
+  SE hardware clamps `current_coeff` to 0.6 and `speed_coeff` to 0.5. A command's gains never reach
+  the hand, so `--deploy_kp_kd_scale`, `init_dofs_kp_scale` / `init_dofs_kd_scale` and
+  `--disable_joints` are refused at construction. Soften the hand with `current_coeff` instead.
+  `SharpaWave`'s simulated gains (kp 50, kd 25) are not identified against the hand either, so a
+  policy trained on them meets different dynamics until they are.
+- **Joint velocity** is a finite difference of consecutive joint states over their host receive
+  times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. Either way the
+  SDK's velocity is recorded as `x_sdk_dofs_vel` under `--debug_record`, so the two can be compared.
+- **Safety.** A joint state older than `stale_after_s` (default 0.5 s) stops the run (raising
+  `DeployStop`), whatever `stop_on_fault` says. Fault codes are read every `fault_poll_s` (default
+  0.1 s). A code the SDK header calls an error stops the run unless `stop_on_fault=False`. A
+  warning is logged once and the run continues, except three that stop it as errors do: 0x0205
+  (hardware short-circuit protection), 0x0603 (above 90 °C) and 0x0901 (Ethernet carrier down). All
+  of this runs before every control tick. `clip_targets_to_joint_limits` (on by default) clamps
+  every target to the built robot's joint range, and a non-finite target stops the run with nothing
+  sent.
+- **Closing** calls the SDK's `stop()` and disconnects this hand only, so a second hand driven by
+  the same process keeps its link.
+- **No IMU.** The base orientation is the robot's `default_root_quat`.
 
 ## See also
 

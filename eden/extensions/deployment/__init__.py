@@ -56,6 +56,9 @@ except ImportError:
 # one could only hide a real break as a silently missing backend.
 from eden.extensions.deployment import wuji_hand  # noqa: F401, E402
 
+# Imports the Sharpa SDK at connect as well (from /opt/sharpa-wave-sdk, not the venv): no guard, for the same reason.
+from eden.extensions.deployment import sharpa_wave  # noqa: F401, E402
+
 try:
     from eden.extensions.deployment import mujoco  # noqa: F401
 except ImportError:
