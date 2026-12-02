@@ -508,11 +508,17 @@ simulator.
 `SharpaWave_L`, and so to the `hand` part of `KukaSharpa`. The rig's arm has no backend, so deploy
 the hand alone with `--entity_name hand`.
 
-!!! warning "Not yet run on a hand"
-    The backend has been tested against a fake SDK only. Before a policy runs on it, check on the
-    hand what `start()` and `stop()` do to the fingers, whether the SDK's joint velocities are
-    measured, how often the joint state arrives, and that the left hand's joints move in the
-    URDF's directions.
+!!! warning "Run on two SE hands, with no policy yet"
+    The backend has held and moved both hands of a pair (WaveSE-R-01 / -L-01, firmware 3.0.10,
+    SDK 5.1.0), and the defaults below come from those runs. No policy has run on it. Before one
+    does, check at the hand that each joint's positive direction is the URDF's: the readings show
+    only that a positive target reads back as a positive angle.
+
+!!! danger "INIT ramps every joint to 0"
+    `SharpaWave` declares no `default_dofs_pos`, so INIT's target is 0 rad on all 22 joints. A
+    hand left by the SharpaWave app may rest far from that (one left thumb rested at 32° / 15° /
+    23°), and INIT would sweep it there in one ramp. Give the robot a `default_dofs_pos` before
+    pressing INIT.
 
 ### Install
 
@@ -549,20 +555,27 @@ the hand alone with `--entity_name hand`.
   the hand, so `--deploy_kp_kd_scale`, `init_dofs_kp_scale` / `init_dofs_kd_scale` and
   `--disable_joints` are refused at construction. Soften the hand with `current_coeff` instead.
   `SharpaWave`'s simulated gains (kp 50, kd 25) are not identified against the hand either, so a
-  policy trained on them meets different dynamics until they are.
+  policy trained on them meets different dynamics until they are. At the defaults, a 4 s cosine
+  move of the index finger tracked to within 0.7° on flexion (+15°, about 40 ms behind), while
+  abduction reached 3.1° of 5° on one hand and 4.6° on the other (about 140 ms behind).
 - **Joint velocity** is a finite difference of consecutive joint states over their host receive
-  times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. Either way the
-  SDK's velocity is recorded as `x_sdk_dofs_vel` under `--debug_record`, so the two can be compared.
-- **Safety.** A joint state older than `stale_after_s` (default 0.5 s) stops the run (raising
-  `DeployStop`), whatever `stop_on_fault` says. Fault codes are read every `fault_poll_s` (default
-  0.1 s). A code the SDK header calls an error stops the run unless `stop_on_fault=False`. A
+  times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. They are
+  measured and follow the finite difference, but on a smooth move peak at about twice it. Either
+  way the SDK's velocity is recorded as `x_sdk_dofs_vel` under `--debug_record`.
+- **Safety.** The hand streams joint state at about 450 Hz, before and after `start()`. A joint
+  state older than `stale_after_s` (default 0.1 s) stops the run (raising `DeployStop`), whatever
+  `stop_on_fault` says. Fault codes are read before every tick by default (`fault_poll_s=0`; a
+  read takes about 0.3 ms). A code the SDK header calls an error stops the run unless
+  `stop_on_fault=False`. A
   warning is logged once and the run continues, except three that stop it as errors do: 0x0205
   (hardware short-circuit protection), 0x0603 (above 90 °C) and 0x0901 (Ethernet carrier down). All
   of this runs before every control tick. `clip_targets_to_joint_limits` (on by default) clamps
   every target to the built robot's joint range, and a non-finite target stops the run with nothing
   sent.
 - **Closing** calls the SDK's `stop()` and disconnects this hand only, so a second hand driven by
-  the same process keeps its link.
+  the same process keeps its link. `start()` and `stop()` open and close the SDK session; neither
+  switches the motors on or off. The hand stays enabled after the run, holding its last target at
+  the programmed `current_coeff`, until the app or another client takes it.
 - **No IMU.** The base orientation is the robot's `default_root_quat`.
 
 ## See also

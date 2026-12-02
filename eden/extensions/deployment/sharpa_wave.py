@@ -17,13 +17,20 @@ coefficients in (0, 1], ``speed_coeff`` and ``current_coeff``, which have no kno
 command's ``kp`` / ``kd`` never reach it (``sends_command_gains`` is off) and every option that acts through
 them is refused at construction.
 
-Not verified on hardware yet (each is marked where the code depends on it):
+Measured on two SE hands (firmware 3.0.10, SDK 5.1.0), which set the defaults:
 
-- what ``start()`` and ``stop()`` do to the fingers (whether they energize, hold or go limp);
-- whether ``State.velocities`` are measured, hence ``dofs_vel_source="difference"`` by default;
-- how often the state streams, which sets a sensible ``stale_after_s``;
-- whether ``get_fault_code()`` is a cached read or a round trip, hence ``fault_poll_s``;
-- the left hand's joint directions (the reference code ran a right hand only).
+- ``start()`` and ``stop()`` open and close the SDK session (time sync, the state and command threads); neither
+  enables nor disables the motors. A hand left by the SharpaWave app is already enabled in position mode, and
+  after :meth:`close` it stays enabled, holding the last target.
+- Joint state streams at about 450 Hz whether or not ``start()`` was called, at most 10 ms old on read, hence
+  ``stale_after_s=0.1``.
+- ``get_fault_code()`` takes about 0.3 ms, hence ``fault_poll_s=0`` (every tick).
+- ``State.velocities`` are measured and follow the finite difference (correlation about 0.8), but peak at
+  about twice it on a smooth move, hence ``dofs_vel_source="difference"``.
+- On both hands a positive target reads back as a positive angle on the index MCP joints.
+
+Not verified: that each joint's positive direction is the URDF's physically, and whether the joint lists in
+``get_fault_code()`` count from 0 or 1.
 """
 
 from __future__ import annotations
@@ -175,7 +182,8 @@ class SharpaWaveDeployment(DeploymentBase):
     must be finite, and ``clip_targets_to_joint_limits`` clamps it to the built robot's joint range.
 
     **Closing** calls ``stop()`` and disconnects this hand only, so a second hand driven by the same process
-    (a composite rig) keeps its link.
+    (a composite rig) keeps its link. The hand stays enabled and holds the last target it was sent, at the
+    ``current_coeff`` programmed here, until another client takes it.
 
     Parameters
     ----------
@@ -189,16 +197,17 @@ class SharpaWaveDeployment(DeploymentBase):
         ``speed_coeff``. SE hardware clamps it to at most 0.6 (and ``speed_coeff`` to 0.5), which the read-back
         catches.
     stale_after_s : float
-        A joint state received longer ago than this stops the run.
+        A joint state received longer ago than this stops the run. The hand streams at about 450 Hz, so the
+        default is some 45 missed packets.
     stop_on_fault : bool
         Stop the run on a fault the SDK classes as an error. Stale feedback stops it regardless.
     fault_poll_s : float
-        Seconds between fault-code reads; ``0`` reads before every tick.
+        Seconds between fault-code reads; ``0`` (the default) reads before every tick, about 0.3 ms each.
     dofs_vel_source : {"difference", "sdk"}
         ``"difference"``: joint velocity is the finite difference of consecutive joint states over their host
         receive times. ``"sdk"``: the state's own ``velocities``. Either way the SDK's velocity is recorded in
-        ``state.extra["sdk_dofs_vel"]`` (``--debug_record`` writes it as ``x_sdk_dofs_vel``), so the two can be
-        compared on the hand.
+        ``state.extra["sdk_dofs_vel"]`` (``--debug_record`` writes it as ``x_sdk_dofs_vel``). The SDK's is
+        measured but noisier: on a smooth index-finger move it peaked at about twice the finite difference.
     clip_targets_to_joint_limits : bool
         Clamp every target to the built robot's joint range.
     auto_yaw_align : bool
@@ -211,9 +220,9 @@ class SharpaWaveDeployment(DeploymentBase):
     serial_number: str = ""
     speed_coeff: float = 0.5
     current_coeff: float = 0.3
-    stale_after_s: float = 0.5
+    stale_after_s: float = 0.1
     stop_on_fault: bool = True
-    fault_poll_s: float = 0.1
+    fault_poll_s: float = 0.0
     dofs_vel_source: Literal["difference", "sdk"] = "difference"
     clip_targets_to_joint_limits: bool = True
     auto_yaw_align: bool = False
@@ -346,7 +355,7 @@ class SharpaWaveDeployment(DeploymentBase):
         # Connected from here on: any failure must stop and release the hand before propagating.
         try:
             self._program()
-            # Unverified: whether start() energizes the joints or moves them.
+            # Opens the SDK session (time sync, state and command threads); it neither enables nor moves a joint.
             if not self._hand.start():
                 raise RuntimeError(
                     f"Sharpa Wave {self._sn}: start() failed. Check the SDK log, and that no other SDK client (the "
@@ -582,7 +591,7 @@ class SharpaWaveDeployment(DeploymentBase):
     def _release(self) -> None:
         """``stop()`` the hand and disconnect it; called on the way down, so failures warn rather than raise.
 
-        Unverified: what ``stop()`` leaves the fingers doing (holding or limp).
+        ``stop()`` only closes the SDK session: the hand stays enabled, holding the last target.
         """
         if self._hand is not None:
             try:
