@@ -60,6 +60,9 @@ def _env():
     tuned_hand = SharpaWave_L(
         is_fixed_base=False,
         default_dofs_pos_limits=dict(SIMTOOLREAL_HAND_DOFS_POS_LIMITS),
+        # As KukaSharpa's own hand does: the preset's firmware soft limits would override the soft range Eden
+        # derives from the restricted limits, which is what this rig is checked for.
+        soft_dofs_pos_limits={},
         default_geoms_friction={link: _GRIP for link in _TIPS},
     )
     return build_scene(

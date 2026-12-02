@@ -24,13 +24,14 @@ from eden.managers.modifiers.actions.actuators import (
     FrictionModel,
     GearBacklash,
     MotorStrength,
+    PosLimitClip,
     TorqueOffset,
 )
 from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY, ActionModifier
 from eden.managers.terms.actions.joint_actions import ExplicitPDController, ImplicitPDController
 from eden.options import ActionManagerOptions, EnvOptions, SceneOptions
 from eden.options.actuators import Unitree5020_16_DOUBLE, Unitree7520_14, Unitree7520_22
-from eden.options.managers.modifiers import ActionModifierOptions
+from eden.options.managers.modifiers import ActionModifierOptions, CoupledPosLimit
 from eden.options.robots import FrankaHand
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, EdenRLConfig
@@ -749,3 +750,102 @@ def test_torque_offset_reset_restores_its_configured_value_in_the_selected_envs(
     assert (modifier._torque_offset[[1, 3]] == 42.0).all()
     modifier.reset()
     torch.testing.assert_close(modifier._torque_offset, torch.tensor([[0.25, -0.5]] * 4))
+
+
+# ---------------------------------------------------------------------------
+# PosLimitClip
+# ---------------------------------------------------------------------------
+
+# The knee's range as a table over the left hip roll, a DOF the left-leg term does not control: [-1, 1] at 0 rad,
+# [-0.5, 0.5] at 0.1 rad, [0, 0] from 0.2 rad.
+_KNEE_ON_HIP_ROLL = dict(
+    partner="left_hip_roll_joint", start=0.0, step=0.1, lower=(-1.0, -0.5, 0.0), upper=(1.0, 0.5, 0.0)
+)
+
+
+def _with_hip_roll(env, per_env: list[float]):
+    robot = env.entities["robot"]
+    idx = robot.find_named_dofs(["left_hip_roll_joint"]).dofs_idx_local
+    robot.set_dofs_pos(torch.tensor(per_env, device=env.device).reshape(-1, 1), dofs_idx_local=idx)
+
+
+def test_pos_limit_clip_interpolates_the_partners_table_and_holds_its_end_entries(env):
+    clip = _standalone(env, PosLimitClip.configure(soft_limits=False, coupled={"left_knee_joint": _KNEE_ON_HIP_ROLL}))
+    try:
+        # Before the table, between its first two entries, between its last two, past it.
+        _with_hip_roll(env, [-0.3, 0.05, 0.15, 0.5])
+        out = clip.modify_processed_action(torch.full((NUM_ENVS, 3), 2.0, device=env.device))
+        assert out[:, 0].tolist() == pytest.approx([1.0, 0.75, 0.25, 0.0], abs=1e-6)
+        # Uncoupled, and with soft limits off: untouched.
+        assert (out[:, 1:] == 2.0).all()
+        out = clip.modify_processed_action(torch.full((NUM_ENVS, 3), -2.0, device=env.device))
+        assert out[:, 0].tolist() == pytest.approx([-1.0, -0.75, -0.25, 0.0], abs=1e-6)
+    finally:
+        env.reset()
+
+
+def test_pos_limit_clip_clamps_every_controlled_dof_to_the_soft_limits(env):
+    robot = env.entities["robot"]
+    clip = _standalone(env, PosLimitClip.configure())
+    soft = robot.get_soft_dofs_pos_limits(LEFT)
+    torch.testing.assert_close(
+        clip.modify_processed_action(torch.full((NUM_ENVS, 3), 10.0, device=env.device)), soft[..., 1]
+    )
+    torch.testing.assert_close(
+        clip.modify_processed_action(torch.full((NUM_ENVS, 3), -10.0, device=env.device)), soft[..., 0]
+    )
+
+
+def test_pos_limit_clip_sends_a_target_to_the_larger_lower_bound_where_the_ranges_do_not_overlap(env):
+    """A table range wholly above the soft range: the reference clip's ``max(min(x, hi), lo)`` lands on its lower."""
+    above = dict(_KNEE_ON_HIP_ROLL, lower=(5.0, 5.0), upper=(6.0, 6.0))
+    clip = _standalone(env, PosLimitClip.configure(coupled={"left_knee_joint": above}))
+    out = clip.modify_processed_action(torch.zeros(NUM_ENVS, 3, device=env.device))
+    assert (out[:, 0] == 5.0).all()
+
+
+@pytest.mark.parametrize(
+    ("coupled", "match"),
+    [
+        (
+            {"right_knee_joint": _KNEE_ON_HIP_ROLL},
+            r"coupled key 'right_knee_joint' must name exactly one DOF this action term controls",
+        ),
+        (
+            {"left_knee_joint": dict(_KNEE_ON_HIP_ROLL, partner=".*_knee_joint")},
+            r"partner='\.\*_knee_joint' must name exactly one DOF of entity 'robot'",
+        ),
+    ],
+)
+def test_pos_limit_clip_refuses_a_key_or_partner_naming_the_wrong_dofs_at_build(env, coupled, match):
+    with pytest.raises(ValueError, match=match):
+        _standalone(env, PosLimitClip.configure(coupled=coupled))
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (dict(step=0.0), "step positive"),
+        (dict(upper=(1.0,)), "same number of entries, at least 2"),
+        (dict(lower=(-1.0, 0.6, 0.0)), "entry 1 has lower=0.6, upper=0.5"),
+    ],
+)
+def test_a_coupled_pos_limit_table_is_refused_when_it_is_configured(change, match):
+    with pytest.raises(ValueError, match=match):
+        CoupledPosLimit(**dict(_KNEE_ON_HIP_ROLL, **change))
+
+
+def test_a_pos_limit_clip_table_round_trips_through_a_saved_config(tmp_path):
+    config = EdenConfig(
+        action_options=ActionManagerOptions(
+            legs=ImplicitPDController.configure(
+                entity_name="robot",
+                dofs_name=["left_knee_joint"],
+                modifier=PosLimitClip.configure(coupled={"left_knee_joint": CoupledPosLimit(**_KNEE_ON_HIP_ROLL)}),
+            )
+        )
+    )
+    path = tmp_path / "config.yaml"
+    config.save_as_yaml(str(path), lock_config=False)
+    reloaded = EdenConfig.load_from_file(str(path)).action_options.legs.modifier.coupled["left_knee_joint"]
+    assert CoupledPosLimit.model_validate(reloaded) == CoupledPosLimit(**_KNEE_ON_HIP_ROLL)

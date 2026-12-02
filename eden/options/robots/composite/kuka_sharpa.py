@@ -197,6 +197,11 @@ def _sharpa_left() -> RobotOptions:
         default_dofs_kp=dict(SIMTOOLREAL_HAND_KP),
         default_dofs_kd=dict(SIMTOOLREAL_HAND_KD),
         default_dofs_armature=dict(SIMTOOLREAL_HAND_ARMATURE),
+        # SimToolReal trained with none of SharpaWave_L's firmware-derived friction loss, passive damping or
+        # soft limits: clear them, so the rig keeps its parity.
+        default_dofs_frictionloss={},
+        default_dofs_damping={},
+        soft_dofs_pos_limits={},
         material=RigidMaterialOptions(gravity_compensation=1.0, friction=0.5),
     )
 

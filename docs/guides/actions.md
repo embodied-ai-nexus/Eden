@@ -213,7 +213,7 @@ A modifier overrides up to three hooks, which run at two rates:
 
 | Hook | Runs | Acts on | Built-in modifiers |
 |---|---|---|---|
-| `modify_processed_action(target)` | once per **control step**, in the controller's `compute()` | the target; its output *is* `processed_action` | `GearBacklash`, `EnvelopeClip` |
+| `modify_processed_action(target)` | once per **control step**, in the controller's `compute()` | the target; its output *is* `processed_action` | `GearBacklash`, `EnvelopeClip`, `PosLimitClip` |
 | `modify_applied_target(target)` | once per **physics step**, in `apply_actions()` | the command the actuator acts on this physics step | `ActionDelay` |
 | `modify_ctrl_torque(torque, dofs_vel, pos_err)` | once per physics step, after the control law | the computed torque | `FrictionModel`, `EffortClip`, `MotorStrength`, `TorqueOffset`, `ConstantTorqueKick`, `Deadband` |
 
@@ -266,15 +266,45 @@ on the previous command. After a reset the history is backfilled with the first 
 latency, and a MuJoCo sim-to-sim run has none. A policy trained against a delay therefore runs there with less
 latency than it trained with.
 
+### `PosLimitClip`
+
+`PosLimitClip` clips each target to the range a robot's firmware accepts. With `soft_limits` on (the default),
+every controlled DOF is clamped to the entity's `soft_dofs_pos_limits`. A DOF named in `coupled` is clamped
+further to a range read from a table over another DOF's *measured* position: a `CoupledPosLimit` gives the
+partner DOF, the partner position of the first entry and the spacing, and a lower and upper bound per entry.
+Between entries the range is interpolated; outside the table the end entry holds. Where the soft range and the
+table's do not overlap, the target goes to the larger lower bound.
+
+The Sharpa Wave's firmware is the case it was written for: each finger's abduction range moves with its flexion
+angle, and the presets carry both the soft limits and the tables:
+
+```python
+from eden import actions
+from eden.managers.modifiers.actions import PosLimitClip
+from eden.options.robots import SharpaWave_R
+
+hand=actions.ImplicitPDController.configure(
+    entity_name="robot",
+    dofs_name=".*",
+    modifier=PosLimitClip.configure(coupled=SharpaWave_R.firmware_coupled_pos_limits()),
+),
+```
+
+Its output is `processed_action`, so a deployment sends the clipped target, reading the partner's position
+from the real robot. On hardware whose firmware clips anyway, the robot tracks the same target either way, and
+the recorded `processed_action` is the target it tracked.
+
 ## Clipping actions
 
-The action manager does not clip. Two places do:
+The action manager does not clip. Three places do:
 
 - The runner: `clip_actions` on the rsl_rl runner options (and on the rl_games options and the env wrappers)
   clamps actions to `[-clip_actions, clip_actions]` before the env sees them. It must be a finite positive
   bound, or `None` for no clamp. See [Training runs](training-runs.md).
 - The term: a term can clamp inside its own `compute()`. Clamping only the *target* keeps the raw action
   unclipped, which is what action-rate penalties read — see the example below.
+- A modifier: `EnvelopeClip` and `PosLimitClip` clamp the target (`processed_action`) and leave the raw action
+  alone, as a term's own clamp does.
 
 ## Reading what was commanded
 

@@ -554,10 +554,24 @@ the hand alone with `--entity_name hand`.
   SE hardware clamps `current_coeff` to 0.6 and `speed_coeff` to 0.5. A command's gains never reach
   the hand, so `--deploy_kp_kd_scale`, `init_dofs_kp_scale` / `init_dofs_kd_scale` and
   `--disable_joints` are refused at construction. Soften the hand with `current_coeff` instead.
-  `SharpaWave`'s simulated gains (kp 50, kd 25) are not identified against the hand either, so a
-  policy trained on them meets different dynamics until they are. At the defaults, a 4 s cosine
-  move of the index finger tracked to within 0.7° on flexion (+15°, about 40 ms behind), while
-  abduction reached 3.1° of 5° on one hand and 4.6° on the other (about 140 ms behind).
+- **The simulated hand runs Sharpa's position-mode model.** `SharpaWave_R` / `_L` take kp, kd and
+  armature from the USD in Sharpa's `sharpa-urdf-usd-xml` (`wave_01`), the one `sharpa-rl-lab`
+  trains with, and friction loss and damping from its MJCF. On a hand at the backend's defaults, a
+  4 s cosine move of the index finger tracked to within 0.7° on flexion (+15°, about 40 ms
+  behind), while abduction reached 3.1° of 5° on one hand and 4.6° on the other (about 140 ms
+  behind). Sharpa's MJCF, replaying the same moves in MuJoCo, tracked to within 1.3° (120 ms) and
+  reached 3.8° (200 ms): closer to the hand than any uniform gain, but slower on flexion, so a
+  policy still needs system identification against the hand.
+- **The firmware clips targets.** Every joint to a soft range tighter than the URDF's (MCP flexion
+  to 84°, abduction to ±18°), which `SharpaWave_R` / `_L` carry as `soft_dofs_pos_limits`, and
+  each abduction joint further to a range that moves with its flexion partner's measured angle
+  (index abduction stops at +6.9° while the finger is straight). Train with the same clip:
+  `PosLimitClip.configure(coupled=SharpaWave_R.firmware_coupled_pos_limits())` as the hand
+  controller's `modifier` (see [Actions](actions.md#poslimitclip)).
+- **The asset is not the SE hand.** `*_sharpa_ha4_v2_1.urdf` is Sharpa's HA4 model: its
+  kinematics match `wave_01` within 0.2 mm, but its fingertip meshes are HA4's (`wave_01` has HB1
+  tips) and it weighs 1.300 kg to `wave_01`'s 1.243 kg. Sharpa publishes no model of the SE hands
+  (part numbers `WaveSE-R-01` / `WaveSE-L-01`) the backend has run on.
 - **Joint velocity** is a finite difference of consecutive joint states over their host receive
   times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. They are
   measured and follow the finite difference, but on a smooth move peak at about twice it. Either
