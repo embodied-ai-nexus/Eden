@@ -35,7 +35,7 @@ class CoupledPosLimit(ConfigurableOptions):
     the range is interpolated linearly; a partner position before the first entry or past the last takes that
     end entry's range.
 
-    Parameters
+    Attributes
     ----------
     partner : str
         The DOF whose measured position indexes the table, by name.
