@@ -6,7 +6,8 @@ The Sharpa Wave is a 22-DOF hand on Ethernet, driven through Sharpa's ``sharpa``
 (:func:`load_sdk`), never at import: the backend constructs, and runs against a simulator, without it.
 
 The SDK speaks 22 joint angles in radians, thumb first and finger-major, the same order for either hand. That is
-the declaration order of :class:`~eden.options.robots.sharpa_wave.SharpaWave_R` / ``_L`` with the side prefix
+the declaration order of the Sharpa presets (:class:`~eden.options.robots.sharpa_wave.SharpaWave01_R` / ``_L``,
+``SharpaHA4_R`` / ``_L``) with the side prefix
 dropped, and the joint limits of Eden's URDFs are the ones Sharpa's own sim-to-real code
 (``sharpa-rl-lab``) commands the hand within, so no sign or offset conversion is applied. The side is a
 property of the joint names (:data:`SHARPA_JOINT_IDX`), and the hand the deployment connects to must report
@@ -95,7 +96,10 @@ SHARPA_JOINT_IDX: dict[str, int] = {
 
 _JOINT_SIDE: dict[str, str] = {f"{side}_{joint}": side for side in ("right", "left") for joint in SHARPA_JOINTS}
 
-_NAMING_HINT = "Sharpa Wave joints are named {right,left}_thumb_CMC_FE ... {right,left}_pinky_DIP (SharpaWave_R / _L)."
+_NAMING_HINT = (
+    "Sharpa Wave joints are named {right,left}_thumb_CMC_FE ... {right,left}_pinky_DIP "
+    "(SharpaWave01_R / _L, SharpaHA4_R / _L)."
+)
 
 DEFAULT_SDK_ROOT = "/opt/sharpa-wave-sdk"
 
@@ -607,5 +611,6 @@ class SharpaWaveDeployment(DeploymentBase):
         self._hand = None
 
 
-# Both hands (SharpaWave_L / SharpaWave_R), alone or as the hand of a composite rig (KukaSharpa's ``hand``).
+# Both hands on either asset (SharpaWave01_*, SharpaHA4_*), alone or as the hand of a composite rig (KukaSharpa's
+# ``hand``).
 bind_deployment(_SharpaWave, "sharpa_wave_deployment")

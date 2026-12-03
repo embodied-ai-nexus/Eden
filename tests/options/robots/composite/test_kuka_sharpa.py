@@ -14,7 +14,7 @@ import pytest
 import torch
 from genesis.utils import geom as gu
 
-from eden.options.robots import COMPOSITE_ROBOT_REGISTRY, KukaSharpa, SharpaWave_L
+from eden.options.robots import COMPOSITE_ROBOT_REGISTRY, KukaSharpa, SharpaHA4_L
 from eden.options.robots.composite.kuka_sharpa import SIMTOOLREAL_HAND_DOFS_POS_LIMITS
 from tests.options.robots.conftest import build_scene, link_pose, links_pos
 
@@ -30,7 +30,7 @@ _GRIP = 1.5
 def test_the_rig_welds_the_hand_at_the_flange_through_the_mount_offset():
     rig = KukaSharpa(base_pos=_BASE_POS)
     entities, attachments = rig.expand()
-    assert {n: type(e).__name__ for n, e in entities.items()} == {"robot": "Iiwa14", "hand": "SharpaWave_L"}
+    assert {n: type(e).__name__ for n, e in entities.items()} == {"robot": "Iiwa14", "hand": "SharpaHA4_L"}
     assert tuple(entities["robot"].default_root_pos) == _BASE_POS
     assert (len(rig.arm_dofs), len(rig.hand_dofs)) == (7, 22)
     assert rig.grasp_links == _TIPS
@@ -57,7 +57,7 @@ def test_the_hand_gains_are_rekeyed_onto_the_stock_joint_names():
 @pytest.fixture(scope="module")
 def _env():
     """The stock rig, plus a second one whose hand restricts its limits and grips harder at the tips."""
-    tuned_hand = SharpaWave_L(
+    tuned_hand = SharpaHA4_L(
         is_fixed_base=False,
         default_dofs_pos_limits=dict(SIMTOOLREAL_HAND_DOFS_POS_LIMITS),
         # As KukaSharpa's own hand does: the preset's firmware soft limits would override the soft range Eden
@@ -139,6 +139,6 @@ def test_default_geoms_friction_raises_the_matched_links_only_and_keeps_every_li
 
 
 def test_a_friction_pattern_matching_no_link_raises_listing_the_links():
-    hand = SharpaWave_L(is_fixed_base=False, default_geoms_friction={"nope_*": 1.5})
+    hand = SharpaHA4_L(is_fixed_base=False, default_geoms_friction={"nope_*": 1.5})
     with pytest.raises(ValueError, match=r"`default_geoms_friction` pattern 'nope_\*' matches no link; links: \["):
         build_scene(robot=KukaSharpa(base_pos=_BASE_POS, hand=hand))

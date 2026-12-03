@@ -1026,7 +1026,7 @@ class PosLimitClip(ActionModifier):
     coupled : dict[str, CoupledPosLimit]
         DOF name -> its range as a table over a partner DOF's position (a ``CoupledPosLimit``, or a dict of its
         fields). Each key must name exactly one DOF this action term controls; the partner can be any DOF of the
-        entity. ``SharpaWave_R`` / ``_L`` ``.firmware_coupled_pos_limits()`` returns the Sharpa Wave's.
+        entity. ``SharpaWave01_R`` / ``_L`` ``.firmware_coupled_pos_limits()`` returns the Sharpa Wave's.
     """
 
     soft_limits: bool = True

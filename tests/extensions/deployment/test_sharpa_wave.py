@@ -19,12 +19,12 @@ import torch
 from eden.extensions.deployment import resolve_deployment_for
 from eden.extensions.deployment import sharpa_wave as sw
 from eden.extensions.deployment.utils.state import RobotCommand
-from eden.options.robots.sharpa_wave import SharpaWave_L, SharpaWave_R
+from eden.options.robots.sharpa_wave import SharpaWave01_L, SharpaWave01_R
 from tests.support.deploy import assert_dofs_looked_up_by_name, deployments, robot_env
 
 N = sw.NUM_JOINTS
-# Reversed: SharpaWave_R is declared in SDK order, so only a permuted deployment order makes the scatter observable.
-DOFS_NAME = list(reversed(SharpaWave_R().dofs_name))
+# Reversed: SharpaWave01_R is declared in SDK order, so only a permuted deployment order makes the scatter observable.
+DOFS_NAME = list(reversed(SharpaWave01_R().dofs_name))
 SDK_INDEX = np.array([sw.SHARPA_JOINT_IDX[name] for name in DOFS_NAME])
 
 
@@ -191,7 +191,7 @@ class FakeSharpa:
 
 @pytest.fixture(scope="module")
 def env():
-    return robot_env(SharpaWave_R(dofs_name=DOFS_NAME, is_fixed_base=True))
+    return robot_env(SharpaWave01_R(dofs_name=DOFS_NAME, is_fixed_base=True))
 
 
 @pytest.fixture
@@ -225,12 +225,12 @@ def _sdk_order(deployment_values) -> np.ndarray:
 # --- the joint table (no env) -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("robot_cls", [SharpaWave_R, SharpaWave_L])
+@pytest.mark.parametrize("robot_cls", [SharpaWave01_R, SharpaWave01_L])
 def test_every_sharpa_robot_is_declared_in_sdk_order(robot_cls):
     assert [sw.SHARPA_JOINT_IDX[name] for name in robot_cls().dofs_name] == list(range(N))
 
 
-@pytest.mark.parametrize("robot_cls", [SharpaWave_R, SharpaWave_L])
+@pytest.mark.parametrize("robot_cls", [SharpaWave01_R, SharpaWave01_L])
 def test_sharpa_robots_resolve_to_this_backend(robot_cls):
     assert resolve_deployment_for(robot_cls()) is sw.SharpaWaveDeployment
 
@@ -267,7 +267,7 @@ def test_connect_picks_the_hand_of_the_robots_side_whatever_is_discovered_first(
 
 
 def test_a_pinned_serial_of_the_other_side_is_refused_before_connecting(backend, sdk):
-    with pytest.raises(RuntimeError, match="L1 reports itself a left hand, but robot SharpaWave_R is a right hand"):
+    with pytest.raises(RuntimeError, match="L1 reports itself a left hand, but robot SharpaWave01_R is a right hand"):
         backend(serial_number="L1")
     assert sdk.connected == []
 
@@ -490,4 +490,4 @@ def test_option_values_the_hand_cannot_take_are_refused(backend, option, value, 
 
 
 def test_dofs_are_looked_up_by_name_beside_the_sdk_map(backend):
-    assert_dofs_looked_up_by_name(backend(), SharpaWave_R())
+    assert_dofs_looked_up_by_name(backend(), SharpaWave01_R())

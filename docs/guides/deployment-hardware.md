@@ -504,9 +504,10 @@ simulator.
 
 ## Sharpa Wave
 
-`SharpaWaveDeployment` (`eden/extensions/deployment/sharpa_wave.py`) is bound to `SharpaWave_R` and
-`SharpaWave_L`, and so to the `hand` part of `KukaSharpa`. The rig's arm has no backend, so deploy
-the hand alone with `--entity_name hand`.
+`SharpaWaveDeployment` (`eden/extensions/deployment/sharpa_wave.py`) is bound to both Sharpa presets:
+`SharpaWave01_R` / `_L`, on Sharpa's `wave_01` model, and `SharpaHA4_R` / `_L`, on the older HA4
+model that SimToolReal trains on. The second covers the `hand` part of `KukaSharpa`. The rig's arm
+has no backend, so deploy the hand alone with `--entity_name hand`.
 
 !!! warning "Run on two SE hands, with no policy yet"
     The backend has held and moved both hands of a pair (WaveSE-R-01 / -L-01, firmware 3.0.10,
@@ -515,7 +516,7 @@ the hand alone with `--entity_name hand`.
     only that a positive target reads back as a positive angle.
 
 !!! danger "INIT ramps every joint to 0"
-    `SharpaWave` declares no `default_dofs_pos`, so INIT's target is 0 rad on all 22 joints. A
+    The Sharpa presets declare no `default_dofs_pos`, so INIT's target is 0 rad on all 22 joints. A
     hand left by the SharpaWave app may rest far from that (one left thumb rested at 32° / 15° /
     23°), and INIT would sweep it there in one ramp. Give the robot a `default_dofs_pos` before
     pressing INIT.
@@ -542,7 +543,7 @@ the hand alone with `--entity_name hand`.
 
 ### Behaviour
 
-- **The side picks the hand.** The SDK speaks 22 angles in the order `SharpaWave_R` / `_L` declare
+- **The side picks the hand.** The SDK speaks 22 angles in the order `SharpaWave01_R` / `_L` declare
   their joints, for either side, and the backend maps the robot's joint names onto it, so a robot may
   declare its DOFs in any order. With `serial_number` unset it connects to the one discovered hand
   whose reported side matches the robot's joint names. It refuses two hands of that side (pin one
@@ -554,7 +555,7 @@ the hand alone with `--entity_name hand`.
   SE hardware clamps `current_coeff` to 0.6 and `speed_coeff` to 0.5. A command's gains never reach
   the hand, so `--deploy_kp_kd_scale`, `init_dofs_kp_scale` / `init_dofs_kd_scale` and
   `--disable_joints` are refused at construction. Soften the hand with `current_coeff` instead.
-- **The simulated hand runs Sharpa's position-mode model.** `SharpaWave_R` / `_L` take kp, kd and
+- **The simulated hand runs Sharpa's position-mode model.** Both presets take kp, kd and
   armature from the USD in Sharpa's `sharpa-urdf-usd-xml` (`wave_01`), the one `sharpa-rl-lab`
   trains with, and friction loss and damping from its MJCF. On a hand at the backend's defaults, a
   4 s cosine move of the index finger tracked to within 0.7° on flexion (+15°, about 40 ms
@@ -563,15 +564,17 @@ the hand alone with `--entity_name hand`.
   reached 3.8° (200 ms): closer to the hand than any uniform gain, but slower on flexion, so a
   policy still needs system identification against the hand.
 - **The firmware clips targets.** Every joint to a soft range tighter than the URDF's (MCP flexion
-  to 84°, abduction to ±18°), which `SharpaWave_R` / `_L` carry as `soft_dofs_pos_limits`, and
+  to 84°, abduction to ±18°), which both presets carry as `soft_dofs_pos_limits`, and
   each abduction joint further to a range that moves with its flexion partner's measured angle
   (index abduction stops at +6.9° while the finger is straight). Train with the same clip:
-  `PosLimitClip.configure(coupled=SharpaWave_R.firmware_coupled_pos_limits())` as the hand
+  `PosLimitClip.configure(coupled=SharpaWave01_R.firmware_coupled_pos_limits())` as the hand
   controller's `modifier` (see [Actions](actions.md#poslimitclip)).
-- **The asset is not the SE hand.** `*_sharpa_ha4_v2_1.urdf` is Sharpa's HA4 model: its
-  kinematics match `wave_01` within 0.2 mm, but its fingertip meshes are HA4's (`wave_01` has HB1
-  tips) and it weighs 1.300 kg to `wave_01`'s 1.243 kg. Sharpa publishes no model of the SE hands
-  (part numbers `WaveSE-R-01` / `WaveSE-L-01`) the backend has run on.
+- **Train for an SE hand on `SharpaWave01_R` / `_L`.** Sharpa states that the SE hands (part
+  numbers `WaveSE-R-01` / `WaveSE-L-01`) use the `wave_01` URDF unchanged, and those presets load
+  it. `SharpaHA4_R` / `_L` load the older HA4 model: same links, joints and limits, joint origins
+  within 0.2 mm, but shorter fingertips (thumb tip 29.1 mm to `wave_01`'s 32.4 mm) and 1.300 kg to
+  `wave_01`'s 1.243 kg. Use them only to match a policy trained on HA4, as `KukaSharpa` does for
+  SimToolReal.
 - **Joint velocity** is a finite difference of consecutive joint states over their host receive
   times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. They are
   measured and follow the finite difference, but on a smooth move peak at about twice it. Either

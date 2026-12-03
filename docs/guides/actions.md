@@ -281,12 +281,12 @@ angle, and the presets carry both the soft limits and the tables:
 ```python
 from eden import actions
 from eden.managers.modifiers.actions import PosLimitClip
-from eden.options.robots import SharpaWave_R
+from eden.options.robots import SharpaWave01_R
 
 hand=actions.ImplicitPDController.configure(
     entity_name="robot",
     dofs_name=".*",
-    modifier=PosLimitClip.configure(coupled=SharpaWave_R.firmware_coupled_pos_limits()),
+    modifier=PosLimitClip.configure(coupled=SharpaWave01_R.firmware_coupled_pos_limits()),
 ),
 ```
 

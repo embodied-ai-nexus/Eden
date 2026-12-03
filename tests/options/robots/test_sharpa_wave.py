@@ -1,5 +1,6 @@
-"""Sharpa Wave, both sides, built: Sharpa's position-mode joint dynamics, the firmware's soft limits over the URDF's
-stops, and the firmware's coupled abduction ranges through ``PosLimitClip``.
+"""Sharpa Wave, both sides on both assets, built: which URDF each preset loads, Sharpa's position-mode joint
+dynamics, the firmware's soft limits over the URDF's stops, and the firmware's coupled abduction ranges through
+``PosLimitClip``.
 
 The expected values are Sharpa's own numbers in Sharpa's units (``sharpa-urdf-usd-xml`` ``wave_01``: the USD's
 per-degree drive gains, the MJCF's friction loss and damping, the firmware limits in degrees), so a unit slip in the
@@ -15,7 +16,7 @@ import torch
 
 from eden.managers.modifiers.actions import PosLimitClip
 from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY
-from eden.options.robots import SharpaWave_L, SharpaWave_R
+from eden.options.robots import SharpaHA4_L, SharpaHA4_R, SharpaWave01_L, SharpaWave01_R
 from tests.options.robots.conftest import build_scene, set_dofs
 
 pytestmark = pytest.mark.requires_genesis
@@ -46,7 +47,11 @@ _LIMITS_DEG = {
     "DIP": ((0, 75), (0, 80)),
     "pinky_CMC": ((0, 15), (0, 15)),
 }
-_HANDS = {"right": SharpaWave_R, "left": SharpaWave_L}
+_HANDS = {"right": SharpaWave01_R, "left": SharpaWave01_L}
+# The HA4 presets carry the same joint dynamics and limits on the older asset.
+_HA4 = {f"ha4_{side}": cls for side, cls in (("right", SharpaHA4_R), ("left", SharpaHA4_L))}
+# Entity -> the sum of its URDF's link masses (kg), which tells the two assets apart.
+_URDF_MASS = {"right": 1.243265, "left": 1.245265, "ha4_right": 1.299695, "ha4_left": 1.299695}
 
 
 def _joint_class(dof: str, table: dict) -> str:
@@ -59,8 +64,8 @@ def _joint_class(dof: str, table: dict) -> str:
 def _env():
     return build_scene(
         **{
-            side: cls(is_fixed_base=True, default_root_pos=(0.4 * i, 0.0, 0.3))
-            for i, (side, cls) in enumerate(_HANDS.items())
+            name: cls(is_fixed_base=True, default_root_pos=(0.4 * i, 0.0, 0.3))
+            for i, (name, cls) in enumerate({**_HANDS, **_HA4}.items())
         }
     )
 
@@ -71,9 +76,17 @@ def env(_env):
     _env.reset()
 
 
-@pytest.mark.parametrize("side", _HANDS)
-def test_the_solver_runs_sharpas_position_mode_joint_dynamics(env, side):
-    hand = env.entities[side]
+@pytest.mark.parametrize("name", _URDF_MASS)
+def test_each_preset_loads_its_own_urdf(env, name):
+    """SharpaWave01 loads Sharpa's ``wave_01`` model, the SE hand's; SharpaHA4 the older HA4 model (57 g heavier)."""
+    hand = env.entities[name]
+    assert sum(link.get_mass() for link in hand.links) == pytest.approx(_URDF_MASS[name], abs=1e-4)
+    assert hand.num_dofs == 22
+
+
+@pytest.mark.parametrize("name", [*_HANDS, *_HA4])
+def test_the_solver_runs_sharpas_position_mode_joint_dynamics(env, name):
+    hand = env.entities[name]
     lower, upper = hand.get_dofs_force_range()
     got = {
         "kp": hand.get_dofs_kp(),
@@ -101,9 +114,9 @@ def test_the_solver_runs_sharpas_position_mode_joint_dynamics(env, side):
             assert got[field][column].item() == pytest.approx(value, rel=1e-3), f"{dof} {field}"
 
 
-@pytest.mark.parametrize("side", _HANDS)
-def test_the_firmware_soft_limits_narrow_edens_view_but_not_the_joint_stops(env, side):
-    hand = env.entities[side]
+@pytest.mark.parametrize("name", [*_HANDS, *_HA4])
+def test_the_firmware_soft_limits_narrow_edens_view_but_not_the_joint_stops(env, name):
+    hand = env.entities[name]
     soft = hand.get_soft_dofs_pos_limits()[0].cpu().double()
     hard = torch.stack(hand.get_dofs_limit(), dim=-1).reshape(-1, hand.num_dofs, 2)[0].cpu().double()
     for column, dof in enumerate(hand.dofs_name):

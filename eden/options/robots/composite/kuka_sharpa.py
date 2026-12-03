@@ -30,13 +30,13 @@ from eden.options.entities import RobotOptions
 from eden.options.materials import RigidMaterialOptions
 from eden.options.robots.composite.base import COMPOSITE_ROBOT_REGISTRY, DexManipulatorOptions
 from eden.options.robots.kuka_iiwa14 import Iiwa14
-from eden.options.robots.sharpa_wave import SharpaWave_L
+from eden.options.robots.sharpa_wave import SharpaHA4_L
 
 # ``link7`` -> ``left_hand_C_MC``: the composed chain above. Yaw is exactly 15 - 90 = -75 deg.
 SHARPA_MOUNT_OFFSET: tuple[float, float, float] = (0.0, 0.0, 0.095)
 SHARPA_MOUNT_QUAT: tuple[float, float, float, float] = (0.7933533402912352, 0.0, 0.0, -0.6087614290087207)
 
-# The five distal phalanges (the *colliding* tips, not SharpaWave_L's massless
+# The five distal phalanges (the *colliding* tips, not SharpaHA4_L's massless
 # ``left_*_fingertip`` frames one step further out), in SimToolReal's obs order.
 _SHARPA_L_TIPS = [
     "left_index_DP",
@@ -128,7 +128,7 @@ SIMTOOLREAL_HAND_KD: dict[str, float] = {
 }
 
 # Rotor inertia: 0 on the arm (the iiwa's is absorbed by its controller), per-joint on the
-# hand (SimToolReal ``HAND_JOINT_ARMATURE``, finer than SharpaWave_L's uniform 1/300).
+# hand (SimToolReal ``HAND_JOINT_ARMATURE``).
 SIMTOOLREAL_ARM_ARMATURE: dict[str, float] = {f"joint{i}": 0.0 for i in range(1, 8)}
 
 SIMTOOLREAL_HAND_ARMATURE: dict[str, float] = {
@@ -187,17 +187,18 @@ def _iiwa_arm() -> RobotOptions:
 
 
 def _sharpa_left() -> RobotOptions:
-    """SharPa Wave (left), gravity-compensated, whole hand colliding — like FrankaXHand's hand
-    and unlike the pad-only Robotiq, no ``collision_link_patterns`` filter: the fingers must
-    contact all over to wrap an object. SimToolReal also bumps the five fingertips to friction
+    """SharPa Wave (left) on the HA4 asset SimToolReal trains on, gravity-compensated, whole hand colliding.
+
+    Like FrankaXHand's hand and unlike the pad-only Robotiq, it has no ``collision_link_patterns`` filter: the
+    fingers must contact all over to wrap an object. SimToolReal also bumps the five fingertips to friction
     1.5 at runtime (``link.set_friction``), which no build-time option covers.
     """
-    return SharpaWave_L(
+    return SharpaHA4_L(
         is_fixed_base=False,
         default_dofs_kp=dict(SIMTOOLREAL_HAND_KP),
         default_dofs_kd=dict(SIMTOOLREAL_HAND_KD),
         default_dofs_armature=dict(SIMTOOLREAL_HAND_ARMATURE),
-        # SimToolReal trained with none of SharpaWave_L's firmware-derived friction loss, passive damping or
+        # SimToolReal trained with none of SharpaHA4_L's firmware-derived friction loss, passive damping or
         # soft limits: clear them, so the rig keeps its parity.
         default_dofs_frictionloss={},
         default_dofs_damping={},

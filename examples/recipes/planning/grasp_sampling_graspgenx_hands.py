@@ -97,7 +97,7 @@ HANDS = {
         close_dofs_pos=dict(en.robots.Robotiq2f85.close_dofs_pos),
         driven_dofs=list(en.robots.Robotiq2f85.open_dofs_pos),
     ),
-    "sharpa_r": Hand(end_effector="SharpaWave_R", make=en.robots.SharpaWave_R),
+    "sharpa_r": Hand(end_effector="SharpaWave01_R", make=en.robots.SharpaWave01_R),
     "inspire_r": Hand(
         end_effector="InspireRH56_R",
         make=en.robots.InspireRH56_R,

@@ -154,7 +154,8 @@ All hands default to a free base. Each class name ends in `_L` or `_R`; the regi
 | `InspireRH56_L`, `InspireRH56_R` | `inspire_rh56_l`, `inspire_rh56_r` | 12 | `hands/inspire_hand/` |
 | `InspireRH56DFQ_L`, `InspireRH56DFQ_R` | `inspire_rh56_dfq_l`, `inspire_rh56_dfq_r` | 12 (6 driven) | `hands/inspire_hand/` |
 | `LeapHand_L`, `LeapHand_R` | `leap_hand_l`, `leap_hand_r` | 16 | `hands/leap_hand/` |
-| `SharpaWave_L`, `SharpaWave_R` | `sharpa_wave_l`, `sharpa_wave_r` | 22 | `hands/sharpa_hand/` |
+| `SharpaWave01_L`, `SharpaWave01_R` (Wave 01 and Wave SE) | `sharpa_wave01_l`, `sharpa_wave01_r` | 22 | `hands/sharpa_hand/wave_01/` |
+| `SharpaHA4_L`, `SharpaHA4_R` (older HA4 model, SimToolReal's) | `sharpa_ha4_l`, `sharpa_ha4_r` | 22 | `hands/sharpa_hand/` |
 | `TesolloDG5F_L`, `TesolloDG5F_R` | `tesollo_dg5f_l`, `tesollo_dg5f_r` | 20 | `hands/tesollo_hand/` |
 | `ManoHand_L`, `ManoHand_R` | `mano_hand_l`, `mano_hand_r` | 20 | `hands/mano_hand/` |
 | `WujiHand1_L`, `WujiHand1_R` | `wuji_hand1_l`, `wuji_hand1_r` | 20 | `hands/wuji_hand1/` |
@@ -257,7 +258,7 @@ payload).
 | `UR10eRobotiq` | `ur10e_2f85` | `UR10e` + `Robotiq2f85` | `ee_link` |
 | `FrankaXHand` | `franka_x_hand` | `FrankaEmikaPandaNoHand` + `XHand1_L` on the LeFranX right-angle coupling | `attachment` |
 | `XArm7XHand1_L`, `XArm7XHand1_R` | `xarm7_xhand1_l`, `xarm7_xhand1_r` | `Xarm7` + `XHand1_L` / `XHand1_R` | `link_eef` |
-| `KukaSharpa` | `kuka_sharpa` | `Iiwa14` + `SharpaWave_L` | `link7` |
+| `KukaSharpa` | `kuka_sharpa` | `Iiwa14` + `SharpaHA4_L` | `link7` |
 | `G1Inspire` | `g1_inspire` | `G1Dofs29NoHands` + `InspireRH56DFQ_L` / `_R` | `left_wrist_yaw_link`, `right_wrist_yaw_link` |
 | `G1Wuji` | `g1_wuji` | `G1Dofs29NoHands` + `WujiHand2_2_L` / `_R` | `left_ee_link`, `right_ee_link` |
 | `OliWuji` | `oli_wuji` | `OliNoHands` + `WujiHand2_2_L` / `_R` | `left_hand_mount`, `right_hand_mount` |

@@ -1,7 +1,14 @@
-"""Sharpa Wave dexterous hand configurations (left/right).
+"""Sharpa Wave dexterous hand configurations (left/right), on two assets of the same kinematics.
 
-The joint dynamics and limits are Sharpa's, from ``sharpa-robotics/sharpa-urdf-usd-xml`` (Apache-2.0, commit
-87de65d, ``wave_01``):
+- :class:`SharpaWave01_R` / :class:`SharpaWave01_L`: Sharpa's ``wave_01`` URDF, from
+  ``sharpa-robotics/sharpa-urdf-usd-xml`` (Apache-2.0, commit 87de65d; HB1 fingertips, 1.243 kg). Sharpa states
+  that the Wave SE hands Eden deploys to use this URDF unchanged.
+- :class:`SharpaHA4_R` / :class:`SharpaHA4_L`: Sharpa's older HA4 model (``*_sharpa_ha4_v2_1.urdf``), which SimToolReal
+  trains on and :class:`~eden.options.robots.composite.kuka_sharpa.KukaSharpa` keeps for parity. Its links, joints,
+  axes and limits are ``wave_01``'s, with joint origins within 0.2 mm; its fingertips are shorter (thumb tip 29.1
+  against 32.4 mm) and its links weigh 1.300 kg in all, with the ``*_VL`` links massless.
+
+Both carry the real hand's joint dynamics and firmware limits, which are Sharpa's, from the same repo (``wave_01``):
 
 - kp, kd and armature from the position-mode USD (``right_sharpa_wave.usda``), which ``sharpa-rl-lab`` trains
   with and which Sharpa tunes to the hand's position mode. USD drive gains are per degree; these are per radian.
@@ -10,10 +17,6 @@ The joint dynamics and limits are Sharpa's, from ``sharpa-robotics/sharpa-urdf-u
 - Soft position limits from ``W01_firmware_joint_limits/joint_soft_limits.py``: the range the firmware clips
   every target to, tighter than the URDF's mechanical range. The abduction joints' range also moves with their
   flexion partner's angle (:meth:`_SharpaWave.firmware_coupled_pos_limits`, from ``firmware_lookup_tables.py``).
-
-The asset is older than these: ``*_sharpa_ha4_v2_1.urdf`` is Sharpa's HA4 model. Its kinematics match ``wave_01``
-within 0.2 mm, but its fingertip meshes (HA4 against HB1) and inertials (1.300 against 1.243 kg) differ. Sharpa
-publishes no model of the SE hands Eden deploys to.
 """
 
 import math
@@ -108,10 +111,7 @@ class _SharpaWave(RobotOptions):
         }
 
 
-@ROBOT_REGISTRY.register()
-class SharpaWave_R(_SharpaWave):
-    file: str = "hands/sharpa_hand/right_sharpa_ha4_v2_1.urdf"
-
+class _SharpaWaveRight(_SharpaWave):
     # Hand-axis convention via Eden's standard ``up`` / ``front`` fields:
     #   ``up``    = URDF axis the fingers extend along
     #   ``front`` = URDF axis the palm normal points along (= the URDF
@@ -170,11 +170,8 @@ class SharpaWave_R(_SharpaWave):
     )
 
 
-@ROBOT_REGISTRY.register()
-class SharpaWave_L(_SharpaWave):
-    file: str = "hands/sharpa_hand/left_sharpa_ha4_v2_1.urdf"
-
-    # Same Eden-default ``up`` / ``front`` as SharpaWave_R: fingers along
+class _SharpaWaveLeft(_SharpaWave):
+    # Same Eden-default ``up`` / ``front`` as the right hand: fingers along
     # URDF +Z, palm normal along URDF +X. The URDF is mirrored about
     # the XZ plane vs the right hand (thumb on -Y), but the chirality
     # flip leaves both the finger axis and the palm-normal axis on the
@@ -225,6 +222,34 @@ class SharpaWave_L(_SharpaWave):
         ],
         mano_hand_idx=[16, 17, 18, 19, 20],
     )
+
+
+@ROBOT_REGISTRY.register()
+class SharpaWave01_R(_SharpaWaveRight):
+    """Sharpa Wave right hand on Sharpa's ``wave_01`` URDF, the model of the Wave 01 and Wave SE hands."""
+
+    file: str = "hands/sharpa_hand/wave_01/right_sharpa_wave/right_sharpa_wave.urdf"
+
+
+@ROBOT_REGISTRY.register()
+class SharpaWave01_L(_SharpaWaveLeft):
+    """Sharpa Wave left hand on Sharpa's ``wave_01`` URDF, the model of the Wave 01 and Wave SE hands."""
+
+    file: str = "hands/sharpa_hand/wave_01/left_sharpa_wave/left_sharpa_wave.urdf"
+
+
+@ROBOT_REGISTRY.register()
+class SharpaHA4_R(_SharpaWaveRight):
+    """Sharpa Wave right hand on Sharpa's older HA4 URDF, the asset SimToolReal trains on."""
+
+    file: str = "hands/sharpa_hand/right_sharpa_ha4_v2_1.urdf"
+
+
+@ROBOT_REGISTRY.register()
+class SharpaHA4_L(_SharpaWaveLeft):
+    """Sharpa Wave left hand on Sharpa's older HA4 URDF, the asset SimToolReal trains on and ``KukaSharpa``'s hand."""
+
+    file: str = "hands/sharpa_hand/left_sharpa_ha4_v2_1.urdf"
 
 
 # The W01 firmware abduction ranges (rad), from Sharpa's ``firmware_lookup_tables.py`` (generated from the
