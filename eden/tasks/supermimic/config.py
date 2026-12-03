@@ -17,7 +17,7 @@ import eden as en
 from eden import actions, events, observations, rewards, terminations
 from eden.constants import ReferenceSource
 from eden.datasets import LAFAN1RootJointsG1Dataset, SEEDRootJointsG1Dataset, SEEDRootJointsOliDataset
-from eden.learning.wrappers.rsl_rl.supermimic import SuperMimicRunnerOptions
+from eden.learning.wrappers.rsl_rl.supermimic import PolicyOptions, SuperMimicRunnerOptions
 from eden.learning.wrappers.rsl_rl.supermimic.motion import SuperMimicMotion
 from eden.learning.wrappers.rsl_rl.supermimic.terms import DofsPosBiased, ReferenceClipEnd, RootJointState
 from eden.managers.terms.events.motion import ReferenceStateInitialization
@@ -176,6 +176,8 @@ OLI_TRACKED_LINKS: list[str] = [
     "right_wrist_roll_link",
 ]
 OLI_ANCHOR_LINK = "base_link"
+#: Proprioception frames the Oli actor reads, as the SuperMimic paper deploys (Table A.1).
+OLI_HISTORY_LENGTH = 10
 
 
 class SuperMimicDataMod(TaskMod):
@@ -448,6 +450,11 @@ class SuperMimicOliConfig(SuperMimicConfig):
     The robot is the Any2Any authors' Oli model (gains, armature, effort limits, action scale and default pose of
     ``OLI_31DOF_CFG``); the anchor is ``base_link`` and the tracked links are :data:`OLI_TRACKED_LINKS`.
     ``motion_options`` is set by :class:`SuperMimicOliDataMod`.
+
+    The task is meant to deploy, so its actor reads the deployable proprioception (projected gravity, body angular
+    velocity, ``q - q0``, ``qd``, last action) with sensor noise and :data:`OLI_HISTORY_LENGTH` frames of history, as
+    the SuperMimic paper deploys (Table A.1). The G1 task's default ``observation="state"`` reads the root height and
+    the root linear velocity, which ``LimxOliDeployment`` does not measure.
     """
 
     scene_options: SceneOptions = _scene(_OLI)
@@ -460,4 +467,7 @@ class SuperMimicOliConfig(SuperMimicConfig):
 
     action_options: ActionManagerOptions = _actions(_OLI, OLI_SONIC_ACTION_SCALE)
 
-    runner_options: SuperMimicRunnerOptions = SuperMimicRunnerOptions(experiment_name="supermimic_oli")
+    runner_options: SuperMimicRunnerOptions = SuperMimicRunnerOptions(
+        experiment_name="supermimic_oli",
+        policy=PolicyOptions(observation="proprio", history_length=OLI_HISTORY_LENGTH),
+    )

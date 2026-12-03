@@ -85,3 +85,13 @@ def test_the_oli_robot_is_any2anys_oli_31dof_cfg():
     assert cfg.action_options.joint_pos.scale["*_ankle_*_joint"] == 0.1121
     assert robot.default_dofs_pos["left_shoulder_roll_joint"] == 0.206
     assert robot.default_root_pos == (0.0, 0.0, 0.92)
+
+
+def test_the_oli_actor_reads_only_what_the_deployed_robot_measures():
+    # "state" would feed the actor the root height and the root linear velocity, which LimxOliDeployment does not
+    # measure; the deployed actor reads the IMU and joint encoders, with the paper's 10 frames of history.
+    from eden.tasks.supermimic.config import OLI_HISTORY_LENGTH
+
+    policy = TASK_REGISTRY.build("supermimic_oli", raw_data_path="/data/oli/csv").runner_options.policy
+    assert (policy.observation, policy.history_length) == ("proprio", OLI_HISTORY_LENGTH) == ("proprio", 10)
+    assert TASK_REGISTRY.build("supermimic").runner_options.policy.observation == "state"
