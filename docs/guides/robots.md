@@ -86,7 +86,7 @@ action term's `scale` (for example `ImplicitPDController.configure(scale=GO2_ACT
 
 ## Robot catalog
 
-The catalog below is `ROBOT_REGISTRY` (47 unit robots). "DOFs" is the length of the preset's `dofs_name`;
+The catalog below is `ROBOT_REGISTRY` (49 unit robots). "DOFs" is the length of the preset's `dofs_name`;
 "Base" is its `is_fixed_base` default. Left / right hand pairs share a row.
 
 ### Arms and mobile manipulators
