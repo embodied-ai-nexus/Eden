@@ -28,7 +28,7 @@ run the same policy on a real robot.
 
 - **One typed config per task**: scene, MDP and learning runner in one Pydantic object; variants become CLI flags.
 - **245 composable MDP terms**, searchable with `eden terms --grep <text>`; any decorated function becomes a new term.
-- **47 robots and 11 composite rigs**: humanoids, quadrupeds, arms and dexterous hands.
+- **49 robots and 11 composite rigs**: humanoids, quadrupeds, arms and dexterous hands.
 - **66 tasks**, from locomotion and piano to calligraphy, plus robosuite, LIBERO, SIMPLER and PolaRiS ports.
 - **Multi-physics**: every Genesis solver, plus GPU Mochi for coupled rigid, cloth, soft-body and rod dynamics.
 - **Sensing and rendering**: RGB-D, lidar, tactile, IMU and audio; batched Gaussian-splat scenes and path tracing.
@@ -127,7 +127,7 @@ template every task follows.
   </tr>
   <tr>
     <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/batch_splat_16env.webp" width="100%"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/rendering.svg" alt="Rendering"><br><sub><b>Batch rendering</b>: batched splat + heterogeneous sim render</sub></td>
-    <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/robot_lineup.webp" width="100%" alt="A lineup of Eden's built-in robots moving in place: humanoids, quadrupeds, a wheeled quadruped and arms"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/entities.svg" alt="Entities"><br><sub><b>Embodiments</b>: 47 robots and 11 rigs out of the box, with 950+ objects</sub></td>
+    <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/robot_lineup.webp" width="100%" alt="A lineup of Eden's built-in robots moving in place: humanoids, quadrupeds, a wheeled quadruped and arms"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/entities.svg" alt="Entities"><br><sub><b>Embodiments</b>: 49 robots and 11 rigs out of the box, with 950+ objects</sub></td>
     <td><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/policy_zoo_grid.webp" width="100%" alt="Nine published controllers in Eden: SONIC, HUSKY, BeyondMimic, TWIST2, ProtoMotions, AMO and HOMIE on a G1, MetaMotivo on an SMPL humanoid, and SimToolReal on a KUKA iiwa14 with a SharPa hand"><br><img src="https://raw.githubusercontent.com/embodied-ai-nexus/Eden/main/docs/assets/readme/badges/policies.svg" alt="Policies"><br><sub><b>Policy zoo</b>: published controllers run as shipped: <code>eden inference --policy &lt;name&gt;</code></sub></td>
   </tr>
   <tr>

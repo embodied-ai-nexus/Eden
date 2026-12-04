@@ -86,7 +86,7 @@ GraspGenXEndEffector = Literal[
     "FrankaHand",
     "InspireRH56_R",
     "Robotiq2f85",
-    "SharpaWave_R",
+    "SharpaWave01_R",
     "WujiHand1_R",
 ]
 
@@ -213,7 +213,7 @@ class GraspGenXSampler(GraspSamplerBase):
         "FrankaHand": EndEffectorPairing("franka_panda", "hand"),
         "InspireRH56_R": EndEffectorPairing("inspire_hand", "base", ((0.0, 0.0, 0.0), _HALF_TURN_Y_MINUS_Z)),
         "Robotiq2f85": EndEffectorPairing("robotiq_2f_85", "world"),
-        "SharpaWave_R": EndEffectorPairing("sharpa_wave", "right_hand_C_MC"),
+        "SharpaWave01_R": EndEffectorPairing("sharpa_wave", "right_hand_C_MC"),
         "WujiHand1_R": EndEffectorPairing("wuji_hand", "right_palm_link"),
     }
     _gripper_option: ClassVar[str] = "gripper_name"
@@ -306,7 +306,7 @@ class GraspGenXSampler(GraspSamplerBase):
         """The description's open configuration, by joint name: the one GraspGenX's grasps assume.
 
         Joint names follow the description's URDF. Eden's dexterous hands share them (``sharpa_wave``
-        with ``SharpaWave_R``, ``inspire_hand`` with ``InspireRH56_R``); its parallel jaws carry their own
+        with ``SharpaWave01_R``, ``inspire_hand`` with ``InspireRH56_R``); its parallel jaws carry their own
         open/close targets (``ManipulatorOptions.gripper_open``).
         """
         return dict(self._open_dofs_pos)

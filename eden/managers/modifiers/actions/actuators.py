@@ -38,11 +38,13 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
+import genesis as gs
 import torch
 from genesis.typing import LaxFArrayType
 
 import eden as en
 from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY, ActionModifier
+from eden.options.entities import CoupledPosLimit
 from eden.options.managers.modifiers import ActionModifierOptions
 from eden.utils.buffers.circular_buffer import CircularBuffer
 from eden.utils.misc import as_genesis_index, is_env_mask
@@ -215,7 +217,7 @@ def _runs_hook(modifier: ActionModifier, hook: str) -> bool:
 
 @ACTION_MODIFIER_REGISTRY.register()
 class Compose(ActionModifier):
-    """Chains multiple action modifiers in sequence.
+    """Chains action modifiers in sequence.
 
     Each hook calls the children in list order, but the three hooks run at different points of a
     step (see :class:`~eden.managers.modifiers.ActionModifier`): every ``modify_processed_action``
@@ -321,7 +323,7 @@ class Compose(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class ActionDelay(ActionModifier):
-    """Delays the command the actuator acts on by a random number of physics steps, drawn per episode.
+    """Delays the actuator's command by a random number of physics steps, drawn per episode.
 
     The delay is applied at the actuator, once per physics step (``sim_dt``), not once per control
     step: every ``apply_actions()`` pushes the controller's command into a history and drives the
@@ -594,7 +596,7 @@ class EffortClip(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class MotorStrength(ActionModifier):
-    """Scales control torques by a motor strength multiplier.
+    """Scales control torques by a motor strength factor.
 
     Parameters
     ----------
@@ -680,7 +682,7 @@ class TorqueOffset(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class ConstantTorqueKick(ActionModifier):
-    """Adds a flat directional torque on top of computed control torque.
+    """Adds a flat directional torque to the control torque.
 
     This acts like a minimum drive effort: when the joint has a nonzero position
     error, the modifier adds ``torque_kick`` in the direction of that error. It
@@ -748,7 +750,7 @@ class ConstantTorqueKick(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class Deadband(ActionModifier):
-    """Zeroes PD control torque inside a position-error deadband.
+    """Zeroes PD torque inside a position-error deadband.
 
     No torque is applied when the instantaneous position error ``|pos_err|``
     is smaller than ``deadband_epsilon``. Only applicable to PD-position controllers that pass
@@ -794,7 +796,7 @@ class Deadband(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class GearBacklash(ActionModifier):
-    """Adds direction-dependent gear slop to position targets before PD control.
+    """Adds direction-dependent gear slop to position targets.
 
     This models lost motion in the drivetrain, where the load settles on the
     side of the gear gap selected by the latest commanded motion. After a
@@ -885,7 +887,7 @@ class GearBacklash(ActionModifier):
 
 @ACTION_MODIFIER_REGISTRY.register()
 class EnvelopeClip(ActionModifier):
-    r"""Clips target positions so PD torques stay within the motor torque-speed envelope.
+    r"""Clips target positions to the motor torque-speed envelope.
 
     Back-solves the motor torque-speed curve to find the range of target positions
     that yield feasible torques, then clips targets into that range. This ensures
@@ -998,3 +1000,113 @@ class EnvelopeClip(ActionModifier):
         target_high = (tau_high + kd_dq) / self._kp + joint_pos
 
         return torch.clip(processed_action, target_low, target_high)
+
+
+@ACTION_MODIFIER_REGISTRY.register()
+class PosLimitClip(ActionModifier):
+    """Clips position targets to a firmware's joint limits.
+
+    A firmware that runs its own position loop clips each target before acting on it: to a fixed range per
+    joint, and, on some hands, to a range that moves with a neighbouring joint (Sharpa Wave's finger abduction
+    narrows as the finger straightens). This modifier applies the same clip in simulation, so a policy trains
+    against the targets the hardware will actually track. Its output is ``processed_action``, the command a
+    deployment sends, so a deployment clips identically before the firmware does.
+
+    Each control step, each controlled DOF's target is clamped to ``[lower, upper]``, where:
+
+    - ``lower`` / ``upper`` are the entity's soft position limits (``soft_dofs_pos_limits``), when
+      ``soft_limits`` is on, and unbounded otherwise;
+    - for a DOF with a coupled range, that range is intersected with the one its table gives at the partner
+      DOF's *measured* position this step. Where the two do not overlap, the target goes to the larger lower
+      bound, as Sharpa's reference clip does.
+
+    Parameters
+    ----------
+    soft_limits : bool
+        Clamp every controlled DOF to the entity's soft position limits.
+    coupled : dict[str, CoupledPosLimit] | None
+        DOF name -> its range as a table over a partner DOF's position (a ``CoupledPosLimit``, or a dict of its
+        fields). ``None`` (the default) takes the robot's own (``RobotOptions.coupled_dofs_pos_limits``, Sharpa
+        Wave's firmware abduction ranges for instance) for the DOFs this action term controls; ``{}`` applies none.
+        An explicit key must name exactly one DOF this action term controls. A partner can be any DOF of the
+        entity, and several keys can share one.
+    """
+
+    soft_limits: bool = True
+    coupled: dict[str, CoupledPosLimit] | None = None
+
+    def build(self, num_envs: int, device: str, entity=None, dofs_idx_local=None) -> None:
+        if entity is None or dofs_idx_local is None:
+            raise ValueError("PosLimitClip requires entity and dofs_idx_local to be passed in build().")
+        self._entity = entity
+        names = [entity.dofs_name[entity.dofs_idx_map[int(i)]] for i in dofs_idx_local]
+        if self.soft_limits:
+            limits = entity.get_soft_dofs_pos_limits(names).to(device)
+            self._lower, self._upper = limits[..., 0].contiguous(), limits[..., 1].contiguous()
+        else:
+            self._lower = torch.full((1, len(names)), -math.inf, dtype=gs.tc_float, device=device)
+            self._upper = torch.full((1, len(names)), math.inf, dtype=gs.tc_float, device=device)
+
+        # Each distinct partner is read once per step; ``partner_slots[k]`` is table k's partner among them, so two
+        # tables may share one partner (two joints whose ranges both move with one flexion joint).
+        columns, partner_idx_local, partner_slots, tables = [], [], [], []
+        if self.coupled is None:
+            # The robot's own ranges, for the DOFs this term controls; a DOF another term controls is that term's.
+            coupled = {key: table for key, table in entity.coupled_dofs_pos_limits.items() if key in names}
+        else:
+            coupled = self.coupled
+        for key, table in coupled.items():
+            # A table read back from a saved config is a plain dict: validate it as one would have been.
+            table = CoupledPosLimit.model_validate(table)
+            selected = entity.find_named_dofs(key).names
+            if len(selected) != 1 or selected[0] not in names:
+                raise ValueError(
+                    f"PosLimitClip: coupled key {key!r} must name exactly one DOF this action term controls; it "
+                    f"selects {list(selected)}. The term controls {names}."
+                )
+            partner = entity.find_named_dofs(table.partner)
+            if len(partner.names) != 1:
+                raise ValueError(
+                    f"PosLimitClip: coupled[{key!r}].partner={table.partner!r} must name exactly one DOF of entity "
+                    f"{entity.name!r}; it selects {list(partner.names)}. The entity's DOFs: {list(entity.dofs_name)}."
+                )
+            local = int(partner.dofs_idx_local[0])
+            if local not in partner_idx_local:
+                partner_idx_local.append(local)
+            columns.append(names.index(selected[0]))
+            partner_slots.append(partner_idx_local.index(local))
+            tables.append(table)
+        self._coupled_columns = columns
+        self._partner_slots = partner_slots
+        self._partner_idx_local = (
+            torch.tensor(partner_idx_local, dtype=gs.tc_int, device=entity.device) if partner_idx_local else None
+        )
+        self._tables = [
+            (
+                table.start,
+                table.step,
+                torch.tensor(table.lower, dtype=self._lower.dtype, device=device),
+                torch.tensor(table.upper, dtype=self._lower.dtype, device=device),
+            )
+            for table in tables
+        ]
+
+    def modify_processed_action(self, processed_action: torch.Tensor) -> torch.Tensor:
+        lower = self._lower.expand_as(processed_action)
+        upper = self._upper.expand_as(processed_action)
+        if self._tables:
+            lower, upper = lower.clone(), upper.clone()
+            partner_pos = self._entity.get_dofs_pos(dofs_idx_local=self._partner_idx_local)
+            for column, slot, (start, step, table_lo, table_hi) in zip(
+                self._coupled_columns, self._partner_slots, self._tables
+            ):
+                # Linear interpolation, the end entries holding outside the table.
+                last = table_lo.shape[0] - 1
+                pos = ((partner_pos[:, slot] - start) / step).clamp(0.0, float(last))
+                i = pos.floor().long().clamp(max=last - 1)
+                t = pos - i
+                lo = table_lo[i] * (1.0 - t) + table_lo[i + 1] * t
+                hi = table_hi[i] * (1.0 - t) + table_hi[i + 1] * t
+                lower[:, column] = torch.maximum(lower[:, column], lo)
+                upper[:, column] = torch.minimum(upper[:, column], hi)
+        return torch.maximum(torch.minimum(processed_action, upper), lower)

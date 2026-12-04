@@ -87,6 +87,7 @@ Read when a policy runs through ONNX Runtime (`eden/extensions/policies/onnx.py`
 |---|---|
 | `GS_UNITREE_NETWORK_INTERFACE`, `UNITREE_NETWORK_INTERFACE`, `CYCLONEDDS_NETWORK_INTERFACE` | The network interface for Unitree DDS traffic, checked in that order. Unset, Eden picks an interface that is up. |
 | `ROBOT_IP` | The LimX Oli's IP address, when the backend's `robot_ip` option is not set. Default `10.192.1.2`. |
+| `SHARPA_SDK_ROOT` | The Sharpa Wave SDK's root (the directory holding `python/` and `lib/`), which the Sharpa Wave backend imports the `sharpa` module from at connect. The SDK's own samples read it too. Default `/opt/sharpa-wave-sdk`, where the `sharpa-wave-sdk` deb installs. |
 | `WUJI_TELEMETRY_DISABLE` | Read by `wuji-sdk`. `1` turns off the background telemetry the SDK starts on import. Eden does not set it. |
 
 ## Extensions

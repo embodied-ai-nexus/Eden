@@ -55,6 +55,7 @@ one, so a robot subclass inherits its parent's backend. To support a new robot, 
 | `FrankaEmikaPanda`, `FrankaResearch3`, `FrankaEmikaPandaNoHand` | `FrankaPandaDeployment` | `panda-python` (libfranka) |
 | `XHand1_R`, `XHand1_L` | `RoboTeraXHandDeployment` | `xhand_controller` (RS485 or EtherCAT) |
 | `WujiHand1_R` / `_L`, `WujiHand2_2_R` / `_L` (and their subclasses) | `WujiHandDeployment` | `wujihandpy` (Hand 1) / `wuji_sdk` (Hand 2) |
+| `SharpaWave01_R` / `_L`, `SharpaHA4_R` / `_L` (and their subclasses) | `SharpaWaveDeployment` | `sharpa`, from Sharpa's `sharpa-wave-sdk` deb (Ethernet) |
 | Any composite rig (`FrankaXHand`, `OliWuji`, …) | `CompositeDeployment` | Each part through its own backend |
 | Anything, with `--mujoco` | `MujocoDeployment` / `MujocoCompositeDeployment` | In-process MuJoCo |
 
@@ -519,8 +520,8 @@ get none of the mechanisms.
   (`velocity_safety_factor`, default 0.5) of the joint velocity limits, so libfranka's velocity
   reflex does not trip. The Go1 applies the SDK's `PowerProtect`. Details per robot on
   [Robot setup](deployment-hardware.md).
-- **Hand feedback.** A Wuji hand stops the run on stale joint feedback and, by default, on a
-  latched hardware fault, checked before every tick.
+- **Hand feedback.** A Wuji hand or a Sharpa Wave stops the run on stale joint feedback and, by
+  default, on a hardware fault, checked before every tick.
 
 !!! warning "A stalled control thread is reported, not acted on"
     On the backends that re-send the held command between ticks (G1, Go2, Oli; see
@@ -703,7 +704,7 @@ does deployed alone, with its backend's own option defaults, wire and hooks.
 
 !!! warning "Not supported yet"
     Refused at startup rather than run partly: on hardware, a part no backend is bound to
-    (`KukaSharpa`'s parts, `G1Inspire`'s Inspire hands) and a part whose backend overrides a
+    (`KukaSharpa`'s arm, `G1Inspire`'s Inspire hands) and a part whose backend overrides a
     `DeploymentBase` method the composite never calls on a part (anything outside
     `composite.PART_HOOKS`); under `--mujoco`, the single-robot MuJoCo flags (`--menagerie`,
     `--async`, `--gantry`, `--imu_noise` / `--imu_bias`). Each message says how to deploy one part

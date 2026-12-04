@@ -91,7 +91,7 @@ plausible until the fingers close. So each pose places a named link, `sampler.po
 | `FrankaEmikaPanda`, `FrankaHand` | GraspGenX `franka_panda` | `hand` |
 | `FrankaEmikaPanda`, `FrankaHand` | GraspGen `graspgen_franka_panda.yml` | `hand`: the grasp frame **turned 90° about z** |
 | `Robotiq2f85` | GraspGenX `robotiq_2f_85` | the root, `world` (not the gripper's `base` link) |
-| `SharpaWave_R` | GraspGenX `sharpa_wave` | the root, `right_hand_C_MC` |
+| `SharpaWave01_R` | GraspGenX `sharpa_wave` | the root, `right_hand_C_MC` |
 | `WujiHand1_R` | GraspGenX `wuji_hand` | the root, `right_palm_link` (`WujiHand2_2_R` is a different hand) |
 | `InspireRH56_R` | GraspGenX `inspire_hand` | the root, `base`: the description's base **after a half turn** about (0, 1, −1)/√2 |
 
@@ -108,7 +108,7 @@ that test as well.
 Besides the pose, the sampler exposes what executing a grasp needs, all in the posed link's frame:
 `sampler.tcp_offset` (the point the grasp puts on the object), `sampler.closing_axis`, and `sampler.approach_axis`
 (to back off a pregrasp along). GraspGenX also gives the description's `open_dofs_pos` / `close_dofs_pos`, by
-joint name. Eden's dexterous hands share those joint names (`sharpa_wave` with `SharpaWave_R`, `inspire_hand` with
+joint name. Eden's dexterous hands share those joint names (`sharpa_wave` with `SharpaWave01_R`, `inspire_hand` with
 `InspireRH56_R`), so the configuration a grasp assumes applies to them as is.
 
 `gripper_name` is typed as `GraspGenXGripper`, a `Literal` of the descriptions GraspGenX ships, grouped by kind

@@ -2,7 +2,7 @@
 
 # Term Catalog
 
-Every term registered in Eden (247 of them) with the parameters it accepts, generated from the registries themselves. This is the complete list; the guide's [Terms & Registries](../../guides/terms.md) page explains how to write and wire one up.
+Every term registered in Eden (248 of them) with the parameters it accepts, generated from the registries themselves. This is the complete list; the guide's [Terms & Registries](../../guides/terms.md) page explains how to write and wire one up.
 
 - **Bold** parameters are required — omit one and `configure()` raises before the env is built.
 - A term's parameters are the keys of its `params={...}` dict (function terms) or its `configure()` fields (class terms). The fields *every* term of a kind carries are listed once, under that kind.
@@ -629,7 +629,7 @@ Every term registered in Eden (247 of them) with the parameters it accepts, gene
 
 ## action_modifier terms
 
-10 registered.
+11 registered.
 
 - Class terms: `<ClassName>.configure(<field>=...)` — import it from the module its section names
 
@@ -637,13 +637,14 @@ Every term registered in Eden (247 of them) with the parameters it accepts, gene
 
 | Term | Form | Parameters | Summary |
 |---|---|---|---|
-| `action_delay` | class `ActionDelay` | `delay_range_s: tuple[float, float] \| None = None`, `delay_range_steps: tuple[int, int] \| None = None` | Delays the command the actuator acts on by a random number of physics steps, drawn per episode. |
-| `compose` | class `Compose` | `modifiers: tuple[ActionModifierOptions, ...] \| list[ActionModifierOptions] = ()` | Chains multiple action modifiers in sequence. |
-| `constant_torque_kick` | class `ConstantTorqueKick` | `activation_epsilon: LaxFArrayType = 0.0`, `direction_source: str = 'pos_err'`, `torque_kick: LaxFArrayType = 0.0` | Adds a flat directional torque on top of computed control torque. |
-| `deadband` | class `Deadband` | `deadband_epsilon: LaxFArrayType = 0.0` | Zeroes PD control torque inside a position-error deadband. |
+| `action_delay` | class `ActionDelay` | `delay_range_s: tuple[float, float] \| None = None`, `delay_range_steps: tuple[int, int] \| None = None` | Delays the actuator's command by a random number of physics steps, drawn per episode. |
+| `compose` | class `Compose` | `modifiers: tuple[ActionModifierOptions, ...] \| list[ActionModifierOptions] = ()` | Chains action modifiers in sequence. |
+| `constant_torque_kick` | class `ConstantTorqueKick` | `activation_epsilon: LaxFArrayType = 0.0`, `direction_source: str = 'pos_err'`, `torque_kick: LaxFArrayType = 0.0` | Adds a flat directional torque to the control torque. |
+| `deadband` | class `Deadband` | `deadband_epsilon: LaxFArrayType = 0.0` | Zeroes PD torque inside a position-error deadband. |
 | `effort_clip` | class `EffortClip` | `braking_torque_limit: LaxFArrayType \| None = None`, `driving_torque_limit: LaxFArrayType \| None = None`, `full_torque_speed: LaxFArrayType \| None = None`, `no_load_speed: LaxFArrayType \| None = None` | Clips torques to motor torque-speed (T-N) curve limits. |
-| `envelope_clip` | class `EnvelopeClip` | `braking_torque_limit: LaxFArrayType \| None = None`, `driving_torque_limit: LaxFArrayType \| None = None`, `full_torque_speed: LaxFArrayType \| None = None`, `no_load_speed: LaxFArrayType \| None = None` | Clips target positions so PD torques stay within the motor torque-speed envelope. |
+| `envelope_clip` | class `EnvelopeClip` | `braking_torque_limit: LaxFArrayType \| None = None`, `driving_torque_limit: LaxFArrayType \| None = None`, `full_torque_speed: LaxFArrayType \| None = None`, `no_load_speed: LaxFArrayType \| None = None` | Clips target positions to the motor torque-speed envelope. |
 | `friction_model` | class `FrictionModel` | `dynamic_friction: LaxFArrayType \| None = None`, `friction_activation_vel: LaxFArrayType \| None = None`, `friction_offset: LaxFArrayType = 0.0`, `static_friction: LaxFArrayType \| None = None` | Applies tanh-based static + viscous dynamic friction to torques. |
-| `gear_backlash` | class `GearBacklash` | `backlash: LaxFArrayType = 0.0`, `initial_side: LaxFArrayType = 0.0`, `reversal_threshold: LaxFArrayType = 0.0`, `takeup_rate: LaxFArrayType = 1.0` | Adds direction-dependent gear slop to position targets before PD control. |
-| `motor_strength` | class `MotorStrength` | `motor_strength: LaxFArrayType = 1.0` | Scales control torques by a motor strength multiplier. |
+| `gear_backlash` | class `GearBacklash` | `backlash: LaxFArrayType = 0.0`, `initial_side: LaxFArrayType = 0.0`, `reversal_threshold: LaxFArrayType = 0.0`, `takeup_rate: LaxFArrayType = 1.0` | Adds direction-dependent gear slop to position targets. |
+| `motor_strength` | class `MotorStrength` | `motor_strength: LaxFArrayType = 1.0` | Scales control torques by a motor strength factor. |
+| `pos_limit_clip` | class `PosLimitClip` | `coupled: dict[str, CoupledPosLimit] \| None = None`, `soft_limits: bool = True` | Clips position targets to a firmware's joint limits. |
 | `torque_offset` | class `TorqueOffset` | `torque_offset: LaxFArrayType = 0.0` | Adds a constant offset to the control torques. |
