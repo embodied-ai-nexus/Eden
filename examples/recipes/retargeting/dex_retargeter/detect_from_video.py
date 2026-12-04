@@ -65,26 +65,25 @@ def retarget_video(
     retargeting_type = retargeter.retargeting_type
 
     data: list[np.ndarray] = []
-    tic = time.perf_counter()
-    with (
-        SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False) as detector,
-        tqdm.tqdm(total=length) as pbar,
-    ):
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            rgb = frame[..., ::-1]
-            num_box, joint_pos, _, _ = detector.detect(rgb, timestamp_ms=int(frame_index * 1000 / fps))
-            frame_index += 1
-            if num_box == 0:
-                pbar.update(1)
-                continue
+    with SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False) as detector:
+        # Timed from here: loading the model (and downloading it, on a first run) is not retargeting.
+        tic = time.perf_counter()
+        with tqdm.tqdm(total=length) as pbar:
+            while cap.isOpened():
+                ret, frame = cap.read()
+                if not ret:
+                    break
+                rgb = frame[..., ::-1]
+                num_box, joint_pos, _, _ = detector.detect(rgb, timestamp_ms=int(frame_index * 1000 / fps))
+                frame_index += 1
+                if num_box == 0:
+                    pbar.update(1)
+                    continue
 
-            ref_value = DexRetargeter.extract_ref_value(joint_pos, target_link_human_indices, retargeting_type)
-            qpos = retargeter.retarget(ref_value)
-            data.append(qpos)
-            pbar.update(1)
+                ref_value = DexRetargeter.extract_ref_value(joint_pos, target_link_human_indices, retargeting_type)
+                qpos = retargeter.retarget(ref_value)
+                data.append(qpos)
+                pbar.update(1)
 
     cap.release()
     elapsed = time.perf_counter() - tic

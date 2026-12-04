@@ -18,6 +18,7 @@ inversion now applies only to ``selfie`` images.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import os
 import shutil
@@ -39,6 +40,9 @@ HAND_LANDMARKER_URL = (
 HAND_LANDMARKER_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
 #: Seconds the download may wait on the server, per connection attempt and per read.
 DOWNLOAD_TIMEOUT_S = 60.0
+#: A temp file of an earlier download left unmodified this long is an abandoned one (a killed process); a live
+#: download writes to its own continuously, or fails within ``DOWNLOAD_TIMEOUT_S``.
+STALE_PART_S = 3600.0
 
 OPERATOR2MANO_RIGHT = np.array(
     [
@@ -71,6 +75,12 @@ def fetch_hand_landmarker_model() -> str:
     if os.path.isfile(path) and _sha256(path) == HAND_LANDMARKER_SHA256:
         return path
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    for stale in glob.glob(os.path.join(os.path.dirname(path), "hand_landmarker.*.part")):
+        try:
+            if time.time() - os.path.getmtime(stale) > STALE_PART_S:
+                os.remove(stale)
+        except OSError:  # another process removed or renamed it first
+            pass
     # A file of this process's own, renamed into place once verified: two processes fetching at once each write their
     # own, and either rename leaves a complete model.
     fd, partial = tempfile.mkstemp(prefix="hand_landmarker.", suffix=".part", dir=os.path.dirname(path))
@@ -115,9 +125,14 @@ class SingleHandDetector:
         model_path: str | None = None,
     ) -> None:
         if hand_type not in ("Right", "Left"):
+            fix = (
+                f" Pass hand_type={hand_type.capitalize()!r}, as from a CLI value: hand_type=value.capitalize()."
+                if isinstance(hand_type, str) and hand_type.capitalize() in ("Right", "Left")
+                else ""
+            )
             raise ValueError(
                 f"SingleHandDetector: hand_type={hand_type!r} is not 'Right' or 'Left' (capitalised, as MediaPipe "
-                f"labels hands). From a lowercase CLI value: SingleHandDetector(hand_type={hand_type!r}.capitalize())."
+                f"labels hands).{fix}"
             )
         self.hand_detector = vision.HandLandmarker.create_from_options(
             vision.HandLandmarkerOptions(
