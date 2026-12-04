@@ -18,7 +18,7 @@ flowchart LR
 
     ```bash
     uv sync --inexact --extra dex-retargeter           # the library: nlopt
-    uv sync --inexact --extra dex-retargeter-example   # + mediapipe 0.10.14, opencv-python, tyro for the scripts
+    uv sync --inexact --extra dex-retargeter-example   # + mediapipe 1.3.0, opencv-python, tyro for the scripts
     ```
 
 === "pip"
@@ -28,8 +28,8 @@ flowchart LR
     pip install 'eden-world[dex-retargeter-example]'
     ```
 
-`mediapipe` is pinned to 0.10.14 because later releases removed the legacy `solutions` API the example hand
-detector uses. Importing `eden.extensions.retargeting` or the preset module does not import `nlopt`; only importing
+The example hand detector runs MediaPipe's Tasks API (`HandLandmarker`) and downloads its model,
+`hand_landmarker.task` (7.8 MB), into Eden's cache on first use. Importing `eden.extensions.retargeting` or the preset module does not import `nlopt`; only importing
 `DexRetargeter` itself does.
 
 ## Pick an optimizer
