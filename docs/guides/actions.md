@@ -269,24 +269,27 @@ latency than it trained with.
 ### `PosLimitClip`
 
 `PosLimitClip` clips each target to the range a robot's firmware accepts. With `soft_limits` on (the default),
-every controlled DOF is clamped to the entity's `soft_dofs_pos_limits`. A DOF named in `coupled` is clamped
+every controlled DOF is clamped to the entity's `soft_dofs_pos_limits`. A DOF with a coupled range is clamped
 further to a range read from a table over another DOF's *measured* position: a `CoupledPosLimit` gives the
 partner DOF, the partner position of the first entry and the spacing, and a lower and upper bound per entry.
 Between entries the range is interpolated; outside the table the end entry holds. Where the soft range and the
 table's do not overlap, the target goes to the larger lower bound.
 
+The coupled ranges are the robot's own by default: a robot declares them in the
+`RobotOptions.coupled_dofs_pos_limits` ClassVar, and `PosLimitClip` takes those for the DOFs its action term
+controls. `coupled={...}` replaces them with tables of your own, and `coupled={}` applies none.
+
 The Sharpa Wave's firmware is the case it was written for: each finger's abduction range moves with its flexion
-angle, and the presets carry both the soft limits and the tables:
+angle, and the presets carry both the soft limits and the tables, so the defaults apply the whole clip:
 
 ```python
 from eden import actions
 from eden.managers.modifiers.actions import PosLimitClip
-from eden.options.robots import SharpaWave01_R
 
 hand=actions.ImplicitPDController.configure(
     entity_name="robot",
     dofs_name=".*",
-    modifier=PosLimitClip.configure(coupled=SharpaWave01_R.firmware_coupled_pos_limits()),
+    modifier=PosLimitClip.configure(),
 ),
 ```
 

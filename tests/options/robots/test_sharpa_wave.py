@@ -10,14 +10,20 @@ preset shows here.
 from __future__ import annotations
 
 import math
+from types import MappingProxyType
+from typing import ClassVar
 
 import pytest
 import torch
 
 from eden.managers.modifiers.actions import PosLimitClip
 from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY
+from eden.options import EnvOptions, SceneOptions
+from eden.options.entities import GroupedEntityOptions
 from eden.options.robots import SharpaHA4_L, SharpaHA4_R, SharpaWave01_L, SharpaWave01_R
+from eden.utils.configs import EdenConfig
 from tests.options.robots.conftest import build_scene, set_dofs
+from tests.support.envs import build_env
 
 pytestmark = pytest.mark.requires_genesis
 
@@ -127,7 +133,7 @@ def test_the_firmware_soft_limits_narrow_edens_view_but_not_the_joint_stops(env,
 
 @pytest.mark.parametrize("side", _HANDS)
 def test_each_abduction_joint_is_coupled_to_its_own_flexion_joint(side):
-    coupled = _HANDS[side].firmware_coupled_pos_limits()
+    coupled = _HANDS[side].coupled_dofs_pos_limits
     assert {joint: table.partner for joint, table in coupled.items()} == {
         f"{side}_thumb_CMC_AA": f"{side}_thumb_CMC_FE",
         f"{side}_thumb_MCP_AA": f"{side}_thumb_MCP_FE",
@@ -136,13 +142,19 @@ def test_each_abduction_joint_is_coupled_to_its_own_flexion_joint(side):
     assert all(len(table.lower) == 180 for table in coupled.values())
 
 
-def _firmware_clip(env, side):
-    """A ``PosLimitClip`` with the firmware tables, built on every DOF the way a controller over the hand builds it."""
-    hand = env.entities[side]
-    options = PosLimitClip.configure(coupled=_HANDS[side].firmware_coupled_pos_limits())
+def _clip(env, name, dofs_name=None, **options):
+    """A ``PosLimitClip`` built the way a controller over ``dofs_name`` (every DOF by default) builds it."""
+    hand = env.entities[name]
+    options = PosLimitClip.configure(**options)
     clip = ACTION_MODIFIER_REGISTRY.get(options.name)(env, options)
-    clip.build(num_envs=env.num_envs, device=str(env.device), entity=hand, dofs_idx_local=hand.dofs_idx_local)
+    dofs_idx_local = hand.dofs_idx_local if dofs_name is None else hand.find_named_dofs(dofs_name).dofs_idx_local
+    clip.build(num_envs=env.num_envs, device=str(env.device), entity=hand, dofs_idx_local=dofs_idx_local)
     return hand, clip
+
+
+def _firmware_clip(env, side):
+    """``PosLimitClip()`` with its defaults over every DOF: the preset's soft limits and coupled ranges."""
+    return _clip(env, side)
 
 
 @pytest.mark.parametrize("side", _HANDS)
@@ -177,9 +189,60 @@ def test_every_joint_is_clipped_to_its_firmware_soft_limit(env, side):
     set_dofs(hand, {})
     out = clip.modify_processed_action(torch.full((1, hand.num_dofs), 3.0, device=env.device))
     soft = hand.get_soft_dofs_pos_limits()[0, :, 1]
-    coupled = {hand.dofs_name.index(joint) for joint in _HANDS[side].firmware_coupled_pos_limits()}
+    coupled = {hand.dofs_name.index(joint) for joint in _HANDS[side].coupled_dofs_pos_limits}
     for column, dof in enumerate(hand.dofs_name):
         if column not in coupled:
             assert out[0, column].item() == pytest.approx(soft[column].item(), abs=1e-6), dof
         else:
             assert out[0, column].item() <= soft[column].item() + 1e-6, dof
+
+
+@pytest.mark.parametrize("name", _HA4)
+def test_the_ha4_presets_carry_the_same_coupled_ranges(name):
+    side = name.removeprefix("ha4_")
+    assert _HA4[name].coupled_dofs_pos_limits == _HANDS[side].coupled_dofs_pos_limits
+
+
+def test_a_term_over_some_joints_takes_only_their_coupled_ranges(env):
+    """A term driving the index finger alone clips its abduction; the other fingers' tables are other terms'."""
+    index = ["right_index_MCP_FE", "right_index_MCP_AA", "right_index_PIP", "right_index_DIP"]
+    hand, clip = _clip(env, "right", dofs_name=index)
+    set_dofs(hand, {"right_index_MCP_FE": 0.0})
+    out = clip.modify_processed_action(torch.full((1, 4), 0.3, device=env.device))
+    # Straight finger: the table's +0.1204 rad, under the soft limit's 18 deg.
+    assert out[0, 1].item() == pytest.approx(0.1204, abs=1e-4)
+
+
+def test_coupled_empty_applies_the_soft_limits_alone(env):
+    hand, clip = _clip(env, "right", coupled={})
+    set_dofs(hand, {"right_index_MCP_FE": 0.0})
+    aa = hand.dofs_name.index("right_index_MCP_AA")
+    out = clip.modify_processed_action(torch.full((1, hand.num_dofs), 0.3, device=env.device))
+    assert out[0, aa].item() == pytest.approx(0.3, abs=1e-6)  # inside the soft limit's 18 deg (0.314 rad)
+
+
+class _UncoupledHA4_R(SharpaHA4_R):
+    """An HA4 right hand that declares no coupled ranges: a variant the group cannot clip alike."""
+
+    coupled_dofs_pos_limits: ClassVar = MappingProxyType({})
+
+
+def test_a_heterogeneous_hand_takes_its_variants_shared_coupled_ranges_and_refuses_differing_ones():
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=2),
+            scene_options=SceneOptions(
+                same=GroupedEntityOptions(
+                    grouped_entities=[SharpaWave01_R(), SharpaHA4_R()], is_fixed_base=True, default_root_pos=(0, 0, 0.3)
+                ),
+                mixed=GroupedEntityOptions(
+                    grouped_entities=[SharpaWave01_R(), _UncoupledHA4_R()],
+                    is_fixed_base=True,
+                    default_root_pos=(0.5, 0, 0.3),
+                ),
+            ),
+        )
+    )
+    assert env.entities["same"].coupled_dofs_pos_limits == SharpaWave01_R.coupled_dofs_pos_limits
+    with pytest.raises(ValueError, match=r"Entity 'mixed': its variants declare different coupled_dofs_pos_limits"):
+        env.entities["mixed"].coupled_dofs_pos_limits

@@ -566,9 +566,11 @@ has no backend, so deploy the hand alone with `--entity_name hand`.
 - **The firmware clips targets.** Every joint to a soft range tighter than the URDF's (MCP flexion
   to 84°, abduction to ±18°), which both presets carry as `soft_dofs_pos_limits`, and
   each abduction joint further to a range that moves with its flexion partner's measured angle
-  (index abduction stops at +6.9° while the finger is straight). Train with the same clip:
-  `PosLimitClip.configure(coupled=SharpaWave01_R.firmware_coupled_pos_limits())` as the hand
-  controller's `modifier` (see [Actions](actions.md#poslimitclip)).
+  (index abduction stops at +6.9° while the finger is straight), which the presets carry as
+  `coupled_dofs_pos_limits`. Train with the same clip: `PosLimitClip.configure()` as the hand
+  controller's `modifier` applies both (see [Actions](actions.md#poslimitclip)). The backend clamps
+  every target to the soft range too (`clip_targets_to_joint_limits`), so a debug record holds the
+  target the hand tracks; only `PosLimitClip` applies the coupled ranges.
 - **Train for an SE hand on `SharpaWave01_R` / `_L`.** Sharpa states that the SE hands (part
   numbers `WaveSE-R-01` / `WaveSE-L-01`) use the `wave_01` URDF unchanged, and those presets load
   it. `SharpaHA4_R` / `_L` load the older HA4 model: same links, joints and limits, joint origins

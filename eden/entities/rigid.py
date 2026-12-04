@@ -27,6 +27,7 @@ import math
 import weakref
 from dataclasses import dataclass, field
 from functools import cached_property
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Callable, Literal
 
 import genesis as gs
@@ -57,7 +58,11 @@ from eden.utils.misc import (
 from eden.utils.string import key_selects, resolve_matching_names, resolve_matching_names_values
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from genesis.engine.entities.rigid_entity import RigidGeom, RigidJoint
+
+    from eden.options.entities import CoupledPosLimit
 
 # Config-level names for the per-link reference frames Genesis accepts on velocity reads and
 # external wrenches. Genesis takes ``gs.link_ref_frame`` members only (strings raise), and
@@ -631,6 +636,26 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         if self.is_heterogeneous:
             return self._options.shared_dofs_spec
         return self._options.dofs_spec
+
+    @property
+    def coupled_dofs_pos_limits(self) -> Mapping[str, CoupledPosLimit]:
+        """The robot's coupled position ranges (``RobotOptions.coupled_dofs_pos_limits``); empty for other entities.
+
+        A heterogeneous entity's variants must declare the same ones: one action term clips every env alike.
+        """
+        if not self.is_heterogeneous:
+            return getattr(self._options, "coupled_dofs_pos_limits", MappingProxyType({}))
+        variants = self._options.grouped_entities
+        tables = [dict(getattr(v, "coupled_dofs_pos_limits", {})) for v in variants]
+        for i, table in enumerate(tables[1:], start=1):
+            if table != tables[0]:
+                raise ValueError(
+                    f"Entity '{self.name}': its variants declare different coupled_dofs_pos_limits "
+                    f"({type(variants[0]).__name__}: {sorted(tables[0])}; {type(variants[i]).__name__}: "
+                    f"{sorted(table)}), and one action term clips every env alike. Group robots whose coupled "
+                    f"ranges match, or pass PosLimitClip(coupled=...) explicitly."
+                )
+        return MappingProxyType(tables[0])
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- post_build -------------------------------------

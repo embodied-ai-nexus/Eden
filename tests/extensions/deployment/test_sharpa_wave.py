@@ -348,6 +348,18 @@ def test_send_payload_scatters_clips_and_records_what_was_sent(backend, sdk):
     np.testing.assert_allclose(payload.dofs_pos, np.clip(target, lower, upper))
 
 
+def test_targets_are_clipped_to_the_firmware_range_not_the_urdf_range(backend, sdk):
+    """MCP flexion: URDF to 90 deg, firmware to 84; abduction: URDF to 20 deg, firmware to 18."""
+    dep = backend()
+    deg = np.pi / 180.0
+    target = np.zeros(N)
+    fe, aa = DOFS_NAME.index("right_index_MCP_FE"), DOFS_NAME.index("right_index_MCP_AA")
+    target[fe], target[aa] = 88.0 * deg, -19.0 * deg
+    dep.send_payload(_command(target))
+    np.testing.assert_allclose(sdk.hand().sent[0][sw.SHARPA_JOINT_IDX["right_index_MCP_FE"]], 84.0 * deg, atol=1e-5)
+    np.testing.assert_allclose(sdk.hand().sent[0][sw.SHARPA_JOINT_IDX["right_index_MCP_AA"]], -18.0 * deg, atol=1e-5)
+
+
 def test_a_non_finite_target_stops_the_run_and_sends_nothing(backend, sdk):
     dep = backend()
     target = np.zeros(N)

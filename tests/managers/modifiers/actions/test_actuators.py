@@ -31,7 +31,8 @@ from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY, ActionModifie
 from eden.managers.terms.actions.joint_actions import ExplicitPDController, ImplicitPDController
 from eden.options import ActionManagerOptions, EnvOptions, SceneOptions
 from eden.options.actuators import Unitree5020_16_DOUBLE, Unitree7520_14, Unitree7520_22
-from eden.options.managers.modifiers import ActionModifierOptions, CoupledPosLimit
+from eden.options.entities import CoupledPosLimit
+from eden.options.managers.modifiers import ActionModifierOptions
 from eden.options.robots import FrankaHand
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, EdenRLConfig

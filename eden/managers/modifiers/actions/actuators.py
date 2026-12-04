@@ -44,7 +44,8 @@ from genesis.typing import LaxFArrayType
 
 import eden as en
 from eden.managers.modifiers.base import ACTION_MODIFIER_REGISTRY, ActionModifier
-from eden.options.managers.modifiers import ActionModifierOptions, CoupledPosLimit
+from eden.options.entities import CoupledPosLimit
+from eden.options.managers.modifiers import ActionModifierOptions
 from eden.utils.buffers.circular_buffer import CircularBuffer
 from eden.utils.misc import as_genesis_index, is_env_mask
 
@@ -1015,7 +1016,7 @@ class PosLimitClip(ActionModifier):
 
     - ``lower`` / ``upper`` are the entity's soft position limits (``soft_dofs_pos_limits``), when
       ``soft_limits`` is on, and unbounded otherwise;
-    - for a DOF named in ``coupled``, that range is intersected with the one its table gives at the partner
+    - for a DOF with a coupled range, that range is intersected with the one its table gives at the partner
       DOF's *measured* position this step. Where the two do not overlap, the target goes to the larger lower
       bound, as Sharpa's reference clip does.
 
@@ -1023,15 +1024,16 @@ class PosLimitClip(ActionModifier):
     ----------
     soft_limits : bool
         Clamp every controlled DOF to the entity's soft position limits.
-    coupled : dict[str, CoupledPosLimit]
+    coupled : dict[str, CoupledPosLimit] | None
         DOF name -> its range as a table over a partner DOF's position (a ``CoupledPosLimit``, or a dict of its
-        fields). Each key must name exactly one DOF this action term controls; the partner can be any DOF of the
-        entity, and several keys can share one. ``SharpaWave01_R`` / ``_L`` ``.firmware_coupled_pos_limits()``
-        returns the Sharpa Wave's.
+        fields). ``None`` (the default) takes the robot's own (``RobotOptions.coupled_dofs_pos_limits``, Sharpa
+        Wave's firmware abduction ranges for instance) for the DOFs this action term controls; ``{}`` applies none.
+        An explicit key must name exactly one DOF this action term controls. A partner can be any DOF of the
+        entity, and several keys can share one.
     """
 
     soft_limits: bool = True
-    coupled: dict[str, CoupledPosLimit] = {}
+    coupled: dict[str, CoupledPosLimit] | None = None
 
     def build(self, num_envs: int, device: str, entity=None, dofs_idx_local=None) -> None:
         if entity is None or dofs_idx_local is None:
@@ -1048,7 +1050,12 @@ class PosLimitClip(ActionModifier):
         # Each distinct partner is read once per step; ``partner_slots[k]`` is table k's partner among them, so two
         # tables may share one partner (two joints whose ranges both move with one flexion joint).
         columns, partner_idx_local, partner_slots, tables = [], [], [], []
-        for key, table in self.coupled.items():
+        if self.coupled is None:
+            # The robot's own ranges, for the DOFs this term controls; a DOF another term controls is that term's.
+            coupled = {key: table for key, table in entity.coupled_dofs_pos_limits.items() if key in names}
+        else:
+            coupled = self.coupled
+        for key, table in coupled.items():
             # A table read back from a saved config is a plain dict: validate it as one would have been.
             table = CoupledPosLimit.model_validate(table)
             selected = entity.find_named_dofs(key).names

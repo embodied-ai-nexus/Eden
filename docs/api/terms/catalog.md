@@ -646,5 +646,5 @@ Every term registered in Eden (248 of them) with the parameters it accepts, gene
 | `friction_model` | class `FrictionModel` | `dynamic_friction: LaxFArrayType \| None = None`, `friction_activation_vel: LaxFArrayType \| None = None`, `friction_offset: LaxFArrayType = 0.0`, `static_friction: LaxFArrayType \| None = None` | Applies tanh-based static + viscous dynamic friction to torques. |
 | `gear_backlash` | class `GearBacklash` | `backlash: LaxFArrayType = 0.0`, `initial_side: LaxFArrayType = 0.0`, `reversal_threshold: LaxFArrayType = 0.0`, `takeup_rate: LaxFArrayType = 1.0` | Adds direction-dependent gear slop to position targets. |
 | `motor_strength` | class `MotorStrength` | `motor_strength: LaxFArrayType = 1.0` | Scales control torques by a motor strength factor. |
-| `pos_limit_clip` | class `PosLimitClip` | `coupled: dict[str, CoupledPosLimit] = {}`, `soft_limits: bool = True` | Clips position targets to a firmware's joint limits. |
+| `pos_limit_clip` | class `PosLimitClip` | `coupled: dict[str, CoupledPosLimit] \| None = None`, `soft_limits: bool = True` | Clips position targets to a firmware's joint limits. |
 | `torque_offset` | class `TorqueOffset` | `torque_offset: LaxFArrayType = 0.0` | Adds a constant offset to the control torques. |

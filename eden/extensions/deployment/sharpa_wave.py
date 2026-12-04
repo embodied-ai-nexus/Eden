@@ -183,7 +183,8 @@ class SharpaWaveDeployment(DeploymentBase):
     **Safety, before every tick** (hold, INIT and policy alike, :meth:`check_hand`): a joint state older than
     ``stale_after_s`` stops the run (raising :class:`DeployStop`), whatever ``stop_on_fault`` says; a fault the
     SDK classes as an error stops it unless ``stop_on_fault=False``, and a warning is logged once. Every target
-    must be finite, and ``clip_targets_to_joint_limits`` clamps it to the built robot's joint range.
+    must be finite, and ``clip_targets_to_joint_limits`` clamps it to the robot's soft position limits, which on
+    the Sharpa presets are the firmware's own range.
 
     **Closing** calls ``stop()`` and disconnects this hand only, so a second hand driven by the same process
     (a composite rig) keeps its link. The hand stays enabled and holds the last target it was sent, at the
@@ -213,7 +214,10 @@ class SharpaWaveDeployment(DeploymentBase):
         ``state.extra["sdk_dofs_vel"]`` (``--debug_record`` writes it as ``x_sdk_dofs_vel``). The SDK's is
         measured but noisier: on a smooth index-finger move it peaked at about twice the finite difference.
     clip_targets_to_joint_limits : bool
-        Clamp every target to the built robot's joint range.
+        Clamp every target to the robot's soft position limits (``soft_dofs_pos_limits``; a joint without one
+        keeps the URDF range). On the Sharpa presets those are the firmware's limits, so the target sent, and
+        logged by ``--debug_record``, is the one the hand tracks, short of the abduction ranges that move with
+        flexion: ``PosLimitClip`` in the policy's action term applies those.
     auto_yaw_align : bool
         Off: the hand has no IMU, so its reported base orientation is the fixed mount's.
     """
@@ -272,8 +276,9 @@ class SharpaWaveDeployment(DeploymentBase):
         self._reject_unforwarded_gain_options()
         self._lower = self._upper = None
         if self.clip_targets_to_joint_limits:
-            lower, upper = self._env.entities[self.entity_name].get_dofs_limit()
-            self._lower, self._upper = lower[0].cpu().numpy(), upper[0].cpu().numpy()
+            # The firmware's range, which it clips every target to, rather than the URDF's mechanical one.
+            limits = self._env.entities[self.entity_name].get_soft_dofs_pos_limits()[0].cpu().numpy()
+            self._lower, self._upper = limits[:, 0].astype(np.float64), limits[:, 1].astype(np.float64)
         self._mount_quat = np.asarray(self.robot_options.default_root_quat, dtype=np.float64)
 
     def _check_option_values(self) -> None:

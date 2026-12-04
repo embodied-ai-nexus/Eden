@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import math
 from collections.abc import Mapping
 from types import MappingProxyType
 from typing import ClassVar, Literal, TypeAlias
@@ -21,7 +22,7 @@ import genesis as gs
 import numpy as np
 from genesis.options.morphs import Morph
 from genesis.typing import FArrayType, PositiveVec2FType, UnitVec3FType, UnitVec4FType, Vec2FType, Vec3FType
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -1546,6 +1547,63 @@ def _own_material_values(material: MaterialLike | None, names) -> dict[str, obje
     }
 
 
+class CoupledPosLimit(ConfigurableOptions):
+    """One DOF's position range as a table over another DOF's measured position.
+
+    A robot declares its own in :attr:`RobotOptions.coupled_dofs_pos_limits`, which ``PosLimitClip`` applies by
+    default; ``PosLimitClip(coupled=...)`` takes others.
+
+    Entry ``i`` is the range ``[lower[i], upper[i]]`` at partner position ``start + i * step``. Between entries
+    the range is interpolated linearly; a partner position before the first entry or past the last takes that
+    end entry's range.
+
+    Attributes
+    ----------
+    partner : str
+        The DOF whose measured position indexes the table, by name.
+    start : float
+        Partner position of the first entry, in rad.
+    step : float
+        Partner-position spacing between entries, in rad. Positive.
+    lower : tuple[float, ...]
+        Lower bound at each entry, in rad.
+    upper : tuple[float, ...]
+        Upper bound at each entry, in rad. As many entries as ``lower`` (at least two), each at least the
+        matching ``lower``.
+    """
+
+    partner: str
+    start: float
+    step: float
+    lower: tuple[float, ...]
+    upper: tuple[float, ...]
+
+    @model_validator(mode="after")
+    def _check_table(self) -> "CoupledPosLimit":
+        if not (math.isfinite(self.start) and math.isfinite(self.step) and self.step > 0):
+            raise ValueError(
+                f"CoupledPosLimit: start must be finite and step positive; got start={self.start!r}, "
+                f"step={self.step!r}."
+            )
+        if len(self.lower) != len(self.upper) or len(self.lower) < 2:
+            raise ValueError(
+                f"CoupledPosLimit: lower and upper need the same number of entries, at least 2; got "
+                f"{len(self.lower)} and {len(self.upper)}."
+            )
+        bad = [
+            i
+            for i, (lo, hi) in enumerate(zip(self.lower, self.upper))
+            if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi)
+        ]
+        if bad:
+            i = bad[0]
+            raise ValueError(
+                f"CoupledPosLimit: entry {i} has lower={self.lower[i]!r}, upper={self.upper[i]!r}; every "
+                f"entry needs finite bounds with lower <= upper ({len(bad)} entries fail)."
+            )
+        return self
+
+
 class RobotOptions(EntityOptions):
     """Robot entity options for Eden."""
 
@@ -1597,6 +1655,12 @@ class RobotOptions(EntityOptions):
     #: ``2 * substep_dt``, so a four-bar gripper stepped above its limit goes soft and slides off
     #: what it holds while the scene still builds and steps. ``None`` means no limit declared.
     max_substep_dt: ClassVar[float | None] = None
+
+    #: Position ranges the robot's own controller (a hand's firmware) narrows as another joint moves: DOF name ->
+    #: its range as a table over a partner DOF's measured position. ``PosLimitClip`` applies them by default to
+    #: the DOFs its action term controls, so a policy trains against the targets the hardware will track. A
+    #: read-only mapping, as a ClassVar is one object shared by every instance. Empty: no such ranges.
+    coupled_dofs_pos_limits: ClassVar[Mapping[str, CoupledPosLimit]] = MappingProxyType({})
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs):

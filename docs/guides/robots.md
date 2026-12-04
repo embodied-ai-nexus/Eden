@@ -76,6 +76,7 @@ class-level facts about the asset (`ClassVar`s, read by terms, rigs and deployme
 | `gantry_links_name` | class | Where `eden deploy --mujoco --gantry` hangs the robot. |
 | `open_dofs_pos`, `close_dofs_pos` | class | Gripper presets only: the open and closed targets of the binary gripper action. |
 | `tcp_offset`, `stroke` | class | Gripper facts: the pad midpoint in the gripper's base frame, and the pad-to-pad opening (m). |
+| `coupled_dofs_pos_limits` | class | Ranges the robot's controller narrows as another joint moves, DOF name -> `CoupledPosLimit` (a table over a partner DOF's position). `PosLimitClip` applies them by default ([Actions](actions.md#poslimitclip)); the Sharpa presets carry the firmware's abduction ranges. |
 | `max_substep_dt` | class | The coarsest `sim_dt / sim_substeps` the asset's constraints stay stiff at (`Robotiq2f85`: 0.001). |
 | `metadata` | class | A `MetadataOptions` bag: hands declare `target_hand_links` (fingertips) and, for coupled fingers, `mimic_dofs` (`follower -> (driver, multiplier, offset)`). |
 
