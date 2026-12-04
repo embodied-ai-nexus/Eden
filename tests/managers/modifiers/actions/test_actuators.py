@@ -784,6 +784,37 @@ def test_pos_limit_clip_interpolates_the_partners_table_and_holds_its_end_entrie
         env.reset()
 
 
+def test_pos_limit_clip_reads_a_partner_shared_by_two_tables_once_and_keeps_each_table_on_its_own_partner(env):
+    """The knee and the ankle both move with the left hip roll; the hip pitch, listed first, with the right one."""
+    robot = env.entities["robot"]
+    coupled = {
+        # Upper 0.3 at the right hip roll's 0 rad; read off the left hip roll instead, it would be 0.3 to 1.3.
+        "left_hip_pitch_joint": dict(
+            partner="right_hip_roll_joint", start=0.0, step=0.5, lower=(-0.3, -0.3), upper=(0.3, 1.3)
+        ),
+        "left_knee_joint": _KNEE_ON_HIP_ROLL,
+        "left_ankle_pitch_joint": dict(
+            partner="left_hip_roll_joint", start=0.0, step=0.2, lower=(-0.4, -0.2), upper=(0.4, 0.2)
+        ),
+    }
+    clip = _standalone(env, PosLimitClip.configure(soft_limits=False, coupled=coupled))
+    try:
+        assert (
+            clip._partner_idx_local.tolist()
+            == robot.find_named_dofs(["right_hip_roll_joint", "left_hip_roll_joint"]).dofs_idx_local.tolist()
+        )
+        _with_hip_roll(env, [-0.3, 0.05, 0.15, 0.5])
+        right_roll = robot.find_named_dofs(["right_hip_roll_joint"]).dofs_idx_local
+        robot.set_dofs_pos(torch.zeros(NUM_ENVS, 1, device=env.device), dofs_idx_local=right_roll)
+        out = clip.modify_processed_action(torch.full((NUM_ENVS, 3), 2.0, device=env.device))
+        # Columns in LEFT order: knee, hip pitch, ankle pitch.
+        assert out[:, 0].tolist() == pytest.approx([1.0, 0.75, 0.25, 0.0], abs=1e-6)
+        assert out[:, 1].tolist() == pytest.approx([0.3] * NUM_ENVS, abs=1e-6)
+        assert out[:, 2].tolist() == pytest.approx([0.4, 0.35, 0.25, 0.2], abs=1e-6)
+    finally:
+        env.reset()
+
+
 def test_pos_limit_clip_clamps_every_controlled_dof_to_the_soft_limits(env):
     robot = env.entities["robot"]
     clip = _standalone(env, PosLimitClip.configure())

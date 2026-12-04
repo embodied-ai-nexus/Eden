@@ -1026,7 +1026,8 @@ class PosLimitClip(ActionModifier):
     coupled : dict[str, CoupledPosLimit]
         DOF name -> its range as a table over a partner DOF's position (a ``CoupledPosLimit``, or a dict of its
         fields). Each key must name exactly one DOF this action term controls; the partner can be any DOF of the
-        entity. ``SharpaWave01_R`` / ``_L`` ``.firmware_coupled_pos_limits()`` returns the Sharpa Wave's.
+        entity, and several keys can share one. ``SharpaWave01_R`` / ``_L`` ``.firmware_coupled_pos_limits()``
+        returns the Sharpa Wave's.
     """
 
     soft_limits: bool = True
@@ -1044,7 +1045,9 @@ class PosLimitClip(ActionModifier):
             self._lower = torch.full((1, len(names)), -math.inf, dtype=gs.tc_float, device=device)
             self._upper = torch.full((1, len(names)), math.inf, dtype=gs.tc_float, device=device)
 
-        columns, partners, tables = [], [], []
+        # Each distinct partner is read once per step; ``partner_slots[k]`` is table k's partner among them, so two
+        # tables may share one partner (two joints whose ranges both move with one flexion joint).
+        columns, partner_idx_local, partner_slots, tables = [], [], [], []
         for key, table in self.coupled.items():
             # A table read back from a saved config is a plain dict: validate it as one would have been.
             table = CoupledPosLimit.model_validate(table)
@@ -1054,17 +1057,23 @@ class PosLimitClip(ActionModifier):
                     f"PosLimitClip: coupled key {key!r} must name exactly one DOF this action term controls; it "
                     f"selects {list(selected)}. The term controls {names}."
                 )
-            partner = entity.find_named_dofs(table.partner).names
-            if len(partner) != 1:
+            partner = entity.find_named_dofs(table.partner)
+            if len(partner.names) != 1:
                 raise ValueError(
                     f"PosLimitClip: coupled[{key!r}].partner={table.partner!r} must name exactly one DOF of entity "
-                    f"{entity.name!r}; it selects {list(partner)}. The entity's DOFs: {list(entity.dofs_name)}."
+                    f"{entity.name!r}; it selects {list(partner.names)}. The entity's DOFs: {list(entity.dofs_name)}."
                 )
+            local = int(partner.dofs_idx_local[0])
+            if local not in partner_idx_local:
+                partner_idx_local.append(local)
             columns.append(names.index(selected[0]))
-            partners.append(partner[0])
+            partner_slots.append(partner_idx_local.index(local))
             tables.append(table)
         self._coupled_columns = columns
-        self._partner_idx_local = entity.find_named_dofs(partners).dofs_idx_local if partners else None
+        self._partner_slots = partner_slots
+        self._partner_idx_local = (
+            torch.tensor(partner_idx_local, dtype=gs.tc_int, device=entity.device) if partner_idx_local else None
+        )
         self._tables = [
             (
                 table.start,
@@ -1081,10 +1090,12 @@ class PosLimitClip(ActionModifier):
         if self._tables:
             lower, upper = lower.clone(), upper.clone()
             partner_pos = self._entity.get_dofs_pos(dofs_idx_local=self._partner_idx_local)
-            for k, (column, (start, step, table_lo, table_hi)) in enumerate(zip(self._coupled_columns, self._tables)):
+            for column, slot, (start, step, table_lo, table_hi) in zip(
+                self._coupled_columns, self._partner_slots, self._tables
+            ):
                 # Linear interpolation, the end entries holding outside the table.
                 last = table_lo.shape[0] - 1
-                pos = ((partner_pos[:, k] - start) / step).clamp(0.0, float(last))
+                pos = ((partner_pos[:, slot] - start) / step).clamp(0.0, float(last))
                 i = pos.floor().long().clamp(max=last - 1)
                 t = pos - i
                 lo = table_lo[i] * (1.0 - t) + table_lo[i + 1] * t
