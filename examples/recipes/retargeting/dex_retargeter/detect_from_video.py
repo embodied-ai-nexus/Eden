@@ -58,6 +58,9 @@ def retarget_video(
 
     detector = SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False)
     length = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    # The detector tracks the hand from frame to frame by each frame's time in the video, not the host's clock.
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_index = 0
 
     target_link_human_indices = retargeter.optimizer.target_link_human_indices
     retargeting_type = retargeter.retargeting_type
@@ -70,7 +73,8 @@ def retarget_video(
             if not ret:
                 break
             rgb = frame[..., ::-1]
-            num_box, joint_pos, _, _ = detector.detect(rgb)
+            num_box, joint_pos, _, _ = detector.detect(rgb, timestamp_ms=int(frame_index * 1000 / fps))
+            frame_index += 1
             if num_box == 0:
                 pbar.update(1)
                 continue
@@ -81,6 +85,7 @@ def retarget_video(
             pbar.update(1)
 
     cap.release()
+    detector.close()
     elapsed = time.perf_counter() - tic
     en.logger.info(f"Retargeted {len(data)} frames in {elapsed:.2f}s")
 
