@@ -56,7 +56,6 @@ def retarget_video(
     if not cap.isOpened():
         raise SystemExit(f"Could not open {video_path}")
 
-    detector = SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False)
     length = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     # The detector tracks the hand from frame to frame by each frame's time in the video, not the host's clock.
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -67,7 +66,10 @@ def retarget_video(
 
     data: list[np.ndarray] = []
     tic = time.perf_counter()
-    with tqdm.tqdm(total=length) as pbar:
+    with (
+        SingleHandDetector(hand_type=hand_type.capitalize(), selfie=False) as detector,
+        tqdm.tqdm(total=length) as pbar,
+    ):
         while cap.isOpened():
             ret, frame = cap.read()
             if not ret:
@@ -85,7 +87,6 @@ def retarget_video(
             pbar.update(1)
 
     cap.release()
-    detector.close()
     elapsed = time.perf_counter() - tic
     en.logger.info(f"Retargeted {len(data)} frames in {elapsed:.2f}s")
 

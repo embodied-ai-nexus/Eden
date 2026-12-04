@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
+import tempfile
 import time
 import urllib.request
 
@@ -35,6 +37,8 @@ HAND_LANDMARKER_URL = (
     "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
 )
 HAND_LANDMARKER_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+#: Seconds the download may wait on the server, per connection attempt and per read.
+DOWNLOAD_TIMEOUT_S = 60.0
 
 OPERATOR2MANO_RIGHT = np.array(
     [
@@ -67,25 +71,41 @@ def fetch_hand_landmarker_model() -> str:
     if os.path.isfile(path) and _sha256(path) == HAND_LANDMARKER_SHA256:
         return path
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    partial = f"{path}.part"
+    # A file of this process's own, renamed into place once verified: two processes fetching at once each write their
+    # own, and either rename leaves a complete model.
+    fd, partial = tempfile.mkstemp(prefix="hand_landmarker.", suffix=".part", dir=os.path.dirname(path))
     try:
-        urllib.request.urlretrieve(HAND_LANDMARKER_URL, partial)
-    except OSError as e:
-        raise RuntimeError(
-            f"Could not download MediaPipe's hand landmarker model from {HAND_LANDMARKER_URL}: {e}. Download it by "
-            f"hand to {path}, or pass SingleHandDetector(model_path=...)."
-        ) from e
-    if (got := _sha256(partial)) != HAND_LANDMARKER_SHA256:
-        os.remove(partial)
-        raise RuntimeError(
-            f"The hand landmarker model downloaded from {HAND_LANDMARKER_URL} has SHA-256 {got}, not the expected "
-            f"{HAND_LANDMARKER_SHA256}. Nothing was saved; retry, or pass SingleHandDetector(model_path=...)."
-        )
-    os.replace(partial, path)
+        try:
+            with (
+                os.fdopen(fd, "wb") as out,
+                urllib.request.urlopen(HAND_LANDMARKER_URL, timeout=DOWNLOAD_TIMEOUT_S) as r,
+            ):
+                shutil.copyfileobj(r, out)
+        except OSError as e:  # URLError, HTTPError and socket timeouts are all OSErrors
+            raise RuntimeError(
+                f"Could not download MediaPipe's hand landmarker model from {HAND_LANDMARKER_URL} (timeout "
+                f"{DOWNLOAD_TIMEOUT_S:g} s): {e}. Download it by hand to {path}, or pass "
+                "SingleHandDetector(model_path=...)."
+            ) from e
+        if (got := _sha256(partial)) != HAND_LANDMARKER_SHA256:
+            raise RuntimeError(
+                f"The hand landmarker model downloaded from {HAND_LANDMARKER_URL} has SHA-256 {got}, not the expected "
+                f"{HAND_LANDMARKER_SHA256}. Nothing was saved; retry, or pass SingleHandDetector(model_path=...)."
+            )
+        os.replace(partial, path)
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
     return path
 
 
 class SingleHandDetector:
+    """One hand's MANO keypoints from a stream of RGB frames. A context manager: leaving it releases the model.
+
+    ``hand_type`` is ``"Right"`` or ``"Left"``, the hand to report; ``selfie`` says the frames are mirrored, as a
+    front camera's preview usually is.
+    """
+
     def __init__(
         self,
         hand_type: str = "Right",
@@ -94,6 +114,11 @@ class SingleHandDetector:
         selfie: bool = False,
         model_path: str | None = None,
     ) -> None:
+        if hand_type not in ("Right", "Left"):
+            raise ValueError(
+                f"SingleHandDetector: hand_type={hand_type!r} is not 'Right' or 'Left' (capitalised, as MediaPipe "
+                f"labels hands). From a lowercase CLI value: SingleHandDetector(hand_type={hand_type!r}.capitalize())."
+            )
         self.hand_detector = vision.HandLandmarker.create_from_options(
             vision.HandLandmarkerOptions(
                 base_options=BaseOptions(model_asset_path=model_path or fetch_hand_landmarker_model()),
@@ -173,6 +198,12 @@ class SingleHandDetector:
     def close(self) -> None:
         """Release the landmarker's graph."""
         self.hand_detector.close()
+
+    def __enter__(self) -> SingleHandDetector:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
     @staticmethod
     def _parse_keypoint_3d(keypoint_3d) -> np.ndarray:
