@@ -27,6 +27,7 @@ from eden.options.actuators import ActuatorSpecOptions, Unitree5020_16_DOUBLE, U
 from eden.options.robots import FrankaEmikaPanda, FrankaHand, FrankaResearch3, Robotiq2f85
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, overrides_from_str
+from eden.utils.contacts import aggregate_grouped_contacts
 from eden.utils.geom import align_up_and_front
 from eden.utils.misc import DofPermutation, DofRuns, get_gs_assets_dir
 from tests.entities.conftest import HAND_STL, assert_quat_close, captured_eden_logs, euler_quat, to_np
@@ -2142,6 +2143,29 @@ def test_grouped_contacts_put_a_resting_contact_between_the_two_bodies(control_e
     rep = out["position"].flatten(start_dim=1, end_dim=2)[torch.arange(3), best]
     assert (rep[:, :2] - torch.tensor([0.0, 3.0])).abs().max() < 0.1
     assert ((rep[:, 2] > 0.05) & (rep[:, 2] < 0.6)).all()
+
+
+def test_grouped_contacts_read_the_padded_query_and_match_an_aggregation_of_the_trimmed_one(control_env):
+    """``get_grouped_contacts`` reads the padded form, which does not sync; its padded slots add nothing."""
+    top, bottom = control_env.entities["top"], control_env.entities["bottom"]
+    control_env.scene.step()
+    trimmed = top.get_contacts(with_entity=bottom)
+    padded = top.get_contacts(with_entity=bottom, is_padded=True)
+    assert trimmed["valid_mask"].shape[-1] < padded["valid_mask"].shape[-1]  # padding the aggregation must ignore
+    expected = aggregate_grouped_contacts(
+        link_a=trimmed["link_a"],
+        link_b=trimmed["link_b"],
+        position=trimmed["position"],
+        force=trimmed["force_a"],
+        valid_mask=trimmed["valid_mask"],
+        a_global=torch.arange(top.num_links, device=trimmed["position"].device) + top.link_start,
+        b_global=torch.arange(bottom.num_links, device=trimmed["position"].device) + bottom.link_start,
+    )
+    out = top.get_grouped_contacts(bottom)
+    assert out["valid"].any()
+    assert torch.equal(out["valid"], expected["valid"])
+    torch.testing.assert_close(out["force_norm_sum"], expected["force_norm_sum"])
+    torch.testing.assert_close(out["position"], expected["position"])
 
 
 def test_grouped_contacts_reject_self_contact(control_env):
