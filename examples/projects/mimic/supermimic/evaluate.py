@@ -3,7 +3,7 @@ Benchmark a SuperMimic checkpoint: play every clip once from its first frame and
 
 ---
 tier: project
-capabilities: [task.mimic, robot.g1, dataset.lafan1]
+capabilities: [task.mimic, robot.g1, robot.limx_oli, dataset.lafan1]
 hardware: gpu
 optional_deps: []
 run: uv run python examples/projects/mimic/supermimic/evaluate.py --checkpoint logs/supermimic/<run>/model_20000.pt
@@ -15,8 +15,10 @@ over each clip's steps: the mean per-body position error of the tracked bodies r
 the mean joint angle error (rad). Randomization of friction, centre of mass and encoder bias stays as in training.
 The task and learner options are the run's own, read from the ``config.json`` beside the checkpoint, so a run trained
 with ``--override`` evaluates as it trained; a checkpoint with no ``config.json`` beside it builds the task anew.
-``--override`` layers onto either. The library flags (``--dataset``, ``--raw-data-path``, ``--processed-data-path``,
-``--clip-list``) replace the run's library as a set: pass none to play the clips the run trained on.
+``--override`` layers onto either. A ``supermimic_oli`` checkpoint evaluates the same way, on the Oli's tracked
+bodies; ``--task`` names the task only for a checkpoint without ``config.json``. The library flags (``--dataset``,
+``--raw-data-path``, ``--processed-data-path``, ``--clip-list``) replace the run's library as a set: pass none to play
+the clips the run trained on.
 
 Usage::
 
@@ -40,6 +42,12 @@ import torch
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n---")[0].strip())
     parser.add_argument("--checkpoint", type=str, required=True, help="A SuperMimic checkpoint (model_<it>.pt).")
+    parser.add_argument(
+        "--task",
+        choices=["supermimic", "supermimic_oli"],
+        default="supermimic",
+        help="Task to build for a checkpoint without a config.json beside it.",
+    )
     parser.add_argument("--dataset", type=str, default=None, help="Motion library: lafan1 or bones_seed.")
     parser.add_argument("--raw-data-path", type=str, default=None, help="The library's CSV clips.")
     parser.add_argument("--processed-data-path", type=str, default=None, help="Cache of the prepared library.")
@@ -58,7 +66,14 @@ def main() -> None:
     en.init(backend=gs.cpu if args.cpu else gs.gpu, performance_mode=True)
     from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
     from eden.tasks import TASK_REGISTRY
-    from eden.tasks.supermimic.config import TRACKED_LINKS, SuperMimicConfig, SuperMimicDataMod
+    from eden.tasks.supermimic.config import (
+        OLI_TRACKED_LINKS,
+        TRACKED_LINKS,
+        SuperMimicConfig,
+        SuperMimicDataMod,
+        SuperMimicOliConfig,
+        SuperMimicOliDataMod,
+    )
     from eden.utils.configs import EdenConfig, overrides_from_str
 
     library = {
@@ -68,16 +83,25 @@ def main() -> None:
         "clip_list": args.clip_list,
     }
     library = {flag: value for flag, value in library.items() if value is not None}
+    #: Per task config: its library modifier and the bodies MPJPE is measured on.
+    tasks = {
+        SuperMimicConfig: (SuperMimicDataMod, TRACKED_LINKS),
+        SuperMimicOliConfig: (SuperMimicOliDataMod, OLI_TRACKED_LINKS),
+    }
     saved = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "config.json")
     if os.path.exists(saved):
         cfg = EdenConfig.load_from_file(saved)
-        if type(cfg) is not SuperMimicConfig:
-            raise SystemExit(f"{saved} is a {type(cfg).__name__}, not the supermimic task's config.")
+        if type(cfg) not in tasks:
+            raise SystemExit(
+                f"{saved} is a {type(cfg).__name__}, not the config of supermimic or supermimic_oli "
+                f"({[t.__name__ for t in tasks]})."
+            )
         cfg.env_options.reset_training_only_fields()
         if library:
-            cfg = SuperMimicDataMod(**library).apply(cfg)
+            cfg = tasks[type(cfg)][0](**library).apply(cfg)
     else:
-        cfg = TASK_REGISTRY.build("supermimic", **library)
+        cfg = TASK_REGISTRY.build(args.task, **library)
+    tracked_links = tasks[type(cfg)][1]
     for text in args.override:
         cfg = cfg.with_overrides_from_dict(overrides_from_str(text), source="--override")
     rsi = cfg.event_options.reset_from_motion
@@ -94,7 +118,7 @@ def main() -> None:
     if num_clips > env.num_envs:
         raise SystemExit(f"{num_clips} clips need as many envs: pass -b {num_clips}, or split --clip-list.")
     runner = make_rsl_rl_runner(env, checkpoint=args.checkpoint, for_inference=True)
-    results = _play(env, runner.get_inference_policy(), motion, TRACKED_LINKS, num_clips)
+    results = _play(env, runner.get_inference_policy(), motion, tracked_links, num_clips)
 
     failed = [r for r in results if r["failed"]]
     summary = {
