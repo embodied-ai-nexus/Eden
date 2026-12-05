@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, TypeAlias
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, TypeAlias
 
 import torch
 
 import eden as en
-from eden.managers.base import ConfigurableTermBase, ConfigurableTermFuncWrapper, FlatManagerBase
+from eden.managers.base import (
+    ConfigurableTermBase,
+    ConfigurableTermFuncWrapper,
+    FlatManagerBase,
+    ManagerTermFuncWrapperBase,
+)
 from eden.options.managers.rewards import RewardGroupOptions, RewardManagerOptions, RewardTermOptions
 from eden.utils.common import ConfigurableMixin
 from eden.utils.misc import mean_over_envs
@@ -52,6 +57,19 @@ RewardTermLike: TypeAlias = RewardTerm | RewardTermFuncWrapper
 REWARD_TERM_REGISTRY = TermRegistry(
     "REWARD_TERM", RewardTerm, RewardTermFuncWrapper, populated_by=("eden.managers.terms.rewards",)
 )
+
+
+class CheckedRewardTerm(NamedTuple):
+    """A reward term :meth:`RewardManager.check_term` built and computed once, ready for :meth:`~RewardManager.install_term`."""
+
+    #: The manager it was checked against, the only one that installs it.
+    manager: RewardManager
+    #: The term name it will be installed under.
+    name: str
+    #: The group it joins.
+    group: str
+    #: The built term.
+    term: RewardTermLike
 
 
 class RewardManager(FlatManagerBase[RewardManagerOptions]):
@@ -369,6 +387,158 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         if weights != self._weights_host:
             self._weights.copy_(torch.tensor(weights, dtype=torch.float))
             self._weights_host = weights
+
+    def check_term(
+        self, name: str, term: RewardTermOptions | RewardTermLike, *, group: str | None = None
+    ) -> CheckedRewardTerm:
+        """Build a term to add to the running manager and compute it once, leaving the manager as it was.
+
+        The first half of :meth:`add_term`, for a caller that has to know the term works before it commits to it:
+        a distributed trainer checks it on every rank, and installs it with :meth:`install_term` only when every
+        rank's check passed, so no two ranks train on different rewards.
+
+        Parameters
+        ----------
+        name : str
+            The name the term is installed under: its column, its log keys, what :meth:`get_term` takes.
+        term : RewardTermOptions | RewardTermLike
+            Options of a registered term, built as a config entry is; or a term constructed and not yet built,
+            which is how a function that is not in the registry is added
+            (``RewardTermFuncWrapper(func=f, env=env, options=RewardTermOptions(name="f", weight=0.5))``). The
+            manager builds it.
+        group : str | None
+            The reward group it joins. ``None`` is the group of the flat terms (:data:`DEFAULT_REWARD_GROUP`).
+            The groups are fixed when the manager is built, since a multi-channel consumer sizes itself by them,
+            so it must be one of :attr:`group_term_names`.
+
+        Returns
+        -------
+        CheckedRewardTerm
+            The built term, for :meth:`install_term`.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is an active term already, the term's weight is 0 (a weight-0 term has no column), the
+            group is not one of the manager's, or the term's output is not a finite floating-point tensor of
+            shape ``(num_envs,)``.
+        TypeError
+            If the term's output is not a tensor.
+
+        An exception building or computing the term propagates with a note naming it. The manager is unchanged
+        in every case.
+
+        Notes
+        -----
+        The trial computes the term on the env's state as it is, outside a step; envs Genesis flagged as corrupt
+        are left out of the finiteness check, as :meth:`compute` zeroes them. A class term whose ``compute()``
+        advances state of its own (a contact timer, say) has been advanced once by the time it is installed.
+        """
+        if name in self._terms:
+            raise ValueError(f"reward term '{name}' is active already. Active terms: {self._term_names}")
+        group = DEFAULT_REWARD_GROUP if group is None else group
+        if group not in self._group_term_names:
+            raise ValueError(
+                f"reward group '{group}' is not one of this manager's ({list(self._group_term_names)}). The groups "
+                "are fixed when the manager is built; add the term to one of them."
+            )
+        label = f"{type(self).__name__} term '{name}' (added)"
+        if term.weight == 0.0:
+            raise ValueError(f"{label} has weight 0.0, so it would have no column; give it a nonzero weight.")
+        if isinstance(term, RewardTermOptions):
+            built = self._build_term(name, term)
+        else:
+            try:
+                term.build()
+            except Exception as e:
+                e.add_note(f"while building {label}")
+                raise
+            built = term
+        try:
+            with torch.inference_mode(), self.compute_pass():
+                value = built.compute()
+        except Exception as e:
+            e.add_note(f"while computing {label} once before adding it")
+            raise
+        self._check_output(label, value)
+        return CheckedRewardTerm(manager=self, name=name, group=group, term=built)
+
+    def _check_output(self, label: str, value: object) -> None:
+        """Raise unless ``value`` is what :meth:`compute` can put in a column: finite floats, ``(num_envs,)``."""
+        if not isinstance(value, torch.Tensor):
+            raise TypeError(f"{label} returned {type(value).__name__}, not a tensor of shape ({self.num_envs},).")
+        if tuple(value.shape) != (self.num_envs,):
+            raise ValueError(f"{label} returned shape {tuple(value.shape)}, not ({self.num_envs},): one value per env.")
+        if not value.is_floating_point():
+            raise ValueError(f"{label} returned dtype {value.dtype}; a reward is a floating-point tensor.")
+        bad = ~torch.isfinite(value) & ~self._env.get_solver_error_envs_mask().to(value.device)
+        if bool(bad.any()):
+            envs = bad.nonzero().flatten().tolist()
+            raise ValueError(
+                f"{label} returned a non-finite value in {len(envs)} env(s) (first: {envs[:5]}), which would "
+                "end the run in the learner's NaN check."
+            )
+
+    def install_term(self, checked: CheckedRewardTerm) -> RewardTermLike:
+        """Add a term :meth:`check_term` returned to the running manager; it scores from the next :meth:`compute`.
+
+        The term gets a new last column in every per-term buffer, so the buffers (and any view of them a caller
+        kept, such as :meth:`get_episode_sum`'s) are replaced; a CUDA graph of the graded phase
+        (``EnvOptions.cuda_graph_options``) sees the new term and the replaced buffers and re-captures once. Its
+        episode sums start at zero, so the first episode it logs covers only the steps since it was added.
+
+        The manager's options are left as they were: a rebuilt env does not have the term, and the caller that
+        added it is the one to record it.
+
+        Raises
+        ------
+        ValueError
+            If ``checked`` came from another manager, or a term of its name was installed since the check.
+        """
+        if checked.manager is not self:
+            raise ValueError(f"reward term '{checked.name}' was checked against another RewardManager.")
+        if checked.name in self._terms:
+            raise ValueError(f"reward term '{checked.name}' is active already. Active terms: {self._term_names}")
+        name, group, term = checked.name, checked.group, checked.term
+
+        def widened(buf: torch.Tensor, fill: float) -> torch.Tensor:
+            return torch.cat([buf, torch.full((self.num_envs, 1), fill, dtype=buf.dtype, device=buf.device)], dim=1)
+
+        column = len(self._term_names)
+        # Allocated as __init__ allocates them, whatever mode the caller is in: an inference tensor could not be
+        # written in place outside inference mode later.
+        with torch.inference_mode(False):
+            self._episode_sums = widened(self._episode_sums, 0.0)
+            self._episode_raw_sums = widened(self._episode_raw_sums, 0.0)
+            self._step_reward = widened(self._step_reward, 0.0)
+            self._step_raw_reward = widened(self._step_raw_reward, 0.0)
+            self._temporal_mask = widened(self._temporal_mask, 1.0)
+            self._weights_host = [*self._weights_host, term.weight]
+            self._weights = torch.tensor(self._weights_host, dtype=torch.float, device=self.device)
+            self._group_term_names[group].append(name)
+            self._term_name_to_idx[name] = column
+            self._group_col_idx[group] = torch.tensor(
+                [self._term_name_to_idx[n] for n in self._group_term_names[group]], dtype=torch.long, device=self.device
+            )
+        if term.is_temporal_dependent:
+            step_range = [(round(lo / self._env.dt), round(hi / self._env.dt)) for lo, hi in term.range_s]
+            self._temporal_term_info.append((column, step_range))
+        self._term_names.append(name)
+        self._terms[name] = term
+        self._unbuilt_term_paths.pop(name, None)
+        if not isinstance(term, ManagerTermFuncWrapperBase):
+            self._reset_terms.append(term)
+        return term
+
+    def add_term(
+        self, name: str, term: RewardTermOptions | RewardTermLike, *, group: str | None = None
+    ) -> RewardTermLike:
+        """Build, check and add a reward term to the running manager: :meth:`check_term`, then :meth:`install_term`.
+
+        The manager is unchanged if the check fails. See those two for the arguments, what is checked and what
+        installing replaces.
+        """
+        return self.install_term(self.check_term(name, term, group=group))
 
     def _prepare_terms(self):
         self._group_term_names: dict[str, list[str]] = dict()

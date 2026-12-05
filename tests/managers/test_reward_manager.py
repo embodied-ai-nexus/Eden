@@ -11,7 +11,13 @@ import pytest
 import torch
 
 from eden.managers.base import FlatManagerBase
-from eden.managers.reward_manager import DEFAULT_REWARD_GROUP, REWARD_TERM_REGISTRY, RewardManager, RewardTerm
+from eden.managers.reward_manager import (
+    DEFAULT_REWARD_GROUP,
+    REWARD_TERM_REGISTRY,
+    RewardManager,
+    RewardTerm,
+    RewardTermFuncWrapper,
+)
 from eden.options.managers.rewards import RewardGroupOptions, RewardManagerOptions, RewardTermOptions
 
 NUM_ENVS = 4
@@ -611,3 +617,188 @@ def test_compute_and_a_masked_reset_are_sync_free(cuda_stand_in_env, count_cuda_
 
     assert count_cuda_syncs(lambda: rm.compute(dt=0.02)) == 0
     assert count_cuda_syncs(lambda: rm.reset(mask)) == 0
+
+
+# ---------------------------------------------------------------------------
+# Adding a term to a running manager
+# ---------------------------------------------------------------------------
+
+
+def unregistered_height(env, offset: float = 0.0) -> torch.Tensor:
+    """A reward function no registry knows, as a trainer compiles one from source mid-run."""
+    return env.entities["box"].get_pos()[:, 2] + offset
+
+
+def _unregistered(env, weight: float, **params) -> RewardTermFuncWrapper:
+    return RewardTermFuncWrapper(
+        func=unregistered_height,
+        env=env,
+        options=RewardTermOptions(name="unregistered_height", weight=weight, params=params),
+    )
+
+
+def _layout(rm: RewardManager) -> tuple:
+    """What adding a term changes: the names, the groups and the identity of every per-term buffer."""
+    buffers = (rm._episode_sums, rm._episode_raw_sums, rm._step_reward, rm._step_raw_reward, rm._weights)
+    return list(rm.active_terms), rm.group_term_names, [id(b) for b in buffers]
+
+
+def test_an_added_term_scores_from_the_next_compute_and_joins_the_flat_group(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    rm.compute(dt=box_env.dt)
+
+    rm.add_term("b", _const(0.5, 4.0))
+
+    torch.testing.assert_close(rm.compute(dt=box_env.dt), _full(4.0 * box_env.dt))
+    assert rm.group_term_names == {DEFAULT_REWARD_GROUP: ["a", "b"]}
+    torch.testing.assert_close(rm.get_term_value("b"), _full(4.0))
+    torch.testing.assert_close(rm.get_group_reward(DEFAULT_REWARD_GROUP), _full(4.0 * box_env.dt))
+
+
+def test_an_added_terms_episode_sums_start_at_zero_and_reset_logs_it(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    rm.compute(dt=1.0)
+    rm.add_term("b", _const(1.0, 4.0))
+    rm.compute(dt=1.0)
+
+    torch.testing.assert_close(rm.get_episode_sum("a"), _full(4.0))
+    torch.testing.assert_close(rm.get_episode_sum("b"), _full(4.0))
+    logged = rm.reset()
+    assert {"Episode_Reward/b", "Episode_Reward_Raw/b"} <= logged.keys()
+    torch.testing.assert_close(rm.get_episode_sum("b"), _full(0.0))
+
+
+def test_a_function_no_registry_knows_is_added_through_its_wrapper(box_env, set_box_heights):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 0.0)))
+    term = _unregistered(box_env, 2.0, offset=1.0)
+
+    assert rm.add_term("height", term) is term
+    set_box_heights(box_env, [0.5] * NUM_ENVS)
+    torch.testing.assert_close(rm.compute(dt=1.0), _full(2.0 * 1.5))
+
+
+def test_an_added_term_joins_the_group_it_names(box_env):
+    rm = _grouped(box_env)
+
+    rm.add_term("extra_style", _const(2.0, 1.0), group="rs")
+
+    rm.compute(dt=1.0)
+    assert rm.group_term_names["rs"] == ["style", "extra_style"]
+    torch.testing.assert_close(rm.get_group_reward("rs"), _full(4.0))  # 4 * 0.5 + 2 * 1
+
+
+def test_an_added_class_term_is_reset_with_the_others(box_env, monkeypatch):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    term = rm.add_term("klass", ConstRewardTerm.configure(weight=1.0, value=3.0))
+    resets = []
+    monkeypatch.setattr(term, "reset", lambda envs_idx=None: resets.append(envs_idx))
+
+    rm.reset()
+
+    assert len(resets) == 1
+
+
+def test_an_added_term_with_a_time_window_is_gated_on_it(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 0.0)))
+    rm.add_term("windowed", _const(1.0, 1.0, range_s=(0.5, 1.0)))
+    try:
+        box_env.episode_length_buf[:] = torch.tensor([24, 25, 50, 51])
+        rm.compute(dt=box_env.dt)
+        assert (rm.get_term_value("windowed") != 0.0).tolist() == [False, True, True, False]
+    finally:
+        box_env.episode_length_buf[:] = 0
+
+
+def test_a_term_added_under_inference_mode_can_still_be_reset_outside_it(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    with torch.inference_mode():
+        rm.add_term("b", _const(1.0, 1.0))
+    rm.compute(dt=1.0)
+
+    rm.reset()
+
+    assert not rm._episode_sums.is_inference()
+
+
+def test_check_term_builds_and_computes_the_term_but_leaves_the_manager_as_it_was(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+
+    checked = rm.check_term("b", _const(1.0, 4.0))
+
+    assert _layout(rm) == before
+    assert (checked.name, checked.group) == ("b", DEFAULT_REWARD_GROUP)
+    rm.install_term(checked)
+    assert rm.active_terms == ["a", "b"]
+
+
+@REWARD_TERM_REGISTRY.register()
+def wrong_shape_reward(env) -> torch.Tensor:
+    return torch.ones(env.num_envs, 2)
+
+
+@REWARD_TERM_REGISTRY.register()
+def integer_reward(env) -> torch.Tensor:
+    return torch.ones(env.num_envs, dtype=torch.long)
+
+
+@REWARD_TERM_REGISTRY.register()
+def scalar_reward(env) -> float:
+    return 1.0
+
+
+@REWARD_TERM_REGISTRY.register()
+def raising_reward(env) -> torch.Tensor:
+    raise ZeroDivisionError("the term divided by zero")
+
+
+@pytest.mark.parametrize(
+    "name, term, group, error, match",
+    [
+        ("a", _const(1.0, 1.0), None, ValueError, "'a' is active already"),
+        ("b", _const(0.0, 1.0), None, ValueError, "weight 0.0, so it would have no column"),
+        ("b", _const(1.0, 1.0), "style", ValueError, r"group 'style' is not one of this manager's \(\['default'\]\)"),
+        ("b", RewardTermOptions(name="wrong_shape_reward"), None, ValueError, r"shape \(4, 2\), not \(4,\)"),
+        ("b", RewardTermOptions(name="integer_reward"), None, ValueError, "floating-point"),
+        ("b", RewardTermOptions(name="scalar_reward"), None, TypeError, r"returned float, not a tensor"),
+        ("b", _const(1.0, float("nan")), None, ValueError, r"non-finite value in 4 env\(s\)"),
+        ("b", RewardTermOptions(name="raising_reward"), None, ZeroDivisionError, "divided by zero"),
+    ],
+    ids=["duplicate", "weight-zero", "unknown-group", "shape", "dtype", "not-a-tensor", "nan", "raises"],
+)
+def test_a_term_that_cannot_be_added_leaves_the_manager_as_it_was(box_env, name, term, group, error, match):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+
+    with pytest.raises(error, match=match) as raised:
+        rm.add_term(name, term, group=group)
+
+    assert _layout(rm) == before
+    if error is ZeroDivisionError:
+        assert "while computing RewardManager term 'b' (added) once before adding it" in raised.value.__notes__
+
+
+def test_a_fully_grouped_manager_has_no_flat_group_to_add_to(box_env):
+    with pytest.raises(ValueError, match=r"group 'default' is not one of this manager's \(\['rg', 'rs', 'rp'\]\)"):
+        _grouped(box_env).add_term("b", _const(1.0, 1.0))
+
+
+def test_the_check_ignores_a_nan_in_an_env_genesis_flagged_as_corrupt(box_env, flag_solver_error):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    flag_solver_error(box_env, [0, 1, 2, 3])
+
+    rm.add_term("b", _const(1.0, float("nan")))
+
+    assert rm.active_terms == ["a", "b"]
+
+
+def test_a_checked_term_installs_only_into_its_own_manager_and_only_once(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    other = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    checked = rm.check_term("b", _const(1.0, 1.0))
+
+    with pytest.raises(ValueError, match="checked against another RewardManager"):
+        other.install_term(checked)
+    rm.install_term(checked)
+    with pytest.raises(ValueError, match="'b' is active already"):
+        rm.install_term(checked)
