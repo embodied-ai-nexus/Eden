@@ -86,9 +86,9 @@ SHOTS = {
 def shade_pendulums(ball_surface, string_surface) -> None:
     """Shade the pendulums' sphere and string geoms with real surfaces, not the MJCF's flat ``rgba``.
 
-    The plugin gives every MJCF visual geom that carries a vertex colour a bare albedo material, and an MJCF
-    primitive always carries one, so the entity's own surface never reaches it. This sets the override
-    per geom instead, by the geom's shape. Install it before the scene is built.
+    Each pendulum is one MJCF entity holding both its ball and its string, and an entity takes one surface, which
+    the plugin hands every visual geom of the entity alike. This sets the override per geom instead, by the geom's
+    shape. Install it before the scene is built.
 
     Parameters
     ----------

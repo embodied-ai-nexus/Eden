@@ -42,16 +42,16 @@ from eden.utils.misc import get_cache_dir
 
 
 class _MochiSoftRenderContext:
-    """The surfaces of the Mochi solver's deformable bodies, read from its render context.
+    """The surfaces of some of the Mochi solver's deformable bodies, read from its render context.
 
-    The solver's render context returns its visual geoms as well. The plugin keeps only the ``DynamicMesh`` shapes of
-    an FEM solver, so a dynamic mesh of a rigid body (a visual geom showing ``DynamicVertices``) would land in the FEM
-    section too. The shapes are therefore filtered by the entity their segmentation keys name.
+    The solver's render context returns the ``StaticMeshBatch`` of its visual geoms alongside the deformable surfaces,
+    and a surface for every soft body. The FEM view needs the surfaces of the entities it lists alone, in their order,
+    so the shapes are picked by the entity their segmentation keys name.
     """
 
-    def __init__(self, mochi_solver):
-        self._context = mochi_solver.render_context
-        self._soft_entities_idx = {entity.idx for entity in mochi_solver.soft_entities}
+    def __init__(self, render_context, entities):
+        self._context = render_context
+        self._entities_idx = {entity.idx for entity in entities}
 
     def get_shapes(self, envs_idx=None, **kwargs):
         return tuple(
@@ -59,29 +59,63 @@ class _MochiSoftRenderContext:
             for shape in self._context.get_shapes(envs_idx, **kwargs)
             if isinstance(shape, DynamicMesh)
             and shape.seg_keys is not None
-            and shape.seg_keys.entity in self._soft_entities_idx
+            and shape.seg_keys.entity in self._entities_idx
         )
 
 
 class _MochiSoftSolver:
-    """``FEMSolver``-shaped view of the Mochi solver's deformable bodies.
+    """``FEMSolver``-shaped view of the Mochi solver's drawn deformable bodies.
 
     Exposes only what ``NyxPyRenderer`` reads off ``scene.fem_solver``: whether it is active, the entity list (their
     render-vertex and render-face counts size the FEM section of the shared deformable buffer, and their order lays
     out the reference table), and a render context returning their surfaces in that order.
+
+    The list leaves out a soft body with ``morph.visualization=False``. The exporter writes no instance for one, so
+    if the renderer counted it, its vertices would sit in the shared buffer with no instance to draw them and its
+    reference would carry no UUID.
     """
 
     def __init__(self, mochi_solver):
-        self._mochi = mochi_solver
-        self.render_context = _MochiSoftRenderContext(mochi_solver)
+        self._entities = [entity for entity in mochi_solver.soft_entities if entity.morph.visualization]
+        self.render_context = _MochiSoftRenderContext(mochi_solver.render_context, self._entities)
+        self._check_surfaces()
 
     @property
     def is_active(self):
-        return self._mochi.has_soft
+        return bool(self._entities)
 
     @property
     def entities(self):
-        return self._mochi.soft_entities
+        return self._entities
+
+    def _check_surfaces(self):
+        """Raise unless the surfaces add up to the counts the plugin sizes the FEM section from.
+
+        The plugin lays out the section by the entities' ``n_vverts`` / ``n_vfaces`` and fills it from the surfaces,
+        one per visual geom in entity order. A surface missing from the selection, or one too many, would not raise
+        anywhere in the plugin: every body after it would just render scrambled.
+        """
+        meshes = self.render_context.get_shapes(reconstruct_surfaces=False)
+        got = (
+            [mesh.seg_keys.entity for mesh in meshes],
+            sum(len(mesh.verts_idx) for mesh in meshes),
+            sum(len(mesh.faces) for mesh in meshes),
+        )
+        expected = (
+            [entity.idx for entity in self._entities for _ in entity.vgeoms],
+            sum(entity.n_vverts for entity in self._entities),
+            sum(entity.n_vfaces for entity in self._entities),
+        )
+        if got != expected:
+            names = [entity.name for entity in self._entities]
+            raise RuntimeError(
+                f"The Mochi Nyx bridge (examples/recipes/mochi/_nyx.py) expected one surface per visual geom of the "
+                f"drawn soft entities {names}: entity indices {expected[0]}, {expected[1]} vertices and {expected[2]} "
+                f"triangles. The MochiSolver's render context gave entity indices {got[0]}, {got[1]} vertices and "
+                f"{got[2]} triangles, which Nyx would draw scrambled. Bring `_MochiSoftRenderContext.get_shapes` in "
+                "line with the shapes `MochiScopedRenderContext.build` makes (eden/engine/solvers/mochi/"
+                "mochi_solver.py) rather than removing this check."
+            )
 
 
 class _MochiScene:
@@ -245,6 +279,9 @@ def install():
     )
     nyx_scene_exporter.NyxSceneExporter.__init__ = _hand_over_mochi_scene(nyx_scene_exporter.NyxSceneExporter.__init__)
     nyx_renderer.NyxPyRenderer.__init__ = _hand_over_mochi_scene(nyx_renderer.NyxPyRenderer.__init__)
+    nyx_renderer.NyxPyRenderer._upload_static_deformable_data = _zero_soft_uvs(
+        nyx_renderer.NyxPyRenderer._upload_static_deformable_data
+    )
     nyx_renderer._eden_mochi_bridge = True
 
 
@@ -259,6 +296,22 @@ def _hand_over_mochi_scene(init):
         if find_mochi_solver(scene) is not None:
             scene = _MochiScene(scene)
         return init(self, scene, *args, **kwargs)
+
+    return wrapper
+
+
+def _zero_soft_uvs(upload_static_deformable_data):
+    """Zero the UVs of the soft bodies' section before the plugin uploads the UVs of the surfaces that carry some.
+
+    The plugin writes UVs only for a surface that has them, and leaves the rest of the section as Nyx allocated it,
+    which the plugin does not document as zeroed. A textured material on a soft surface without UVs then samples
+    the texture at zero rather than at whatever the buffer held.
+    """
+
+    def wrapper(self):
+        if isinstance(self._scene, _MochiScene) and self._num_fem_verts > 0:
+            self._deformable_uvs_backend[: self._num_fem_verts].zero_()
+        return upload_static_deformable_data(self)
 
     return wrapper
 

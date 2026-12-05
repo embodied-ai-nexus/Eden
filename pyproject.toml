@@ -138,8 +138,8 @@ onnx-gpu = [
 #
 # The plugin floor is 0.1.12, the first release that admits genesis-world 1.5 (`~=1.5.0`): it reads
 # the solvers' visual data through the render context that 1.5.0 introduced
-# (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). It pins `gs-nyx==0.1.12`, the
-# renderer that renamed `BridgeUpdateDesc` to `BridgeSceneDesc`. The Mochi recipes' bridge
+# (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). It pins `gs-nyx==0.1.12` and builds
+# its scene through `BridgeSceneDesc`, the name gs-nyx 0.1.10 gave `BridgeUpdateDesc`. The Mochi recipes' bridge
 # (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals as of 0.1.12. The plugin takes the
 # tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase` writes.
 #
