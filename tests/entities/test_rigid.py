@@ -216,6 +216,12 @@ def test_base_pose_in_state_reads_the_reset_pose_as_a_copy(pose_env):
     assert one_quat.shape == (1, 4)
 
 
+def test_base_pose_in_state_refuses_a_moving_base(pose_env):
+    """A snapshot holds a free body's pose as its joint's coordinates, which this does not read."""
+    with pytest.raises(ValueError, match=r"entity 'box' has a moving base.*'box'\.get_pos\(\) / get_quat\(\)"):
+        pose_env.entities["box"].get_base_pose_in_state(pose_env.reset_state)
+
+
 def test_base_pose_in_state_refuses_a_state_of_another_scene(pose_env, attach_env):
     """Both scenes have a RigidSolver, so only the scene check keeps another scene's link rows out."""
     with pytest.raises(ValueError, match=r"another scene than the one that holds entity 'fixed_box'"):
@@ -1759,13 +1765,11 @@ def test_geom_options_on_a_kinematic_entity_are_skipped_with_a_warning(mjcf_buil
 
 
 def test_collision_vis_on_a_kinematic_entity_falls_back_to_visual_and_says_so(mjcf_build):
-    """Genesis' rasterizer reads ``geoms`` for any non-visual mode; a kinematic entity has only ``vgeoms``.
-
-    It used to abort ``scene.build()`` with an ``AttributeError``. The downgrade is render-time only, so
-    ``env.config`` still round-trips what was asked for.
+    """A kinematic entity has no collision geometry to draw. The downgrade is render-time only, so ``env.config``
+    still round-trips what was asked for.
     """
     env, warnings, _ = mjcf_build
-    assert env.entities["vis_marker"].entity.surface.vis_mode == "visual"
+    assert env.entities["vis_marker"].entity.surface.vis_mode is None  # drawn as it looks, the material deciding how
     assert env.entities["vis_block"].entity.surface.vis_mode == "collision"  # it has collision geoms
     assert env.config.scene_options.vis_marker.vis_mode == "collision"
     assert any("vis_marker" in w and "collision" in w for w in warnings), warnings
@@ -1863,7 +1867,7 @@ def test_genesis_setters_write_only_the_masked_envs_given_a_dof_range(control_en
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
 
-    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask)
     box.set_qpos(qpos, qs_idx_local=range(7), envs_idx=mask, zero_velocity=False)
 
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
@@ -1910,7 +1914,7 @@ def test_setters_take_every_row_reads_the_solvers_own_hibernation_flag():
     qpos = qpos_before.clone()
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
-    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask)
     box.set_qpos(qpos[mask], qs_idx_local=torch.arange(7), envs_idx=mask, zero_velocity=False)
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
     assert torch.equal(box.get_qpos()[~mask], qpos_before[~mask])
@@ -2235,7 +2239,7 @@ def test_a_staged_write_leaves_what_each_entitys_own_setters_leave(staged_env):
     write.apply(staged)
 
     robot.set_dofs_pos(fingers, envs_idx=direct, zero_velocity=False)
-    cube.set_dofs_vel(cube_vel, envs_idx=direct, skip_forward=True)
+    cube.set_dofs_vel(cube_vel, envs_idx=direct)
     cube.set_qpos(_box_qpos(env, -1.0), envs_idx=direct, zero_velocity=False)
     placed.set_qpos(_box_qpos(env, -2.0), envs_idx=direct, zero_velocity=False)
 
