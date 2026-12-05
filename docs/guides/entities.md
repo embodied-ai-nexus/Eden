@@ -637,8 +637,11 @@ the contacts and forces any later read sees in that step. Write only the environ
 ### Trimmed and padded contact reads
 
 `get_contacts()` trims its result to the most live contacts any env has, which reads that count back to the
-host: one GPU→CPU sync per call. `get_contacts(is_padded=True)` returns every contact slot of each env instead,
-with no sync. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
+host: two GPU→CPU syncs per call, one for the contact points and one for their forces. Genesis 1.5 does not share
+that count between the calls of one step, so every trimmed read pays it. `get_contacts(is_padded=True)` returns
+every contact slot of each env instead, with no sync. Eden's terms that read contacts every step (contact rewards,
+observations, terminations and metrics, the welding actions, `get_grouped_contacts`) use the padded form; use it
+in a new one too. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
 trimmed form also holds other entities' contacts. In the padded form the floating-point fields (`position`,
 `force_a`, `force_b`, …) of every invalid slot are zero, so `force * valid_mask` and
 `where(valid_mask, force, 0)` agree. While the graded phase runs under a CUDA graph
