@@ -5304,8 +5304,12 @@ seams are the ones any hosted solver meets:</p>
 <td>the scene's <code>add_entity</code> is bound to route Mochi materials and specs to <code>add_mochi_entity</code>, which sets the defaults and calls <code>Simulator.add_entity</code></td>
 </tr>
 <tr>
-<td>the rasterizer draws the solvers it names; Genesis places visual geoms in its own forward kinematics</td>
-<td><code>on_fem</code> / <code>update_fem</code> / <code>_rigid_solvers</code> are bound on the scene's rasterizer context, and the solver places its visual geoms itself at the end of each scene step (the pipelined step's kinematics place them at every substep)</td>
+<td>every renderer reads the scene's render context, where each solver registers the scoped context recorded for its class (<code>ScopedRenderContext[SolverClass]</code>, looked up along the MRO)</td>
+<td>nothing is bound: <code>MochiScopedRenderContext</code> (<code>eden/engine/solvers/mochi/mochi_solver.py</code>) is recorded for <code>MochiSolver</code>, poses the visual geoms of its rigid bodies from their links as the kinematic solver's context does, and hands the deformable surfaces over as dynamic meshes</td>
+</tr>
+<tr>
+<td>the change log tracks the arrays a solver registers and refreshes the derived ones as they are read (<code>genesis.engine.state_change</code>)</td>
+<td><code>MochiSolver.build</code> registers its own structs once they exist; the soft vertex positions declare <code>change=StateChange.GEOMETRY</code>, so a write of them redraws the surfaces</td>
 </tr>
 <tr>
 <td><code>Simulator.get_state</code> / <code>reset</code> / <code>destroy</code> and the checkpoints take the solvers whose declared data holds their whole state (<code>is_checkpointable</code>), and <code>destroy</code> frees the arrays that data lists</td>
@@ -5317,8 +5321,8 @@ seams are the ones any hosted solver meets:</p>
 </tr>
 </tbody>
 </table>
-<p>The ray tracer and the batch renderer have no such seam (their per-solver code is inline), so
-<code>install_mochi_solver</code> refuses a scene that renders with either. Each binding is a seam upstream could open for any
+<p>The ray tracer and the batch renderer read the same render context, but Eden has checked the MochiSolver's shapes
+against the rasterizer only, so <code>install_mochi_solver</code> refuses a scene that renders with either. Each binding is a seam upstream could open for any
 third-party solver: a solver registry, material dispatch by method resolution order, surface defaults owned by the
 material, renderers that iterate the active solvers, and a serializer that tells namesakes apart.</p>
 <p>The Genesis internals a hosted solver subclasses or binds are declared with <code>eden.engine._surface.require_members</code>,

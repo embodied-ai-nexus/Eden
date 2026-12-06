@@ -1625,10 +1625,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#a-pose-setter-clears-every-contact-of-the-envs-it-writes" class="md-nav__link">
+  <a href="#a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A pose setter clears every contact of the envs it writes
+        A pose setter clears the step outputs of the envs it writes
       
     </span>
   </a>
@@ -5689,10 +5689,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#a-pose-setter-clears-every-contact-of-the-envs-it-writes" class="md-nav__link">
+  <a href="#a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        A pose setter clears every contact of the envs it writes
+        A pose setter clears the step outputs of the envs it writes
       
     </span>
   </a>
@@ -6700,19 +6700,27 @@ or centre of mass. The setters accept such a link, but the value changes no dyna
 instead. <code>get_links_invweight</code> has no setter: Genesis derives it from masses, poses, inertias and armatures, so it
 follows a mass or centre-of-mass write automatically.</p>
 <h2 id="contacts-and-constraints">Contacts and constraints<a class="headerlink" href="#contacts-and-constraints" title="Permanent link">&para;</a></h2>
-<h3 id="a-pose-setter-clears-every-contact-of-the-envs-it-writes">A pose setter clears every contact of the envs it writes<a class="headerlink" href="#a-pose-setter-clears-every-contact-of-the-envs-it-writes" title="Permanent link">&para;</a></h3>
-<p><code>get_contacts</code>, <code>get_grouped_contacts</code> and the contact forces report the contacts found at the last
-<code>scene.step()</code>. Every pose setter of a rigid entity (<code>set_pos</code>, <code>set_quat</code>, <code>set_qpos</code>, <code>set_dofs_pos</code>) drops
-<strong>all</strong> of them in the environments it writes, not only the moved entity's, because they were found at the old
-pose; the constraint solver also starts those environments cold. They come back at the next step. So a term that
-teleports something after physics (an interval event, see <a href="../environments/">Environments</a>) empties the contacts
-any later read sees in that step, and rewriting a marker every step costs every env its solver warm start. Write
-only the environments whose pose changes (as <code>LiberoStoveBurnerVisualization</code> in <code>eden/tasks/libero</code> does with a
-bool mask), or give a marker <code>KinematicMaterialOptions()</code>: the kinematic solver has no collider to clear.</p>
+<h3 id="a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes">A pose setter clears the step outputs of the envs it writes<a class="headerlink" href="#a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes" title="Permanent link">&para;</a></h3>
+<p><code>get_contacts</code>, <code>get_grouped_contacts</code>, <code>get_links_net_contact_force</code>, <code>get_dofs_force</code>, <code>get_dofs_control_force</code>,
+<code>get_links_acc</code> and <code>get_links_acc_ang</code> report what the last <code>scene.step()</code> computed. Every pose setter of a rigid
+entity (<code>set_pos</code>, <code>set_quat</code>, <code>set_qpos</code>, <code>set_dofs_pos</code>), and a reset, makes <strong>all</strong> of them unknown in the
+environments it writes, not only for the moved entity, because they were computed at the old configuration: those
+environments read no contact and zero forces and accelerations until their next step. An environment just reset
+therefore starts its episode from zero, never from the last values of the episode that ended. A write of the
+velocities alone (a push) or of the model (a weld, a randomized mass) leaves them readable.</p>
+<p>Genesis 1.5 refuses these reads after any write to the state, in every environment. Eden reads them per environment
+instead (<code>eden/entities/step_outputs.py</code>): the environments the write did not reach keep what the step left.</p>
+<p>So a term that teleports something after physics (an interval event, see <a href="../environments/">Environments</a>) empties
+the contacts and forces any later read sees in that step. Write only the environments whose pose changes (as
+<code>LiberoStoveBurnerVisualization</code> in <code>eden/tasks/libero</code> does with a bool mask), or give a marker
+<code>KinematicMaterialOptions()</code>: the kinematic solver has no collider to clear.</p>
 <h3 id="trimmed-and-padded-contact-reads">Trimmed and padded contact reads<a class="headerlink" href="#trimmed-and-padded-contact-reads" title="Permanent link">&para;</a></h3>
 <p><code>get_contacts()</code> trims its result to the most live contacts any env has, which reads that count back to the
-host: one GPU→CPU sync per call. <code>get_contacts(is_padded=True)</code> returns every contact slot of each env instead,
-with no sync. In both, <code>valid_mask</code> marks the contacts of the pair asked for, and a reader must respect it: the
+host: two GPU→CPU syncs per call, one for the contact points and one for their forces. Genesis 1.5 does not share
+that count between the calls of one step, so every trimmed read pays it. <code>get_contacts(is_padded=True)</code> returns
+every contact slot of each env instead, with no sync. Eden's terms that read contacts every step (contact rewards,
+observations, terminations and metrics, the welding actions, <code>get_grouped_contacts</code>) use the padded form; use it
+in a new one too. In both, <code>valid_mask</code> marks the contacts of the pair asked for, and a reader must respect it: the
 trimmed form also holds other entities' contacts. In the padded form the floating-point fields (<code>position</code>,
 <code>force_a</code>, <code>force_b</code>, …) of every invalid slot are zero, so <code>force * valid_mask</code> and
 <code>where(valid_mask, force, 0)</code> agree. While the graded phase runs under a CUDA graph
