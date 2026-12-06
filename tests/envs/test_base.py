@@ -1599,9 +1599,12 @@ def test_get_entity_returns_the_named_entity_or_lists_the_real_ones(named_env):
 # ---------------------------------------------------------------------------
 
 #: Syncs per ``RLEnvBase.step`` that resets some envs, keyed ``(task, wrap)``: the reset's one shared
-#: ``nonzero()`` (``sharing_env_indices``), Genesis' per-step ``check_errno``, the contact read-back of
-#: the contact terms (``RigidEntity.get_contacts``, twice on ConTrack), and — velocity — the command
-#: clock's empty-resample count. ``wrap`` steps also push two envs past their clip's end, so
+#: ``nonzero()`` (``sharing_env_indices``), and on velocity tracking and Husky the count of the envs a
+#: command resamples (``_selected_env_count``). No contact read adds one: the terms that read contacts
+#: every step take the padded form, where a trimmed ``get_contacts()`` costs two syncs a call (the points'
+#: count and the forces'), which Genesis 1.5 does not share between the calls of a step. Before they did,
+#: ConTrack took 7 and Husky 6. Husky and RoboSuite Lift stand for the tasks whose terminations, metrics
+#: and commands read contacts. ``wrap`` steps also push two envs past their clip's end, so
 #: BeyondMimic's motion-end resync resamples and teleports them: through the wrap mask, every step,
 #: so no sync of its own. Gathering through the mask instead cost 8 on velocity and BeyondMimic, 10 on a
 #: BeyondMimic wrap step.
@@ -1611,10 +1614,12 @@ def test_get_entity_returns_the_named_entity_or_lists_the_real_ones(named_env):
 #: the zero-action steps counted here run the same GPU work as a stroke; one task stands for each mark model (the
 #: paint, the brush's ink, the pen's).
 STEP_SYNC_BUDGETS = {
-    ("velocity_tracking_flat", False): 4,
-    ("beyondmimic", False): 3,
-    ("beyondmimic", True): 3,
-    ("contrack", False): 4,
+    ("velocity_tracking_flat", False): 2,
+    ("beyondmimic", False): 1,
+    ("beyondmimic", True): 1,
+    ("contrack", False): 1,
+    ("husky", False): 2,
+    ("robosuite_lift", False): 1,
     ("art_painting_sunset", False): 1,
     ("art_calligraphy_ei", False): 1,
     ("art_calligraphy_lettering_minimum", False): 1,

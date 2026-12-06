@@ -377,7 +377,7 @@ class SkateCommand(CommandTerm):
         robot: RigidEntity = env.entities[self.entity_name]
         board: RigidEntity = env.entities[self.skateboard_name]
 
-        contacts = robot.get_contacts()
+        contacts = robot.get_contacts(is_padded=True)
         valid = contacts.get("valid_mask")
         if valid is None:  # non-parallel scene (n_envs == 0) never happens in RL envs
             valid = torch.ones_like(contacts["link_a"], dtype=torch.bool)
@@ -420,7 +420,7 @@ class SkateCommand(CommandTerm):
         self.illegal_contact.copy_((valid & (illegal_a | illegal_b)).any(dim=1))
 
         # Wheels <-> ground.
-        board_contacts = board.get_contacts(with_entity=env.entities[self.ground_name])
+        board_contacts = board.get_contacts(with_entity=env.entities[self.ground_name], is_padded=True)
         bvalid = board_contacts.get("valid_mask")
         if bvalid is None:
             bvalid = torch.ones_like(board_contacts["link_a"], dtype=torch.bool)

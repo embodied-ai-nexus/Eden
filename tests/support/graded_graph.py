@@ -34,6 +34,10 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   the contact-axis widths the reward saw (the warm-up, the eager runs of each validation and the capture all
   read the padded form) and any error: a float sum over a trimmed axis in the eager runs and a padded one in
   the graph can differ in its last bits.
+* ``stale_contacts`` — the ``contacts`` box, whose reward counts its contacts per env, and an env whose pose is
+  written (in place) between the physics step and the graded phase on every third step, a different env each time.
+  The write drops that env's contacts until its next step (``eden.entities.step_outputs``). Reports the steps whose replayed
+  reward kept or dropped the wrong envs' contacts, and any error.
 """
 
 from __future__ import annotations
@@ -44,7 +48,7 @@ import json
 #: The envs forced to time out in every step of the ``task`` scenario.
 RESET_ENVS = slice(0, 4)
 
-#: The ``fresh_cache`` reward's per-step cache, emptied before every step as Genesis empties its query cache.
+#: The ``fresh_cache`` reward's per-step cache, emptied before every step.
 FRESH_CACHE: dict = {}
 
 
@@ -193,6 +197,11 @@ def _register_probe_terms() -> None:
             self.widths.append(contacts["valid_mask"].shape[-1])
             return torch.sum(torch.norm(contacts["force_a"], dim=-1) * contacts["valid_mask"], dim=-1)
 
+    @REWARD_TERM_REGISTRY.register()
+    def contact_count_reward(env) -> torch.Tensor:
+        contacts = env.entities["box"].get_contacts(with_entity=env.entities["plane"])
+        return contacts["valid_mask"].sum(dim=-1).float()
+
 
 BOX_REWARDS = {
     "python_state": "python_counter_reward",
@@ -209,6 +218,7 @@ BOX_REWARDS = {
     "hidden_state": "hidden_counter_reward",
     "fresh_cache": "fresh_cache_reward",
     "contacts": "contact_force_reward",
+    "stale_contacts": "contact_count_reward",
 }
 
 
@@ -248,6 +258,36 @@ def _step_until_error(env, steps: int = 12, every_step=None) -> str | None:
     except RuntimeError as exc:
         return str(exc)
     return None
+
+
+def _stale_contacts(env, captures) -> dict:
+    """Step the ``stale_contacts`` scenario: the steps whose graded reward dropped other envs than the written one."""
+    import torch
+
+    box, run_sim_steps = env.entities["box"], env._run_sim_steps
+    written: list[int | None] = []
+
+    def run_then_write(**kwargs) -> None:
+        run_sim_steps(**kwargs)
+        step = len(written) + 1
+        i = step % env.num_envs if step % 3 == 0 else None
+        if i is not None:  # the pose it holds, so only the marks change
+            envs_idx = torch.tensor([i], device=env.device)
+            box.set_pos(box.get_pos(envs_idx=envs_idx), envs_idx=envs_idx)
+        written.append(i)
+
+    env._run_sim_steps = run_then_write
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    wrong, error = [], None
+    try:
+        for step in range(1, 25):
+            env.step(action)
+            dropped = (env.reward_manager._step_raw_reward[:, 0] == 0).nonzero().flatten().tolist()
+            if dropped != ([] if written[-1] is None else [written[-1]]):
+                wrong.append({"step": step, "written": written[-1], "dropped": dropped})
+    except RuntimeError as exc:
+        error = str(exc)
+    return {"captures": captures(), "error": error, "wrong_steps": wrong}
 
 
 def main(scenario: str, task: str | None) -> None:
@@ -298,7 +338,7 @@ def main(scenario: str, task: str | None) -> None:
         print("RESULT " + json.dumps({"captures": captures, "weight_applied": weight_applied}))
     else:
         _register_probe_terms()
-        env = _box_env(BOX_REWARDS[scenario], on_a_plane=scenario == "contacts")
+        env = _box_env(BOX_REWARDS[scenario], on_a_plane=scenario in ("contacts", "stale_contacts"))
         term = env.reward_manager.get_term("probe")
         if scenario in ("field_change", "rebind", "rebind_holder", "env_constant", "term_replaced"):
             _change_late(env, scenario)
@@ -322,6 +362,9 @@ def main(scenario: str, task: str | None) -> None:
         elif scenario == "contacts":
             error = _step_until_error(env)
             print("RESULT " + json.dumps({"captures": captures, "error": error, "widths": sorted(set(term.widths))}))
+            return
+        elif scenario == "stale_contacts":
+            print("RESULT " + json.dumps(_stale_contacts(env, lambda: captures)))
             return
         elif scenario == "fresh_cache":
             import torch

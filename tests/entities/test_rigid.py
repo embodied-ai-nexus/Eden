@@ -27,6 +27,7 @@ from eden.options.actuators import ActuatorSpecOptions, Unitree5020_16_DOUBLE, U
 from eden.options.robots import FrankaEmikaPanda, FrankaHand, FrankaResearch3, Robotiq2f85
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, overrides_from_str
+from eden.utils.contacts import aggregate_grouped_contacts
 from eden.utils.geom import align_up_and_front
 from eden.utils.misc import DofPermutation, DofRuns, get_gs_assets_dir
 from tests.entities.conftest import HAND_STL, assert_quat_close, captured_eden_logs, euler_quat, to_np
@@ -214,6 +215,12 @@ def test_base_pose_in_state_reads_the_reset_pose_as_a_copy(pose_env):
     one_pos, one_quat = fixed_box.get_base_pose_in_state(pose_env.reset_state, envs_idx=[1])
     torch.testing.assert_close(one_pos, fixed_box.get_pos(envs_idx=[1]))
     assert one_quat.shape == (1, 4)
+
+
+def test_base_pose_in_state_refuses_a_moving_base(pose_env):
+    """A snapshot holds a free body's pose as its joint's coordinates, which this does not read."""
+    with pytest.raises(ValueError, match=r"entity 'box' has a moving base.*'box'\.get_pos\(\) / get_quat\(\)"):
+        pose_env.entities["box"].get_base_pose_in_state(pose_env.reset_state)
 
 
 def test_base_pose_in_state_refuses_a_state_of_another_scene(pose_env, attach_env):
@@ -1759,13 +1766,11 @@ def test_geom_options_on_a_kinematic_entity_are_skipped_with_a_warning(mjcf_buil
 
 
 def test_collision_vis_on_a_kinematic_entity_falls_back_to_visual_and_says_so(mjcf_build):
-    """Genesis' rasterizer reads ``geoms`` for any non-visual mode; a kinematic entity has only ``vgeoms``.
-
-    It used to abort ``scene.build()`` with an ``AttributeError``. The downgrade is render-time only, so
-    ``env.config`` still round-trips what was asked for.
+    """A kinematic entity has no collision geometry to draw. The downgrade is render-time only, so ``env.config``
+    still round-trips what was asked for.
     """
     env, warnings, _ = mjcf_build
-    assert env.entities["vis_marker"].entity.surface.vis_mode == "visual"
+    assert env.entities["vis_marker"].entity.surface.vis_mode is None  # drawn as it looks, the material deciding how
     assert env.entities["vis_block"].entity.surface.vis_mode == "collision"  # it has collision geoms
     assert env.config.scene_options.vis_marker.vis_mode == "collision"
     assert any("vis_marker" in w and "collision" in w for w in warnings), warnings
@@ -1863,7 +1868,7 @@ def test_genesis_setters_write_only_the_masked_envs_given_a_dof_range(control_en
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
 
-    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel, dofs_idx_local=range(6), envs_idx=mask)
     box.set_qpos(qpos, qs_idx_local=range(7), envs_idx=mask, zero_velocity=False)
 
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
@@ -1910,7 +1915,7 @@ def test_setters_take_every_row_reads_the_solvers_own_hibernation_flag():
     qpos = qpos_before.clone()
     qpos[:, :3] += torch.tensor([0.5, -0.25, 0.75])
     vel = torch.full((3, 6), 0.3)
-    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask, skip_forward=True)
+    box.set_dofs_vel(vel[mask], dofs_idx_local=torch.arange(6), envs_idx=mask)
     box.set_qpos(qpos[mask], qs_idx_local=torch.arange(7), envs_idx=mask, zero_velocity=False)
     torch.testing.assert_close(box.get_qpos()[mask], qpos[mask])
     assert torch.equal(box.get_qpos()[~mask], qpos_before[~mask])
@@ -2140,6 +2145,29 @@ def test_grouped_contacts_put_a_resting_contact_between_the_two_bodies(control_e
     assert ((rep[:, 2] > 0.05) & (rep[:, 2] < 0.6)).all()
 
 
+def test_grouped_contacts_read_the_padded_query_and_match_an_aggregation_of_the_trimmed_one(control_env):
+    """``get_grouped_contacts`` reads the padded form, which does not sync; its padded slots add nothing."""
+    top, bottom = control_env.entities["top"], control_env.entities["bottom"]
+    control_env.scene.step()
+    trimmed = top.get_contacts(with_entity=bottom)
+    padded = top.get_contacts(with_entity=bottom, is_padded=True)
+    assert trimmed["valid_mask"].shape[-1] < padded["valid_mask"].shape[-1]  # padding the aggregation must ignore
+    expected = aggregate_grouped_contacts(
+        link_a=trimmed["link_a"],
+        link_b=trimmed["link_b"],
+        position=trimmed["position"],
+        force=trimmed["force_a"],
+        valid_mask=trimmed["valid_mask"],
+        a_global=torch.arange(top.num_links, device=trimmed["position"].device) + top.link_start,
+        b_global=torch.arange(bottom.num_links, device=trimmed["position"].device) + bottom.link_start,
+    )
+    out = top.get_grouped_contacts(bottom)
+    assert out["valid"].any()
+    assert torch.equal(out["valid"], expected["valid"])
+    torch.testing.assert_close(out["force_norm_sum"], expected["force_norm_sum"])
+    torch.testing.assert_close(out["position"], expected["position"])
+
+
 def test_grouped_contacts_reject_self_contact(control_env):
     """The OR-of-flips aggregation double-stamps overlapping groups; ``get_contacts(with_entity=self)`` is the tool."""
     with pytest.raises(ValueError, match="does not support self-contact"):
@@ -2235,7 +2263,7 @@ def test_a_staged_write_leaves_what_each_entitys_own_setters_leave(staged_env):
     write.apply(staged)
 
     robot.set_dofs_pos(fingers, envs_idx=direct, zero_velocity=False)
-    cube.set_dofs_vel(cube_vel, envs_idx=direct, skip_forward=True)
+    cube.set_dofs_vel(cube_vel, envs_idx=direct)
     cube.set_qpos(_box_qpos(env, -1.0), envs_idx=direct, zero_velocity=False)
     placed.set_qpos(_box_qpos(env, -2.0), envs_idx=direct, zero_velocity=False)
 
