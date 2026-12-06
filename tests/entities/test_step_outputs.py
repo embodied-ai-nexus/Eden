@@ -90,12 +90,11 @@ def test_another_thread_reads_under_the_guard_while_one_is_inside_last_step_read
 
 def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
     from genesis.engine import state_change
-    from genesis.utils import misc
 
-    readers, copy_readers = state_change._ARRAY_READERS, misc._array_readers
+    readers = state_change._ARRAY_READERS
     with pytest.raises(ValueError, match="inside"), last_step_read(), last_step_read():
         raise ValueError("inside")
-    assert state_change._ARRAY_READERS is readers and misc._array_readers is copy_readers
+    assert state_change._ARRAY_READERS is readers
 
 
 def test_a_change_log_without_its_commit_count_is_refused_naming_it():

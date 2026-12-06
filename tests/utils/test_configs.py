@@ -584,7 +584,7 @@ def test_a_genesis_surface_saved_without_its_class_raises_naming_the_tags_to_add
 
 @pytest.mark.requires_genesis
 def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path):
-    """``TemperatureGrid``'s NamedTuple dict values and ``track_link_names`` resolution."""
+    """``TemperatureGrid``'s NamedTuple field and ``track_link_names`` resolution."""
     from genesis.options.sensors.options import TemperatureGrid, TemperatureProperties
 
     config = EdenConfig(
@@ -595,12 +595,7 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
         sensors_options=SensorsOptions(
             temp_grid=SensorOptions(
                 sensor=TemperatureGrid(
-                    entity_idx=0,
-                    link_idx_local=0,
-                    properties_dict={
-                        -1: TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85),
-                        0: TemperatureProperties(45.0, 200.0, 3000.0, 1000.0, 0.4),
-                    },
+                    default_properties=TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85),
                     grid_size=(1, 1, 1),
                     ambient_temperature=22.0,
                     convection_coefficient=0.0,
@@ -609,9 +604,7 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
                 attach_link_name="box_baselink",
             ),
             surface_distance=SensorOptions(
-                sensor=gs.sensors.SurfaceDistanceProbe(
-                    probe_local_pos=[(0.0, 0.0, 0.0)], probe_radius=1.0, track_link_idx=(0, 0)
-                ),
+                sensor=gs.sensors.SurfaceDistanceProbe(probe_local_pos=[(0.0, 0.0, 0.0)], probe_radius=1.0),
                 attach_entity_name="box",
                 attach_link_name="box_baselink",
                 track_link_names=["sphere1", "sphere2"],
@@ -621,12 +614,12 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
     path = tmp_path / "sensors.yaml"
     config.save_as_yaml(str(path), lock_config=False)
 
-    raw = yaml.safe_load(path.read_text())["config"]["sensors_options"]["temp_grid"]["sensor"]["properties_dict"]
-    assert raw[-1] == [22.0, 150.0, 2000.0, 500.0, 0.85]
+    raw = yaml.safe_load(path.read_text())["config"]["sensors_options"]["temp_grid"]["sensor"]["default_properties"]
+    assert raw == [22.0, 150.0, 2000.0, 500.0, 0.85]
     loaded = EdenConfig.load_from_file(str(path))
-    props = loaded.sensors_options.temp_grid.sensor.properties_dict
-    assert props[-1] == TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85)
-    assert type(props[0]) is TemperatureProperties and props[0].conductivity == 200.0
+    grid = loaded.sensors_options.temp_grid.sensor
+    assert type(grid.default_properties) is TemperatureProperties
+    assert grid.default_properties == TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85)
     assert loaded.sensors_options.surface_distance.track_link_names == ["sphere1", "sphere2"]
 
     built = []
@@ -635,6 +628,33 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
         env.build()
         built.append(env.sensors["surface_distance"]._options.sensor.track_link_idx)
     assert built[0] == built[1]
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.xfail(
+    strict=True,
+    raises=TypeError,
+    reason="genesis-world keys TemperatureGrid.properties_dict by gs.indices selectors (a raw link index is coerced to "
+    "one), and pydantic cannot dump a model as a dict key, Genesis' own model_dump included",
+)
+def test_a_temperature_grid_with_per_link_properties_saves(tmp_path):
+    """Pins the limitation, so that a Genesis fix shows as an XPASS at the next pin bump."""
+    from genesis.options.sensors.options import TemperatureGrid, TemperatureProperties
+
+    config = EdenConfig(
+        scene_options=SceneOptions(box=BoxOptions(size=(0.2, 0.2, 0.2))),
+        sensors_options=SensorsOptions(
+            temp_grid=SensorOptions(
+                sensor=TemperatureGrid(
+                    properties_dict={
+                        gs.indices.Entity.named("box"): TemperatureProperties(45.0, 200.0, 3000.0, 1000.0, 0.4)
+                    }
+                ),
+                attach_entity_name="box",
+            )
+        ),
+    )
+    config.save_as_yaml(str(tmp_path / "sensors.yaml"), lock_config=False)
 
 
 def test_a_morph_kwargs_dict_round_trips_verbatim(tmp_path):

@@ -39,23 +39,22 @@ from eden.engine._surface import require_members
 require_members(
     __name__,
     {
-        # Rebound inside `last_step_read`: the readers a TrackedCache (the contact arrays) and a kernel launch consult
+        # Rebound inside `last_step_read`: the readers that a copy of a solver array (`qd_to_torch`, through
+        # `maybe_refresh`), a TrackedCache (the contact arrays) and the guard of a kernel launch consult
         state_change: ("_ARRAY_READERS",),
-        # Rebound inside `last_step_read`: the readers `qd_to_torch` consults for a copy of a solver array
-        misc: ("_array_readers",),
     },
 )
 
 
 class _PermissiveReaders(MutableMapping):
-    """A registry of Genesis array readers (``state_change._ARRAY_READERS``, or the one ``qd_to_torch`` holds) as
-    :func:`last_step_read` installs it: on a thread inside the block, a reader still runs (refreshing an array a refresh
+    """Genesis' registry of array readers (``state_change._ARRAY_READERS``) as :func:`last_step_read` installs it: on a thread inside the block, a reader still runs (refreshing an array a refresh
     computes) and the read then goes on, so a step output that no refresh computes reads as it stands. On any other
     thread it is the registry itself. Every write reaches the registry, so the arrays tracked or untracked meanwhile
     stay so after the block.
 
-    Both lookups are served: ``get`` (a ``TrackedCache``, ``qd_to_torch``) and by item (the guard of a kernel launch
-    reading a step output, such as the one computing the link accelerations).
+    Both lookups are served: ``get`` (a ``TrackedCache``, ``maybe_refresh``) and by item (the guard of a kernel launch
+    reading a step output, such as the one computing the link accelerations). A reader takes the envs read
+    (``envs_idx``, None for all), which it is passed on.
     """
 
     def __init__(self, readers: MutableMapping) -> None:
@@ -66,8 +65,8 @@ class _PermissiveReaders(MutableMapping):
         if read is None or getattr(_lifted, "depth", 0) == 0:
             return read
 
-        def read_as_it_stands() -> bool:
-            read()
+        def read_as_it_stands(*args, **kwargs) -> bool:
+            read(*args, **kwargs)
             return True
 
         return read_as_it_stands
@@ -101,17 +100,12 @@ _lift_count = 0
 
 def _install_permissive_readers() -> None:
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
-    # None while Genesis' own `no_read_guard` is open, where every read goes on already
-    if misc._array_readers is not None:
-        misc._array_readers = _PermissiveReaders(misc._array_readers)
 
 
 def _restore_readers() -> None:
-    # Only a registry still the one installed: Genesis may have registered its own since (`register_readers`)
-    for module, name in ((state_change, "_ARRAY_READERS"), (misc, "_array_readers")):
-        installed = getattr(module, name)
-        if isinstance(installed, _PermissiveReaders):
-            setattr(module, name, installed.readers)
+    # Only a registry still the one installed: something else may have rebound it since
+    if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
+        state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
 
 
 @contextmanager
@@ -126,10 +120,10 @@ def last_step_read() -> Iterator[None]:
     no longer holds: :meth:`StepOutputStaleness.zero_stale` and :meth:`StepOutputStaleness.drop_stale_contacts` apply
     the module's rule to it. Read through :meth:`~eden.entities.base.Entity._read_step_output`, which does both.
 
-    The readers live in two registries: ``genesis.engine.state_change._ARRAY_READERS`` (the views of the contact arrays
-    a ``TrackedCache`` holds, and the guard of a kernel launch) and ``genesis.utils.misc._array_readers`` (a copy of a
-    solver array). The first thread to enter installs a wrapper over each (:class:`_PermissiveReaders`), and the last
-    to leave restores them.
+    The readers live in ``genesis.engine.state_change._ARRAY_READERS``, which every guarded read consults: a copy of a
+    solver array, the views of the contact arrays a ``TrackedCache`` holds, and the guard of a kernel launch. The first
+    thread to enter installs a wrapper over it (:class:`_PermissiveReaders`), and the last to leave restores it.
+    Genesis' own ``no_read_guard`` would not do: within it no reader runs, so a derived array would read stale.
     """
     global _lift_count
     with _lift_lock:

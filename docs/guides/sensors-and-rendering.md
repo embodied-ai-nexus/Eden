@@ -415,8 +415,8 @@ After the build, `env.sensors["imu"].read()` returns the measured value (with no
 | `SensorOptions` field | Meaning |
 |---|---|
 | `sensor` | The Genesis sensor options (`gs.sensors.*`, or an Eden engine sensor). |
-| `attach_entity_name`, `attach_link_name` | The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them into the sensor's `entity_idx` / `link_idx_local` at build. |
-| `track_link_names` | For sensors with a `track_link_idx` field: links to track, each `"entity"` (all its links) or `"entity/link"`. |
+| `attach_entity_name`, `attach_link_name` | The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them at build into the anchor it hands `scene.add_sensor(anchor, options)`: the entity (its base link) or the named link. |
+| `track_link_names` | For sensors with a `track_link_idx` field: links to track, each `"entity"` (all its links) or `"entity/link"`. Eden writes them into `track_link_idx` as `gs.indices` selectors, which genesis-world prefers to raw link indices. |
 | `filter_link_names` | For contact sensors (`Contact`, `ContactForce`, and the taxels): counterpart links to ignore, same grammar. Refused on a sensor without `filter_link_idx`. |
 
 ### Sensor types

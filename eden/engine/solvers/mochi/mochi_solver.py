@@ -122,7 +122,7 @@ from eden.engine.solvers.mochi.linear_solver import (
 )
 from eden.engine.solvers.mochi.linear_solver_tiled import kernel_cholesky_solve_tiled
 from eden.engine.solvers.mochi.mochi_entity import MochiEntity
-from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity
+from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity, MochiSoftEntityDescription
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.engine.solvers.mochi.newton import (
     kernel_any_active,
@@ -398,8 +398,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             entity = MochiSoftEntity(
                 scene=self._sim.scene,
                 solver=self,
-                surface=surface,
-                spec=spec,
+                desc=desc if desc is not None else MochiSoftEntityDescription(spec, surface),
                 idx=idx,
                 idx_in_solver=self.n_soft_entities,
                 v_start=self.n_soft_verts,
@@ -1565,13 +1564,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             params = material.resolve(entity.rod_radius)
             return (params["flexural_stiffness"], params["flexural_stiffness"], 0.0, 0.0, entity.rod_radius)
         if entity.is_shell:
-            return (
-                material.membrane_mu,
-                material.membrane_lambda,
-                material.bending_alpha,
-                material.bending_beta,
-                material.collider_radius,
-            )
+            return (*material.stiffness, material.collider_radius)
         return (0.0, 0.0, 0.0, 0.0, 0.0)
 
     def _build_soft_sdf_grid(self, entity):

@@ -402,23 +402,22 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 f"A one-sided cam_near/cam_far must still satisfy near < far."
             )
 
-        # Inject entity attachment if configured via CameraOptions
+        # The anchor is what the camera attaches to: the entity (its base link), or one of its links. None for a static
+        # camera.
+        anchor = None
         if self.attach_entity_name != "":
             entity = resolve_named_entity(
                 self._env.entities,
                 self.attach_entity_name,
                 hint="CameraOptions.attach_entity_name names it; set it to one of those.",
             )
-            sensor_opts.entity_idx = entity.idx
-            if self.attach_link_name:
-                link = entity.get_link(self.attach_link_name)
-                sensor_opts.link_idx_local = link.idx_local
+            anchor = entity.get_link(self.attach_link_name) if self.attach_link_name else entity._entity
             if hasattr(self, "attach_T"):
                 sensor_opts.offset_T = self.attach_T
         elif self.attach_link_name:
             raise ValueError("Should provide attach_entity_name if attach_link_name is provided.")
 
-        self._sensor = self._env.scene.add_sensor(sensor_opts)
+        self._sensor = self._env.scene.add_sensor(anchor, sensor_opts)
 
         # A following sensor is moved by Eden before each step's first read (_follow_sensor), through the sensor's
         # public update_camera_pose(), which the Nyx camera sensor has and Genesis' own camera sensors do not.
@@ -693,9 +692,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
     @property
     def is_attached(self) -> bool:
         """Whether this camera is attached to an entity link."""
-        if self._uses_sensor_backend:
-            entity_idx = getattr(self._sensor_options, "entity_idx", None)
-            return entity_idx is not None and entity_idx != -1
+        if self._uses_sensor_backend and self._sensor is not None:
+            return self._sensor.entity is not None
         return bool(self.attach_entity_name)
 
     def start_recording(self, video_path: str | None = None, fps: float = 60.0):
