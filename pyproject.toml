@@ -29,7 +29,7 @@ flashsac-git = [
 # The distribution, not the import name (`import eden`): PyPI's `eden` is an unrelated Kivy project. Runtime code
 # reads this as eden.utils.distribution.DISTRIBUTION_NAME, which tests/test_pyproject.py pins to it.
 name = "eden-world"
-version = "0.1.1"
+version = "0.1.2"
 description = "Eden: Embodied-AI Development Environments Nexus"
 readme = "README.md"
 # <3.14: Eden has not been run on Python 3.14. genesis-world admits it since 1.4.6 (`<3.15`), so widening this is
@@ -49,15 +49,19 @@ classifiers = [
 ]
 dependencies = [
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
-  # .github/workflows/release.yml refuses to publish one. 1.5.0 is the first release with the render context and the
-  # lazily refreshed state Eden's engine addons build on; Eden does not run on 1.4.7. A checkout runs an unreleased
-  # commit past it, which `[tool.uv.sources]` below substitutes for this requirement; that commit still calls itself
-  # 1.5.0, so the requirement holds for both. See the note there before releasing.
+  # .github/workflows/release.yml refuses to publish one. 1.5.0 is genesis-world commit 4a8ee4bb (tag v1.5.0), the
+  # first release with the render context and the lazily refreshed state Eden's engine addons build on; Eden does not
+  # run on 1.4.7. A checkout runs an unreleased commit past it, which `[tool.uv.sources]` below substitutes for this
+  # requirement; that commit still calls itself 1.5.0, so the requirement holds for both. See the note there before
+  # releasing.
   "genesis-world==1.5.0",
   "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
-  "wandb",
+  # <0.29: rsl-rl-lib 4.0.0 to 5.3.0, which the rsl-rl-lib>=3.0 pin admits, pass wandb.Settings(start_method=...),
+  # which wandb 0.29+ rejects, so a wandb-logged run fails at runner start. mediapipe 0.10.14's protobuf<5 used to
+  # hold every resolution at wandb 0.28 (0.29 needs protobuf>=5). Lift this with the rsl-rl-lib floor at 5.4.
+  "wandb<0.29",
   "scipy>=1.17.0",
   "strenum",
   "yourdfpy",
@@ -130,34 +134,23 @@ onnx-gpu = [
 ]
 # The Nyx renderer bridge (gs-nyx-plugin) reads the rigid solver's private state, so the plugin
 # and Genesis are a matched pair: each plugin release caps the Genesis minor it was built
-# against. Capped below 0.2 because that coupling has already broken once. No macOS
-# wheels exist, hence the platform gate.
+# against. Capped below 0.2 because that coupling has already broken once. gs-nyx 0.1.12 ships
+# macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence the
+# platform gate.
 #
-# The plugin floor is 0.1.10: 0.1.7 is the first release that admits the Genesis pin above
-# (`genesis-world >= 1.4.0, < 1.5.0`) and no longer reads `Scene.t` (removed in
-# https://github.com/Genesis-Embodied-AI/Genesis/pull/3237), and 0.1.10 renamed the deformable buffers that the
-# Mochi recipes' bridge (`examples/recipes/mochi/_nyx.py`) fills to `_deformable_{uvs,indices}_backend`.
-# It takes the tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase`
-# writes. The renderer floor is 0.1.6: 0.1.4 and 0.1.5 light surfaces from an
-# environment map with more energy than the map holds (a matte 0.25-albedo sphere renders
-# brighter than the sky), which washes out every scene with an env map.
+# The plugin floor is 0.1.12, the first release that admits genesis-world 1.5 (`~=1.5.0`): it reads
+# the solvers' visual data through the render context that 1.5.0 introduced
+# (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). It pins `gs-nyx==0.1.12` and builds
+# its scene through `BridgeSceneDesc`, the name gs-nyx 0.1.10 gave `BridgeUpdateDesc`. The Mochi recipes' bridge
+# (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals as of 0.1.12. The plugin takes the
+# tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase` writes.
 #
-# The renderer is capped below 0.1.10: it renamed `BridgeUpdateDesc` to `BridgeSceneDesc` and dropped
-# `NyxRenderer.allocate_scene_buffers`, which every plugin release so far (0.1.10 included) still calls, so the
-# first Nyx camera fails with an `AttributeError` at scene build. The plugin declares `gs-nyx >= 0.1.8` uncapped,
-# so without this cap pip resolves to the broken pair. Lift it with the plugin floor once a plugin release
-# targets `BridgeSceneDesc`.
-#
-# BROKEN ON GENESIS 1.5: every plugin release so far (0.1.7 - 0.1.10) declares `genesis-world < 1.5.0`, and reads
-# rigid-solver render state that genesis-world 1.5.0 moved into the simulator's render context
-# (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). uv resolves ONE universal lockfile
-# (`tool.uv.required-environments` below), so the `genesis-world==1.5.0` override in `[tool.uv]` replaces the
-# plugin's cap to keep `uv sync` / `uv run` working for every user; `pip install eden-world[nyx]` still cannot
-# resolve, and the plugin, once installed, is not expected to run. Raise the plugin floor to the first release that
-# admits genesis-world 1.5 and drop that override in the same change.
+# The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by plugin
+# releases capped below genesis-world 1.5, and 0.1.4 and 0.1.5 also light surfaces from an environment
+# map with more energy than the map holds (a matte 0.25-albedo sphere renders brighter than the sky).
 nyx = [
-  "gs-nyx>=0.1.6,<0.1.10; platform_system != 'Darwin'",
-  "gs-nyx-plugin>=0.1.10,<0.2; platform_system != 'Darwin'"
+  "gs-nyx>=0.1.12,<0.2; platform_system != 'Darwin'",
+  "gs-nyx-plugin>=0.1.12,<0.2; platform_system != 'Darwin'"
 ]
 # The rl_games PPO backend (`eden train --runner rl_games`). rsl_rl is a core
 # dependency because it is the default runner; rl_games is opt-in, and
@@ -299,15 +292,9 @@ flashsac = [
 ]
 dex-retargeter-example = [
   "nlopt",
-  # mediapipe 0.10.15+ removed the legacy `python.solutions` API the upstream
-  # single-hand detector relies on; 0.10.14 is the newest wheel that ships
-  # `mp.solutions.hands`/`drawing_utils` for Python 3.12.
-  # The `python_version` marker is load-bearing: 0.10.14 publishes wheels only up to
-  # cp312 and no sdist, and `tool.uv.required-environments` below demands every
-  # Python split (3.13 included) stay installable, so without it `uv sync` / `uv run`
-  # is unsatisfiable for everyone on uv >= 0.13. On 3.13 the extra skips mediapipe and
-  # the hand-detector example fails at `import mediapipe`.
-  "mediapipe==0.10.14; python_version < '3.13'",
+  # The example hand detector runs MediaPipe's Tasks API (HandLandmarker); PyPI serves no 0.x release any more.
+  # 1.3.0 ships py3-none wheels for every required environment, so no python_version marker is needed.
+  "mediapipe==1.3.0",
   "opencv-python",
   "tyro"
 ]
@@ -417,11 +404,7 @@ include = [
 # override replaces every requirement on trimesh, extras and bounds included, so it keeps the `easy`
 # extra yourdfpy asks for (shapely for eden.utils.mesh, pycollada for .dae meshes) and viser's `<6`
 # cap. Drop it once an eden-soma-retargeter release admits trimesh 5.
-# genesis-world==1.5.0: the pin above, over gs-nyx-plugin's `genesis-world < 1.5.0` (see the `nyx` extra). It makes
-# `.github/scripts/swapped_requirements.py` refuse the release: the checkout installs `[nyx]`, which the wheel's
-# users cannot. Drop it once a gs-nyx-plugin release admits genesis-world 1.5.
 override-dependencies = [
-  "genesis-world==1.5.0",
   "pymeshlab<2025.7",
   "trimesh[easy]>=5.0.0,<6"
 ]
@@ -440,9 +423,9 @@ required-environments = [
 # genesis-world at an unreleased commit of its main branch, 15 commits past v1.5.0 (commit 4a8ee4bb). Among them,
 # https://github.com/Genesis-Embodied-AI/genesis-world/pull/3924 makes the rasterizer show the geometry behind a
 # transparent texel rather than the background. The commit still calls itself 1.5.0, which satisfies the requirement
-# above and the override in `[tool.uv]`. GitHub's archive of the commit rather than a `git` source: uv clones a git
-# source with every submodule, recursively, which for genesis-world is LuisaRender and its dependencies, none of which
-# the Python package holds.
+# above and gs-nyx-plugin's `genesis-world ~= 1.5.0`. GitHub's archive of the commit rather than a `git` source: uv
+# clones a git source with every submodule, recursively, which for genesis-world is LuisaRender and its dependencies,
+# none of which the Python package holds.
 # uv applies a source wherever it builds Eden from source (`uv sync`, `uv pip install -e .`, a path or git dependency
 # of another project); pip ignores it, and a built wheel's metadata keeps `genesis-world==1.5.0` above, which installs
 # the 1.5.0 release, so .github/workflows/release.yml refuses to publish while this table names genesis-world. Once a

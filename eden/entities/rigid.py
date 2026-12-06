@@ -3227,6 +3227,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Requires a parallelised scene (``num_envs >= 1``); the
         non-parallelised path is not implemented since the only consumers
         — RL reward / observation terms — always run parallelised.
+
+        Reads the padded contact form (``get_contacts(..., is_padded=True)``),
+        so a call does not sync the GPU with the host; the aggregation is sized
+        by the solver's contact capacity rather than by the live contact count.
         """
         if not isinstance(other_entity, RigidEntity):
             raise TypeError(f"other_entity must be a RigidEntity, got {type(other_entity).__name__}")
@@ -3235,7 +3239,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 "get_grouped_contacts does not support self-contact; use get_contacts(with_entity=self) directly."
             )
 
-        contacts = self.get_contacts(with_entity=other_entity)
+        # Padded: the per-step reward and observation terms call this several times a step, and each trimmed query
+        # reads the contact count back to the host. The aggregation selects through `valid_mask`, so the padded
+        # slots contribute nothing.
+        contacts = self.get_contacts(with_entity=other_entity, is_padded=True)
         if "valid_mask" not in contacts:
             raise NotImplementedError(
                 "get_grouped_contacts requires the env-leading contact layout "
