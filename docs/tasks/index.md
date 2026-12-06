@@ -1,6 +1,6 @@
 # Task Suites
 
-Eden ships 66 registered tasks: its own locomotion, motion-tracking and manipulation tasks, plus ports of
+Eden ships 67 registered tasks: its own locomotion, motion-tracking and manipulation tasks, plus ports of
 established benchmarks. This page lists every one of them by family, shows the commands every task shares, and links
 to the page that documents each family in depth. Read it to find a task to train, or to see what a task name on the
 command line refers to.
