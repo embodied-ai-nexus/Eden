@@ -73,13 +73,7 @@ TEXT_F1_THRESHOLD = 0.85
 
 
 def _env_options(episode_length_s: float) -> EnvOptions:
-    """20 Hz control over a 5 ms / 2-substep step, multi-contact and torsional friction on (the pads' grip).
-
-    Collision runs MPR rather than GJK. Under GJK, genesis-world since #3998 (in 98a27e05) loses the barrel's contacts
-    on the pad nubs' edges in some envs: the marker then jumps up to 2 mm along its axis in one step and some envs drop
-    it (Genesis-Embodied-AI/genesis-world#4020). MPR holds it as GJK did before #3998, every env slipping 2 mm in the
-    first 800 steps. Go back to GJK once #4020 is fixed in the pinned genesis-world.
-    """
+    """20 Hz control over a 5 ms / 2-substep step, multi-contact and torsional friction on (the pads' grip)."""
     return EnvOptions(
         num_envs=512,
         episode_length_s=episode_length_s,
@@ -88,7 +82,6 @@ def _env_options(episode_length_s: float) -> EnvOptions:
         decimation=round(1.0 / (CONTROL_HZ * SIM_DT)),
         enable_multi_contact=True,
         enable_torsional_friction=True,
-        use_gjk_collision=False,
     )
 
 

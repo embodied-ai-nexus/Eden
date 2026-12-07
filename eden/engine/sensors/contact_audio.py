@@ -563,7 +563,8 @@ class ContactVoice(AudioSource):
         sensor_links = self._metadata.links_idx.long()  # (S,)
 
         # --- 1) Contact drivers, constant over the block, aggregated per sensor link.
-        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
+        # Read only, so shared with the other readers of this step rather than cloned (as Genesis' contact sensors do)
+        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True, copy=None)
         force, normal = contacts["force"], contacts["normal"]  # (B, C, 3)
         link_a, link_b = contacts["link_a"].long(), contacts["link_b"].long()  # (B, C), -1 where padded
         n_contacts = link_a.shape[-1]

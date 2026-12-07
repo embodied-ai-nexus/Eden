@@ -88,13 +88,36 @@ def test_another_thread_reads_under_the_guard_while_one_is_inside_last_step_read
     assert "force" in seen and seen["force"] is None
 
 
+def test_contacts_read_inside_last_step_read_are_not_served_to_guarded_reads(resting_boxes):
+    """Genesis keeps the contacts a read computes until they change: not those of a configuration env 1 left."""
+    env, box = resting_boxes, resting_boxes.entities["box"]
+    box.set_pos(torch.tensor([[0.0, 0.0, 1.0]], device=env.device), envs_idx=_envs(env, 1))
+    assert box.entity.get_contacts() is None
+    seen = {}
+
+    def read_on_another_thread() -> None:
+        seen["contacts"] = box.entity.get_contacts()
+
+    with last_step_read():
+        assert box.entity.get_contacts() is not None
+        thread = threading.Thread(target=read_on_another_thread)
+        thread.start()
+        thread.join()
+    assert "contacts" in seen and seen["contacts"] is None
+    assert box.entity.get_contacts() is None
+
+    env.scene.step()
+    assert box.entity.get_contacts() is not None
+
+
 def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
     from genesis.engine import state_change
 
-    readers = state_change._ARRAY_READERS
+    readers, cache_get = state_change._ARRAY_READERS, state_change.TrackedCache.get
     with pytest.raises(ValueError, match="inside"), last_step_read(), last_step_read():
         raise ValueError("inside")
     assert state_change._ARRAY_READERS is readers
+    assert state_change.TrackedCache.get is cache_get
 
 
 def test_a_change_log_without_its_commit_count_is_refused_naming_it():
