@@ -90,7 +90,8 @@ class Shell(Base["MochiSoftEntity"]):
     @property
     def stiffness(self) -> tuple[float, float, float, float]:
         """``(membrane_mu, membrane_lambda, bending_alpha, bending_beta)``, each the field when set and otherwise
-        derived from ``E``, ``nu`` and ``thickness`` (plane stress membrane, Kirchhoff plate bending)."""
+        derived from ``E``, ``nu`` and ``thickness`` (plane stress membrane, Kirchhoff plate bending).
+        """
         t = self.thickness
         mu = self.E / (2.0 * (1.0 + self.nu))
         lam_ps = self.E * self.nu / (1.0 - self.nu * self.nu)
