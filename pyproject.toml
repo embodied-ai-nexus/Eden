@@ -420,7 +420,7 @@ required-environments = [
   "sys_platform == 'win32' and platform_machine == 'AMD64'"
 ]
 
-# genesis-world at an unreleased commit of its main branch, 61 commits past v1.5.0 (commit 4a8ee4bb). Among them,
+# genesis-world at an unreleased commit of its main branch, 71 commits past v1.5.0 (commit 4a8ee4bb). Among them,
 # https://github.com/Genesis-Embodied-AI/genesis-world/pull/3924 makes the rasterizer show the geometry behind a
 # transparent texel rather than the background, and #3989 attaches a sensor through `scene.add_sensor(anchor, options)`,
 # the call `eden.entities.sensor` and the audio sensors make: Eden no longer runs on an earlier commit, 7472e1a6
@@ -435,4 +435,4 @@ required-environments = [
 # genesis-world release holds this commit, pin it above, drop the table, and set
 # `eden.utils.distribution.GENESIS_SOURCE` to None.
 [tool.uv.sources]
-genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/815e4ddcd13ae834003fde9a772b8bbb8c235059.tar.gz"}
+genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/3896899c282d664916e248bf6a80ccb7077f2b23.tar.gz"}

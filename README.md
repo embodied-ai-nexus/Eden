@@ -11,7 +11,7 @@
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/eden-world?period=total&units=ABBREVIATION&left_color=GREY&right_color=BLUE&left_text=downloads)](https://pepy.tech/projects/eden-world)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
-[![Genesis 815e4dd](https://img.shields.io/badge/genesis-1.5.0%2B61%20(815e4dd)-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/commit/815e4ddcd13ae834003fde9a772b8bbb8c235059)
+[![Genesis 3896899](https://img.shields.io/badge/genesis-1.5.0%2B71%20(3896899)-ff69b4.svg)](https://github.com/Genesis-Embodied-AI/genesis-world/commit/3896899c282d664916e248bf6a80ccb7077f2b23)
 [![Docs](https://img.shields.io/badge/docs-online-brightgreen.svg)](https://embodied-ai-nexus.github.io/Eden)
 
 [Installation](#installation) · [Quick start](#quick-start) · [Gallery](#gallery) · [Documentation](https://embodied-ai-nexus.github.io/Eden) · [Citation](#citation)

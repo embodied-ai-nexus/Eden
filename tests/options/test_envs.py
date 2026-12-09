@@ -55,6 +55,12 @@ def test_explicit_options_reach_the_solver(tuned_env):
     assert (solver._options.enable_torsional_friction, solver._options.enable_rolling_friction) == (True, True)
 
 
+def test_signorini_contact_resolution_alone_takes_the_elliptic_cone():
+    solver = _build(contact_resolution="signorini").rigid_solver
+    assert solver._options.friction_cone == gs.friction_cone.elliptic
+    assert solver._contact_resolution == gs.contact_resolution.signorini
+
+
 def test_the_elliptic_cone_resolves_contacts_by_signorini():
     solver = _build(friction_cone="elliptic", solver="newton").rigid_solver
     assert solver._options.friction_cone == gs.friction_cone.elliptic
@@ -65,7 +71,7 @@ def test_the_elliptic_cone_resolves_contacts_by_signorini():
     "env_options, match",
     [
         # Bounding friction against the developed normal force needs a cone that can split.
-        (dict(contact_resolution="signorini"), "friction_cone"),
+        (dict(contact_resolution="signorini", friction_cone="pyramidal"), "friction_cone"),
         # The rolling rows sit after the spin row in the contact row layout.
         (dict(enable_rolling_friction=True), "enable_torsional_friction"),
     ],

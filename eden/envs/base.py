@@ -98,7 +98,7 @@ _STARTUP, _RESET, _INTERVAL = EventMode
 # `EnvOptions` spells the rigid-solver enums as strings so a config round-trips as plain
 # data; these are the only place that vocabulary meets the Genesis enums.
 _CONSTRAINT_SOLVERS = {"newton": gs.constraint_solver.Newton, "cg": gs.constraint_solver.CG}
-_FRICTION_CONES = {"pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
+_FRICTION_CONES = {None: None, "pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
 _INTEGRATORS = {
     "approximate_implicitfast": gs.integrator.approximate_implicitfast,
     "implicitfast": gs.integrator.implicitfast,
