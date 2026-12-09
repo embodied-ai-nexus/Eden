@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from eden.entities.step_outputs import StepOutputStaleness, last_step_read
+from eden.entities.step_outputs import StepOutputStaleness, last_step_read, uncached_contact_reads
 
 
 def _envs(env, *ids: int) -> torch.Tensor:
@@ -110,11 +110,31 @@ def test_contacts_read_inside_last_step_read_are_not_served_to_guarded_reads(res
     assert box.entity.get_contacts() is not None
 
 
+def test_genesis_cache_of_the_contacts_serves_and_keeps_nothing_inside_uncached_contact_reads(resting_boxes):
+    """A CUDA graph capturing a contact read served from the cache would replay the contacts of the capture step."""
+    env, box = resting_boxes, resting_boxes.entities["box"]
+    caches = [cache for _, _, cache in env.rigid_solver.collider._contacts_caches]
+    assert box.entity.get_contacts() is not None
+    kept = [cache.get() for cache in caches]
+    assert all(kept), "the read above keeps the contacts it computed"
+
+    with uncached_contact_reads():
+        assert [cache.get() for cache in caches] == [{}, {}]
+        assert box.entity.get_contacts() is not None
+        with last_step_read():  # how Eden's entities read them
+            assert [cache.get() for cache in caches] == [{}, {}]
+    assert [cache.get() for cache in caches] == kept
+
+    box.set_pos(torch.tensor([[0.0, 0.0, 1.0]], device=env.device), envs_idx=_envs(env, 1))
+    with uncached_contact_reads():  # the guard stays: stale contacts still read as None
+        assert box.entity.get_contacts() is None
+
+
 def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
     from genesis.engine import state_change
 
     readers, cache_get = state_change._ARRAY_READERS, state_change.TrackedCache.get
-    with pytest.raises(ValueError, match="inside"), last_step_read(), last_step_read():
+    with pytest.raises(ValueError, match="inside"), last_step_read(), uncached_contact_reads(), last_step_read():
         raise ValueError("inside")
     assert state_change._ARRAY_READERS is readers
     assert state_change.TrackedCache.get is cache_get

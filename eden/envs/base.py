@@ -40,7 +40,7 @@ from genesis.typing import Vec2FType
 
 import eden as en
 from eden.constants import EventMode
-from eden.entities.step_outputs import StepOutputStaleness
+from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
@@ -2008,16 +2008,18 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
 
     @contextmanager
     def graded_capture_scope(self) -> Iterator[None]:
-        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase.
+        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase, and read the
+        contacts without Genesis' cache of them (:func:`~eden.entities.step_outputs.uncached_contact_reads`).
 
         :class:`~eden.envs.graded_graph.GradedPhaseGraph` captures in one: the graph would replay the count a
-        term read there on every later step. Leaving it restores the guard as it found it, so a nested scope
-        leaves the outer one open.
+        term read there on every later step, and the contacts the cache served it, those of the capture step.
+        Leaving it restores the guard as it found it, so a nested scope leaves the outer one open.
         """
         previous = self._graded_capture_active
         self._graded_capture_active = True
         try:
-            yield
+            with uncached_contact_reads():
+                yield
         finally:
             self._graded_capture_active = previous
 

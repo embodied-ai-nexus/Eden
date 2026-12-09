@@ -10,6 +10,8 @@ ended. A write of the velocities alone (a push) or of the model (a weld, a rando
 readable: the configuration they were computed at still stands.
 
 - :func:`last_step_read` lifts Genesis' refusal on the reading thread;
+- :func:`uncached_contact_reads` keeps Genesis' cache of the contacts out of the reads of the reading thread, for
+  the capture of a CUDA graph;
 - :class:`StepOutputStaleness` marks the envs a write of a solver's configuration reached since the solver last
   stepped, and applies the rule to what a read returned. :class:`~eden.envs.base.EnvBase` holds one per active solver
   (:meth:`~eden.envs.base.EnvBase.step_output_staleness`), and the step-output getters of
@@ -96,26 +98,29 @@ class _PermissiveReaders(MutableMapping):
         return len(self.readers)
 
 
-#: How deep the current thread is in :func:`last_step_read` (``depth``), the threads inside it in all, and the lock that
-#: installs and restores the permissive registries.
+#: How deep the current thread is in :func:`last_step_read` (``depth``) and in :func:`uncached_contact_reads`
+#: (``uncached``), the blocks open on every thread, and the lock that installs and restores the wrappers.
 _lifted = threading.local()
 _lift_lock = threading.Lock()
 _lift_count = 0
 
 
-#: Genesis' own ``TrackedCache.get``, while :func:`_cache_get_as_it_stands` stands in for it.
+#: Genesis' own ``TrackedCache.get``, while :func:`_tracked_cache_get` stands in for it.
 _cache_get = None
 
 
-def _cache_get_as_it_stands(cache):
-    """``TrackedCache.get`` as :func:`last_step_read` installs it: nothing computed from a stale array is kept.
+def _tracked_cache_get(cache):
+    """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
 
     The cache keeps the values a read computes (the contacts, by layout) until its arrays next change, and serves
-    them to every later read, the guarded ones included. A read on a thread inside the block that passed a stale array
-    gets a dict of its own instead, as Genesis gives a read past its guard, so that a guarded read after the block
-    (or on another thread meanwhile) still finds the arrays stale. Values the cache kept while fresh are served as
-    they are.
+    them to every later read, the guarded ones included. Inside :func:`uncached_contact_reads`, a read of the thread
+    gets a dict of its own, so the cache neither serves nor keeps anything. Inside :func:`last_step_read`, a read of
+    the thread that passed a stale array gets one too, as Genesis gives a read past its guard, so that a guarded read
+    after the block (or on another thread meanwhile) still finds the arrays stale; values the cache kept while fresh
+    are served as they are.
     """
+    if getattr(_lifted, "uncached", 0) > 0:
+        return None if _cache_get(cache) is None else {}
     if getattr(_lifted, "depth", 0) == 0:
         return _cache_get(cache)
     _lifted.passed_stale = False
@@ -127,7 +132,7 @@ def _install_permissive_readers() -> None:
     global _cache_get
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
     _cache_get = state_change.TrackedCache.get
-    state_change.TrackedCache.get = _cache_get_as_it_stands
+    state_change.TrackedCache.get = _tracked_cache_get
 
 
 def _restore_readers() -> None:
@@ -135,7 +140,7 @@ def _restore_readers() -> None:
     # Only a registry still the one installed: something else may have rebound it since
     if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
         state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
-    if state_change.TrackedCache.get is _cache_get_as_it_stands:
+    if state_change.TrackedCache.get is _tracked_cache_get:
         state_change.TrackedCache.get = _cache_get
     _cache_get = None
 
@@ -154,21 +159,43 @@ def last_step_read() -> Iterator[None]:
 
     The readers live in ``genesis.engine.state_change._ARRAY_READERS``, which every guarded read consults: a copy of a
     solver array, the values a ``TrackedCache`` keeps of the contact arrays, and the guard of a kernel launch. The
-    first thread to enter installs a wrapper over it (:class:`_PermissiveReaders`), and over ``TrackedCache.get``
-    (:func:`_cache_get_as_it_stands`), which would otherwise keep what a read here computed from a stale array and
-    serve it to guarded reads after the block; the last thread to leave restores both.
+    first block to open installs a wrapper over it (:class:`_PermissiveReaders`), and over ``TrackedCache.get``
+    (:func:`_tracked_cache_get`), which would otherwise keep what a read here computed from a stale array and
+    serve it to guarded reads after the block; the last block to close restores both.
     Genesis' own ``no_read_guard`` would not do: within it no reader runs, so a derived array would read stale.
     """
+    with _lifted_block("depth"):
+        yield
+
+
+@contextmanager
+def uncached_contact_reads() -> Iterator[None]:
+    """Read the contacts on this thread without Genesis' cache of them: it serves and keeps nothing in the block.
+
+    The capture of a CUDA graph reads in such a block (:meth:`~eden.envs.base.RLEnvBase.graded_capture_scope`). A
+    ``TrackedCache`` serves the contacts an earlier read of the step computed, and a capture served them records
+    only a copy of them, so every replay would return the contacts of the capture step. Contacts computed during
+    the capture live in the graph's memory, which every replay overwrites, so the cache must not keep them either.
+    Each read in the block computes the contacts anew, into a dict of its own, as Genesis gives a read past its
+    guard. The guard itself stays: a stale contact array still reads as None.
+    """
+    with _lifted_block("uncached"):
+        yield
+
+
+@contextmanager
+def _lifted_block(counter: str) -> Iterator[None]:
+    """Count the current thread into a block (``_lifted.<counter>``), the wrappers installed while any is open."""
     global _lift_count
     with _lift_lock:
         if _lift_count == 0:
             _install_permissive_readers()
         _lift_count += 1
-    _lifted.depth = getattr(_lifted, "depth", 0) + 1
+    setattr(_lifted, counter, getattr(_lifted, counter, 0) + 1)
     try:
         yield
     finally:
-        _lifted.depth -= 1
+        setattr(_lifted, counter, getattr(_lifted, counter) - 1)
         with _lift_lock:
             _lift_count -= 1
             if _lift_count == 0:
