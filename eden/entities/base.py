@@ -30,6 +30,7 @@ from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
 import eden as en
 from eden._logging import collapse_repeated_genesis_warnings
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.entities.step_outputs import StepOutputStaleness, last_step_read
 from eden.options import EntityOptions, GroupedEntityOptions, PrimitiveOptions
 from eden.options.entities import MESH_FILE_SUFFIXES
 from eden.options.materials import MaterialLike
@@ -361,7 +362,11 @@ class Entity(ConfigurableMixin[EntityOptions]):
                 material=material,
                 surface=self._parse_surface(),
                 visualize_contact=self.visualize_contact,
-                vis_mode=self.vis_mode,
+                # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
+                # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
+                # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
+                # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
+                vis_mode=None if self.vis_mode == "visual" else self.vis_mode,
                 name=name,
             )
 
@@ -465,6 +470,27 @@ class Entity(ConfigurableMixin[EntityOptions]):
     # ------------------------------------- universal ------------------------------------
     # ------------------------------------------------------------------------------------
 
+    @property
+    def _step_output_staleness(self) -> StepOutputStaleness | None:
+        """The marks of the envs written since this entity's solver last stepped, None where the env keeps none."""
+        return self._env.step_output_staleness(self._entity.solver)
+
+    def _read_step_output(self, read: Callable[[], torch.Tensor | None], envs_idx: Any = None) -> torch.Tensor | None:
+        """Read an output of the last step (a force, an acceleration) through ``read()``, under the rule of
+        :mod:`eden.entities.step_outputs`: the rows of ``envs_idx`` whose env was written since the step are zero.
+
+        Parameters
+        ----------
+        read : Callable[[], torch.Tensor | None]
+            The Genesis getter, called with its arguments bound, ``envs_idx`` among them.
+        envs_idx : Any
+            The envs ``read`` selects, None for all, so the rows it returns are matched to their envs.
+        """
+        with last_step_read():
+            value = read()
+        staleness = self._step_output_staleness
+        return value if staleness is None else staleness.zero_stale(value, envs_idx)
+
     def _query_contacts(self, query: Callable[[bool], dict[str, Any]], is_padded: bool) -> dict[str, Any]:
         """Run a contact query, ``query(is_padded)``, in the form ``is_padded`` asks for or the env requires.
 
@@ -476,10 +502,18 @@ class Entity(ConfigurableMixin[EntityOptions]):
         contacts can differ in its last bits. A padded result's invalid slots hold whatever an
         earlier step left there (a NaN force from a diverged env included), so their floating-point fields are
         zeroed: ``force * valid_mask`` and ``where(valid_mask, force, 0)`` then agree.
+
+        The query reads what the last step found, less the contacts of the envs whose configuration was written since
+        they last stepped (:mod:`eden.entities.step_outputs`): those envs report none until their next step, and their
+        slots are zeroed in either form.
         """
         padded = is_padded or self._env.fixed_shape_queries
-        contacts = query(padded)
-        if not padded:
+        with last_step_read():
+            contacts = query(padded)
+        staleness = self._step_output_staleness
+        if staleness is not None:
+            contacts = staleness.drop_stale_contacts(contacts)
+        elif not padded:
             return contacts
         valid = contacts["valid_mask"]
         return {

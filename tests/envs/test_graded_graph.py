@@ -177,6 +177,20 @@ def test_a_float_sum_over_contacts_validates_since_every_graded_run_reads_the_pa
 
 @requires_cuda
 @pytest.mark.slow
+def test_a_replayed_contact_read_drops_only_the_envs_written_since_this_step():
+    """The marks of the envs written since the step are cleared on the host before each replay, outside the graph.
+
+    A capture records no host branch: had it baked the marks of the capture step (or none), a replay would drop
+    the contacts of an env written steps ago, or keep those of an env written this step.
+    """
+    result = _run("stale_contacts")
+    assert result["error"] is None
+    assert result["captures"] == 1
+    assert result["wrong_steps"] == []
+
+
+@requires_cuda
+@pytest.mark.slow
 def test_a_term_hiding_state_in_python_fails_the_capture_steps_validation():
     """Its counter advances once for the eager run and once for the capture, so the replay grades another value."""
     result = _run("python_state")
