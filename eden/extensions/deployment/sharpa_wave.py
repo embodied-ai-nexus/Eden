@@ -36,6 +36,7 @@ Not verified: that each joint's positive direction is the URDF's physically, and
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -288,17 +289,19 @@ class SharpaWaveDeployment(DeploymentBase):
             raise ValueError(f"{owner}: dofs_vel_source={self.dofs_vel_source!r} is not one of ('difference', 'sdk').")
         for name in ("speed_coeff", "current_coeff"):
             value = getattr(self, name)
-            if not (isinstance(value, (int, float)) and 0.0 < value <= 1.0):
+            if isinstance(value, bool) or not (isinstance(value, (int, float)) and 0.0 < value <= 1.0):
                 raise ValueError(
                     f"{owner}: {name} must be in (0, 1], a share of the firmware's maximum; got {value!r}."
                 )
         for name in ("stale_after_s", "connect_timeout_s"):
             value = getattr(self, name)
-            if not (isinstance(value, (int, float)) and value > 0):
-                raise ValueError(f"{owner}: {name} must be a positive number of seconds; got {value!r}.")
-        if not (isinstance(self.fault_poll_s, (int, float)) and self.fault_poll_s >= 0):
+            if isinstance(value, bool) or not (isinstance(value, (int, float)) and math.isfinite(value) and value > 0):
+                raise ValueError(f"{owner}: {name} must be a positive finite number of seconds; got {value!r}.")
+        if isinstance(self.fault_poll_s, bool) or not (
+            isinstance(self.fault_poll_s, (int, float)) and math.isfinite(self.fault_poll_s) and self.fault_poll_s >= 0
+        ):
             raise ValueError(
-                f"{owner}: fault_poll_s must be >= 0 seconds (0 reads every tick); got {self.fault_poll_s!r}."
+                f"{owner}: fault_poll_s must be finite and >= 0 seconds (0 reads every tick); got {self.fault_poll_s!r}."
             )
 
     def _reject_unforwarded_gain_options(self) -> None:
@@ -424,11 +427,14 @@ class SharpaWaveDeployment(DeploymentBase):
         self._vel = np.zeros(self.num_dofs)
 
     def send_payload(self, payload: RobotCommand) -> None:
-        # The payload carries what is sent, so a debug record logs the filtered, clipped target.
-        target = self._clip(self._apply_target_lpf(np.asarray(payload.dofs_pos, dtype=np.float64)))
-        if not np.isfinite(target).all():
-            bad = [name for name, value in zip(self.dofs_name, target) if not np.isfinite(value)]
+        # Check finiteness on the raw target before low-passing or clipping: np.clip would silently turn
+        # +-inf into a joint limit, and _apply_target_lpf would poison its filter state on a bad target.
+        raw = np.asarray(payload.dofs_pos, dtype=np.float64)
+        if not np.isfinite(raw).all():
+            bad = [name for name, value in zip(self.dofs_name, raw) if not np.isfinite(value)]
             raise DeployStop(f"Sharpa Wave {self._sn}: refusing a non-finite target for {bad}; nothing was sent.")
+        # The payload carries what is sent, so a debug record logs the filtered, clipped target.
+        target = self._clip(self._apply_target_lpf(raw))
         payload.dofs_pos = target
         self._call("set_joint_position", [float(x) for x in self.to_sdk(target)])
 

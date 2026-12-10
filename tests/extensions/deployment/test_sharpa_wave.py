@@ -360,13 +360,17 @@ def test_targets_are_clipped_to_the_firmware_range_not_the_urdf_range(backend, s
     np.testing.assert_allclose(sdk.hand().sent[0][sw.SHARPA_JOINT_IDX["right_index_MCP_AA"]], -18.0 * deg, atol=1e-5)
 
 
-def test_a_non_finite_target_stops_the_run_and_sends_nothing(backend, sdk):
-    dep = backend()
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
+def test_a_non_finite_target_stops_the_run_and_sends_nothing(backend, sdk, bad_value):
+    dep = backend(target_lpf=0.5)
+    dep.send_payload(_command(np.zeros(N)))
+    assert len(sdk.hand().sent) == 1
     target = np.zeros(N)
-    target[3] = np.nan
+    target[3] = bad_value
     with pytest.raises(sw.DeployStop, match=DOFS_NAME[3]):
         dep.send_payload(_command(target))
-    assert sdk.hand().sent == []
+    assert len(sdk.hand().sent) == 1
+    assert np.isfinite(dep._lpf_prev).all()
 
 
 def test_init_ramps_from_the_measured_pose_in_sdk_order(backend, sdk):
@@ -490,9 +494,12 @@ def test_disable_joints_is_refused_because_the_joint_would_keep_servoing(backend
     ("option", "value", "message"),
     [
         ("current_coeff", 0.0, r"current_coeff must be in \(0, 1\]"),
+        ("current_coeff", True, r"current_coeff must be in \(0, 1\]"),
         ("speed_coeff", 1.5, r"speed_coeff must be in \(0, 1\]"),
-        ("stale_after_s", 0.0, "stale_after_s must be a positive number"),
-        ("fault_poll_s", -1.0, "fault_poll_s must be >= 0"),
+        ("stale_after_s", 0.0, "stale_after_s must be a positive finite number"),
+        ("stale_after_s", float("inf"), "stale_after_s must be a positive finite number"),
+        ("fault_poll_s", -1.0, "fault_poll_s must be finite and >= 0"),
+        ("fault_poll_s", float("inf"), "fault_poll_s must be finite and >= 0"),
         ("dofs_vel_source", "imu", "dofs_vel_source='imu' is not one of"),
     ],
 )

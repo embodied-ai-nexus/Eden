@@ -1020,7 +1020,7 @@ class PosLimitClip(ActionModifier):
       DOF's *measured* position this step. Where the two do not overlap, the target goes to the larger lower
       bound, as Sharpa's reference clip does.
 
-    Parameters
+    Attributes
     ----------
     soft_limits : bool
         Clamp every controlled DOF to the entity's soft position limits.
