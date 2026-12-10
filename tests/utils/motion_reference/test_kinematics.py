@@ -5,10 +5,11 @@ import numpy as np
 import pytest
 import torch
 
+from eden.options.robots.limx_oli import Oli
 from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.assets import get_asset_path
 from eden.utils.geom import quat_mul, transform_by_quat
-from eden.utils.motion_reference.kinematics import ForwardKinematics, _mul, _rotate
+from eden.utils.motion_reference.kinematics import ForwardKinematics, _load_floating_model, _mul, _rotate
 
 LINKS = ["pelvis", "left_ankle_roll_link", "torso_link", "right_wrist_yaw_link"]
 
@@ -57,7 +58,7 @@ def chain_path(tmp_path_factory):
 
 
 def _assert_matches_mujoco(path: str, links: list[str]) -> None:
-    model = mujoco.MjModel.from_xml_path(path)
+    model = _load_floating_model(path)
     data = mujoco.MjData(model)
     joints = [model.joint(j).name for j in range(1, model.njnt)]
     # The module holds its constants in float32, which bounds the agreement.
@@ -86,6 +87,13 @@ def _assert_matches_mujoco(path: str, links: list[str]) -> None:
 
 def test_links_match_mujoco_at_random_states(robot):
     _assert_matches_mujoco(get_asset_path(robot.file), LINKS)
+
+
+def test_a_urdf_root_link_is_the_floating_base():
+    # MuJoCo fuses a URDF's jointless root link into the world; the module gives it the free joint instead.
+    _assert_matches_mujoco(
+        get_asset_path(Oli().file), ["base_link", "waist_pitch_link", "left_ankle_roll_link", "right_wrist_roll_link"]
+    )
 
 
 def test_links_match_mujoco_on_a_tree_with_tilted_frames_and_offset_hinges(chain_path):
