@@ -15,6 +15,7 @@ which needs no SDK.
 | [Franka Panda / FR3](#franka-panda-and-fr3) | `FrankaPandaDeployment` | `panda_py` | keyboard |
 | [RoboTera XHand](#robotera-xhand) | `RoboTeraXHandDeployment` | `xhand_controller` | keyboard |
 | [Wuji Hand 1 / Hand 2](#wuji-hand-1-and-hand-2) | `WujiHandDeployment` | `wujihandpy` / `wuji_sdk` | keyboard |
+| [Sharpa Wave](#sharpa-wave) | `SharpaWaveDeployment` | `sharpa` (from `/opt/sharpa-wave-sdk`) | keyboard |
 
 Every SDK is imported at `connect()` (or guarded at import), so a missing one never breaks
 `import eden`; the backend raises with an install hint when it connects.
@@ -500,6 +501,101 @@ simulator.
   scene after each read (a camera-tracked object) and `check_safety()` to add its own stop
   conditions. `use_transport(transport)` swaps the hardware for a simulator, for sim-to-sim through
   the same code path: any `HandTransport` built with the deployment's `dep.stream`.
+
+## Sharpa Wave
+
+`SharpaWaveDeployment` (`eden/extensions/deployment/sharpa_wave.py`) is bound to both Sharpa presets:
+`SharpaWave01_R` / `_L`, on Sharpa's `wave_01` model, and `SharpaHA4_R` / `_L`, on the older HA4
+model that SimToolReal trains on. The second covers the `hand` part of `KukaSharpa`. The rig's arm
+has no backend, so deploy the hand alone with `--entity_name hand`.
+
+!!! warning "Run on two SE hands, with no policy yet"
+    The backend has held and moved both hands of a pair (WaveSE-R-01 / -L-01, firmware 3.0.10,
+    SDK 5.1.0), and the defaults below come from those runs. No policy has run on it. Before one
+    does, check at the hand that each joint's positive direction is the URDF's: the readings show
+    only that a positive target reads back as a positive angle.
+
+!!! danger "INIT ramps every joint to 0"
+    The Sharpa presets declare no `default_dofs_pos`, so INIT's target is 0 rad on all 22 joints. A
+    hand left by the SharpaWave app may rest far from that (one left thumb rested at 32° / 15° /
+    23°), and INIT would sweep it there in one ramp. Give the robot a `default_dofs_pos` before
+    pressing INIT.
+
+### Install
+
+- **The SDK is Sharpa's `sharpa-wave-sdk` deb**, which installs to `/opt/sharpa-wave-sdk`. It ships
+  one native `sharpa` module per Python version (3.10 to 3.13) and no wheel, so nothing goes into
+  the venv: at `connect` the backend puts `/opt/sharpa-wave-sdk/python` on `sys.path` and imports
+  it. Set `SHARPA_SDK_ROOT` to the root of another SDK build (the directory holding `python/` and
+  `lib/`) to use that one instead.
+- The host tactile package (`sharpa-wave-sdk-cuda`) is not needed: the backend connects with
+  tactile sensing off.
+
+### Address
+
+- **The hands have their own subnet.** The SDK's default hand addresses are `192.168.10.10` and
+  `192.168.10.20`, and the hands announce themselves by UDP from there. A host with no address on
+  that subnet gets ARP replies from the hands but discovers nothing. Add one on the interface the
+  hands are cabled to, for example `sudo ip addr add 192.168.10.240/24 dev enp14s0` (the address
+  does not survive a reboot). `192.168.10.240` is the tactile host the SDK's `config.yaml` names.
+- **Only one SDK client can hold a hand.** Close the SharpaWave app, whose `wave_sdk` backend keeps
+  running while the app is open, before `eden deploy`.
+
+### Behaviour
+
+- **The side picks the hand.** The SDK speaks 22 angles in the order `SharpaWave01_R` / `_L` declare
+  their joints, for either side, and the backend maps the robot's joint names onto it, so a robot may
+  declare its DOFs in any order. With `serial_number` unset it connects to the one discovered hand
+  whose reported side matches the robot's joint names. It refuses two hands of that side (pin one
+  with `serial_number`) and a pinned hand of the other side.
+- **The firmware runs the position loop.** `connect` selects position mode and programs
+  `speed_coeff` (default 0.5) and `current_coeff` (default 0.3), the values `sharpa-rl-lab` deploys
+  its in-hand rotation policy at. Both are shares of the firmware's maximum, in (0, 1], with no
+  known mapping to N·m/rad. The backend reads them back and refuses a hand that holds other values;
+  SE hardware clamps `current_coeff` to 0.6 and `speed_coeff` to 0.5. A command's gains never reach
+  the hand, so `--deploy_kp_kd_scale`, `init_dofs_kp_scale` / `init_dofs_kd_scale` and
+  `--disable_joints` are refused at construction. Soften the hand with `current_coeff` instead.
+- **The simulated hand runs Sharpa's position-mode model.** Both presets take kp, kd and
+  armature from the USD in Sharpa's `sharpa-urdf-usd-xml` (`wave_01`), the one `sharpa-rl-lab`
+  trains with, and friction loss and damping from its MJCF. On a hand at the backend's defaults, a
+  4 s cosine move of the index finger tracked to within 0.7° on flexion (+15°, about 40 ms
+  behind), while abduction reached 3.1° of 5° on one hand and 4.6° on the other (about 140 ms
+  behind). Sharpa's MJCF, replaying the same moves in MuJoCo, tracked to within 1.3° (120 ms) and
+  reached 3.8° (200 ms): closer to the hand than any uniform gain, but slower on flexion, so a
+  policy still needs system identification against the hand.
+- **The firmware clips targets.** Every joint to a soft range tighter than the URDF's (MCP flexion
+  to 84°, abduction to ±18°), which both presets carry as `soft_dofs_pos_limits`, and
+  each abduction joint further to a range that moves with its flexion partner's measured angle
+  (index abduction stops at +6.9° while the finger is straight), which the presets carry as
+  `coupled_dofs_pos_limits`. Train with the same clip: `PosLimitClip.configure()` as the hand
+  controller's `modifier` applies both (see [Actions](actions.md#poslimitclip)). The backend clamps
+  every target to the soft range too (`clip_targets_to_joint_limits`), so a debug record holds the
+  target the hand tracks; only `PosLimitClip` applies the coupled ranges.
+- **Train for an SE hand on `SharpaWave01_R` / `_L`.** Sharpa states that the SE hands (part
+  numbers `WaveSE-R-01` / `WaveSE-L-01`) use the `wave_01` URDF unchanged, and those presets load
+  it. `SharpaHA4_R` / `_L` load the older HA4 model: same links, joints and limits, joint origins
+  within 0.2 mm, but shorter fingertips (thumb tip 29.1 mm to `wave_01`'s 32.4 mm) and 1.300 kg to
+  `wave_01`'s 1.243 kg. Use them only to match a policy trained on HA4, as `KukaSharpa` does for
+  SimToolReal.
+- **Joint velocity** is a finite difference of consecutive joint states over their host receive
+  times by default. `dofs_vel_source="sdk"` uses the state's own velocities instead. They are
+  measured and follow the finite difference, but on a smooth move peak at about twice it. Either
+  way the SDK's velocity is recorded as `x_sdk_dofs_vel` under `--debug_record`.
+- **Safety.** The hand streams joint state at about 450 Hz, before and after `start()`. A joint
+  state older than `stale_after_s` (default 0.1 s) stops the run (raising `DeployStop`), whatever
+  `stop_on_fault` says. Fault codes are read before every tick by default (`fault_poll_s=0`; a
+  read takes about 0.3 ms). A code the SDK header calls an error stops the run unless
+  `stop_on_fault=False`. A
+  warning is logged once and the run continues, except three that stop it as errors do: 0x0205
+  (hardware short-circuit protection), 0x0603 (above 90 °C) and 0x0901 (Ethernet carrier down). All
+  of this runs before every control tick. `clip_targets_to_joint_limits` (on by default) clamps
+  every target to the built robot's joint range, and a non-finite target stops the run with nothing
+  sent.
+- **Closing** calls the SDK's `stop()` and disconnects this hand only, so a second hand driven by
+  the same process keeps its link. `start()` and `stop()` open and close the SDK session; neither
+  switches the motors on or off. The hand stays enabled after the run, holding its last target at
+  the programmed `current_coeff`, until the app or another client takes it.
+- **No IMU.** The base orientation is the robot's `default_root_quat`.
 
 ## See also
 

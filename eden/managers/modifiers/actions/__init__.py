@@ -10,6 +10,7 @@ from eden.managers.modifiers.actions.actuators import (
     FrictionModel,
     GearBacklash,
     MotorStrength,
+    PosLimitClip,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "EffortClip",
     "MotorStrength",
     "EnvelopeClip",
+    "PosLimitClip",
 ]

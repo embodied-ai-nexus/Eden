@@ -16,7 +16,7 @@ from eden.options.robots.mano_hand import ManoHand_L, ManoHand_R
 from eden.options.robots.omnireset_ur5e_2f85 import OmniResetUR5e2f85
 from eden.options.robots.robotera_xhand import XHand1_L, XHand1_R
 from eden.options.robots.robotiq_2f85 import Robotiq2f85
-from eden.options.robots.sharpa_wave import SharpaWave_L, SharpaWave_R
+from eden.options.robots.sharpa_wave import SharpaHA4_L, SharpaHA4_R, SharpaWave01_L, SharpaWave01_R
 from eden.options.robots.smpl_humanoid import PhcSmplHumanoid, SmplHumanoid
 from eden.options.robots.tesollo_dg5f import TesolloDG5F_L, TesolloDG5F_R
 from eden.options.robots.trossen_widowx250 import WidowX250
@@ -115,8 +115,10 @@ __all__ = [
     "ManoHand_L",
     "ManoHand_R",
     "Robotiq2f85",
-    "SharpaWave_L",
-    "SharpaWave_R",
+    "SharpaHA4_L",
+    "SharpaHA4_R",
+    "SharpaWave01_L",
+    "SharpaWave01_R",
     "TesolloDG5F_L",
     "TesolloDG5F_R",
     "UR5e",

@@ -2,7 +2,7 @@
 
 # Term Catalog
 
-Every term registered in Eden (247 of them): registry key, class name for a class term, and summary, under the module that defines it. Parameters are not listed — `eden terms --grep <name>` (or `python -m eden terms --grep <name>`) prints a term's parameters, types and defaults, and marks the required ones.
+Every term registered in Eden (248 of them): registry key, class name for a class term, and summary, under the module that defines it. Parameters are not listed — `eden terms --grep <name>` (or `python -m eden terms --grep <name>`) prints a term's parameters, types and defaults, and marks the required ones.
 
 ## action terms (14)
 
@@ -421,18 +421,19 @@ Every term registered in Eden (247 of them): registry key, class name for a clas
 - `exponential_moving_average` (`ExponentialMovingAverage`) — Exponential moving average, updated once per control step.
 - `observation_delay` (`ObservationDelay`) — Delivers the frame the term produced ``control_steps`` control steps earlier.
 
-## action_modifier terms (10)
+## action_modifier terms (11)
 
 - Class terms: `<ClassName>.configure(<field>=...)` — import it from the module its section names
 
 `eden.managers.modifiers.actions.actuators`:
-- `action_delay` (`ActionDelay`) — Delays the command the actuator acts on by a random number of physics steps, drawn per episode.
-- `compose` (`Compose`) — Chains multiple action modifiers in sequence.
-- `constant_torque_kick` (`ConstantTorqueKick`) — Adds a flat directional torque on top of computed control torque.
-- `deadband` (`Deadband`) — Zeroes PD control torque inside a position-error deadband.
+- `action_delay` (`ActionDelay`) — Delays the actuator's command by a random number of physics steps, drawn per episode.
+- `compose` (`Compose`) — Chains action modifiers in sequence.
+- `constant_torque_kick` (`ConstantTorqueKick`) — Adds a flat directional torque to the control torque.
+- `deadband` (`Deadband`) — Zeroes PD torque inside a position-error deadband.
 - `effort_clip` (`EffortClip`) — Clips torques to motor torque-speed (T-N) curve limits.
-- `envelope_clip` (`EnvelopeClip`) — Clips target positions so PD torques stay within the motor torque-speed envelope.
+- `envelope_clip` (`EnvelopeClip`) — Clips target positions to the motor torque-speed envelope.
 - `friction_model` (`FrictionModel`) — Applies tanh-based static + viscous dynamic friction to torques.
-- `gear_backlash` (`GearBacklash`) — Adds direction-dependent gear slop to position targets before PD control.
-- `motor_strength` (`MotorStrength`) — Scales control torques by a motor strength multiplier.
+- `gear_backlash` (`GearBacklash`) — Adds direction-dependent gear slop to position targets.
+- `motor_strength` (`MotorStrength`) — Scales control torques by a motor strength factor.
+- `pos_limit_clip` (`PosLimitClip`) — Clips position targets to a firmware's joint limits.
 - `torque_offset` (`TorqueOffset`) — Adds a constant offset to the control torques.
