@@ -25,7 +25,6 @@ from eden.managers.observation_manager import (
     ObservationTermFuncWrapper,
 )
 from eden.managers.reward_manager import (
-    CheckedRewardTerm,
     DEFAULT_REWARD_GROUP,
     RewardManager,
     REWARD_TERM_REGISTRY,
@@ -70,7 +69,6 @@ __all__ = [
     "OBSERVATION_TERM_REGISTRY",
     "ObservationTerm",
     "ObservationTermFuncWrapper",
-    "CheckedRewardTerm",
     "DEFAULT_REWARD_GROUP",
     "RewardManager",
     "REWARD_TERM_REGISTRY",

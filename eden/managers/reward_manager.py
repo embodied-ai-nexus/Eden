@@ -391,13 +391,19 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
             self._weights_host = weights
 
     def check_term(
-        self, name: str, term: RewardTermOptions | RewardTermLike, *, group: str | None = None
+        self,
+        name: str,
+        term: RewardTermOptions | RewardTermLike,
+        *,
+        group: str | None = None,
+        allow_untracked: bool = False,
     ) -> CheckedRewardTerm:
         """Build a term to add to the running manager and compute it once, leaving the manager as it was.
 
-        The first half of :meth:`add_term`, for a caller that has to know the term works before it commits to it:
-        a distributed trainer checks it on every rank, and installs it with :meth:`install_term` only when every
-        rank's check passed, so no two ranks train on different rewards.
+        Low-level two-phase hook (paired with :meth:`install_term`) for external live-control harnesses such as
+        Vega that inject reward terms mid-run and own persisting and replaying them: a distributed harness runs
+        ``check_term`` on every rank and calls :meth:`install_term` only when every rank passed, so no two ranks
+        train on different rewards.
 
         Parameters
         ----------
@@ -413,6 +419,10 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
             The groups are fixed when the manager is built, since a multi-channel consumer sizes itself by them,
             so it must be one of :attr:`group_term_names` (except ``None`` is also allowed on a manager built with
             no terms at all).
+        allow_untracked : bool
+            Explicit opt-in acknowledging that runtime-added terms are not written to ``env.config`` /
+            ``reward_options`` and will be absent from a saved config or rebuilt env unless the caller records and
+            reinstalls them itself. Defaults to ``False``, which raises ``ValueError``.
 
         Returns
         -------
@@ -422,10 +432,10 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         Raises
         ------
         ValueError
-            If ``name`` is an active term already, the term's weight is 0 or non-finite (a weight-0 term has no
-            column), the group is not one of the manager's, a passed term instance belongs to another env or is
-            already active, ``range_s`` is invalid, or the term's output is not a finite floating-point tensor of
-            shape ``(num_envs,)`` on ``self.device``.
+            If ``allow_untracked`` is ``False``, ``name`` is an active term already, the term's weight is 0 or
+            non-finite (a weight-0 term has no column), the group is not one of the manager's, a passed term
+            instance belongs to another env or is already active, ``range_s`` is invalid, or the term's output is
+            not a finite floating-point tensor of shape ``(num_envs,)`` on ``self.device``.
         TypeError
             If ``term`` is not a :class:`RewardTermOptions` or :data:`RewardTermLike`, or the term's output is not
             a tensor.
@@ -439,6 +449,14 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         are left out of the finiteness check, as :meth:`compute` zeroes them. A class term whose ``compute()``
         advances state of its own (a contact timer, say) has been advanced once by the time it is installed.
         """
+        if not allow_untracked:
+            raise ValueError(
+                "Adding a reward term to a running RewardManager is not recorded in `env.config` / "
+                "`reward_options`, so a saved config or rebuilt env will silently omit it. Declare reward "
+                "terms in `RewardManagerOptions` instead. Pass `allow_untracked=True` ONLY from an external "
+                "live-control harness (such as Vega) that persists and replays added terms itself — do not "
+                "pass it in Eden tasks or training scripts."
+            )
         if name in self._terms:
             raise ValueError(f"reward term '{name}' is active already. Active terms: {self._term_names}")
         group = DEFAULT_REWARD_GROUP if group is None else group
@@ -612,16 +630,6 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         if not isinstance(term, ManagerTermFuncWrapperBase):
             self._reset_terms.append(term)
         return term
-
-    def add_term(
-        self, name: str, term: RewardTermOptions | RewardTermLike, *, group: str | None = None
-    ) -> RewardTermLike:
-        """Build, check and add a reward term to the running manager: :meth:`check_term`, then :meth:`install_term`.
-
-        The manager is unchanged if the check fails. See those two for the arguments, what is checked and what
-        installing replaces.
-        """
-        return self.install_term(self.check_term(name, term, group=group))
 
     def _prepare_terms(self):
         self._group_term_names: dict[str, list[str]] = dict()

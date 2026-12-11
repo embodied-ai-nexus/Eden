@@ -20,9 +20,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
 * ``env_constant`` — the ``field_change`` reward, with ``env.max_episode_length`` changed long after the capture.
 * ``term_replaced`` — the ``field_change`` reward, swapped in its manager for a copy of itself long after the
   capture: the graph would neither replay the new term nor watch its fields.
-* ``term_added`` — the ``field_change`` reward, with a second term added to the reward manager
-  (``RewardManager.add_term``) long after the capture, which gives every per-term buffer a new column. Reports
-  whether the replays after it weighted and summed the new column.
+* ``term_added`` — the ``field_change`` reward, with a second term installed on the reward manager
+  (``RewardManager.check_term`` / ``install_term``) long after the capture, which gives every per-term buffer a new
+  column. Reports whether the replays after it weighted and summed the new column.
 * ``one_off`` — the ``field_change`` reward with its ``scale`` changed once, on the step right after the capture.
 * ``storm`` — the ``field_change`` reward with its ``scale`` changed on every step after the capture.
 * ``counter_read`` — a box env whose reward branches on ``env.common_step_counter``. Reports the capture error.
@@ -247,7 +247,10 @@ def _change_late(env, scenario: str) -> None:
     elif scenario == "term_replaced":
         env.reward_manager.terms["probe"] = copy.copy(term)
     elif scenario == "term_added":
-        env.reward_manager.add_term("added", RewardTermOptions(name="scaled_height_reward", weight=3.0))
+        checked = env.reward_manager.check_term(
+            "added", RewardTermOptions(name="scaled_height_reward", weight=3.0), allow_untracked=True
+        )
+        env.reward_manager.install_term(checked)
     elif scenario == "rebind_holder":
         term._held = {"offset": torch.ones(env.num_envs, device=env.device)}
     else:

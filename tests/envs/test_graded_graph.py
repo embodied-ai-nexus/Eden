@@ -106,7 +106,7 @@ def test_a_baked_in_value_or_a_rebound_buffer_changed_after_validation_re_captur
 @requires_cuda
 @pytest.mark.slow
 def test_a_reward_term_added_after_validation_re_captures_and_the_replays_score_it():
-    """``RewardManager.add_term`` adds a term and gives every per-term buffer a new column: one re-capture."""
+    """``RewardManager.check_term`` / ``install_term`` adds a term and widens every per-term buffer: one re-capture."""
     assert _run("term_added") == {"captures": 2, "error": None, "scored": True}
 
 

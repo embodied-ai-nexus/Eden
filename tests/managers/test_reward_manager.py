@@ -658,11 +658,38 @@ def _layout(rm: RewardManager) -> tuple:
     )
 
 
+def _install(rm: RewardManager, name: str, term, *, group: str | None = None):
+    return rm.install_term(rm.check_term(name, term, group=group, allow_untracked=True))
+
+
+def test_check_term_refuses_untracked_additions_unless_opted_in(box_env):
+    calls: list[str] = []
+
+    class ProbeTerm(RewardTerm):
+        def build(self) -> None:
+            calls.append("build")
+
+        def compute(self) -> torch.Tensor:
+            calls.append("compute")
+            return torch.ones(self.num_envs, device=self.device)
+
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+    term = ProbeTerm(env=box_env, options=RewardTermOptions(name="probe", weight=1.0))
+
+    assert not hasattr(rm, "add_term")
+    with pytest.raises(ValueError, match=r"RewardManagerOptions.*allow_untracked=True"):
+        rm.check_term("b", term)
+
+    assert calls == []
+    assert _layout(rm) == before
+
+
 def test_an_added_term_scores_from_the_next_compute_and_joins_the_flat_group(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     rm.compute(dt=box_env.dt)
 
-    rm.add_term("b", _const(0.5, 4.0))
+    _install(rm, "b", _const(0.5, 4.0))
 
     torch.testing.assert_close(rm.compute(dt=box_env.dt), _full(4.0 * box_env.dt))
     assert rm.group_term_names == {DEFAULT_REWARD_GROUP: ["a", "b"]}
@@ -673,7 +700,7 @@ def test_an_added_term_scores_from_the_next_compute_and_joins_the_flat_group(box
 def test_an_added_terms_episode_sums_start_at_zero_and_reset_logs_it(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     rm.compute(dt=1.0)
-    rm.add_term("b", _const(1.0, 4.0))
+    _install(rm, "b", _const(1.0, 4.0))
     rm.compute(dt=1.0)
 
     torch.testing.assert_close(rm.get_episode_sum("a"), _full(4.0))
@@ -687,7 +714,7 @@ def test_a_function_no_registry_knows_is_added_through_its_wrapper(box_env, set_
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 0.0)))
     term = _unregistered(box_env, 2.0, offset=1.0)
 
-    assert rm.add_term("height", term) is term
+    assert _install(rm, "height", term) is term
     set_box_heights(box_env, [0.5] * NUM_ENVS)
     torch.testing.assert_close(rm.compute(dt=1.0), _full(2.0 * 1.5))
 
@@ -695,7 +722,7 @@ def test_a_function_no_registry_knows_is_added_through_its_wrapper(box_env, set_
 def test_an_added_term_joins_the_group_it_names(box_env):
     rm = _grouped(box_env)
 
-    rm.add_term("extra_style", _const(2.0, 1.0), group="rs")
+    _install(rm, "extra_style", _const(2.0, 1.0), group="rs")
 
     rm.compute(dt=1.0)
     assert rm.group_term_names["rs"] == ["style", "extra_style"]
@@ -704,7 +731,7 @@ def test_an_added_term_joins_the_group_it_names(box_env):
 
 def test_an_added_class_term_is_reset_with_the_others(box_env, monkeypatch):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
-    term = rm.add_term("klass", ConstRewardTerm.configure(weight=1.0, value=3.0))
+    term = _install(rm, "klass", ConstRewardTerm.configure(weight=1.0, value=3.0))
     resets = []
     monkeypatch.setattr(term, "reset", lambda envs_idx=None: resets.append(envs_idx))
 
@@ -715,7 +742,7 @@ def test_an_added_class_term_is_reset_with_the_others(box_env, monkeypatch):
 
 def test_an_added_term_with_a_time_window_is_gated_on_it(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 0.0)))
-    rm.add_term("windowed", _const(1.0, 1.0, range_s=(0.5, 1.0)))
+    _install(rm, "windowed", _const(1.0, 1.0, range_s=(0.5, 1.0)))
     try:
         box_env.episode_length_buf[:] = torch.tensor([24, 25, 50, 51])
         rm.compute(dt=box_env.dt)
@@ -745,9 +772,10 @@ class StatefulRewardTerm(RewardTerm):
 def test_a_term_added_under_inference_mode_can_still_be_reset_outside_it(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     with torch.inference_mode():
-        rm.add_term("b", _const(1.0, 1.0))
-        stateful = rm.add_term("stateful", StatefulRewardTerm.configure(weight=1.0))
-        direct = rm.add_term(
+        _install(rm, "b", _const(1.0, 1.0))
+        stateful = _install(rm, "stateful", StatefulRewardTerm.configure(weight=1.0))
+        direct = _install(
+            rm,
             "direct",
             StatefulRewardTerm(env=box_env, options=StatefulRewardTerm.configure(weight=1.0)),
         )
@@ -762,7 +790,7 @@ def test_a_term_added_under_inference_mode_can_still_be_reset_outside_it(box_env
 
 def test_an_added_non_temporal_term_stays_unmasked_beside_a_temporal_one(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(windowed=_const(1.0, 1.0, range_s=(0.5, 1.0))))
-    rm.add_term("always_on", _const(1.0, 2.0))
+    _install(rm, "always_on", _const(1.0, 2.0))
     try:
         box_env.episode_length_buf[:] = torch.tensor([0, 25, 50, 100])
         rm.compute(dt=box_env.dt)
@@ -775,9 +803,9 @@ def test_an_empty_manager_accepts_a_flat_term_but_still_refuses_named_groups(box
     rm = RewardManager(env=box_env, options=RewardManagerOptions())
     assert rm.group_term_names == {}
     with pytest.raises(ValueError, match=r"group 'style' is not one of this manager's \(\[\]\)"):
-        rm.add_term("a", _const(1.0, 2.0), group="style")
+        _install(rm, "a", _const(1.0, 2.0), group="style")
 
-    rm.add_term("a", _const(1.0, 2.0))
+    _install(rm, "a", _const(1.0, 2.0))
 
     assert rm.group_term_names == {DEFAULT_REWARD_GROUP: ["a"]}
     torch.testing.assert_close(rm.compute(dt=1.0), _full(2.0))
@@ -787,7 +815,7 @@ def test_an_empty_manager_accepts_a_flat_term_but_still_refuses_named_groups(box
 def test_adding_a_term_with_a_previously_weight_zero_name_activates_it(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 1.0), skipped=_const(0.0, 1.0)))
 
-    rm.add_term("skipped", _const(2.0, 3.0))
+    _install(rm, "skipped", _const(2.0, 3.0))
 
     rm.compute(dt=1.0)
     torch.testing.assert_close(rm.get_term_value("skipped"), _full(3.0))
@@ -798,7 +826,7 @@ def test_check_term_builds_and_computes_the_term_but_leaves_the_manager_as_it_wa
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     before = _layout(rm)
 
-    checked = rm.check_term("b", _const(1.0, 4.0))
+    checked = rm.check_term("b", _const(1.0, 4.0), allow_untracked=True)
 
     assert _layout(rm) == before
     assert (checked.name, checked.group) == ("b", DEFAULT_REWARD_GROUP)
@@ -871,7 +899,7 @@ def test_a_term_that_cannot_be_added_leaves_the_manager_as_it_was(box_env, name,
     before = _layout(rm)
 
     with pytest.raises(error, match=match) as raised:
-        rm.add_term(name, term, group=group)
+        _install(rm, name, term, group=group)
 
     assert _layout(rm) == before
     if error is ZeroDivisionError:
@@ -887,7 +915,7 @@ def test_a_cpu_output_is_rejected_on_a_cuda_manager(cuda_stand_in_env):
     )
 
     with pytest.raises(ValueError, match=r"on cpu, not cuda"):
-        rm.add_term("cpu_reward", cpu_term)
+        _install(rm, "cpu_reward", cpu_term)
 
 
 def test_a_term_bound_to_another_env_or_reused_instance_is_rejected(box_env, eval_box_env):
@@ -895,17 +923,17 @@ def test_a_term_bound_to_another_env_or_reused_instance_is_rejected(box_env, eva
     before = _layout(rm)
 
     with pytest.raises(ValueError, match="constructed for another env"):
-        rm.add_term("foreign", _unregistered(eval_box_env, 1.0))
+        _install(rm, "foreign", _unregistered(eval_box_env, 1.0))
     assert _layout(rm) == before
 
     term = _unregistered(box_env, 1.0)
-    checked_first = rm.check_term("b", term)
-    checked_second = rm.check_term("c", term)
+    checked_first = rm.check_term("b", term, allow_untracked=True)
+    checked_second = rm.check_term("c", term, allow_untracked=True)
     rm.install_term(checked_first)
     after_first = _layout(rm)
 
     with pytest.raises(ValueError, match="already active under 'b'"):
-        rm.add_term("d", term)
+        _install(rm, "d", term)
     with pytest.raises(ValueError, match="already active under 'b'"):
         rm.install_term(checked_second)
     assert _layout(rm) == after_first
@@ -913,8 +941,8 @@ def test_a_term_bound_to_another_env_or_reused_instance_is_rejected(box_env, eva
 
 def test_install_term_stays_atomic_if_term_becomes_invalid_after_check(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
-    checked_range = rm.check_term("b", _const(1.0, 1.0, range_s=(0.0, 1.0)))
-    checked_weight = rm.check_term("c", _const(1.0, 1.0))
+    checked_range = rm.check_term("b", _const(1.0, 1.0, range_s=(0.0, 1.0)), allow_untracked=True)
+    checked_weight = rm.check_term("c", _const(1.0, 1.0), allow_untracked=True)
     before = _layout(rm)
 
     checked_range.term.range_s = [(0.0, float("inf"))]
@@ -936,7 +964,7 @@ def test_a_malformed_range_s_on_a_constructed_term_is_rejected_with_context(box_
     term.range_s = bad_range
 
     with pytest.raises(ValueError, match="invalid range_s"):
-        rm.add_term("bad_range", term)
+        _install(rm, "bad_range", term)
 
     assert _layout(rm) == before
 
@@ -954,7 +982,7 @@ def test_a_constructed_term_whose_build_raises_gets_a_note_and_leaves_the_manage
     term = FailingBuildTerm(env=box_env, options=RewardTermOptions(name="failing_build", weight=1.0))
 
     with pytest.raises(RuntimeError, match="missing link") as raised:
-        rm.add_term("broken", term)
+        _install(rm, "broken", term)
 
     assert _layout(rm) == before
     assert "while building RewardManager term 'broken' (added)" in raised.value.__notes__
@@ -971,7 +999,7 @@ def test_check_term_runs_in_fixed_shape_query_scope_when_a_graded_graph_is_activ
     term = RewardTermFuncWrapper(func=probe, env=box_env, options=RewardTermOptions(name="probe", weight=1.0))
     monkeypatch.setattr(box_env, "_graded_graph", object())
 
-    rm.check_term("probe", term)
+    rm.check_term("probe", term, allow_untracked=True)
 
     assert observed == [True]
     assert box_env.fixed_shape_queries is False
@@ -979,7 +1007,7 @@ def test_check_term_runs_in_fixed_shape_query_scope_when_a_graded_graph_is_activ
 
 def test_a_fully_grouped_manager_has_no_flat_group_to_add_to(box_env):
     with pytest.raises(ValueError, match=r"group 'default' is not one of this manager's \(\['rg', 'rs', 'rp'\]\)"):
-        _grouped(box_env).add_term("b", _const(1.0, 1.0))
+        _install(_grouped(box_env), "b", _const(1.0, 1.0))
 
 
 def test_the_check_ignores_a_nan_in_an_env_genesis_flagged_as_corrupt(box_env, flag_solver_error):
@@ -997,14 +1025,16 @@ def test_the_check_ignores_a_nan_in_an_env_genesis_flagged_as_corrupt(box_env, f
         return out
 
     with pytest.raises(ValueError, match=r"non-finite value in 1 env\(s\) \(first: \[1\]\)"):
-        rm.add_term(
+        _install(
+            rm,
             "bad",
             RewardTermFuncWrapper(
                 func=nan_in_unflagged, env=box_env, options=RewardTermOptions(name="nan_in_unflagged", weight=1.0)
             ),
         )
 
-    rm.add_term(
+    _install(
+        rm,
         "b",
         RewardTermFuncWrapper(
             func=nan_in_flagged, env=box_env, options=RewardTermOptions(name="nan_in_flagged", weight=1.0)
@@ -1016,7 +1046,7 @@ def test_the_check_ignores_a_nan_in_an_env_genesis_flagged_as_corrupt(box_env, f
 def test_a_checked_term_installs_only_into_its_own_manager_and_only_once(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     other = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
-    checked = rm.check_term("b", _const(1.0, 1.0))
+    checked = rm.check_term("b", _const(1.0, 1.0), allow_untracked=True)
 
     with pytest.raises(ValueError, match="checked against another RewardManager"):
         other.install_term(checked)
