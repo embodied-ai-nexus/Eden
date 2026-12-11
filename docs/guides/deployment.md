@@ -54,7 +54,7 @@ one, so a robot subclass inherits its parent's backend. To support a new robot, 
 | `Oli` | `LimxOliDeployment` | LimX low-level SDK (`limxsdk`) |
 | `FrankaEmikaPanda`, `FrankaResearch3`, `FrankaEmikaPandaNoHand` | `FrankaPandaDeployment` | `panda-python` (libfranka) |
 | `XHand1_R`, `XHand1_L` | `RoboTeraXHandDeployment` | `xhand_controller` (RS485 or EtherCAT) |
-| `WujiHand1_R` / `_L`, `WujiHand2Beta2_R` / `_L` (and their subclasses) | `WujiHandDeployment` | `wujihandpy` (Hand 1) / `wuji_sdk` (Hand 2) |
+| `WujiHand1_R` / `_L`, `WujiHand2_2_R` / `_L` (and their subclasses) | `WujiHandDeployment` | `wujihandpy` (Hand 1) / `wuji_sdk` (Hand 2) |
 | Any composite rig (`FrankaXHand`, `OliWuji`, …) | `CompositeDeployment` | Each part through its own backend |
 | Anything, with `--mujoco` | `MujocoDeployment` / `MujocoCompositeDeployment` | In-process MuJoCo |
 
@@ -1069,7 +1069,7 @@ env.reset()
 
 dep = WujiHandDeployment(
     env,
-    WujiHandDeployment.configure(entity_name="robot", mit_kp=MIT_KP, mit_kd=MIT_KD, clip_targets_to_joint_limits=True),
+    WujiHandDeployment.configure(entity_name="robot", effort_limit_a=args.effort_limit, clip_targets_to_joint_limits=True),
 )
 dep.connect()
 try:

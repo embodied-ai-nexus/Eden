@@ -86,7 +86,7 @@ def illegal_contact(env: RLEnvBase, *, entity_name: str, illegal_contact_entity_
     contacts = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     for illegal_contact_entity_name in illegal_contact_entity_names:
         illegal_contact_entity: Entity = env.get_entity(illegal_contact_entity_name)
-        contacts |= entity.get_contacts(with_entity=illegal_contact_entity)["valid_mask"].any(dim=-1)
+        contacts |= entity.get_contacts(with_entity=illegal_contact_entity, is_padded=True)["valid_mask"].any(dim=-1)
     return contacts
 
 

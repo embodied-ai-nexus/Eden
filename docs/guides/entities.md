@@ -154,9 +154,10 @@ A free joint on any *other* body (a second top-level body, or a free body in a f
 under `<worldbody>`, where Genesis keeps a `world` link first) is not a floating base Eden can pose: load that
 body as its own entity. A welded child is exempt, because attaching removes its base joints.
 
-The robosuite and LIBERO object families rewrite their MJCF from the flag at load (their class sets
-`mjcf_follows_is_fixed_base = True`), so for them the option is the source of truth. `eden view` and `eden
-arrange` pin or free an entity only where the flag reaches the asset.
+The robosuite and LIBERO object families and the Wuji Hand 2 hand2_2 presets rewrite their MJCF from the flag at load
+(each class sets `mjcf_follows_is_fixed_base = True` and adds or removes the root body's free joint in
+`resolve_runtime_file`), so for them the option is the source of truth. `eden view` and `eden arrange` pin or free an
+entity only where the flag reaches the asset.
 
 For a primitive, `fixed=True` and `is_fixed_base=True` mean the same thing.
 
@@ -455,7 +456,7 @@ The PD gains a policy's position targets are tracked with are **entity options**
 
 ```python
 # one gain for every DOF
-hand = en.robots.WujiHand2Beta2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
+hand = en.robots.WujiHand2_2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
 
 # per joint group: the patterns must not overlap, and should cover every DOF
 robot = en.robots.Oli(
@@ -615,22 +616,32 @@ follows a mass or centre-of-mass write automatically.
 
 ## Contacts and constraints
 
-### A pose setter clears every contact of the envs it writes
+### A pose setter clears the step outputs of the envs it writes
 
-`get_contacts`, `get_grouped_contacts` and the contact forces report the contacts found at the last
-`scene.step()`. Every pose setter of a rigid entity (`set_pos`, `set_quat`, `set_qpos`, `set_dofs_pos`) drops
-**all** of them in the environments it writes, not only the moved entity's, because they were found at the old
-pose; the constraint solver also starts those environments cold. They come back at the next step. So a term that
-teleports something after physics (an interval event, see [Environments](environments.md)) empties the contacts
-any later read sees in that step, and rewriting a marker every step costs every env its solver warm start. Write
-only the environments whose pose changes (as `LiberoStoveBurnerVisualization` in `eden/tasks/libero` does with a
-bool mask), or give a marker `KinematicMaterialOptions()`: the kinematic solver has no collider to clear.
+`get_contacts`, `get_grouped_contacts`, `get_links_net_contact_force`, `get_dofs_force`, `get_dofs_control_force`,
+`get_links_acc` and `get_links_acc_ang` report what the last `scene.step()` computed. Every pose setter of a rigid
+entity (`set_pos`, `set_quat`, `set_qpos`, `set_dofs_pos`), and a reset, makes **all** of them unknown in the
+environments it writes, not only for the moved entity, because they were computed at the old configuration: those
+environments read no contact and zero forces and accelerations until their next step. An environment just reset
+therefore starts its episode from zero, never from the last values of the episode that ended. A write of the
+velocities alone (a push) or of the model (a weld, a randomized mass) leaves them readable.
+
+Genesis 1.5 refuses these reads after any write to the state, in every environment. Eden reads them per environment
+instead (`eden/entities/step_outputs.py`): the environments the write did not reach keep what the step left.
+
+So a term that teleports something after physics (an interval event, see [Environments](environments.md)) empties
+the contacts and forces any later read sees in that step. Write only the environments whose pose changes (as
+`LiberoStoveBurnerVisualization` in `eden/tasks/libero` does with a bool mask), or give a marker
+`KinematicMaterialOptions()`: the kinematic solver has no collider to clear.
 
 ### Trimmed and padded contact reads
 
 `get_contacts()` trims its result to the most live contacts any env has, which reads that count back to the
-host: one GPU→CPU sync per call. `get_contacts(is_padded=True)` returns every contact slot of each env instead,
-with no sync. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
+host: two GPU→CPU syncs per call, one for the contact points and one for their forces. Genesis 1.5 does not share
+that count between the calls of one step, so every trimmed read pays it. `get_contacts(is_padded=True)` returns
+every contact slot of each env instead, with no sync. Eden's terms that read contacts every step (contact rewards,
+observations, terminations and metrics, the welding actions, `get_grouped_contacts`) use the padded form; use it
+in a new one too. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
 trimmed form also holds other entities' contacts. In the padded form the floating-point fields (`position`,
 `force_a`, `force_b`, …) of every invalid slot are zero, so `force * valid_mask` and
 `where(valid_mask, force, 0)` agree. While the graded phase runs under a CUDA graph

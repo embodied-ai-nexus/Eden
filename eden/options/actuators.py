@@ -344,19 +344,17 @@ class LimxOliWristHead(LimxOliActuator):
 class WujiHand2Actuator(ActuatorSpecOptions):
     """Wuji Hand 2 finger actuator base: an MIT-impedance servo driven through ``wuji_sdk``.
 
-    The firmware takes kp / kd in MIT units and a current limit in amperes. One MIT unit is
+    Legacy MIT firmware took kp / kd in MIT units and a current limit in amperes. One MIT unit is
     ``AMPS_PER_MIT_UNIT`` A, and ``TORQUE_CONSTANT`` is the joint-side output torque per ampere, so a
-    joint-space gain is the MIT gain times ``AMPS_PER_MIT_UNIT * TORQUE_CONSTANT``. Values from wuji-mjlab
+    joint-space gain is the MIT gain times ``AMPS_PER_MIT_UNIT * TORQUE_CONSTANT``. The presets use
+    :meth:`JOINT_GAIN` to derive their default gains from pen spin's MIT gains; the deploy runs the hand in
+    MIT_V2 (firmware 3.1.0+), whose gains are already in joint space, and converts nothing. Values from wuji-mjlab
     v2026.10.22 ``tasks/pen_spin/config/wuji_hand2/hand2_constants.py``; upstream does not name the motors,
     so the subclasses are named by the joints they drive.
 
     ``AMPS_PER_MIT_UNIT`` is 1.91147, the factor of Wuji's published pen-spin configuration, so the simulated
-    gains reproduce that training setup. Firmware v2.13.1 and v3.0.0 convert an MIT command to a current
-    reference at 1.98413 A per unit, so on those versions the hand's kp and kd are 3.8% above the joint-space
-    gains here. The deploy converts through the same factor, so it programs the trained MIT gains either way.
-    To model those firmware versions instead, subclass each motor with ``AMPS_PER_MIT_UNIT = 1.98413``.
-    ``WujiHandDeployment`` with ``control_mode="mit_v2"`` (firmware 3.1.0+) programs joint-space gains, so no
-    factor applies there.
+    gains reproduce that training setup. (Legacy-MIT firmware v2.13.1 and v3.0.0 converted at 1.98413 A per
+    unit.)
 
     Each subclass is one of the hand's seven motor models, as Wuji groups them. ``ROTOR_INERTIA`` (with
     ``GEAR_RATIO`` 1, so it is the joint-side armature, as the LimX specs encode theirs) and ``FRICTIONLOSS``
@@ -368,10 +366,10 @@ class WujiHand2Actuator(ActuatorSpecOptions):
 
     ``DAMPING`` stays ``None``: upstream identified joint damping per joint on the same hand, from 0 to
     4.3e-3 N*m*s/rad, and does not randomize it, so a model's mean would move some joints off zero and cut
-    others to a third. ``_WujiHand2Beta2.default_dofs_damping`` carries the per-joint values.
+    others to a third. Damping is the robot's to set per joint (``_WujiHand2_2`` sets zero, as wuji-sim does).
 
     The current a task runs the hand at, and so its torque ceiling, is the robot's operating point
-    (``_WujiHand2Beta2.current_limit_a``), so ``EFFORT_LIMIT`` keeps the base's unknown default.
+    (``_WujiHand2_2.current_limit_a``), so ``EFFORT_LIMIT`` keeps the base's unknown default.
     """
 
     TORQUE_CONSTANT: ClassVar[float] = 0.0  # [N*m/A]

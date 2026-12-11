@@ -206,6 +206,9 @@ class LinearSpeedRamp(CurriculumTerm):
     def build(self) -> None:
         self._command = self._env.command_manager.get_term(self.command_name)
 
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        return frozenset({("command", self.command_name, "lin_vel_x_range")})
+
     def compute(self, *args, **kwargs) -> dict[str, float]:
         frac = min(self._env.common_step_counter / self.ramp_steps, 1.0)
         speed = self.start_speed + frac * (self.max_speed - self.start_speed)
@@ -218,6 +221,17 @@ class LinearSpeedRamp(CurriculumTerm):
   `MotionBasePoseThresholdCurriculum.reset` does, because `envs_idx` is the auto-reset's bool mask on most steps.
 - Install the starting level in `build()` if eval should see it: `compute()` never runs at eval.
 - Expose the current level as an attribute if other terms need it in eval as well as in training.
+- Declare what the term writes outside itself in `controlled_fields()`, as `(manager, term, field)` triples:
+  `frozenset()` for a term that writes nothing, and the targets resolved in `build()` otherwise. The manager is
+  the env attribute without `_manager` (`"reward"`), and the field is the attribute the write changes, by its
+  public name, the option's when it has one: a gate moved through `set_thresholds` declares `pos_threshold` and
+  `rot_threshold`. A term whose targets resolve in `build()` answers `None` until then, as `PenaltyCurriculum`
+  does. `CurriculumManager` checks every triple when it is constructed and raises on a manager, term or field that
+  doesn't exist, listing the ones that do. `CurriculumManager.controlled_fields()` collects the triples by term
+  name. A caller that also sets those fields during a run, such as a training framework's own stage ladder, reads
+  them to refuse the clash before training starts. The default, `None`, means undeclared, and such a caller has
+  to assume the term may write anything. Every built-in term declares, which
+  `tests/managers/test_curriculum_manager.py` checks.
 
 A function term works too, through `eden.terms.CurrTerm.configure(func=..., params={...})`. Its function is called
 as `func(env=env, **params)` once per step and its return value is published the same way.

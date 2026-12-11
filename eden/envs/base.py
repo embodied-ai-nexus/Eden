@@ -24,6 +24,10 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, TypeVar, get_args, get_origin
 
 import genesis as gs
+
+# genesis-world 1.5.0: `genesis.engine.couplers` imported before `genesis.engine.solvers` is a circular import
+# (couplers -> utils.sdf -> solvers -> collider -> utils.sdf, half-initialized), even after `gs.init()`.
+import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
@@ -32,11 +36,11 @@ from genesis.engine.couplers.sap_coupler import SAPErrorCode
 from genesis.engine.solvers.fem_solver import FEMErrorCode
 from genesis.engine.solvers.mpm_solver import MPMErrorCode
 from genesis.engine.solvers.rigid.data import RigidErrorCode
-from genesis.utils.misc import qd_from_torch, qd_to_torch
 from genesis.typing import Vec2FType
 
 import eden as en
 from eden.constants import EventMode
+from eden.entities.step_outputs import StepOutputStaleness
 from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
@@ -181,31 +185,6 @@ def _solver_errno_attribute(solver, name: str):
         ) from None
 
 
-def _zero_applied_control_force(solver, envs_idx: slice | torch.Tensor | None) -> None:
-    """Zero the control force ``solver`` reports for ``envs_idx`` (all of them if None): no step has applied one since.
-
-    ``get_dofs_control_force`` reads ``dofs.qf_applied``, which a scene reset leaves at the last force of the episode
-    that ended. ``envs_idx`` is a slice, env ids or a bool mask over the envs, written without a GPU->CPU sync.
-
-    The write bypasses the state changes Genesis records for a differentiable rollout (``mutates``), which holds only
-    because ``qf_applied`` is an output of a step: the next one overwrites it before anything reads it.
-    """
-    if not solver.is_active or solver.n_dofs == 0:
-        return
-    field = solver.dyn_state.dofs.qf_applied
-    forces = qd_to_torch(field, copy=not gs.use_zerocopy)  # (n_dofs, n_envs), the layout of the field
-    if envs_idx is None or isinstance(envs_idx, slice):
-        forces[:, envs_idx if envs_idx is not None else slice(None)] = 0.0
-    elif envs_idx.dtype == torch.bool:
-        forces.masked_fill_(envs_idx[None, :], 0.0)
-    else:
-        forces.index_fill_(1, envs_idx.long(), 0.0)
-    if not gs.use_zerocopy:
-        qd_from_torch(field, forces)
-    elif gs.backend == gs.metal:
-        torch.mps.synchronize()
-
-
 def _skip_errno_check(blocking: bool = True) -> None:
     pass
 
@@ -310,6 +289,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
     #: :attr:`fixed_shape_queries`, set only by :meth:`fixed_shape_query_scope`.
     _fixed_shape_queries: bool = False
+
+    #: The envs written since each active solver (rigid, Mochi) last stepped, keyed by solver, whose step outputs the
+    #: reads zero (:mod:`eden.entities.step_outputs`). Set at :meth:`post_build_setup`; ``None`` before.
+    _step_output_staleness: dict[Any, StepOutputStaleness] | None = None
 
     #: The metric manager, or ``None`` when the task declares no metric terms — which is what
     #: :meth:`_load_managers` leaves behind, and what every consumer in the tree (and the idiom
@@ -991,9 +974,17 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
     @assert_built
     def post_build_setup(self):
+        # Before anything below can write the state: an entity's post_build or a manager may set a pose.
+        self._step_output_staleness = {
+            solver: StepOutputStaleness(solver)
+            for solver in (self.scene.rigid_solver, self._mochi_solver)
+            if solver is not None and solver.is_active
+        }
         for entity in self.entities.values():
             entity.post_build()
 
+        # After the entities: a following camera measures its offset from its entity in post_build(), which must see
+        # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
             camera.post_build()
 
@@ -1463,6 +1454,33 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         finally:
             self._fixed_shape_queries = previous
 
+    def step_output_staleness(self, solver) -> StepOutputStaleness | None:
+        """The envs written since ``solver`` last stepped, whose step outputs read zero (:mod:`eden.entities.step_outputs`).
+
+        Parameters
+        ----------
+        solver : genesis Solver
+            The solver an entity lives in (``entity.entity.solver``).
+
+        Returns
+        -------
+        StepOutputStaleness | None
+            None before :meth:`post_build_setup`, and for a solver that holds no output (the kinematic one, an inactive
+            one): its reads go unfiltered.
+        """
+        return None if self._step_output_staleness is None else self._step_output_staleness.get(solver)
+
+    def sync_device_fields(self) -> None:
+        """Bring the env's own device-side state up to date with the host before a graded step, which may replay a CUDA
+        graph that cannot make a host decision itself (``EnvOptions.cuda_graph_options``).
+
+        The env's counterpart of :meth:`~eden.managers.base.ManagerBase.sync_device_fields`, which
+        :class:`~eden.envs.graded_graph.GradedPhaseGraph` calls with the managers' before each graded step. Today it
+        clears the step-output marks a step outdated (:meth:`StepOutputStaleness.sync`).
+        """
+        for staleness in (self._step_output_staleness or {}).values():
+            staleness.sync()
+
     def get_entity(self, name: str) -> "Entity":
         """Return the entity registered under ``name``, or raise naming the ones that exist.
 
@@ -1731,9 +1749,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.scene.reset(
             state=self.reset_state, envs_idx=None if _reset_envs_idx is None else env_indices(_reset_envs_idx)
         )
-        for solver in (self.rigid_solver, self._mochi_solver):
-            if solver is not None:
-                _zero_applied_control_force(solver, _reset_envs_idx)
 
         if _RESET in self.event_manager.available_modes:
             env_step_count = self._sim_step_counter // self.env_options.decimation
