@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, ClassVar, NamedTuple, TypeAlias
 
 import torch
@@ -409,7 +411,8 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         group : str | None
             The reward group it joins. ``None`` is the group of the flat terms (:data:`DEFAULT_REWARD_GROUP`).
             The groups are fixed when the manager is built, since a multi-channel consumer sizes itself by them,
-            so it must be one of :attr:`group_term_names`.
+            so it must be one of :attr:`group_term_names` (except ``None`` is also allowed on a manager built with
+            no terms at all).
 
         Returns
         -------
@@ -419,11 +422,13 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         Raises
         ------
         ValueError
-            If ``name`` is an active term already, the term's weight is 0 (a weight-0 term has no column), the
-            group is not one of the manager's, or the term's output is not a finite floating-point tensor of
-            shape ``(num_envs,)``.
+            If ``name`` is an active term already, the term's weight is 0 or non-finite (a weight-0 term has no
+            column), the group is not one of the manager's, a passed term instance belongs to another env or is
+            already active, ``range_s`` is invalid, or the term's output is not a finite floating-point tensor of
+            shape ``(num_envs,)`` on ``self.device``.
         TypeError
-            If the term's output is not a tensor.
+            If ``term`` is not a :class:`RewardTermOptions` or :data:`RewardTermLike`, or the term's output is not
+            a tensor.
 
         An exception building or computing the term propagates with a note naming it. The manager is unchanged
         in every case.
@@ -437,25 +442,53 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         if name in self._terms:
             raise ValueError(f"reward term '{name}' is active already. Active terms: {self._term_names}")
         group = DEFAULT_REWARD_GROUP if group is None else group
-        if group not in self._group_term_names:
+        if group not in self._group_term_names and not (group == DEFAULT_REWARD_GROUP and not self._group_term_names):
             raise ValueError(
                 f"reward group '{group}' is not one of this manager's ({list(self._group_term_names)}). The groups "
                 "are fixed when the manager is built; add the term to one of them."
             )
         label = f"{type(self).__name__} term '{name}' (added)"
+        if not isinstance(term, (RewardTermOptions, RewardTerm, RewardTermFuncWrapper)):
+            raise TypeError(
+                f"{label} must be a RewardTermOptions, RewardTerm, or RewardTermFuncWrapper, got "
+                f"{type(term).__name__}. Wrap a plain function in "
+                "RewardTermFuncWrapper(func=..., env=env, options=RewardTermOptions(...))."
+            )
+        if not isinstance(term, RewardTermOptions):
+            if term._env is not self._env:
+                raise ValueError(f"{label} was constructed for another env, not this RewardManager's env.")
+            for existing_name, existing in self._terms.items():
+                if existing is term:
+                    raise ValueError(
+                        f"{label} is the same term instance already active under '{existing_name}'; "
+                        "construct a separate term."
+                    )
+        if not math.isfinite(term.weight):
+            raise ValueError(f"{label} has non-finite weight {term.weight!r}; give it a finite nonzero weight.")
         if term.weight == 0.0:
             raise ValueError(f"{label} has weight 0.0, so it would have no column; give it a nonzero weight.")
-        if isinstance(term, RewardTermOptions):
-            built = self._build_term(name, term)
-        else:
-            try:
-                term.build()
-            except Exception as e:
-                e.add_note(f"while building {label}")
-                raise
-            built = term
+        # Build outside inference mode whatever the caller's mode is: buffers a term allocates in build() must be
+        # normal tensors so reset() outside inference mode can update them in place.
+        with torch.inference_mode(False):
+            if isinstance(term, RewardTermOptions):
+                built = self._build_term(name, term)
+            else:
+                try:
+                    term.build()
+                except Exception as e:
+                    e.add_note(f"while building {label}")
+                    raise
+                built = term
+        self._step_range(label, built)
+        # Match the graded phase's fixed-shape query mode when CUDA graphs are enabled so lazy caches built on the
+        # first compute() are sized for padded queries.
+        query_scope = (
+            self._env.fixed_shape_query_scope()
+            if getattr(self._env, "_graded_graph", None) is not None
+            else nullcontext()
+        )
         try:
-            with torch.inference_mode(), self.compute_pass():
+            with torch.inference_mode(), self.compute_pass(), query_scope:
                 value = built.compute()
         except Exception as e:
             e.add_note(f"while computing {label} once before adding it")
@@ -463,15 +496,41 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         self._check_output(label, value)
         return CheckedRewardTerm(manager=self, name=name, group=group, term=built)
 
+    def _step_range(self, label: str, term: RewardTermLike) -> list[tuple[int, int]] | None:
+        """Convert ``term.range_s`` (seconds) to inclusive integer step bounds, or ``None`` if non-temporal."""
+        if not term.is_temporal_dependent:
+            return None
+        try:
+            pairs = []
+            for entry in term.range_s:
+                lo, hi = entry
+                pairs.append((float(lo), float(hi)))
+        except Exception as e:
+            raise ValueError(
+                f"{label} has invalid range_s={term.range_s!r}; expected a list of (start_s, end_s) tuples."
+            ) from e
+        step_range: list[tuple[int, int]] = []
+        for lo, hi in pairs:
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                raise ValueError(f"{label} has non-finite range_s={term.range_s!r}; bounds must be finite seconds.")
+            step_range.append((round(lo / self._env.dt), round(hi / self._env.dt)))
+        return step_range
+
     def _check_output(self, label: str, value: object) -> None:
-        """Raise unless ``value`` is what :meth:`compute` can put in a column: finite floats, ``(num_envs,)``."""
+        """Raise unless ``value`` is what :meth:`compute` can put in a column: finite floats on ``self.device``, ``(num_envs,)``."""
         if not isinstance(value, torch.Tensor):
             raise TypeError(f"{label} returned {type(value).__name__}, not a tensor of shape ({self.num_envs},).")
         if tuple(value.shape) != (self.num_envs,):
             raise ValueError(f"{label} returned shape {tuple(value.shape)}, not ({self.num_envs},): one value per env.")
         if not value.is_floating_point():
             raise ValueError(f"{label} returned dtype {value.dtype}; a reward is a floating-point tensor.")
-        bad = ~torch.isfinite(value) & ~self._env.get_solver_error_envs_mask().to(value.device)
+        expected_device = self._step_raw_reward.device
+        if value.device != expected_device:
+            raise ValueError(
+                f"{label} returned a tensor on {value.device}, not {expected_device}. "
+                "Allocate reward tensors on `env.device` so compute() stays on-device."
+            )
+        bad = ~torch.isfinite(value) & ~self._env.get_solver_error_envs_mask()
         if bool(bad.any()):
             envs = bad.nonzero().flatten().tolist()
             raise ValueError(
@@ -483,9 +542,10 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         """Add a term :meth:`check_term` returned to the running manager; it scores from the next :meth:`compute`.
 
         The term gets a new last column in every per-term buffer, so the buffers (and any view of them a caller
-        kept, such as :meth:`get_episode_sum`'s) are replaced; a CUDA graph of the graded phase
-        (``EnvOptions.cuda_graph_options``) sees the new term and the replaced buffers and re-captures once. Its
-        episode sums start at zero, so the first episode it logs covers only the steps since it was added.
+        kept, such as :meth:`get_episode_sum`, :meth:`get_term_value`, or :attr:`step_reward_rates`) are replaced;
+        a CUDA graph of the graded phase (``EnvOptions.cuda_graph_options``) sees the new term and the replaced
+        buffers and re-captures once. Its episode sums start at zero, so the first episode it logs covers only the
+        steps since it was added.
 
         The manager's options are left as they were: a rebuilt env does not have the term, and the caller that
         added it is the one to record it.
@@ -493,35 +553,58 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
         Raises
         ------
         ValueError
-            If ``checked`` came from another manager, or a term of its name was installed since the check.
+            If ``checked`` came from another manager, a term of its name or the same term instance was installed
+            since the check, or its weight / ``range_s`` became invalid.
         """
         if checked.manager is not self:
             raise ValueError(f"reward term '{checked.name}' was checked against another RewardManager.")
         if checked.name in self._terms:
             raise ValueError(f"reward term '{checked.name}' is active already. Active terms: {self._term_names}")
         name, group, term = checked.name, checked.group, checked.term
+        label = f"{type(self).__name__} term '{name}' (added)"
+        for existing_name, existing in self._terms.items():
+            if existing is term:
+                raise ValueError(
+                    f"{label} is the same term instance already active under '{existing_name}'; "
+                    "construct a separate term."
+                )
+        if not math.isfinite(term.weight):
+            raise ValueError(f"{label} has non-finite weight {term.weight!r}; give it a finite nonzero weight.")
+        step_range = self._step_range(label, term)
 
         def widened(buf: torch.Tensor, fill: float) -> torch.Tensor:
             return torch.cat([buf, torch.full((self.num_envs, 1), fill, dtype=buf.dtype, device=buf.device)], dim=1)
 
         column = len(self._term_names)
+        existing_group_names = self._group_term_names.get(group, [])
+        new_weights_host = [*self._weights_host, term.weight]
         # Allocated as __init__ allocates them, whatever mode the caller is in: an inference tensor could not be
-        # written in place outside inference mode later.
+        # written in place outside inference mode later. Prepare every replacement before mutating any attribute so
+        # a failure leaves the manager unchanged.
         with torch.inference_mode(False):
-            self._episode_sums = widened(self._episode_sums, 0.0)
-            self._episode_raw_sums = widened(self._episode_raw_sums, 0.0)
-            self._step_reward = widened(self._step_reward, 0.0)
-            self._step_raw_reward = widened(self._step_raw_reward, 0.0)
-            self._temporal_mask = widened(self._temporal_mask, 1.0)
-            self._weights_host = [*self._weights_host, term.weight]
-            self._weights = torch.tensor(self._weights_host, dtype=torch.float, device=self.device)
-            self._group_term_names[group].append(name)
-            self._term_name_to_idx[name] = column
-            self._group_col_idx[group] = torch.tensor(
-                [self._term_name_to_idx[n] for n in self._group_term_names[group]], dtype=torch.long, device=self.device
+            episode_sums = widened(self._episode_sums, 0.0)
+            episode_raw_sums = widened(self._episode_raw_sums, 0.0)
+            step_reward = widened(self._step_reward, 0.0)
+            step_raw_reward = widened(self._step_raw_reward, 0.0)
+            temporal_mask = widened(self._temporal_mask, 1.0)
+            weights = torch.tensor(new_weights_host, dtype=torch.float, device=self.device)
+            group_col_idx = torch.tensor(
+                [*(self._term_name_to_idx[n] for n in existing_group_names), column],
+                dtype=torch.long,
+                device=self.device,
             )
-        if term.is_temporal_dependent:
-            step_range = [(round(lo / self._env.dt), round(hi / self._env.dt)) for lo, hi in term.range_s]
+
+        self._episode_sums = episode_sums
+        self._episode_raw_sums = episode_raw_sums
+        self._step_reward = step_reward
+        self._step_raw_reward = step_raw_reward
+        self._temporal_mask = temporal_mask
+        self._weights_host = new_weights_host
+        self._weights = weights
+        self._group_term_names.setdefault(group, []).append(name)
+        self._term_name_to_idx[name] = column
+        self._group_col_idx[group] = group_col_idx
+        if step_range is not None:
             self._temporal_term_info.append((column, step_range))
         self._term_names.append(name)
         self._terms[name] = term

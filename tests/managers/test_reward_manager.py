@@ -638,9 +638,24 @@ def _unregistered(env, weight: float, **params) -> RewardTermFuncWrapper:
 
 
 def _layout(rm: RewardManager) -> tuple:
-    """What adding a term changes: the names, the groups and the identity of every per-term buffer."""
-    buffers = (rm._episode_sums, rm._episode_raw_sums, rm._step_reward, rm._step_raw_reward, rm._weights)
-    return list(rm.active_terms), rm.group_term_names, [id(b) for b in buffers]
+    """What adding a term changes: names, groups, metadata, and the identity of every per-term buffer."""
+    buffers = (
+        rm._episode_sums,
+        rm._episode_raw_sums,
+        rm._step_reward,
+        rm._step_raw_reward,
+        rm._temporal_mask,
+        rm._weights,
+        *rm._group_col_idx.values(),
+    )
+    return (
+        list(rm.active_terms),
+        rm.group_term_names,
+        dict(rm._term_name_to_idx),
+        list(rm._temporal_term_info),
+        list(rm._reset_terms),
+        [id(b) for b in buffers],
+    )
 
 
 def test_an_added_term_scores_from_the_next_compute_and_joins_the_flat_group(box_env):
@@ -709,15 +724,74 @@ def test_an_added_term_with_a_time_window_is_gated_on_it(box_env):
         box_env.episode_length_buf[:] = 0
 
 
+@REWARD_TERM_REGISTRY.register()
+class StatefulRewardTerm(RewardTerm):
+    """Allocates a buffer in ``build()`` and writes to it in ``reset()``."""
+
+    def build(self) -> None:
+        self._buf = torch.zeros(self.num_envs, device=self.device)
+
+    def compute(self) -> torch.Tensor:
+        self._buf.add_(1.0)
+        return self._buf.clone()
+
+    def reset(self, envs_idx: torch.Tensor | None = None) -> None:
+        if envs_idx is None:
+            self._buf.zero_()
+        else:
+            self._buf[envs_idx] = 0.0
+
+
 def test_a_term_added_under_inference_mode_can_still_be_reset_outside_it(box_env):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
     with torch.inference_mode():
         rm.add_term("b", _const(1.0, 1.0))
+        stateful = rm.add_term("stateful", StatefulRewardTerm.configure(weight=1.0))
+        direct = rm.add_term(
+            "direct",
+            StatefulRewardTerm(env=box_env, options=StatefulRewardTerm.configure(weight=1.0)),
+        )
     rm.compute(dt=1.0)
 
     rm.reset()
 
     assert not rm._episode_sums.is_inference()
+    assert not stateful._buf.is_inference()
+    assert not direct._buf.is_inference()
+
+
+def test_an_added_non_temporal_term_stays_unmasked_beside_a_temporal_one(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(windowed=_const(1.0, 1.0, range_s=(0.5, 1.0))))
+    rm.add_term("always_on", _const(1.0, 2.0))
+    try:
+        box_env.episode_length_buf[:] = torch.tensor([0, 25, 50, 100])
+        rm.compute(dt=box_env.dt)
+        torch.testing.assert_close(rm.get_term_value("always_on"), _full(2.0))
+    finally:
+        box_env.episode_length_buf[:] = 0
+
+
+def test_an_empty_manager_accepts_a_flat_term_but_still_refuses_named_groups(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions())
+    assert rm.group_term_names == {}
+    with pytest.raises(ValueError, match=r"group 'style' is not one of this manager's \(\[\]\)"):
+        rm.add_term("a", _const(1.0, 2.0), group="style")
+
+    rm.add_term("a", _const(1.0, 2.0))
+
+    assert rm.group_term_names == {DEFAULT_REWARD_GROUP: ["a"]}
+    torch.testing.assert_close(rm.compute(dt=1.0), _full(2.0))
+    torch.testing.assert_close(rm.get_group_reward(DEFAULT_REWARD_GROUP), _full(2.0))
+
+
+def test_adding_a_term_with_a_previously_weight_zero_name_activates_it(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 1.0), skipped=_const(0.0, 1.0)))
+
+    rm.add_term("skipped", _const(2.0, 3.0))
+
+    rm.compute(dt=1.0)
+    torch.testing.assert_close(rm.get_term_value("skipped"), _full(3.0))
+    torch.testing.assert_close(rm.get_group_reward(DEFAULT_REWARD_GROUP), _full(7.0))
 
 
 def test_check_term_builds_and_computes_the_term_but_leaves_the_manager_as_it_was(box_env):
@@ -743,6 +817,11 @@ def integer_reward(env) -> torch.Tensor:
 
 
 @REWARD_TERM_REGISTRY.register()
+def wrong_device_reward(env) -> torch.Tensor:
+    return torch.ones(env.num_envs, device="meta")
+
+
+@REWARD_TERM_REGISTRY.register()
 def scalar_reward(env) -> float:
     return 1.0
 
@@ -757,14 +836,35 @@ def raising_reward(env) -> torch.Tensor:
     [
         ("a", _const(1.0, 1.0), None, ValueError, "'a' is active already"),
         ("b", _const(0.0, 1.0), None, ValueError, "weight 0.0, so it would have no column"),
+        ("b", _const(float("nan"), 1.0), None, ValueError, "non-finite weight"),
+        ("b", _const(float("inf"), 1.0), None, ValueError, "non-finite weight"),
         ("b", _const(1.0, 1.0), "style", ValueError, r"group 'style' is not one of this manager's \(\['default'\]\)"),
+        ("b", unregistered_height, None, TypeError, "RewardTermFuncWrapper"),
+        ("b", _const(1.0, 1.0, range_s=(0.0, float("inf"))), None, ValueError, "non-finite range_s"),
         ("b", RewardTermOptions(name="wrong_shape_reward"), None, ValueError, r"shape \(4, 2\), not \(4,\)"),
         ("b", RewardTermOptions(name="integer_reward"), None, ValueError, "floating-point"),
+        ("b", RewardTermOptions(name="wrong_device_reward"), None, ValueError, r"on meta, not cpu"),
         ("b", RewardTermOptions(name="scalar_reward"), None, TypeError, r"returned float, not a tensor"),
         ("b", _const(1.0, float("nan")), None, ValueError, r"non-finite value in 4 env\(s\)"),
+        ("b", _const(1.0, float("inf")), None, ValueError, r"non-finite value in 4 env\(s\)"),
         ("b", RewardTermOptions(name="raising_reward"), None, ZeroDivisionError, "divided by zero"),
     ],
-    ids=["duplicate", "weight-zero", "unknown-group", "shape", "dtype", "not-a-tensor", "nan", "raises"],
+    ids=[
+        "duplicate",
+        "weight-zero",
+        "weight-nan",
+        "weight-inf",
+        "unknown-group",
+        "bare-function",
+        "non-finite-range",
+        "shape",
+        "dtype",
+        "device",
+        "not-a-tensor",
+        "nan",
+        "inf",
+        "raises",
+    ],
 )
 def test_a_term_that_cannot_be_added_leaves_the_manager_as_it_was(box_env, name, term, group, error, match):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
@@ -778,6 +878,105 @@ def test_a_term_that_cannot_be_added_leaves_the_manager_as_it_was(box_env, name,
         assert "while computing RewardManager term 'b' (added) once before adding it" in raised.value.__notes__
 
 
+def test_a_cpu_output_is_rejected_on_a_cuda_manager(cuda_stand_in_env):
+    rm = RewardManager(env=cuda_stand_in_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    cpu_term = RewardTermFuncWrapper(
+        func=lambda env: torch.ones(env.num_envs),
+        env=cuda_stand_in_env,
+        options=RewardTermOptions(name="cpu_reward", weight=1.0),
+    )
+
+    with pytest.raises(ValueError, match=r"on cpu, not cuda"):
+        rm.add_term("cpu_reward", cpu_term)
+
+
+def test_a_term_bound_to_another_env_or_reused_instance_is_rejected(box_env, eval_box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+
+    with pytest.raises(ValueError, match="constructed for another env"):
+        rm.add_term("foreign", _unregistered(eval_box_env, 1.0))
+    assert _layout(rm) == before
+
+    term = _unregistered(box_env, 1.0)
+    checked_first = rm.check_term("b", term)
+    checked_second = rm.check_term("c", term)
+    rm.install_term(checked_first)
+    after_first = _layout(rm)
+
+    with pytest.raises(ValueError, match="already active under 'b'"):
+        rm.add_term("d", term)
+    with pytest.raises(ValueError, match="already active under 'b'"):
+        rm.install_term(checked_second)
+    assert _layout(rm) == after_first
+
+
+def test_install_term_stays_atomic_if_term_becomes_invalid_after_check(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    checked_range = rm.check_term("b", _const(1.0, 1.0, range_s=(0.0, 1.0)))
+    checked_weight = rm.check_term("c", _const(1.0, 1.0))
+    before = _layout(rm)
+
+    checked_range.term.range_s = [(0.0, float("inf"))]
+    with pytest.raises(ValueError, match="non-finite range_s"):
+        rm.install_term(checked_range)
+    assert _layout(rm) == before
+
+    checked_weight.term.weight = float("nan")
+    with pytest.raises(ValueError, match="non-finite weight"):
+        rm.install_term(checked_weight)
+    assert _layout(rm) == before
+
+
+@pytest.mark.parametrize("bad_range", [(0.0, 1.0), [(0.0, 1.0, 2.0)]], ids=["bare-tuple", "wrong-arity"])
+def test_a_malformed_range_s_on_a_constructed_term_is_rejected_with_context(box_env, bad_range):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+    term = _unregistered(box_env, 1.0)
+    term.range_s = bad_range
+
+    with pytest.raises(ValueError, match="invalid range_s"):
+        rm.add_term("bad_range", term)
+
+    assert _layout(rm) == before
+
+
+def test_a_constructed_term_whose_build_raises_gets_a_note_and_leaves_the_manager_unchanged(box_env):
+    class FailingBuildTerm(RewardTerm):
+        def build(self) -> None:
+            raise RuntimeError("missing link")
+
+        def compute(self) -> torch.Tensor:
+            return torch.ones(self.num_envs, device=self.device)
+
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    before = _layout(rm)
+    term = FailingBuildTerm(env=box_env, options=RewardTermOptions(name="failing_build", weight=1.0))
+
+    with pytest.raises(RuntimeError, match="missing link") as raised:
+        rm.add_term("broken", term)
+
+    assert _layout(rm) == before
+    assert "while building RewardManager term 'broken' (added)" in raised.value.__notes__
+
+
+def test_check_term_runs_in_fixed_shape_query_scope_when_a_graded_graph_is_active(box_env, monkeypatch):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    observed: list[bool] = []
+
+    def probe(env) -> torch.Tensor:
+        observed.append(env.fixed_shape_queries)
+        return torch.ones(env.num_envs, device=env.device)
+
+    term = RewardTermFuncWrapper(func=probe, env=box_env, options=RewardTermOptions(name="probe", weight=1.0))
+    monkeypatch.setattr(box_env, "_graded_graph", object())
+
+    rm.check_term("probe", term)
+
+    assert observed == [True]
+    assert box_env.fixed_shape_queries is False
+
+
 def test_a_fully_grouped_manager_has_no_flat_group_to_add_to(box_env):
     with pytest.raises(ValueError, match=r"group 'default' is not one of this manager's \(\['rg', 'rs', 'rp'\]\)"):
         _grouped(box_env).add_term("b", _const(1.0, 1.0))
@@ -785,10 +984,32 @@ def test_a_fully_grouped_manager_has_no_flat_group_to_add_to(box_env):
 
 def test_the_check_ignores_a_nan_in_an_env_genesis_flagged_as_corrupt(box_env, flag_solver_error):
     rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
-    flag_solver_error(box_env, [0, 1, 2, 3])
+    flag_solver_error(box_env, [0, 2])
 
-    rm.add_term("b", _const(1.0, float("nan")))
+    def nan_in_flagged(env) -> torch.Tensor:
+        out = torch.ones(env.num_envs, device=env.device)
+        out[[0, 2]] = float("nan")
+        return out
 
+    def nan_in_unflagged(env) -> torch.Tensor:
+        out = torch.ones(env.num_envs, device=env.device)
+        out[[0, 1]] = float("nan")
+        return out
+
+    with pytest.raises(ValueError, match=r"non-finite value in 1 env\(s\) \(first: \[1\]\)"):
+        rm.add_term(
+            "bad",
+            RewardTermFuncWrapper(
+                func=nan_in_unflagged, env=box_env, options=RewardTermOptions(name="nan_in_unflagged", weight=1.0)
+            ),
+        )
+
+    rm.add_term(
+        "b",
+        RewardTermFuncWrapper(
+            func=nan_in_flagged, env=box_env, options=RewardTermOptions(name="nan_in_flagged", weight=1.0)
+        ),
+    )
     assert rm.active_terms == ["a", "b"]
 
 

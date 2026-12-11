@@ -122,15 +122,16 @@ env.reward_manager.add_term("lateral_velocity", term)
 ```
 
 The manager builds the term and computes it once on the env's current state. It adds the term only if the result
-is a finite floating-point tensor of shape `(num_envs,)`; otherwise it raises and leaves the manager as it was.
-It also refuses a name that is already active, a weight of 0 and a group the manager does not have. The groups
-are fixed when the manager is built, so `group=None` (the flat terms' group) fails on a manager whose terms are
-all in named groups.
+is a finite floating-point tensor of shape `(num_envs,)` on `env.device`; otherwise it raises and leaves the
+manager as it was. It also refuses a name that is already active, a weight of 0 or non-finite weight, and a group
+the manager does not have. The groups are fixed when the manager is built, so `group=None` (the flat terms' group)
+fails on a manager whose terms are all in named groups (it is allowed on a manager built with no terms at all).
 
 The term scores from the next step. Its episode sums start at zero, so the first episode it logs covers only the
 steps since it was added. Every per-term buffer gets a new column, which replaces the buffer tensors, so drop any
-view of them you kept (`get_episode_sum`, `get_term_value`). With `EnvOptions.cuda_graph_options` set, the graded
-phase's graph sees the new term and re-captures once.
+view of them you kept (`get_episode_sum`, `get_term_value`, `step_reward_rates`). With
+`EnvOptions.cuda_graph_options` set, the graded phase's graph sees the new term and re-captures once. Curricula
+that select terms at build time (such as a tag-based `PenaltyCurriculum`) do not pick up terms added later.
 
 `check_term` and `install_term` are the two halves of `add_term`. A distributed trainer calls `check_term` on
 every rank, and calls `install_term` only when every rank's check passed, so the ranks never train on different
