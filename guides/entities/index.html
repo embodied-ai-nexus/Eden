@@ -6423,7 +6423,8 @@ pattern expanding in Genesis' joint order. It is not the asset's declaration ord
 joint columns into this order for you, but on a floating base it puts six base columns in front of them
 (see below).</p>
 </div>
-<p>Two index spaces address a DOF, and each fits one kind of use:</p>
+<p>Two index spaces address a DOF (plus a 6-column base prefix on floating-base Jacobians), and <code>DofSelection</code>
+bundles all three so callers rarely need raw indices at all:</p>
 <table>
 <thead>
 <tr>
@@ -6436,12 +6437,17 @@ joint columns into this order for you, but on a floating base it puts six base c
 <tr>
 <td><strong>column</strong> (position in <code>dofs_name</code>)</td>
 <td><code>find_named_dofs(...).columns</code></td>
-<td>the columns of <code>default_dofs_*</code>, <code>soft_dofs_pos_limits</code>, <code>get_dofs_limit</code>, and every full-width <code>get_dofs_*()</code> read; <code>get_jacobian</code> after its base columns (below)</td>
+<td>the columns of <code>default_dofs_*</code>, <code>soft_dofs_pos_limits</code>, <code>get_dofs_limit()</code>, and every full-width <code>get_dofs_*()</code> read</td>
+</tr>
+<tr>
+<td><strong>Jacobian column</strong></td>
+<td><code>find_named_dofs(...).jacobian_columns</code>, or pass <code>dofs=sel</code> to <code>get_jacobian()</code></td>
+<td>the columns of <code>get_jacobian()</code> (automatically shifted by <code>+6</code> on a floating base and <code>0</code> on an immobile base)</td>
 </tr>
 <tr>
 <td><strong>local</strong> (Genesis' index within the entity)</td>
 <td><code>find_named_dofs(...).dofs_idx_local</code>, or <code>find_named_dofs_idx_local</code> for an uncontrolled joint</td>
-<td>only the <code>dofs_idx_local=</code> argument of <code>get_dofs_*</code> / <code>set_dofs_*</code> / <code>control_dofs_*</code></td>
+<td>raw Genesis-level <code>dofs_idx_local=</code> calls (Eden's <code>get_dofs_*</code> / <code>set_dofs_*</code> / <code>control_dofs_*</code> / <code>inverse_kinematics</code> also accept the <code>DofSelection</code> directly)</td>
 </tr>
 </tbody>
 </table>
@@ -6449,20 +6455,22 @@ joint columns into this order for you, but on a floating base it puts six base c
 the free base joint's DOFs and the joints follow in <code>dofs_name</code> order, so joint column <code>c</code> is Jacobian column
 <code>c + 6</code>. An immobile base (<code>entity.has_immobile_base</code>: a fixed base, or a hand or gripper welded into a rig) has no
 base columns. Joints left out of <code>dofs_name</code> have no column at all. Indexing a floating-base Jacobian with
-<code>.columns</code> alone silently reads the wrong joints. <code>DifferentialIKController</code> adds the offset itself
-(<code>base_offset</code> in <code>eden/managers/terms/actions/task_space_actions.py</code>).</p>
+<code>.columns</code> alone silently reads the wrong joints — prefer <code>robot.get_jacobian(ee_link, dofs=sel)</code> or
+<code>sel.jacobian_columns</code>.</p>
 <p>They agree only when the robot has a fixed base, controls every joint that has a DOF, and declares its joints in
 tree order. Otherwise a local index used as a column silently reads another joint's value. A floating base
 shifts every local index by six, so the last six also run past the final column; on CUDA that surfaces as an
 asynchronous device-side assert, far from the faulty line.</p>
-<p>Resolve names <strong>once, in <code>build()</code></strong>, with <code>find_named_dofs</code>. Its <code>DofSelection</code> carries both spaces from the
-same resolution, so they cannot drift apart:</p>
+<p>Resolve names <strong>once, in <code>build()</code></strong>, with <code>find_named_dofs</code>. Pass the resulting <code>DofSelection</code> directly to
+entity getters, setters, controllers, and <code>get_jacobian()</code>, and use <code>.columns</code> only when indexing raw property
+tensors:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 </span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">find_named_dofs</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">dofs_name</span><span class="p">)</span>  <span class="c1"># None selects every controlled DOF</span>
 </span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
 </span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="k">def</span><span class="w"> </span><span class="nf">compute</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>    <span class="n">limits</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">soft_dofs_pos_limits</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span><span class="o">.</span><span class="n">columns</span><span class="p">]</span>   <span class="c1"># property tensor: columns</span>
-</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="n">pos</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">get_dofs_pos</span><span class="p">(</span><span class="n">dofs_idx_local</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span><span class="o">.</span><span class="n">dofs_idx_local</span><span class="p">)</span>  <span class="c1"># Genesis call: local indices</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>    <span class="n">limits</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">soft_dofs_pos_limits</span><span class="p">[:,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span><span class="o">.</span><span class="n">columns</span><span class="p">]</span>  <span class="c1"># property tensor: columns</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="n">pos</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">get_dofs_pos</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span><span class="p">)</span>                        <span class="c1"># DOF getter / setter / controller</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>    <span class="n">J</span> <span class="o">=</span> <span class="n">robot</span><span class="o">.</span><span class="n">get_jacobian</span><span class="p">(</span><span class="n">ee_link</span><span class="p">,</span> <span class="n">dofs</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_dofs</span><span class="p">)</span>            <span class="c1"># Jacobian: base offset handled</span>
 </span></code></pre></div>
 <p>A multi-DOF joint (a ball joint) contributes one entry per DOF, and <code>names</code> repeats it. A free base or a passive
 joint has no column, so <code>find_named_dofs</code> refuses it and its error says which of your keys did it; address one
