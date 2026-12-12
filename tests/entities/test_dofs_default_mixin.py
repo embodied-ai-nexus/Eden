@@ -514,8 +514,6 @@ def test_robot_state_entity_accepts_dof_selection_and_refuses_foreign_selection(
     """Deployment's ``RobotStateEntity`` accepts ``DofSelection`` across its DOF getters and names the failing
     method on a cross-entity selection.
     """
-    import numpy as np
-
     from eden.extensions.deployment.utils.state import RobotState, RobotStateEntity
 
     wrapper = RobotStateEntity(chain, device=chain.device)
@@ -543,31 +541,90 @@ def test_robot_state_entity_accepts_dof_selection_and_refuses_foreign_selection(
             getattr(wrapper, method_name)(wrong)
 
 
-def test_host_index_tuples_contain_python_ints_and_index_numpy_directly(chain):
-    """``column_indices`` and ``local_indices`` are plain Python ``int`` tuples usable with NumPy without
-    ``.cpu().tolist()`` (whereas ``list(sel.columns)`` yields device tensors that fail NumPy indexing on CUDA).
+def test_host_index_tuples_contain_python_ints_and_index_numpy_directly(env, chain):
+    """``column_indices``, ``local_indices``, and ``jacobian_column_indices`` are plain Python ``int`` tuples
+    usable with NumPy without ``.cpu().tolist()`` (whereas ``list(sel.columns)`` yields device tensors that fail
+    NumPy indexing on CUDA).
     """
     sel = chain.find_named_dofs(["b_joint", "c_joint"])
     assert sel.column_indices == (2, 0)
     assert sel.local_indices == (7, 8)
-    assert all(type(i) is int for i in sel.column_indices)
-    assert all(type(i) is int for i in sel.local_indices)
+    assert sel.jacobian_column_indices == (8, 6)
+    for field in (sel.column_indices, sel.local_indices, sel.jacobian_column_indices):
+        assert all(type(i) is int for i in field)
+
+    # Full selection (None), fixed base, and multi-DOF ball joint all agree with their tensor twins.
+    full = chain.find_named_dofs()
+    assert full.column_indices == (0, 1, 2)
+    assert full.local_indices == (8, 6, 7)
+    assert full.jacobian_column_indices == (6, 7, 8)
+
+    quirky_sel = env.entities["quirky"].find_named_dofs(["arm(2)", "pin.1"])
+    assert quirky_sel.column_indices == (2, 0)
+    assert quirky_sel.jacobian_column_indices == (2, 0)
+
+    ball_sel = env.entities["ball"].find_named_dofs(["spin_joint", "ball_joint"])
+    assert ball_sel.column_indices == (3, 0, 1, 2)
+    assert ball_sel.local_indices == tuple(ball_sel.dofs_idx_local.tolist())
+    assert ball_sel.jacobian_column_indices == (3, 0, 1, 2)
 
     dof_lo, _ = chain.get_dofs_limit()
     dof_lo_np = dof_lo[0].cpu().numpy()
     np.testing.assert_allclose(dof_lo_np[list(sel.column_indices)], [_RANGE["b_joint"][0], _RANGE["c_joint"][0]])
 
-    # Direct construction without host tuples still derives them consistently.
-    manual = DofSelection(
+    J_np = chain.get_jacobian(chain.get_link("c")).cpu().numpy()
+    J_sel_np = chain.get_jacobian(chain.get_link("c"), dofs=sel).cpu().numpy()
+    np.testing.assert_allclose(J_np[..., list(sel.jacobian_column_indices)], J_sel_np)
+
+    # Direct construction without host tuples derives them consistently (None jacobian_columns -> None host tuple).
+    manual_no_jac = DofSelection(
         entity_name=sel.entity_name,
         names=sel.names,
         columns=sel.columns,
         dofs_idx_local=sel.dofs_idx_local,
     )
-    assert manual.column_indices == sel.column_indices
-    assert manual.local_indices == sel.local_indices
+    assert manual_no_jac.column_indices == sel.column_indices
+    assert manual_no_jac.local_indices == sel.local_indices
+    assert manual_no_jac.jacobian_column_indices is None
 
-    # Empty selection yields empty tuples.
+    manual_with_jac = DofSelection(
+        entity_name=sel.entity_name,
+        names=sel.names,
+        columns=sel.columns,
+        dofs_idx_local=sel.dofs_idx_local,
+        jacobian_columns=sel.jacobian_columns,
+    )
+    assert manual_with_jac.jacobian_column_indices == sel.jacobian_column_indices
+
+    # Empty selection yields empty tuples (not None for jacobian_column_indices).
     empty = chain.find_named_dofs([])
     assert empty.column_indices == ()
     assert empty.local_indices == ()
+    assert empty.jacobian_column_indices == ()
+
+    # Explicit wrong-length or mismatched None host tuples raise loudly instead of being silently overwritten.
+    with pytest.raises(ValueError, match="column_indices has 1 entries, expected 2"):
+        DofSelection(
+            entity_name=sel.entity_name,
+            names=sel.names,
+            columns=sel.columns,
+            dofs_idx_local=sel.dofs_idx_local,
+            column_indices=(2,),
+        )
+    with pytest.raises(ValueError, match="local_indices has 0 entries, expected 2"):
+        DofSelection(
+            entity_name=sel.entity_name,
+            names=sel.names,
+            columns=sel.columns,
+            dofs_idx_local=sel.dofs_idx_local,
+            local_indices=(),
+        )
+    with pytest.raises(ValueError, match="jacobian_column_indices cannot be None"):
+        DofSelection(
+            entity_name=sel.entity_name,
+            names=sel.names,
+            columns=sel.columns,
+            dofs_idx_local=sel.dofs_idx_local,
+            jacobian_columns=sel.jacobian_columns,
+            jacobian_column_indices=None,
+        )

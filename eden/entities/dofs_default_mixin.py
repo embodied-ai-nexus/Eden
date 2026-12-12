@@ -21,12 +21,44 @@ from __future__ import annotations
 import reprlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import genesis as gs
 import torch
 
 from eden.utils.misc import assert_built, sanitize_envs_idx
 from eden.utils.string import key_selects
+
+
+#: Sentinel distinguishing an omitted host-index tuple from an explicit (possibly empty) one.
+_UNSET: Any = object()
+
+
+def _resolve_host_indices(
+    field_name: str,
+    value: Any,
+    tensor: torch.Tensor | None,
+    expected_len: int,
+) -> tuple[int, ...] | None:
+    """Validate an explicit host-index tuple or derive it from ``tensor`` when omitted."""
+    if value is _UNSET:
+        if tensor is None:
+            return None
+        return tuple(int(i) for i in tensor.tolist())
+    if value is None:
+        if tensor is not None:
+            raise ValueError(
+                f"DofSelection.{field_name} cannot be None when its matching tensor is provided "
+                f"(expected {expected_len} indices)."
+            )
+        return None
+    resolved = tuple(int(i) for i in value)
+    if len(resolved) != expected_len:
+        raise ValueError(
+            f"DofSelection.{field_name} has {len(resolved)} entries, expected {expected_len} to match "
+            f"len(names)={expected_len}."
+        )
+    return resolved
 
 
 @dataclass(frozen=True, eq=False)
@@ -45,10 +77,11 @@ class DofSelection:
         robot.get_jacobian(ee_link, dofs=dofs)                   # Jacobian columns (base offset handled)
         robot.get_default_dofs_kp(dofs)                          # default-property getter
 
-    The tensor fields live on the entity's device for zero-sync GPU indexing; ``column_indices`` and
-    ``local_indices`` hold the same indices as host-side ``tuple[int, ...]`` (populated from the
-    host lists built during resolution, with no device-to-host sync), so NumPy arrays and Python
-    code can index without ``.cpu().tolist()``. ``len(dofs)`` is the number of DOFs.
+    The tensor fields live on the entity's device for zero-sync GPU indexing; ``column_indices``,
+    ``local_indices``, and ``jacobian_column_indices`` hold the same indices as host-side
+    ``tuple[int, ...]`` (populated from the host lists built during resolution, with no device-to-host
+    sync), so NumPy arrays and Python code can index without ``.cpu().tolist()``. ``len(dofs)`` is
+    the number of DOFs.
 
     Attributes
     ----------
@@ -72,6 +105,9 @@ class DofSelection:
         Host-side Python ``int`` twin of :attr:`columns`, safe for NumPy indexing and Python loops.
     local_indices : tuple[int, ...]
         Host-side Python ``int`` twin of :attr:`dofs_idx_local`.
+    jacobian_column_indices : tuple[int, ...] | None
+        Host-side Python ``int`` twin of :attr:`jacobian_columns` (``None`` only when
+        ``jacobian_columns`` is ``None``). Always populated by :meth:`DofDefaultsMixin.find_named_dofs`.
     """
 
     entity_name: str
@@ -79,17 +115,26 @@ class DofSelection:
     columns: torch.Tensor
     dofs_idx_local: torch.Tensor
     jacobian_columns: torch.Tensor | None = None
-    column_indices: tuple[int, ...] = ()
-    local_indices: tuple[int, ...] = ()
+    column_indices: tuple[int, ...] = _UNSET
+    local_indices: tuple[int, ...] = _UNSET
+    jacobian_column_indices: tuple[int, ...] | None = _UNSET
 
     def __post_init__(self) -> None:
         # When constructed directly without host tuples, derive them from the tensors so every
         # DofSelection carries consistent host metadata; ``find_named_dofs`` passes them directly
-        # to avoid a device-to-host sync.
-        if len(self.column_indices) != len(self.names):
-            object.__setattr__(self, "column_indices", tuple(int(i) for i in self.columns.tolist()))
-        if len(self.local_indices) != len(self.names):
-            object.__setattr__(self, "local_indices", tuple(int(i) for i in self.dofs_idx_local.tolist()))
+        # to avoid a device-to-host sync. Explicit wrong-length tuples raise instead of being masked.
+        n = len(self.names)
+        object.__setattr__(
+            self, "column_indices", _resolve_host_indices("column_indices", self.column_indices, self.columns, n)
+        )
+        object.__setattr__(
+            self, "local_indices", _resolve_host_indices("local_indices", self.local_indices, self.dofs_idx_local, n)
+        )
+        object.__setattr__(
+            self,
+            "jacobian_column_indices",
+            _resolve_host_indices("jacobian_column_indices", self.jacobian_column_indices, self.jacobian_columns, n),
+        )
 
     def __len__(self) -> int:
         return len(self.names)
@@ -178,15 +223,16 @@ class DofDefaultsMixin:
         local_indices = tuple(int(i) for i in dofs_idx_local)
         column_indices = tuple(self.dofs_idx_map[i] for i in local_indices)
         base_offset = 0 if self.has_immobile_base else 6
-        jacobian_columns = [base_offset + col for col in column_indices]
+        jacobian_column_indices = tuple(base_offset + col for col in column_indices)
         return DofSelection(
             entity_name=self.name,
             names=tuple(names),
             columns=torch.tensor(column_indices, dtype=torch.long, device=self.device),
             dofs_idx_local=torch.tensor(local_indices, dtype=gs.tc_int, device=self.device),
-            jacobian_columns=torch.tensor(jacobian_columns, dtype=torch.long, device=self.device),
+            jacobian_columns=torch.tensor(jacobian_column_indices, dtype=torch.long, device=self.device),
             column_indices=column_indices,
             local_indices=local_indices,
+            jacobian_column_indices=jacobian_column_indices,
         )
 
     def _check_dof_selection(self, dofs: DofSelection, caller: str) -> DofSelection:
