@@ -434,11 +434,11 @@ class RobotStateEntity(DofDefaultsMixin):
 
     # -- DOF getters ------------------------------------------------------
 
-    def _select_dofs(self, data: torch.Tensor, dofs_idx_local) -> torch.Tensor:
+    def _select_dofs(self, data: torch.Tensor, dofs_idx_local, *, caller: str) -> torch.Tensor:
         if dofs_idx_local is None:
             return data
         if isinstance(dofs_idx_local, DofSelection):
-            self._check_dof_selection(dofs_idx_local, "DOF read")
+            self._check_dof_selection(dofs_idx_local, caller)
             return data[:, dofs_idx_local.columns.to(data.device)]
         return data[:, self._dofs_columns(dofs_idx_local)]
 
@@ -486,16 +486,16 @@ class RobotStateEntity(DofDefaultsMixin):
         return torch.tensor([self.dofs_idx_map[int(i)] for i in dofs_idx_local], dtype=torch.long, device=self.device)
 
     def get_dofs_pos(self, dofs_idx_local=None, envs_idx=None) -> torch.Tensor:
-        return self._select_dofs(self._dofs_pos, dofs_idx_local)
+        return self._select_dofs(self._dofs_pos, dofs_idx_local, caller="get_dofs_pos")
 
     def get_dofs_vel(self, dofs_idx_local=None, envs_idx=None) -> torch.Tensor:
-        return self._select_dofs(self._dofs_vel, dofs_idx_local)
+        return self._select_dofs(self._dofs_vel, dofs_idx_local, caller="get_dofs_vel")
 
     def get_dofs_force(self, dofs_idx_local=None, envs_idx=None) -> torch.Tensor:
-        return self._select_dofs(self._dofs_torque, dofs_idx_local)
+        return self._select_dofs(self._dofs_torque, dofs_idx_local, caller="get_dofs_force")
 
     def get_dofs_control_force(self, dofs_idx_local=None, envs_idx=None) -> torch.Tensor:
-        return self._select_dofs(self._dofs_torque, dofs_idx_local)
+        return self._select_dofs(self._dofs_torque, dofs_idx_local, caller="get_dofs_control_force")
 
     # -- link getters (delegate to sim entity, kept in sync via update()) ----
 

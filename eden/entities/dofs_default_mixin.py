@@ -57,7 +57,9 @@ class DofSelection:
         ``long``; positions in the entity's ``dofs_name``. Index ``default_dofs_*``,
         ``soft_dofs_pos_limits`` or a full-width ``get_dofs_*()`` read with it.
     dofs_idx_local : torch.Tensor
-        Genesis' local indices of the same DOFs. Pass it as ``dofs_idx_local=``, and nowhere else.
+        Genesis' local indices of the same DOFs. Prefer passing the :class:`DofSelection` itself to
+        Eden's entity methods (``get_dofs_*``, ``set_dofs_*``, ``control_dofs_*``, ``inverse_kinematics``);
+        pass ``.dofs_idx_local`` only to raw Genesis-level calls.
     jacobian_columns : torch.Tensor | None
         ``long``; column indices into :meth:`RigidEntity.get_jacobian` (``columns`` shifted by 6 on a
         floating base, equal to ``columns`` on an immobile base). Always populated by
@@ -117,8 +119,8 @@ class DofDefaultsMixin:
     ``columns``.
 
     The host class provides ``dofs_name`` (resolved: one entry per DOF), ``dofs_idx_local``,
-    ``dofs_idx_map``, ``find_named_dofs_idx_local``, ``joints``, ``device``, ``is_built``, ``name``, the property
-    attributes, and ``_dof_defaults_num_envs``.
+    ``dofs_idx_map``, ``find_named_dofs_idx_local``, ``joints``, ``has_immobile_base``, ``device``,
+    ``is_built``, ``name``, the property attributes, and ``_dof_defaults_num_envs``.
     """
 
     @property
@@ -155,7 +157,7 @@ class DofDefaultsMixin:
             names, dofs_idx_local = self._resolve_controlled_dofs(dofs_name)
         # ``dofs_idx_map`` takes a controlled DOF's local index to its column.
         columns = [self.dofs_idx_map[int(i)] for i in dofs_idx_local]
-        base_offset = 0 if getattr(self, "has_immobile_base", True) else 6
+        base_offset = 0 if self.has_immobile_base else 6
         jacobian_columns = [base_offset + col for col in columns]
         return DofSelection(
             entity_name=self.name,
