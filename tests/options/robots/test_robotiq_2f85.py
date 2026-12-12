@@ -97,6 +97,18 @@ def test_sol_params_accepts_two_or_seven_tuple_and_rejects_other_lengths():
         Robotiq2f85(default_equalities_sol_params=(0.002, 1.0, 0.9))
 
 
+def test_sol_params_updated_equalities_shorthand_applies_at_build():
+    """A 2-tuple written via ``updated()`` (skipping Pydantic validators) still expands at build for equalities."""
+    gripper = Robotiq2f85(default_root_pos=(0.0, 0.0, 0.3)).updated(default_equalities_sol_params=(0.003, 0.9))
+    built = build_scene(**_STIFF_STEP, plane=PlaneOptions(), gripper=gripper)
+    try:
+        eq_sol = built.rigid_solver.get_sol_params(eqs_idx=np.arange(built.rigid_solver.n_equalities)).cpu()
+        expected = torch.tensor([0.003, 0.9, 0.9, 0.95, 0.001, 0.5, 2.0]).expand_as(eq_sol)
+        torch.testing.assert_close(eq_sol, expected)
+    finally:
+        built.destroy()
+
+
 @pytest.mark.slow
 def test_the_gripper_pinches_a_box_without_chatter_and_holds_it_against_a_lift_load():
     """The SpaceMouse-teleop validation scene: before the tuning the pads penetrated a 5 cm box and the

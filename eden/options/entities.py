@@ -235,9 +235,14 @@ _SOL_PARAMS_ERROR = (
 
 
 def _extract_sol_params_items(value: object) -> tuple[object, ...] | None:
+    """Return elements from a tuple, list, or 1-D array/tensor; raise on N-D arrays/tensors."""
     if isinstance(value, (tuple, list)):
         return tuple(value)
-    if isinstance(value, np.ndarray) and value.ndim == 1:
+    # Duck-type array/tensor (np.ndarray, torch.Tensor) without importing torch eagerly at options import time.
+    ndim = getattr(value, "ndim", None)
+    if isinstance(ndim, int) and hasattr(value, "tolist"):
+        if ndim != 1:
+            raise ValueError(f"{_SOL_PARAMS_ERROR}, got {ndim}-D {type(value).__name__}: {value!r}.")
         return tuple(value.tolist())
     return None
 
@@ -266,8 +271,9 @@ def _expand_sol_params_after(
 def normalize_sol_params(value: object) -> tuple[float, float, float, float, float, float, float]:
     """Normalize a 2-tuple ``(timeconst, dampratio)`` or 7-tuple of solver params to a 7-tuple of floats.
 
-    Accepts a 2- or 7-element ``tuple``, ``list``, or 1-D ``np.ndarray``; 2-element inputs are
-    expanded with :data:`DEFAULT_SOLIMP`. Raises :class:`ValueError` on any other length or type.
+    Accepts a 2- or 7-element ``tuple``, ``list``, or 1-D array/tensor (``np.ndarray`` / ``torch.Tensor``);
+    2-element inputs are expanded with :data:`DEFAULT_SOLIMP`. Raises :class:`ValueError` on any other
+    shape, length, or type.
     """
     items = _extract_sol_params_items(value)
     if items is None:

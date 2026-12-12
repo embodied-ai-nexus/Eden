@@ -863,25 +863,33 @@ def test_capsule_and_ellipsoid_primitives_validate_and_build_morphs():
 def test_sol_params_accepts_two_tuple_shorthand_and_expands_defaults(tmp_path):
     """A 2-tuple ``(timeconst, dampratio)`` expands to MuJoCo/Genesis's canonical 7-tuple and round-trips cleanly."""
     import numpy as np
+    import torch
 
-    from eden.options.entities import DEFAULT_SOLIMP
+    from eden.options.entities import DEFAULT_SOLIMP, normalize_sol_params
 
     box = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": (0.005, 1.0)})
     expected = (0.005, 1.0, *DEFAULT_SOLIMP)
     assert box.default_geoms_sol_params == {"*": expected}
 
-    # Lists, 1-D numpy arrays, and arbitrary iterables also expand to the canonical 7-tuple.
-    for shorthand in ([0.005, 1.0], np.array([0.005, 1.0]), (x for x in (0.005, 1.0))):
+    # Lists, 1-D numpy arrays, 1-D torch tensors, and arbitrary iterables all expand to the canonical 7-tuple.
+    for shorthand in (
+        [0.005, 1.0],
+        np.array([0.005, 1.0]),
+        torch.tensor([0.005, 1.0], dtype=torch.float64),
+        (x for x in (0.005, 1.0)),
+    ):
         assert BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": shorthand}).default_geoms_sol_params == {
             "*": expected
         }
+    assert normalize_sol_params(torch.tensor([0.005, 1.0], dtype=torch.float64)) == expected
 
-    # Explicit 7-tuple (and 7-element 1-D array) stay untouched.
+    # Explicit 7-tuple (and 7-element 1-D array/tensor) stay untouched.
     custom = (0.002, 1.0, 0.95, 0.999, 0.001, 0.5, 2.0)
     box7 = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={".*": custom})
     assert box7.default_geoms_sol_params == {".*": custom}
     box7_arr = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={".*": np.array(custom)})
     assert box7_arr.default_geoms_sol_params == {".*": custom}
+    assert normalize_sol_params(torch.tensor(custom, dtype=torch.float64)) == custom
 
     # Equality sol_params also accepts the 2-tuple shorthand (and keeps None as None).
     ent = EntityOptions(file="x.urdf", default_equalities_sol_params=(0.004, 0.9))
@@ -920,11 +928,24 @@ def test_sol_params_rejects_lengths_other_than_two_or_seven(bad):
         BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": bad})
 
 
-def test_sol_params_rejects_invalid_ndarray_length():
+def test_sol_params_rejects_invalid_array_and_tensor_shapes():
     import numpy as np
+    import torch
 
-    with pytest.raises(ValidationError, match=r"2-tuple.*7-tuple"):
-        BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": np.array([0.005, 1.0, 0.9])})
+    from eden.options.entities import normalize_sol_params
+
+    for bad in (
+        np.array([0.005, 1.0, 0.9]),
+        np.array(0.005),
+        np.array([[0.005], [1.0]]),
+        np.array([[0.005, 1.0]]),
+        torch.tensor([0.005, 1.0, 0.9]),
+        torch.tensor([[0.005], [1.0]]),
+    ):
+        with pytest.raises(ValidationError, match=r"2-tuple.*7-tuple"):
+            BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": bad})
+        with pytest.raises(ValueError, match=r"2-tuple.*7-tuple"):
+            normalize_sol_params(bad)
 
 
 def test_sol_params_two_tuple_with_glob_star_applies_at_build():
@@ -957,10 +978,19 @@ def test_sol_params_two_tuple_with_glob_star_applies_at_build():
         mutated_sol = env.entities["mutated_box"].geoms[0].get_sol_params().cpu()
         torch.testing.assert_close(mutated_sol, torch.tensor([0.006, 0.8, 0.9, 0.95, 0.001, 0.5, 2.0]))
 
-        # set_contact_sol_params accepts the same 2-tuple shorthand and rejects other lengths.
+        # set_contact_sol_params accepts 2-tuple shorthands and 1-D torch tensors, and rejects other lengths.
         set_contact_sol_params(env, None, sol_params=(0.008, 0.9), entity_links={"box": None})
         event_sol = env.entities["box"].geoms[0].get_sol_params().cpu()
         torch.testing.assert_close(event_sol, torch.tensor([0.008, 0.9, 0.9, 0.95, 0.001, 0.5, 2.0]))
+
+        set_contact_sol_params(env, None, sol_params=mutated_sol, entity_links={"box": None})
+        torch.testing.assert_close(env.entities["box"].geoms[0].get_sol_params().cpu(), mutated_sol)
+
+        set_contact_sol_params(env, None, sol_params=torch.tensor([0.005, 0.7]), entity_links={"box": None})
+        torch.testing.assert_close(
+            env.entities["box"].geoms[0].get_sol_params().cpu(),
+            torch.tensor([0.005, 0.7, 0.9, 0.95, 0.001, 0.5, 2.0]),
+        )
         with pytest.raises(ValueError, match=r"2-tuple.*7-tuple"):
             set_contact_sol_params(env, None, sol_params=(0.008, 0.9, 0.9), entity_links={"box": None})
     finally:
