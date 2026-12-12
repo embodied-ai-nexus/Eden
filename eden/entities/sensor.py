@@ -96,7 +96,8 @@ class Sensor(ConfigurableMixin[SensorOptions]):
                 hint="SensorOptions.attach_entity_name names it; set it to one of those.",
             )
             anchor = entity.get_link(self.attach_link_name) if self.attach_link_name else entity._entity
-            sensor_opts = _without_written_attachment(sensor_opts)
+            if sensor_opts is not None:
+                sensor_opts = _without_written_attachment(sensor_opts)
         elif self.attach_link_name:
             raise ValueError("Should provide attach_entity_name if attach_link_name is provided.")
 

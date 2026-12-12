@@ -285,6 +285,7 @@ class NyxSplatEnvBase(EnvBase[EdenNyxSplatConfig]):
         import math
         import os
         import tempfile
+        import threading
 
         b = max(0.0, min(1.0, float(brightness)))
         # Per user (same reason as write_nyx_camera_profile): shared /tmp folders are not cross-user writable.
@@ -310,7 +311,7 @@ class NyxSplatEnvBase(EnvBase[EdenNyxSplatConfig]):
         # uncompressed scanlines are also accepted by spec-compliant readers.
         body = pixel * (width * height)
         os.makedirs(folder, exist_ok=True)
-        partial = f"{cache_path}.{os.getpid()}.tmp"
+        partial = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(partial, "wb") as f:
             f.write(header + body)
         os.replace(partial, cache_path)  # atomic: a concurrent reader never sees half a file

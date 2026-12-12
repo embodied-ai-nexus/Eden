@@ -88,5 +88,9 @@ def test_a_paint_overlay_with_no_colour_is_left_to_its_metric():
 
 
 def test_cameras_options_rejects_non_mapping_entry_naming_key():
+    from types import MappingProxyType
+
+    opts = CamerasOptions(front=MappingProxyType({"cam_fov": 60.0}))
+    assert opts.front.cam_fov == 60.0
     with pytest.raises(TypeError, match=r"CamerasOptions entry 'front'.*got 'bad' \(str\)"):
         CamerasOptions(front="bad")

@@ -1,5 +1,6 @@
 """Camera and multi-camera configuration options."""
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from genesis.options.vis import FisheyeLens, ThinLens
@@ -214,11 +215,11 @@ class CamerasOptions(DynamicConfigurableOptions):
         for key, entity in data.items():
             if isinstance(entity, CameraOptions):
                 entity_data[key] = entity
-            elif isinstance(entity, dict):
+            elif isinstance(entity, Mapping):
                 entity_data[key] = CameraOptions(**entity)
             else:
                 raise TypeError(
-                    f"CamerasOptions entry {key!r} expects a CameraOptions or dict of CameraOptions fields; "
+                    f"CamerasOptions entry {key!r} expects a CameraOptions or mapping of CameraOptions fields; "
                     f"got {entity!r} ({type(entity).__name__})."
                 )
 

@@ -274,17 +274,23 @@ class MochiSoftEntity(Entity):
 
     def set_com_offset(self, offset, envs_idx=None):
         """Translate the body by an offset of its rest positions, shape ``(3,)`` or ``(B, 3)``."""
-        offset = torch.as_tensor(offset)
-        if (
-            offset.shape[-1] != 3
-            or offset.ndim > 2
-            or (offset.ndim == 2 and offset.shape[0] == self.n_vertices and self.n_vertices != self._env.num_envs)
-        ):
+        init_positions = torch.as_tensor(self.init_positions, dtype=gs.tc_float, device=self.device)
+        offset = torch.as_tensor(offset, dtype=gs.tc_float, device=self.device)
+        expected_envs = (
+            self._env.num_envs if envs_idx is None else len(self._entity._solver._sim.sanitize_envs_idx(envs_idx))
+        )
+        looks_like_vertices = (
+            offset.ndim == 2 and offset.shape[0] == self.n_vertices and self.n_vertices != expected_envs
+        )
+        if offset.ndim not in (1, 2) or offset.shape[-1] != 3 or looks_like_vertices:
             raise ValueError(
                 f"set_com_offset expects (3,) or (num_envs, 3); got {tuple(offset.shape)}. For absolute "
                 f"per-vertex positions (vertex dim {self.n_vertices}) use set_vertex_positions()."
             )
-        self._entity.set_position(offset, envs_idx=envs_idx)
+        # Forward explicit per-vertex positions: (3,) -> (n_vertices, 3), (B, 3) -> (B, n_vertices, 3).
+        # Passing raw 2D offsets to `_entity.set_position` would misread a (B, 3) offset as per-vertex
+        # positions whenever B == n_vertices (e.g. num_envs == n_vertices or len(envs_idx) == n_vertices).
+        self._entity.set_position(init_positions + offset.unsqueeze(-2), envs_idx=envs_idx)
 
     def set_vertex_positions(self, pos, envs_idx=None):
         """Set absolute world vertex positions, shape ``(n_vertices, 3)`` or ``(B, n_vertices, 3)``."""

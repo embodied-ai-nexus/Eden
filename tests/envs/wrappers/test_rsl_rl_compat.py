@@ -258,7 +258,13 @@ def test_runner_expects_stats_reads_a_release_without_a_logger_module_as_older_t
 
 
 def test_current_and_next_start_iteration_handle_none_and_int():
+    from rsl_rl.runners import OnPolicyRunner
+
     class _StubRunner:
+        def __init__(self, it):
+            self.current_learning_iteration = it
+
+    class _OnPolicyStub(OnPolicyRunner):
         def __init__(self, it):
             self.current_learning_iteration = it
 
@@ -267,3 +273,6 @@ def test_current_and_next_start_iteration_handle_none_and_int():
     assert current_iteration(object()) == 0
     assert next_start_iteration(_StubRunner(None)) == 0
     assert next_start_iteration(_StubRunner(5)) == 5
+    assert next_start_iteration(_OnPolicyStub(None)) == 0
+    expected_on_policy_next = 6 if detect_rsl_rl_version() >= (6, 1) else 5
+    assert next_start_iteration(_OnPolicyStub(5)) == expected_on_policy_next
