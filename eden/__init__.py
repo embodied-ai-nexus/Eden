@@ -187,7 +187,7 @@ def init(
     backend=_DEFAULT_BACKEND,
     initialize_genesis: bool = True,
     debug: bool = False,
-    logging_level: int | None = None,
+    logging_level: int | str | None = None,
     logger_verbose_time: bool = False,
     log_root_path: str | None = None,
     run_name: str = "",

@@ -675,7 +675,7 @@ class EdenSplatRLConfig(EdenRLConfig):
     The RL counterpart of :class:`EdenSplatConfig`: the same gsplat splat background plus the full
     reward/termination/command/curriculum/runner surface of :class:`EdenRLConfig`. The env↔env
     split mirrors ``EnvBase`` / ``RLEnvBase``; the single-vs-batched rendering choice is orthogonal
-    and lives on the camera (:class:`~eden.options.splat.SplatOptions.camera_mode`).
+    and lives on the camera (:attr:`~eden.options.splat.SplatOptions.camera_mode`).
 
     Parameters
     ----------

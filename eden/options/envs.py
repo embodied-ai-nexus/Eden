@@ -224,7 +224,7 @@ class EnvOptions(ConfigurableOptions):
         Holosoma-style PPO runner that bootstraps from ``V(s_{t+1}^{phys})``
         instead of rsl_rl's ``V(s_t)`` proxy.
 
-    cuda_graph_options: CudaGraphOptions | None = None
+    cuda_graph_options: CudaGraphOptions | None, optional
         Replay the graded phase of ``RLEnvBase.step`` — ``metric_manager.compute``, the observation
         terms' ``post_physics_refresh``, ``termination_manager.compute`` and ``reward_manager.compute`` —
         from a CUDA graph instead of launching its kernels one by one; ``None`` (the default)
@@ -240,19 +240,19 @@ class EnvOptions(ConfigurableOptions):
         training-throughput switch: the replay commands (``eden inference``, ``eden export``,
         ``eden deploy``) reset it in a run's config (see :attr:`training_only_fields`).
 
-    coupler_options : gs.options.BaseCouplerOptions | None = None
+    coupler_options : gs.options.BaseCouplerOptions | None, optional
         The options configuring the coupler. Defaults to None (LegacyCouplerOptions).
 
-    fem_options: gs.options.FEMOptions | None = None
+    fem_options: gs.options.FEMOptions | None, optional
         The options configuring the fem_solver. Defaults to None.
-    mpm_options: gs.options.MPMOptions | None = None
+    mpm_options: gs.options.MPMOptions | None, optional
         The options configuring the mpm_solver. Defaults to None.
-    sph_options: gs.options.SPHOptions | None = None
+    sph_options: gs.options.SPHOptions | None, optional
         The options configuring the sph_solver. Defaults to None.
-    pbd_options: gs.options.PBDOptions | None = None
+    pbd_options: gs.options.PBDOptions | None, optional
         The options configuring the pbd_solver (Position-Based Dynamics: liquids,
         cloth, soft bodies, free particles). Defaults to None.
-    mochi_options: MochiOptions | None = None
+    mochi_options: MochiOptions | None, optional
         The options configuring the mochi_solver (Meta's implicit multi-physics solver:
         rigid/articulated bodies, tetrahedral solids, shells and rods in one Newton system
         with penalty contact). A scene with a Mochi entity may hold only Mochi and kinematic

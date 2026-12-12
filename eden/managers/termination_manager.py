@@ -59,6 +59,8 @@ SOLVER_ERROR_KEY = "solver_error"
 
 
 class TerminationManager(FlatManagerBase[TerminationManagerOptions]):
+    """Evaluates termination and time-out terms each step and aggregates ``terminated`` / ``truncated`` masks."""
+
     _registry = TERMINATION_TERM_REGISTRY
 
     def __init__(self, env: EnvBase, options: TerminationManagerOptions):
