@@ -351,9 +351,14 @@ bundles all three so callers rarely need raw indices at all:
 
 | Space | Comes from | Use it for |
 |---|---|---|
-| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit()`, and every full-width `get_dofs_*()` read |
-| **Jacobian column** | `find_named_dofs(...).jacobian_columns`, or pass `dofs=sel` to `get_jacobian()` | the columns of `get_jacobian()` (automatically shifted by `+6` on a floating base and `0` on an immobile base) |
-| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local`, or `find_named_dofs_idx_local` for an uncontrolled joint | raw Genesis-level `dofs_idx_local=` calls (Eden's `get_dofs_*` / `set_dofs_*` / `control_dofs_*` / `inverse_kinematics` also accept the `DofSelection` directly) |
+| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` (GPU tensor) / `.column_indices` (host `tuple[int, ...]`) | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit()`, and every full-width `get_dofs_*()` read |
+| **Jacobian column** | `find_named_dofs(...).jacobian_columns` / `.jacobian_column_indices`, or pass `dofs=sel` to `get_jacobian()` | the columns of `get_jacobian()` (automatically shifted by `+6` on a floating base and `0` on an immobile base) |
+| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local` / `.local_indices`, or `find_named_dofs_idx_local` for an uncontrolled joint | raw Genesis-level `dofs_idx_local=` calls (Eden's `get_dofs_*` / `set_dofs_*` / `control_dofs_*` / `inverse_kinematics` also accept the `DofSelection` directly) |
+
+For NumPy arrays and Python loops, use the host-side `tuple[int, ...]` fields (`column_indices`,
+`local_indices`, `jacobian_column_indices`) rather than `list(dofs.columns)`: iterating a 1-D CUDA tensor
+yields 0-D CUDA tensors that raise `TypeError` on NumPy indexing, whereas the host tuples are populated
+during resolution with zero device-to-host sync.
 
 `get_jacobian` is column space offset by the base. On an entity whose base can move, its first six columns are
 the free base joint's DOFs and the joints follow in `dofs_name` order, so joint column `c` is Jacobian column
