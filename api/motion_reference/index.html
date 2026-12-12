@@ -11754,7 +11754,7 @@ through :meth:<code>resetting</code> (see :meth:<code>fill_data</code>).</p>
 <p>When any motion term sets <code>freeze_at_timestep_zero_prob &gt; 0</code>, envs
 currently at <code>_timestamp == 0</code> and assigned to that term are
 per-step-randomly held at 0 (re-rolled every step — see
-:class:<code>MotionTermOptions.freeze_at_timestep_zero_prob</code>).</p>
+:attr:<code>MotionTermOptions.freeze_at_timestep_zero_prob</code>).</p>
 
 
             <details class="mkdocstrings-source">
@@ -11795,7 +11795,7 @@ per-step-randomly held at 0 (re-rolled every step — see
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1664"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1664" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1664"></a><span class="sd">    When any motion term sets ``freeze_at_timestep_zero_prob &gt; 0``, envs</span>
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1665"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1665" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1665"></a><span class="sd">    currently at ``_timestamp == 0`` and assigned to that term are</span>
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1666"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1666" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1666"></a><span class="sd">    per-step-randomly held at 0 (re-rolled every step — see</span>
-</span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1667"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1667" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1667"></a><span class="sd">    :class:`MotionTermOptions.freeze_at_timestep_zero_prob`).</span>
+</span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1667"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1667" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1667"></a><span class="sd">    :attr:`MotionTermOptions.freeze_at_timestep_zero_prob`).</span>
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1668"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1668" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1668"></a><span class="sd">    """</span>
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1669"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1669" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1669"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">_advance_timestamp</span><span class="p">(</span><span class="n">dt</span><span class="p">)</span>
 </span><span id="eden.managers.motion_manager.MotionManager.compute--source--__span-0-1670"><a id="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1670" name="eden.managers.motion_manager.MotionManager.compute--source--__codelineno-0-1670"></a>    <span class="c1"># Blend the death-bin failure counts recorded at the previous reset</span>

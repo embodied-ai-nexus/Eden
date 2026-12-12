@@ -38003,7 +38003,7 @@ fields and register in :data:<code>COMPOSITE_ROBOT_REGISTRY</code>; the useful d
 the real end-effector's mass and not that plus a moulded phantom one.</p>
 <p>Everything a controller needs is a shortcut property over the sub-options, so the DOF lists
 and grasp links cannot drift from the robot definitions::</p>
-<div class="language-text highlight"><pre><span></span><code>JointPositionAction.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
+<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
 DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
 </code></pre></div>
 <p>A gripper-ended rig reads its open/close targets off the sub-option
@@ -41844,7 +41844,7 @@ wrist, each welded to the asset's own <code>*_hand_mount</code> flange frame::</
 </code></pre></div>
 <p>The rig exposes what a controller needs as shortcut properties over the sub-options, so
 the DOF lists and fingertip links cannot drift from the robot definitions::</p>
-<div class="language-text highlight"><pre><span></span><code>JointPositionAction.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
+<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
 DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
 </code></pre></div>
 

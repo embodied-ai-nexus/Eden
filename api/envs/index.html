@@ -14470,7 +14470,7 @@ backgrounds and Genesis entities.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -14479,7 +14479,7 @@ backgrounds and Genesis entities.</p>
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.Lines">Lines</span></code>
                   </span>
                 </p>
             </td>
@@ -14529,7 +14529,7 @@ backgrounds and Genesis entities.</p>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-28"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-28" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-28"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-29"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-29" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-29"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-30"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-30" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-30"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-31"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-31" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-31"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-31"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-31" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-31"></a><span class="sd">    marker : genesis.engine.render_context.Lines</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-32"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-32" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-32"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-33"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-33" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-33"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__span-0-34"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-34" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_line--source--__codelineno-0-34"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_line</span><span class="p">(</span><span class="n">start</span><span class="p">,</span> <span class="n">end</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">color</span><span class="p">)</span>
@@ -15578,7 +15578,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -15587,7 +15587,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.StaticMeshBatch">StaticMeshBatch</span></code>
                   </span>
                 </p>
             </td>
@@ -15635,7 +15635,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-178"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-178" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-178"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-179"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-179" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-179"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-180"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-180" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-180"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-181"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-181" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-181"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-181"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-181" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-181"></a><span class="sd">    marker : genesis.engine.render_context.StaticMeshBatch</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-182"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-182" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-182"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-183"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-183" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-183"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__span-0-184"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-184" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_mesh--source--__codelineno-0-184"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_mesh</span><span class="p">(</span><span class="n">mesh</span><span class="p">,</span> <span class="n">pos</span><span class="p">,</span> <span class="n">T</span><span class="p">)</span>
@@ -15739,7 +15739,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -15748,7 +15748,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.StaticMeshBatch">StaticMeshBatch</span></code>
                   </span>
                 </p>
             </td>
@@ -15794,7 +15794,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-199"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-199" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-199"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-200"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-200" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-200"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-201"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-201" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-201"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-202"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-202" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-202"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-202"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-202" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-202"></a><span class="sd">    marker : genesis.engine.render_context.StaticMeshBatch</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-203"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-203" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-203"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-204"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-204" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-204"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__span-0-205"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-205" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_sphere--source--__codelineno-0-205"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_sphere</span><span class="p">(</span><span class="n">pos</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">color</span><span class="p">)</span>
@@ -15898,7 +15898,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -15907,7 +15907,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.Points">Points</span></code>
                   </span>
                 </p>
             </td>
@@ -15953,7 +15953,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-220"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-220" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-220"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-221"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-221" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-221"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-222"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-222" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-222"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-223"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-223" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-223"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-223"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-223" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-223"></a><span class="sd">    marker : genesis.engine.render_context.Points</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-224"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-224" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-224"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-225"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-225" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-225"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__span-0-226"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-226" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_spheres--source--__codelineno-0-226"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_spheres</span><span class="p">(</span><span class="n">poss</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">color</span><span class="p">)</span>
@@ -16077,7 +16077,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -16086,7 +16086,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.StaticMeshBatch">StaticMeshBatch</span></code>
                   </span>
                 </p>
             </td>
@@ -16148,7 +16148,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-249"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-249" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-249"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-250"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-250" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-250"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-251"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-251" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-251"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-252"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-252" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-252"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-252"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-252" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-252"></a><span class="sd">    marker : genesis.engine.render_context.StaticMeshBatch</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-253"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-253" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-253"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-254"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-254" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-254"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__span-0-255"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-255" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_box--source--__codelineno-0-255"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_box</span><span class="p">(</span><span class="n">bounds</span><span class="p">,</span> <span class="n">color</span><span class="p">,</span> <span class="n">wireframe</span><span class="o">=</span><span class="n">wireframe</span><span class="p">,</span> <span class="n">wireframe_radius</span><span class="o">=</span><span class="n">wireframe_radius</span><span class="p">)</span>
@@ -16232,7 +16232,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
       <tbody>
           <tr class="doc-section-item">
             <td>
-                <code>node</code>
+                <code>marker</code>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
@@ -16241,7 +16241,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
                 <p>
                   <span class="doc-returns-annotation">
                     <b>TYPE:</b>
-                      <code><span title="pyrender.mesh.Mesh">Mesh</span></code>
+                      <code><span title="genesis.engine.render_context.Points">Points</span></code>
                   </span>
                 </p>
             </td>
@@ -16283,7 +16283,7 @@ without <code>sensor_options</code> or a raw Genesis <code>gs.vis.camera.Camera<
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-268"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-268" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-268"></a>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-269"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-269" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-269"></a><span class="sd">    Returns</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-270"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-270" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-270"></a><span class="sd">    -------</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-271"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-271" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-271"></a><span class="sd">    node : pyrender.mesh.Mesh</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-271"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-271" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-271"></a><span class="sd">    marker : genesis.engine.render_context.Points</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-272"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-272" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-272"></a><span class="sd">        The created debug object.</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-273"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-273" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-273"></a><span class="sd">    """</span>
 </span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__span-0-274"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-274" name="eden.envs.draw_debug_mixin.DrawDebugMixin.draw_debug_points--source--__codelineno-0-274"></a>    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">draw_debug_points</span><span class="p">(</span><span class="n">poss</span><span class="p">,</span> <span class="n">colors</span><span class="p">)</span>
@@ -16713,12 +16713,58 @@ trajectory.</p>
 
     <div class="doc doc-contents ">
 
+        <p>Remove a single debug marker previously returned by a <code>draw_debug_*</code> call.</p>
+
+
+<table>
+      <thead>
+        <tr>
+          <th><span class="doc-section-title">PARAMETER</span></th>
+          <th><span>DESCRIPTION</span></th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>node</code>
+            </td>
+            <td class="doc-param-details">
+              <div class="doc-md-description">
+                <p>The debug marker object returned by <code>draw_debug_*</code>.</p>
+              </div>
+              <p>
+                  <span class="doc-param-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" title="&lt;code&gt;typing.Any&lt;/code&gt;" href="https://docs.python.org/3/library/typing.html#typing.Any">Any</a></code>
+                  </span>
+              </p>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/envs/draw_debug_mixin.py</code></summary>
               <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-339">339</a></span>
-<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340">340</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-339"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-339" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-339"></a><span class="k">def</span><span class="w"> </span><span class="nf">clear_debug_object</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">node</span><span class="p">):</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-340"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">clear_debug_object</span><span class="p">(</span><span class="n">node</span><span class="p">)</span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340">340</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-341">341</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-342">342</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-343">343</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-344">344</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-345">345</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-346">346</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-347">347</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-348">348</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-339"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-339" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-339"></a><span class="nd">@assert_built</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-340"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-340"></a><span class="k">def</span><span class="w"> </span><span class="nf">clear_debug_object</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">node</span><span class="p">):</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-341"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-341" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-341"></a><span class="w">    </span><span class="sd">"""Remove a single debug marker previously returned by a ``draw_debug_*`` call.</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-342"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-342" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-342"></a>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-343"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-343" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-343"></a><span class="sd">    Parameters</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-344"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-344" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-344"></a><span class="sd">    ----------</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-345"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-345" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-345"></a><span class="sd">    node : Any</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-346"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-346" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-346"></a><span class="sd">        The debug marker object returned by ``draw_debug_*``.</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-347"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-347" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-347"></a><span class="sd">    """</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__span-0-348"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-348" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_object--source--__codelineno-0-348"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">clear_debug_object</span><span class="p">(</span><span class="n">node</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -16738,12 +16784,18 @@ trajectory.</p>
 
     <div class="doc doc-contents ">
 
+        <p>Remove all debug markers currently drawn in the scene.</p>
+
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/envs/draw_debug_mixin.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-342">342</a></span>
-<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-343">343</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-342"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-342" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-342"></a><span class="k">def</span><span class="w"> </span><span class="nf">clear_debug_objects</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-343"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-343" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-343"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">clear_debug_objects</span><span class="p">()</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-350">350</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-351">351</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-352">352</a></span>
+<span class="normal"><a href="#eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-353">353</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-350"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-350" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-350"></a><span class="nd">@assert_built</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-351"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-351" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-351"></a><span class="k">def</span><span class="w"> </span><span class="nf">clear_debug_objects</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-352"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-352" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-352"></a><span class="w">    </span><span class="sd">"""Remove all debug markers currently drawn in the scene."""</span>
+</span><span id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__span-0-353"><a id="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-353" name="eden.envs.draw_debug_mixin.DrawDebugMixin.clear_debug_objects--source--__codelineno-0-353"></a>    <span class="bp">self</span><span class="o">.</span><span class="n">scene</span><span class="o">.</span><span class="n">clear_debug_objects</span><span class="p">()</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>

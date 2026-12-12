@@ -8112,7 +8112,7 @@ near-black), and it bakes the light count at <code>scene.build()</code> time —
 lights must be registered via <code>gs.Scene.add_light</code> <em>before</em> the build.
 The raw genesis <code>gs.renderers.BatchRenderer</code> has no <code>lights</code> field, so
 this eden subclass carries them declaratively (mirroring
-:class:<code>RayTracerOptions.lights</code>); :class:<code>eden.envs.base.EnvBase</code> applies
+:attr:<code>RayTracerOptions.lights</code>); :class:<code>eden.envs.base.EnvBase</code> applies
 them right after scene creation.</p>
 
 

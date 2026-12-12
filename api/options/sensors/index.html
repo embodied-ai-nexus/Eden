@@ -5935,8 +5935,8 @@ or one of Eden's <a href="../../engine/#audio-sensors">engine sensors</a>) and s
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Resolved at env build into the nested sensor's <code>track_link_idx</code> (global link indices)
-when that sensor model defines <code>track_link_idx</code>. Each entry is a scene <code>entity_name</code> (all
+                <p>Resolved at env build into the nested sensor's <code>track_link_idx</code> (<code>gs.indices.Link</code>
+selectors) when that sensor model defines <code>track_link_idx</code>. Each entry is a scene <code>entity_name</code> (all
 links on that entity) or <code>entity_name/link_name</code> (one link). See <code>Sensor</code> for details.</p>
               </div>
               <p>
@@ -5954,7 +5954,7 @@ links on that entity) or <code>entity_name/link_name</code> (one link). See <cod
             <td class="doc-param-details">
               <div class="doc-md-description">
                 <p>For contact sensors (<code>gs.sensors.Contact</code> / <code>gs.sensors.ContactForce</code>), resolved at env
-build into the nested sensor's <code>filter_link_idx</code> (global link indices): contacts whose
+build into the nested sensor's <code>filter_link_idx</code> (<code>gs.indices.Link</code> selectors): contacts whose
 counterpart link is one of these are ignored, as if that link were not touching. Same token
 grammar as <code>track_link_names</code> (<code>entity_name</code> for all its links, <code>entity_name/link_name</code>
 for one). See <code>Sensor</code> for details.</p>

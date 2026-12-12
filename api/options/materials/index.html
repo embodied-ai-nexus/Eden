@@ -10851,10 +10851,14 @@ Default is None.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Particle sampler ('pbs', 'regular', 'random'). Note that 'pbs' is only supported on Linux x86 for now. Defaults
-to 'pbs' on supported platforms, 'random' otherwise.</p>
+                <p>Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
+platforms and 'random' otherwise).</p>
               </div>
               <p>
+                  <span class="doc-param-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/stdtypes.html#str">str</a> | None</code>
+                  </span>
               </p>
             </td>
           </tr>
@@ -11191,10 +11195,14 @@ to 'pbs' on supported platforms, 'random' otherwise.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Particle sampler ('pbs', 'regular', 'random'). Note that 'pbs' is only supported on Linux x86 for now. Defaults
-to 'pbs' on supported platforms, 'random' otherwise.</p>
+                <p>Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
+platforms and 'random' otherwise).</p>
               </div>
               <p>
+                  <span class="doc-param-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/stdtypes.html#str">str</a> | None</code>
+                  </span>
               </p>
             </td>
           </tr>
@@ -11648,10 +11656,14 @@ to 'pbs' on supported platforms, 'random' otherwise.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Particle sampler ('pbs', 'regular', 'random'). Note that 'pbs' is only supported on Linux x86 for now. Defaults
-to 'pbs' on supported platforms, 'random' otherwise.</p>
+                <p>Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
+platforms and 'random' otherwise).</p>
               </div>
               <p>
+                  <span class="doc-param-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/stdtypes.html#str">str</a> | None</code>
+                  </span>
               </p>
             </td>
           </tr>
@@ -11988,10 +12000,14 @@ to 'pbs' on supported platforms, 'random' otherwise.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Particle sampler ('pbs', 'regular', 'random'). Note that 'pbs' is only supported on Linux x86 for now. Defaults
-to 'pbs' on supported platforms, 'random' otherwise.</p>
+                <p>Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
+platforms and 'random' otherwise).</p>
               </div>
               <p>
+                  <span class="doc-param-annotation">
+                    <b>TYPE:</b>
+                      <code><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/stdtypes.html#str">str</a> | None</code>
+                  </span>
               </p>
             </td>
           </tr>
@@ -14991,6 +15007,8 @@ The shared contact parameters below are combined per contact pair as documented 
 
     <div class="doc doc-contents ">
 
+        <p>Coulomb friction coefficient. Combined per contact pair as the geometric mean of the two bodies' values.</p>
+
     </div>
 
 </div>
@@ -15013,6 +15031,10 @@ The shared contact parameters below are combined per contact pair as documented 
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Contact pressure per unit penetration (Pa/m) once the smooth ramp is fully active. The default 1e9 makes
+the Newton system ill-conditioned in single precision — run Mochi scenes with <code>en.init(precision="64")</code>,
+or lower it (light cloth uses 1e7).</p>
 
     </div>
 
@@ -15037,6 +15059,8 @@ The shared contact parameters below are combined per contact pair as documented 
 
     <div class="doc doc-contents ">
 
+        <p>Half-width (m) of the smooth pressure ramp; the full ramp spans twice this. Taken from the collider side.</p>
+
     </div>
 
 </div>
@@ -15059,6 +15083,9 @@ The shared contact parameters below are combined per contact pair as documented 
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Signed distance (m) at which contact pressure starts to build; positive values form a contact skin above
+the surface. Taken from the collider side of a pair.</p>
 
     </div>
 
@@ -15083,6 +15110,8 @@ The shared contact parameters below are combined per contact pair as documented 
 
     <div class="doc doc-contents ">
 
+        <p>Sliding speed (m/s) below which Coulomb friction is regularized.</p>
+
     </div>
 
 </div>
@@ -15105,6 +15134,8 @@ The shared contact parameters below are combined per contact pair as documented 
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Tangential viscous friction coefficient (s/m).</p>
 
     </div>
 
@@ -15129,6 +15160,9 @@ The shared contact parameters below are combined per contact pair as documented 
 
     <div class="doc doc-contents ">
 
+        <p>Normal impact damping (s/m), the restitution knob: the coefficient of restitution <code>e</code> at impact speed
+<code>v</code> follows from <code>c = (1-e)(1+4.5e)/(e(1+8e/3))/v</code>.</p>
+
     </div>
 
 </div>
@@ -15151,6 +15185,9 @@ The shared contact parameters below are combined per contact pair as documented 
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Cosine threshold above which a contact whose normal aligns with the collider normal is dropped (escape
+hatch for embedded bodies). Taken from the collider side of a pair.</p>
 
     </div>
 
@@ -15175,6 +15212,8 @@ The shared contact parameters below are combined per contact pair as documented 
 
     <div class="doc doc-contents ">
 
+        <p>Whether gravity acts on this body.</p>
+
     </div>
 
 </div>
@@ -15197,6 +15236,8 @@ The shared contact parameters below are combined per contact pair as documented 
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Contact layer name; pairs of layers are switched with <code>env.mochi_solver.enable_layer_contact</code>.</p>
 
     </div>
 
@@ -15237,7 +15278,9 @@ The shared contact parameters below are combined per contact pair as documented 
 them on <code>Mochi.Rigid</code>; gravity is switched per body with <code>has_gravity</code>). Entities carrying
 this material build as :class:<code>~eden.entities.mochi.MochiRigidEntity</code>, which keeps the whole
 rigid-entity API (DOFs, PD control, IK, <code>attach_to</code>) minus force ranges, friction loss and
-constraint-solver parameters, which the solver never reads.</p>
+constraint-solver parameters, which the solver never reads. Inherits shared contact
+parameters (<code>friction</code>, <code>penalty_coefficient</code>, <code>has_gravity</code>, <code>contact_layer</code>, etc.)
+from :class:<code>MochiMaterialOptions</code>.</p>
 
 
 <table>
@@ -15551,10 +15594,12 @@ the matching primitive morph (the solver raises at build otherwise). Default is 
 
         <p>Options for Mochi volumetric soft bodies (<code>eden.engine.solvers.mochi.materials.Elastic</code>).</p>
 <p>Linear tetrahedra with a stable neo-Hookean, Saint Venant-Kirchhoff or linear material, solved
-fully implicitly together with contact. Box / Sphere / Cylinder / Mesh morphs are tetrahedralized
-by tetgen (pass <code>morph={"maxvolume": ..., "nobisect": False}</code> on the primitive to refine); a
-<code>.node</code> (tetgen) or <code>.vtk</code> (legacy ASCII unstructured grid) file is read as-is. Entities
-build as :class:<code>~eden.entities.mochi.MochiSoftEntity</code>.</p>
+fully implicitly together with contact. Box / Sphere / Cylinder / Capsule / Ellipsoid / Mesh morphs
+are tetrahedralized by tetgen (pass <code>morph={"maxvolume": ..., "nobisect": False}</code> on the primitive
+to refine); a <code>.node</code> (tetgen) or <code>.vtk</code> (legacy ASCII unstructured grid) file is read as-is.
+Entities build as :class:<code>~eden.entities.mochi.MochiSoftEntity</code>. Inherits shared contact
+parameters (<code>friction</code>, <code>penalty_coefficient</code>, <code>has_gravity</code>, <code>contact_layer</code>, etc.)
+from :class:<code>MochiMaterialOptions</code>.</p>
 
 
 <table>
@@ -15954,7 +15999,9 @@ plus a Koiter-type bending term, both thickness-integrated from <code>E</code>, 
 at their vertices, which only other point-cloud bodies (cloths, rods) and — with
 <code>self_contact</code> — the shell itself feel; rigid bodies and solids touch the shell through its own
 contact samples. Consistently wound meshes are required. Light cloth has little inertia: use
-<code>penalty_coefficient=1e7</code>. Entities build as :class:<code>~eden.entities.mochi.MochiSoftEntity</code>.</p>
+<code>penalty_coefficient=1e7</code>. Entities build as :class:<code>~eden.entities.mochi.MochiSoftEntity</code>.
+Inherits shared contact parameters (<code>friction</code>, <code>penalty_coefficient</code>, <code>has_gravity</code>,
+<code>contact_layer</code>, etc.) from :class:<code>MochiMaterialOptions</code>.</p>
 
 
 <table>
@@ -16622,7 +16669,9 @@ five stiffness / inertia quantities derive from <code>E</code>, <code>nu</code>,
 given explicitly. Clamp a rod by fixing its first two nodes. Rods collide through samples on
 their centerline and act as colliders through node spheres of the rod radius, which only other
 point-cloud bodies (and the rod itself under <code>self_contact</code>) feel. Entities build as
-:class:<code>~eden.entities.mochi.MochiSoftEntity</code>.</p>
+:class:<code>~eden.entities.mochi.MochiSoftEntity</code>. Inherits shared contact parameters
+(<code>friction</code>, <code>penalty_coefficient</code>, <code>has_gravity</code>, <code>contact_layer</code>, etc.) from
+:class:<code>MochiMaterialOptions</code>.</p>
 
 
 <table>
