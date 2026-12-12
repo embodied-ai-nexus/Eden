@@ -16,7 +16,7 @@ import copy
 import functools
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import ClassVar, Literal, TypeAlias
+from typing import Annotated, ClassVar, Literal, TypeAlias
 
 import genesis as gs
 import numpy as np
@@ -31,7 +31,7 @@ from genesis.typing import (
     Vec2FType,
     Vec3FType,
 )
-from pydantic import Field, field_validator
+from pydantic import BeforeValidator, Field, field_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -224,10 +224,33 @@ def _has_own_value(options: BaseEntityOptions, name: str) -> bool:
     return getattr(options, name) != _unconfigured(name)
 
 
+# MuJoCo / Genesis default impedance parameters (dmin, dmax, width, mid, power) used when a
+# caller passes the 2-tuple ``(timeconst, dampratio)`` shorthand for ``sol_params``.
+DEFAULT_SOLIMP: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
+
+
+def _normalize_sol_params(value: object) -> object:
+    """Expand a 2-tuple ``(timeconst, dampratio)`` to a 7-tuple using :data:`DEFAULT_SOLIMP`."""
+    if isinstance(value, (tuple, list)):
+        if len(value) == 2:
+            return (*value, *DEFAULT_SOLIMP)
+        if len(value) == 7:
+            return tuple(value)
+        raise ValueError(
+            f"sol_params must be a 2-tuple (timeconst, dampratio) or a 7-tuple "
+            f"(timeconst, dampratio, dmin, dmax, width, mid, power), got {len(value)} values: {value!r}."
+        )
+    return value
+
+
 # Constraint solver parameters (timeconst, dampratio, dmin, dmax, width, mid, power);
-# see the MuJoCo "Solver parameters" docs. The fixed-length tuple makes Pydantic reject
-# a wrong element count at construction time.
-SolParamsType = tuple[float, float, float, float, float, float, float]
+# see the MuJoCo "Solver parameters" docs. Accepts either the full 7-tuple or the 2-tuple
+# ``(timeconst, dampratio)`` shorthand (expanded with MuJoCo/Genesis's default solimp),
+# and rejects any other length at construction time.
+SolParamsType: TypeAlias = Annotated[
+    tuple[float, float, float, float, float, float, float],
+    BeforeValidator(_normalize_sol_params),
+]
 
 
 def _validate_no_dofs_for_non_rigid_material(opts) -> None:
@@ -478,15 +501,19 @@ class BaseEntityOptions(ConfigurableOptions):
         Default DOF force limits.
     default_equalities_sol_params : SolParamsType | None
         Constraint solver parameters ``(timeconst, dampratio, dmin, dmax, width, mid,
-        power)`` applied to **all** of the entity's equality constraints (loop closures,
-        joint couplings) at build. Note genesis clamps ``timeconst`` to ``2*substep_dt``,
-        so a stiff value needs a matching ``sim_dt``/``sim_substeps``.
+        power)`` — or the 2-tuple shorthand ``(timeconst, dampratio)``, which fills
+        MuJoCo/Genesis's default impedance ``(0.9, 0.95, 0.001, 0.5, 2.0)`` — applied to
+        **all** of the entity's equality constraints (loop closures, joint couplings) at
+        build. Note genesis clamps ``timeconst`` to ``2*substep_dt``, so a stiff value
+        needs a matching ``sim_dt``/``sim_substeps``.
     default_geoms_sol_params : dict[str, SolParamsType]
-        Constraint solver parameters for the collision geoms of links matching each
-        key (exact name, glob, or regex — same semantics as ``collision_link_patterns``).
-        Note genesis mixes a contact pair's parameters as the *mean* of its two geoms'
-        values (MuJoCo geom ``priority`` is not honored), so the partner geom should be
-        stiffened too for the pair to reach the requested stiffness.
+        Constraint solver parameters (full 7-tuple or 2-tuple ``(timeconst, dampratio)``
+        shorthand) for the collision geoms of links matching each key (exact name, glob
+        such as ``"*"``, or regex such as ``".*"`` — same semantics as
+        ``collision_link_patterns``). Note genesis mixes a contact pair's parameters as
+        the *mean* of its two geoms' values (MuJoCo geom ``priority`` is not honored), so
+        the partner geom should be stiffened too for the pair to reach the requested
+        stiffness.
     default_geoms_friction : dict[str, float]
         Friction for the collision geoms of links matching each key (same pattern semantics
         as ``default_geoms_sol_params``), applied at build — e.g. a dexterous hand's

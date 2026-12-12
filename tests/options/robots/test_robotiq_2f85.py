@@ -90,9 +90,11 @@ def test_a_misaimed_compensation_fails_at_build(overrides, match):
         _gripper_env(**overrides)
 
 
-def test_sol_params_must_be_a_seven_tuple():
-    with pytest.raises(ValueError):
-        Robotiq2f85(default_equalities_sol_params=(0.002, 1.0))
+def test_sol_params_accepts_two_or_seven_tuple_and_rejects_other_lengths():
+    short = Robotiq2f85(default_equalities_sol_params=(0.002, 1.0))
+    assert short.default_equalities_sol_params == (0.002, 1.0, 0.9, 0.95, 0.001, 0.5, 2.0)
+    with pytest.raises(ValueError, match="2-tuple.*7-tuple"):
+        Robotiq2f85(default_equalities_sol_params=(0.002, 1.0, 0.9))
 
 
 @pytest.mark.slow

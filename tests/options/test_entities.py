@@ -855,3 +855,64 @@ def test_capsule_and_ellipsoid_primitives_validate_and_build_morphs():
         CapsuleOptions(height=0.0)
     with pytest.raises(ValidationError):
         EllipsoidOptions(radii=(0.1, 0.0, 0.1))
+
+
+# ── sol_params 2-tuple shorthand & glob matching ──────────────────────────────────────────────────
+
+
+def test_sol_params_accepts_two_tuple_shorthand_and_expands_defaults(tmp_path):
+    """A 2-tuple ``(timeconst, dampratio)`` expands to MuJoCo/Genesis's canonical 7-tuple and round-trips cleanly."""
+    from eden.options.entities import DEFAULT_SOLIMP
+
+    box = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": (0.005, 1.0)})
+    expected = (0.005, 1.0, *DEFAULT_SOLIMP)
+    assert box.default_geoms_sol_params == {"*": expected}
+
+    # Explicit 7-tuple stays untouched.
+    custom = (0.002, 1.0, 0.95, 0.999, 0.001, 0.5, 2.0)
+    box7 = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={".*": custom})
+    assert box7.default_geoms_sol_params == {".*": custom}
+
+    # Equality sol_params also accepts the 2-tuple shorthand.
+    ent = EntityOptions(file="x.urdf", default_equalities_sol_params=(0.004, 0.9))
+    assert ent.default_equalities_sol_params == (0.004, 0.9, *DEFAULT_SOLIMP)
+
+    # Save/load round-trip preserves the normalized 7-tuple.
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(plane=PlaneOptions(), box=box),
+    )
+    path = tmp_path / "sol_params.json"
+    config.save_as_file(str(path))
+    reloaded = EdenConfig.load_from_file(str(path))
+    assert reloaded.scene_options.box.default_geoms_sol_params == {"*": expected}
+
+
+@pytest.mark.parametrize("bad", [(0.005,), (0.005, 1.0, 0.9), (0.005, 1.0, 0.9, 0.95, 0.001, 0.5), (0.005,) * 8])
+def test_sol_params_rejects_lengths_other_than_two_or_seven(bad):
+    with pytest.raises(ValidationError, match=r"2-tuple.*7-tuple"):
+        BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": bad})
+
+
+def test_sol_params_two_tuple_with_glob_star_applies_at_build():
+    """Glob ``"*"`` with a 2-tuple shorthand applies the expected solver parameters to built geoms."""
+    import torch
+
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1, sim_dt=0.01, sim_substeps=5),
+            scene_options=SceneOptions(
+                plane=PlaneOptions(),
+                box=BoxOptions(
+                    size=(0.1, 0.1, 0.1),
+                    default_root_pos=(0.0, 0.0, 0.05),
+                    default_geoms_sol_params={"*": (0.004, 1.0)},
+                ),
+            ),
+        )
+    )
+    try:
+        sol = env.entities["box"].geoms[0].get_sol_params().cpu()
+        torch.testing.assert_close(sol, torch.tensor([0.004, 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]))
+    finally:
+        env.destroy()
