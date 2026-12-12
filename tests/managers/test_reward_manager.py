@@ -1053,3 +1053,12 @@ def test_a_checked_term_installs_only_into_its_own_manager_and_only_once(box_env
     rm.install_term(checked)
     with pytest.raises(ValueError, match="'b' is active already"):
         rm.install_term(checked)
+
+
+def test_install_term_rejects_zero_weight_mutated_after_check(box_env):
+    rm = RewardManager(env=box_env, options=RewardManagerOptions(a=_const(1.0, 2.0)))
+    checked = rm.check_term("b", _const(1.0, 1.0), allow_untracked=True)
+    checked.term.weight = 0.0
+    with pytest.raises(ValueError, match="weight 0.0"):
+        rm.install_term(checked)
+    assert rm.active_terms == ["a"]
