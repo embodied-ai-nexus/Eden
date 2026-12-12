@@ -164,7 +164,7 @@ class MPMElasticMaterialOptions(MaterialOptions):
         The first Lame's parameter. Default is None, computed by E and nu.
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
-    sampler: str | None, optional
+    sampler : str | None, optional
         Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
         platforms and 'random' otherwise).
     model: str, optional
@@ -197,7 +197,7 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
         The first Lame's parameter. Default is None, computed by E and nu.
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
-    sampler: str | None, optional
+    sampler : str | None, optional
         Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
         platforms and 'random' otherwise).
     yield_lower: float, optional
@@ -241,7 +241,7 @@ class MPMLiquidMaterialOptions(MaterialOptions):
         The second Lame's parameter. Default is None, computed by E and nu.
     viscous: bool, optional
         Whether the liquid is viscous. Simply set mu to zero when non-viscous. Default is False.
-    sampler: str | None, optional
+    sampler : str | None, optional
         Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
         platforms and 'random' otherwise).
     """
@@ -274,7 +274,7 @@ class MPMSandMaterialOptions(MaterialOptions):
         The second Lame's parameter. Default is None, computed by E and nu.
     friction_angle: float, optional
         Internal friction angle of the granular material (degrees). Default is 45.
-    sampler: str | None, optional
+    sampler : str | None, optional
         Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
         platforms and 'random' otherwise).
     """
@@ -607,31 +607,31 @@ class MochiMaterialOptions(MaterialOptions):
         See :class:`MaterialOptions`. Default is False.
     """
 
-    #: Coulomb friction coefficient. Combined per contact pair as the geometric mean of the two bodies' values.
     friction: float = 0.5
-    #: Contact pressure per unit penetration (Pa/m) once the smooth ramp is fully active. The default 1e9 makes
-    #: the Newton system ill-conditioned in single precision — run Mochi scenes with ``en.init(precision="64")``,
-    #: or lower it (light cloth uses 1e7).
+    """Coulomb friction coefficient. Combined per contact pair as the geometric mean of the two bodies' values."""
     penalty_coefficient: float = 1e9
-    #: Half-width (m) of the smooth pressure ramp; the full ramp spans twice this. Taken from the collider side.
+    """Contact pressure per unit penetration (Pa/m) once the smooth ramp is fully active. The default 1e9 makes
+    the Newton system ill-conditioned in single precision — run Mochi scenes with ``en.init(precision="64")``,
+    or lower it (light cloth uses 1e7)."""
     penalty_smoothing_half_distance: float = 5e-3
-    #: Signed distance (m) at which contact pressure starts to build; positive values form a contact skin above
-    #: the surface. Taken from the collider side of a pair.
+    """Half-width (m) of the smooth pressure ramp; the full ramp spans twice this. Taken from the collider side."""
     penalty_threshold: float = 1e-3
-    #: Sliding speed (m/s) below which Coulomb friction is regularized.
+    """Signed distance (m) at which contact pressure starts to build; positive values form a contact skin above
+    the surface. Taken from the collider side of a pair."""
     friction_falloff_vel: float = 1e-2
-    #: Tangential viscous friction coefficient (s/m).
+    """Sliding speed (m/s) below which Coulomb friction is regularized."""
     viscous_friction: float = 0.0
-    #: Normal impact damping (s/m), the restitution knob: the coefficient of restitution ``e`` at impact speed
-    #: ``v`` follows from ``c = (1-e)(1+4.5e)/(e(1+8e/3))/v``.
+    """Tangential viscous friction coefficient (s/m)."""
     normal_viscous_damping: float = 0.0
-    #: Cosine threshold above which a contact whose normal aligns with the collider normal is dropped (escape
-    #: hatch for embedded bodies). Taken from the collider side of a pair.
+    """Normal impact damping (s/m), the restitution knob: the coefficient of restitution ``e`` at impact speed
+    ``v`` follows from ``c = (1-e)(1+4.5e)/(e(1+8e/3))/v``."""
     max_alignment_normals: float = 0.0
-    #: Whether gravity acts on this body.
+    """Cosine threshold above which a contact whose normal aligns with the collider normal is dropped (escape
+    hatch for embedded bodies). Taken from the collider side of a pair."""
     has_gravity: bool = True
-    #: Contact layer name; pairs of layers are switched with ``env.mochi_solver.enable_layer_contact``.
+    """Whether gravity acts on this body."""
     contact_layer: str = "default"
+    """Contact layer name; pairs of layers are switched with ``env.mochi_solver.enable_layer_contact``."""
 
     def model_post_init(self, context):
         super().model_post_init(context)
@@ -651,7 +651,9 @@ class MochiRigidMaterialOptions(MochiMaterialOptions):
     them on ``Mochi.Rigid``; gravity is switched per body with ``has_gravity``). Entities carrying
     this material build as :class:`~eden.entities.mochi.MochiRigidEntity`, which keeps the whole
     rigid-entity API (DOFs, PD control, IK, ``attach_to``) minus force ranges, friction loss and
-    constraint-solver parameters, which the solver never reads.
+    constraint-solver parameters, which the solver never reads. Inherits shared contact
+    parameters (``friction``, ``penalty_coefficient``, ``has_gravity``, ``contact_layer``, etc.)
+    from :class:`MochiMaterialOptions`.
 
     Parameters
     ----------
@@ -689,7 +691,9 @@ class MochiElasticMaterialOptions(MochiMaterialOptions):
     fully implicitly together with contact. Box / Sphere / Cylinder / Capsule / Ellipsoid / Mesh morphs
     are tetrahedralized by tetgen (pass ``morph={"maxvolume": ..., "nobisect": False}`` on the primitive
     to refine); a ``.node`` (tetgen) or ``.vtk`` (legacy ASCII unstructured grid) file is read as-is.
-    Entities build as :class:`~eden.entities.mochi.MochiSoftEntity`.
+    Entities build as :class:`~eden.entities.mochi.MochiSoftEntity`. Inherits shared contact
+    parameters (``friction``, ``penalty_coefficient``, ``has_gravity``, ``contact_layer``, etc.)
+    from :class:`MochiMaterialOptions`.
 
     Parameters
     ----------
@@ -735,6 +739,8 @@ class MochiShellMaterialOptions(MochiMaterialOptions):
     ``self_contact`` — the shell itself feel; rigid bodies and solids touch the shell through its own
     contact samples. Consistently wound meshes are required. Light cloth has little inertia: use
     ``penalty_coefficient=1e7``. Entities build as :class:`~eden.entities.mochi.MochiSoftEntity`.
+    Inherits shared contact parameters (``friction``, ``penalty_coefficient``, ``has_gravity``,
+    ``contact_layer``, etc.) from :class:`MochiMaterialOptions`.
 
     Parameters
     ----------
@@ -799,7 +805,9 @@ class MochiRodMaterialOptions(MochiMaterialOptions):
     given explicitly. Clamp a rod by fixing its first two nodes. Rods collide through samples on
     their centerline and act as colliders through node spheres of the rod radius, which only other
     point-cloud bodies (and the rod itself under ``self_contact``) feel. Entities build as
-    :class:`~eden.entities.mochi.MochiSoftEntity`.
+    :class:`~eden.entities.mochi.MochiSoftEntity`. Inherits shared contact parameters
+    (``friction``, ``penalty_coefficient``, ``has_gravity``, ``contact_layer``, etc.) from
+    :class:`MochiMaterialOptions`.
 
     Parameters
     ----------
