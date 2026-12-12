@@ -2390,7 +2390,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2414,7 +2415,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2436,7 +2438,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2455,7 +2458,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2557,7 +2561,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2578,7 +2583,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2598,7 +2604,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2622,7 +2629,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2680,7 +2688,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2699,7 +2708,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2722,7 +2732,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2741,7 +2752,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2760,7 +2772,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Parameters
         ----------
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -3717,7 +3730,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         upper : array_like
             The upper force limit, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3732,7 +3746,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         stiffness : array_like
             The spring stiffness, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3751,7 +3766,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         armature : array_like
             The armature, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3766,7 +3782,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         damping : array_like
             The damping, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3781,7 +3798,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         kp : array_like
             The positional gain, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3798,7 +3816,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         kd : array_like
             The velocity gain, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3820,7 +3839,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             With a bool-mask ``envs_idx``, every env's row is accepted too (see :meth:`set_qpos`).
             Defaults to None.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3838,7 +3858,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         frictionloss : array_like
             The dry-friction loss, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -3865,7 +3886,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             ``envs_idx``, every env's row ``(num_envs, n_dofs)`` is accepted too, and the mask picks
             which are written — with :attr:`setters_take_every_row`, the sync-free form for a reset.
         dofs_idx_local : None | DofSelection | array_like, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         zero_velocity : bool, optional
@@ -3912,7 +3934,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         force : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The force to command, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.
@@ -3933,7 +3956,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         velocity : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The velocity target, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.
@@ -3955,7 +3979,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         position : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The position target, ordered to match ``dofs_idx_local``.
         dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
-            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.

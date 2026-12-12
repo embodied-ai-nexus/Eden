@@ -136,9 +136,11 @@ class RobotStateEntity(DofDefaultsMixin):
         self.dofs_idx_local = sim_entity.dofs_idx_local.clone().to(device)
         self.dofs_idx_map: dict[int, int] = dict(sim_entity.dofs_idx_map)
         # ``_dofs_columns``' memo: an index tensor's columns by its ``id`` (with a weakref, so the entry goes
-        # with the tensor), and a list's or range's by value.
+        # with the tensor), and a list's or range's by value; ``_selection_columns`` caches cross-device copies
+        # of ``DofSelection.columns`` the same way.
         self._columns_by_tensor: dict[int, tuple[weakref.ref, int | None, torch.Tensor]] = {}
         self._columns_by_value: dict[tuple[int, ...] | range, torch.Tensor] = {}
+        self._selection_columns: dict[int, tuple[weakref.ref, torch.Tensor]] = {}
         # Cloned onto ``device``, so nothing read through this wrapper aliases the sim entity's
         # memory (``_DEFAULT_DOFS_ATTRS`` says why a fall-through is wrong). Tolerant per property:
         # ``post_build`` resolves gains on actuated entities only and skips the dynamics properties
@@ -439,7 +441,20 @@ class RobotStateEntity(DofDefaultsMixin):
             return data
         if isinstance(dofs_idx_local, DofSelection):
             self._check_dof_selection(dofs_idx_local, caller)
-            return data[:, dofs_idx_local.columns.to(data.device)]
+            cols = dofs_idx_local.columns
+            if cols.device != data.device:
+                key = id(cols)
+                cached = self._selection_columns.get(key)
+                if cached is not None and cached[0]() is cols and cached[1].device == data.device:
+                    cols = cached[1]
+                else:
+                    converted = cols.to(data.device)
+                    self._selection_columns[key] = (
+                        weakref.ref(cols, lambda _, key=key, cache=self._selection_columns: cache.pop(key, None)),
+                        converted,
+                    )
+                    cols = converted
+            return data[:, cols]
         return data[:, self._dofs_columns(dofs_idx_local)]
 
     def _dofs_columns(self, dofs_idx_local) -> torch.Tensor:
