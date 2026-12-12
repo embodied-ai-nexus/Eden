@@ -259,8 +259,7 @@ class Entity(ConfigurableMixin[EntityOptions]):
 
             # Override morph fixed property if needed (MJCF does not support fixed)
             if not isinstance(temp_entity.morph, gs.morphs.MJCF):
-                if hasattr(temp_entity.morph, "fixed"):
-                    temp_entity.morph.fixed = self._options.is_fixed_base
+                temp_entity.morph.fixed = self._options.is_fixed_base
 
             morphs_heterogeneous.append(temp_entity.morph)
 
@@ -352,23 +351,46 @@ class Entity(ConfigurableMixin[EntityOptions]):
         name = getattr(self, "_name", None)
         subject = f"entity {name!r}" if name is not None else f"a {type(self).__name__}"
         with collapse_repeated_genesis_warnings(subject):
+            use_visual_raycasting = bool(getattr(self.material, "use_visual_raycasting", False))
             material = self._parse_material()
             if isinstance(material, mochi_materials.Base):
                 # Genesis ships no MochiSolver: Eden hosts one (eden.engine.solvers.mochi), installed on the scene's
                 # first Mochi entity, after which the scene's `add_entity` takes Mochi materials.
                 self._env._install_mochi_solver(subject)
-            self._entity: GenesisEntity = self._env.scene.add_entity(
-                self.morph,
-                material=material,
-                surface=self._parse_surface(),
-                visualize_contact=self.visualize_contact,
-                # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
-                # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
-                # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
-                # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
-                vis_mode=None if self.vis_mode == "visual" else self.vis_mode,
-                name=name,
-            )
+            surface = self._parse_surface()
+            # Genesis 1.5 moved `use_visual_raycasting` from the material onto the entity spec (`gs.entities.Rigid` /
+            # `gs.entities.Kinematic`). Route it through `spec=` when set so Genesis emits no deprecation warning.
+            if (
+                use_visual_raycasting
+                and self.vis_mode == "visual"
+                and isinstance(material, (gs.materials.Rigid, gs.materials.Kinematic))
+            ):
+                spec_kwargs: dict[str, Any] = dict(
+                    morph=self.morph,
+                    material=material,
+                    surface=surface,
+                    use_visual_raycasting=True,
+                    name=name,
+                )
+                if isinstance(material, gs.materials.Rigid):
+                    spec_cls = gs.entities.Rigid
+                    spec_kwargs["visualize_contact"] = self.visualize_contact
+                else:
+                    spec_cls = gs.entities.Kinematic
+                self._entity: GenesisEntity = self._env.scene.add_entity(spec=spec_cls(**spec_kwargs))
+            else:
+                self._entity = self._env.scene.add_entity(
+                    self.morph,
+                    material=material,
+                    surface=surface,
+                    visualize_contact=self.visualize_contact,
+                    # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
+                    # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
+                    # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
+                    # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
+                    vis_mode=None if self.vis_mode == "visual" else self.vis_mode,
+                    name=name,
+                )
 
     def _parse_surface(self) -> Surface | None:
         """Resolve the configured surface to a Genesis surface (after ``gs.init()``).

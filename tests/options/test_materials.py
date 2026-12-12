@@ -272,3 +272,26 @@ def test_scene_rejects_mixing_mochi_with_other_solvers():
         marker=BoxOptions(material=KinematicMaterialOptions()),
         cube=BoxOptions(material=MochiRigidMaterialOptions()),
     )
+
+
+def test_use_visual_raycasting_is_routed_to_entity_spec_not_material():
+    """Genesis 1.5 deprecated ``use_visual_raycasting`` on materials; ``Entity.pre_build`` sets it on the spec."""
+    from eden.envs.base import EnvBase
+    from eden.options import EnvOptions
+
+    rigid_mat = RigidMaterialOptions(use_visual_raycasting=True).to_genesis_material()
+    assert rigid_mat.use_visual_raycasting is None
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(
+            box=BoxOptions(size=(0.2, 0.2, 0.2), material=RigidMaterialOptions(use_visual_raycasting=True)),
+            ghost=BoxOptions(size=(0.2, 0.2, 0.2), material=KinematicMaterialOptions(use_visual_raycasting=True)),
+        ),
+    )
+    try:
+        env.build()
+        assert env.entities["box"]._entity.spec.use_visual_raycasting is True
+        assert env.entities["ghost"]._entity.spec.use_visual_raycasting is True
+    finally:
+        env.destroy()

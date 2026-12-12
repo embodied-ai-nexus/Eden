@@ -322,21 +322,25 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_legacy(self):
         """Build camera using the legacy scene.add_camera() API."""
-        # Only forward near/far/lens/aperture when applicable, so leaving them unset keeps Genesis's own defaults
-        # and avoids Genesis's deprecation warning for `aperture` on pinhole/fisheye cameras.
+        # Only forward near/far/lens when applicable, so leaving them unset keeps Genesis's own defaults.
+        # Translate deprecated `model="thinlens"` + `cam_aperture` to `model="pinhole", lens=ThinLens(...)`
+        # so Genesis 1.5 emits no deprecation warning while preserving legacy camera configs.
         extra_kwargs: dict[str, object] = {}
+        model = self.model
+        lens = self.lens
+        if model == "thinlens":
+            model = "pinhole"
+            lens = ThinLens(aperture=self.cam_aperture)
         if self.cam_near is not None:
             extra_kwargs["near"] = self.cam_near
         if self.cam_far is not None:
             extra_kwargs["far"] = self.cam_far
-        if self.lens is not None:
-            extra_kwargs["lens"] = self.lens
-        if self.model == "thinlens":
-            extra_kwargs["aperture"] = self.cam_aperture
-        if not isinstance(self.lens, FisheyeLens):
+        if lens is not None:
+            extra_kwargs["lens"] = lens
+        if not isinstance(lens, FisheyeLens):
             extra_kwargs["fov"] = self.cam_fov
         self._cam = self._env.scene.add_camera(
-            model=self.model,
+            model=model,
             pos=self.cam_pos,
             lookat=self.cam_lookat,
             res=self.cam_resolution,
