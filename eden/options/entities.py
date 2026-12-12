@@ -16,7 +16,7 @@ import copy
 import functools
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import ClassVar, Literal, TypeAlias
+from typing import Any, ClassVar, Literal, TypeAlias
 
 import genesis as gs
 import numpy as np
@@ -31,7 +31,7 @@ from genesis.typing import (
     Vec2FType,
     Vec3FType,
 )
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -1828,9 +1828,45 @@ class SceneOptions(DynamicConfigurableOptions):
         ``attach_quat`` (wxyz) override it (see ``RigidEntity.attach_to``).
     <entity_name>: EntityOptionsLike
         An entity configuration (entity, primitive, terrain, grouped or composite) for the given name.
+    entities: Mapping[str, EntityOptionsLike], optional
+        Optional mapping of ``entity_name -> EntityOptionsLike`` unpacked into the scene's named
+        entities (equivalent to passing ``**entities``). Cannot duplicate a sibling keyword argument
+        or name an entity ``"attachments_dict"``.
     """
 
     attachments_dict: dict[str, AttachmentSpec] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unpack_entities_dict(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping) or "entities" not in data:
+            return data
+        entities = data["entities"]
+        # Preserve an entity literally named ``entities``.
+        if isinstance(entities, (BaseEntityOptions, CompositeEntityOptions)):
+            return data
+        if not isinstance(entities, Mapping):
+            raise ValueError(
+                f"SceneOptions(entities=...) expects a dict mapping entity names to entity options, "
+                f"got {type(entities).__name__}. Fix: pass a dict such as "
+                f"SceneOptions(entities={{'plane': PlaneOptions(), 'robot': ...}}) or pass entities as kwargs."
+            )
+        merged = {k: v for k, v in data.items() if k != "entities"}
+        for name, entity in entities.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"SceneOptions(entities=...) keys must be non-empty strings, got {name!r}.")
+            if name == "attachments_dict":
+                raise ValueError(
+                    "SceneOptions(entities=...) cannot contain an entity named 'attachments_dict'; "
+                    "pass attachments via SceneOptions(attachments_dict=..., entities=...)."
+                )
+            if name in merged:
+                raise ValueError(
+                    f"Entity '{name}' was passed both in SceneOptions(entities=...) and as a keyword argument. "
+                    f"Fix: specify '{name}' in one place only."
+                )
+            merged[name] = entity
+        return merged
 
     def model_post_init(self, context):
         super().model_post_init(context)

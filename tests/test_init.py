@@ -98,6 +98,49 @@ def test_each_lazy_name_resolves_to_its_module_and_is_listed(attribute, module):
     assert attribute in dir(en)  # tab-completion and help(eden) keep every namespace
 
 
+def test_top_level_exports_constants_and_lazy_config_roots():
+    """Core enums (ReferenceSource, ...) and config roots (EdenConfig, ...) are reachable from ``eden`` without
+    pulling ``torch`` or ``genesis`` into a bare ``import eden``.
+    """
+    from eden.constants import ReferenceSource
+    from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenNyxSplatConfig, EdenRLConfig, EdenSplatConfig
+
+    assert en.ReferenceSource is ReferenceSource
+    for name, expected in (
+        ("EdenConfig", EdenConfig),
+        ("EdenRLConfig", EdenRLConfig),
+        ("EdenMimicConfig", EdenMimicConfig),
+        ("EdenSplatConfig", EdenSplatConfig),
+        ("EdenNyxSplatConfig", EdenNyxSplatConfig),
+    ):
+        assert name in dir(en)
+        assert getattr(en, name) is expected
+
+    # Verify in a fresh process that `import eden` still pulls in neither `eden.utils.configs` nor torch/genesis.
+    out = _in_fresh_interpreter(
+        """
+        import json, sys
+        import eden
+        before = {
+            "configs": "eden.utils.configs" in sys.modules,
+            "options": "eden.options" in sys.modules,
+            "heavy": sorted({n.split(".")[0] for n in sys.modules} & {"genesis", "torch"}),
+            "ref_source": eden.ReferenceSource.DEFAULT.value,
+        }
+        from eden import EdenConfig, EdenRLConfig, options
+        after = {
+            "config_cls": EdenConfig.__name__,
+            "rl_cls": EdenRLConfig.__name__,
+            "scene_cls": options.SceneOptions.__name__,
+        }
+        print("VERDICT=" + json.dumps({"before": before, "after": after}))
+        """
+    )
+    verdict = _verdict(out)
+    assert verdict["before"] == {"configs": False, "options": False, "heavy": [], "ref_source": "default"}
+    assert verdict["after"] == {"config_cls": "EdenConfig", "rl_cls": "EdenRLConfig", "scene_cls": "SceneOptions"}
+
+
 def test_an_unknown_attribute_is_still_an_attribute_error():
     """A fallback that imported ``eden.<anything>`` would turn a typo into a surprising import."""
     with pytest.raises(AttributeError, match="no attribute 'rewrads'"):

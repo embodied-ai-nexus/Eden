@@ -1121,3 +1121,72 @@ def test_sensor_camera_rejects_incompatible_lens_options_at_build(make_options, 
     )
     with pytest.raises(ValueError, match=match):
         build_env(config)
+
+
+def test_sensor_camera_set_pose_routes_through_update_camera_pose_and_rejects_non_poseable(env):
+    """A sensor exposing ``update_camera_pose`` (such as Nyx) supports ``set_pose`` / ``set_pos`` / ``set_quat``;
+    a Genesis camera sensor without it raises a clear ``NotImplementedError``.
+    """
+    from types import SimpleNamespace
+
+    from genesis.utils.geom import pos_lookat_up_to_T
+
+    # Real Genesis RasterizerCameraSensor has no update_camera_pose -> informative NotImplementedError.
+    with pytest.raises(NotImplementedError, match="update_camera_pose"):
+        env.cameras["sensor"].set_pose(pos=(1.0, 2.0, 3.0), lookat=(0.0, 0.0, 0.0))
+
+    # Poseable sensor (Nyx camera contract): set_pose / set_pos / set_quat update via update_camera_pose().
+    calls: list[dict] = []
+
+    class _PoseableSensor:
+        entity = None
+
+        def __init__(self):
+            self._options = SimpleNamespace(pos=(1.5, 0.0, 1.0), lookat=(0.0, 0.0, 0.5), up=(0.0, 0.0, 1.0))
+
+        def update_camera_pose(self, pos=None, lookat=None, up=None):
+            calls.append({"pos": pos, "lookat": lookat, "up": up})
+            if pos is not None:
+                self._options.pos = pos
+            if lookat is not None:
+                self._options.lookat = lookat
+            if up is not None:
+                self._options.up = up
+
+    cam = Camera.__new__(Camera)
+    cam._env = SimpleNamespace(num_envs=1)
+    cam._sensor_options = object()
+    cam._sensor = _PoseableSensor()
+    cam.attach_entity_name = ""
+    cam.key = "nyx"
+    cam._uid = 0
+    cam.cam_pos = (1.5, 0.0, 1.0)
+
+    cam.set_pose(pos=torch.tensor([2.0, 1.0, 0.5]), lookat=(0.0, 0.0, 0.0), up=(0.0, 0.0, 1.0))
+    assert calls[-1] == {"pos": (2.0, 1.0, 0.5), "lookat": (0.0, 0.0, 0.0), "up": (0.0, 0.0, 1.0)}
+
+    # set_pos updates pos while keeping the sensor's current lookat.
+    cam.set_pos((3.0, 0.0, 1.0))
+    assert calls[-1]["pos"] == (3.0, 0.0, 1.0)
+    assert calls[-1]["lookat"] == (0.0, 0.0, 0.0)
+
+    # set_pose(transform=T) decomposes T into pos, lookat, up.
+    T = pos_lookat_up_to_T(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 2.0]), np.array([0.0, 1.0, 0.0]))
+    cam.set_pose(transform=T)
+    np.testing.assert_allclose(calls[-1]["pos"], (1.0, 2.0, 3.0), atol=1e-6)
+    np.testing.assert_allclose(calls[-1]["lookat"], (1.0, 2.0, 2.0), atol=1e-6)
+    np.testing.assert_allclose(calls[-1]["up"], (0.0, 1.0, 0.0), atol=1e-6)
+
+    # set_quat keeps current pos and updates orientation.
+    cam.set_quat((1.0, 0.0, 0.0, 0.0))
+    np.testing.assert_allclose(calls[-1]["pos"], (1.0, 2.0, 3.0), atol=1e-6)
+
+    # Multi-env with explicit envs_idx raises loudly rather than silently overwriting every env.
+    cam._env = SimpleNamespace(num_envs=4)
+    with pytest.raises(ValueError, match="num_envs=4"):
+        cam.set_pose(pos=(0.0, 0.0, 1.0), envs_idx=[0])
+
+    # Attached poseable sensor refuses set_pose with RuntimeError.
+    cam._sensor.entity = object()
+    with pytest.raises(RuntimeError, match="attached"):
+        cam.set_pose(pos=(0.0, 0.0, 1.0))

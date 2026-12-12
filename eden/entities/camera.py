@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import inspect
 import math
 import os
 import types
@@ -698,8 +699,51 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise NotImplementedError("get_transform() is not supported with the sensor backend.")
         return self._cam.get_transform(envs_idx=envs_idx)
 
+    def _set_sensor_pose(self, *, transform=None, pos=None, lookat=None, up=None, envs_idx=None) -> None:
+        """Update pose on a sensor backend that exposes ``update_camera_pose()`` (e.g. Nyx)."""
+        update_pose = getattr(self._sensor, "update_camera_pose", None)
+        if not callable(update_pose):
+            sensor_type = type(self._sensor).__name__
+            raise NotImplementedError(
+                f"set_pose() is not supported on {sensor_type}: it has no update_camera_pose() method. "
+                "Use NyxCameraOptions, the legacy camera backend (remove sensor_options), or attach the "
+                "camera to a link."
+            )
+        if envs_idx is not None and self._env.num_envs > 1:
+            raise ValueError(
+                f"Camera {self.display_name}: set_pose() on {type(self._sensor).__name__} sets one world pose "
+                f"across all envs (num_envs={self._env.num_envs}) and cannot target envs_idx={envs_idx!r}. "
+                "Fix: use num_envs=1 or omit envs_idx to update the shared pose."
+            )
+        if transform is not None:
+            T = np.asarray(tensor_to_array(transform), dtype=np.float64)
+            if T.shape != (4, 4):
+                raise ValueError(f"transform for sensor camera must have shape (4, 4), got {T.shape}.")
+            pos, lookat, up = T_to_pos_lookat_up(T)
+
+        sensor_opts = getattr(self._sensor, "_options", None)
+        if pos is None and sensor_opts is not None and getattr(sensor_opts, "pos", None) is not None:
+            pos = sensor_opts.pos
+        if lookat is None and sensor_opts is not None and getattr(sensor_opts, "lookat", None) is not None:
+            lookat = sensor_opts.lookat
+
+        kwargs: dict[str, tuple[float, float, float]] = {}
+        if pos is not None:
+            kwargs["pos"] = tuple(float(v) for v in np.asarray(tensor_to_array(pos), dtype=np.float64).reshape(3))
+        if lookat is not None:
+            kwargs["lookat"] = tuple(float(v) for v in np.asarray(tensor_to_array(lookat), dtype=np.float64).reshape(3))
+        if up is not None:
+            up_tuple = tuple(float(v) for v in np.asarray(tensor_to_array(up), dtype=np.float64).reshape(3))
+            params = inspect.signature(update_pose).parameters
+            if "up" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                kwargs["up"] = up_tuple
+        update_pose(**kwargs)
+
     def set_pose(self, transform=None, pos=None, lookat=None, up=None, envs_idx=None):
         """Set the camera pose.
+
+        Supports both the legacy camera backend and sensor backends that expose
+        ``update_camera_pose()`` (such as Nyx cameras).
 
         Parameters
         ----------
@@ -715,12 +759,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
             The environment indices for which to update the pose. If not provided, the camera pose will be set for the
             specific environment bound to the camera if any, all the environments otherwise.
         """
-        if self._uses_sensor_backend:
-            raise NotImplementedError("set_pose() is not supported with the sensor backend.")
         if self.is_attached:
             raise RuntimeError(
                 "Cannot set pose on an attached camera. Detach it first or modify the attachment offset."
             )
+        if self._uses_sensor_backend:
+            self._set_sensor_pose(transform=transform, pos=pos, lookat=lookat, up=up, envs_idx=envs_idx)
+            return
         self._cam.set_pose(transform=transform, pos=pos, lookat=lookat, up=up, envs_idx=envs_idx)
 
     def set_pos(self, pos, envs_idx=None):
@@ -733,12 +778,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
         envs_idx : array-like, optional
             Environment indices. If None, applies to all environments.
         """
-        if self._uses_sensor_backend:
-            raise NotImplementedError("set_pos() is not supported with the sensor backend.")
         if self.is_attached:
             raise RuntimeError(
                 "Cannot set position on an attached camera. Detach it first or modify the attachment offset."
             )
+        if self._uses_sensor_backend:
+            self._set_sensor_pose(pos=pos, envs_idx=envs_idx)
+            return
         self._cam.set_pose(pos=pos, envs_idx=envs_idx)
 
     def set_quat(self, quat, envs_idx=None):
@@ -751,12 +797,20 @@ class Camera(ConfigurableMixin[CameraOptions]):
         envs_idx : array-like, optional
             Environment indices. If None, applies to all environments.
         """
-        if self._uses_sensor_backend:
-            raise NotImplementedError("set_quat() is not supported with the sensor backend.")
         if self.is_attached:
             raise RuntimeError(
                 "Cannot set orientation on an attached camera. Detach it first or modify the attachment offset."
             )
+        if self._uses_sensor_backend:
+            sensor_opts = getattr(self._sensor, "_options", None)
+            cur_pos = np.asarray(
+                getattr(sensor_opts, "pos", self.cam_pos),
+                dtype=np.float64,
+            ).reshape(3)
+            quat_np = np.asarray(tensor_to_array(quat), dtype=np.float64).reshape(4)
+            T = trans_quat_to_T(cur_pos, quat_np)
+            self._set_sensor_pose(transform=T, envs_idx=envs_idx)
+            return
         # Genesis keeps the camera pose on the host in float64 numpy
         # (https://github.com/Genesis-Embodied-AI/Genesis/pull/3571), so the quaternion and the env index join it there.
         quat = tensor_to_array(quat, dtype=np.float64)

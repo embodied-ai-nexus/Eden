@@ -855,3 +855,40 @@ def test_capsule_and_ellipsoid_primitives_validate_and_build_morphs():
         CapsuleOptions(height=0.0)
     with pytest.raises(ValidationError):
         EllipsoidOptions(radii=(0.1, 0.0, 0.1))
+
+
+# ── SceneOptions(entities=...) dict constructor ───────────────────────────────────────────────────
+
+
+def test_scene_options_accepts_entities_dict_and_round_trips(tmp_path):
+    """``SceneOptions(entities={...})`` unpacks identically to keyword arguments and round-trips through JSON."""
+    plane = PlaneOptions()
+    box = BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05))
+    scene = SceneOptions(entities={"plane": plane, "box": box})
+    assert set(scene.named_entities()) == {"plane", "box"}
+    assert scene.box.size == (0.1, 0.1, 0.1)
+
+    # Mixing ``entities=`` with sibling keyword arguments works.
+    mixed = SceneOptions(entities={"plane": plane}, box=box)
+    assert set(mixed.named_entities()) == {"plane", "box"}
+
+    # An entity literally named ``entities`` is still accepted as a normal entity.
+    literal = SceneOptions(entities=box)
+    assert set(literal.named_entities()) == {"entities"}
+
+    # Round-trips through EdenConfig JSON serialization identically to kwargs form.
+    cfg = EdenConfig(env_options=EnvOptions(num_envs=1), scene_options=scene)
+    path = tmp_path / "scene_dict.json"
+    cfg.save_as_file(str(path))
+    reloaded = EdenConfig.load_from_file(str(path))
+    assert set(reloaded.scene_options.named_entities()) == {"plane", "box"}
+
+
+def test_scene_options_entities_dict_rejects_collisions_and_bad_types():
+    box = BoxOptions(size=(0.1, 0.1, 0.1))
+    with pytest.raises(ValueError, match="passed both in SceneOptions\\(entities=...\\) and as a keyword argument"):
+        SceneOptions(entities={"box": box}, box=box)
+    with pytest.raises(ValueError, match="cannot contain an entity named 'attachments_dict'"):
+        SceneOptions(entities={"attachments_dict": box})
+    with pytest.raises(ValueError, match="expects a dict mapping entity names"):
+        SceneOptions(entities=[box])

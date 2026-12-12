@@ -67,7 +67,14 @@ def _isolate_gpu_for_ddp() -> None:
 _isolate_gpu_for_ddp()
 
 from eden._logging import _GENESIS_THEMES, LOG_THEME_ENV_VAR, Logger, resolve_theme
-from eden.constants import EventMode
+from eden.constants import (
+    DatasetExportMode,
+    EventMode,
+    MetricDirection,
+    MetricMode,
+    NoiseOperation,
+    ReferenceSource,
+)
 
 # `genesis` and `torch` are imported by `init()`, not here (see the module docstring).
 #
@@ -97,9 +104,20 @@ _LAZY_SUBMODULES = {
     "terminations": "eden.managers.terms.terminations",
     "materials": "eden.options.materials",
     "objects": "eden.options.objects",
+    "options": "eden.options",
     "robots": "eden.options.robots",
     "scenes": "eden.options.scenes",
     "surfaces": "eden.options.surfaces",
+}
+
+#: Core config root classes re-exported lazily so ``from eden import EdenConfig`` works without
+#: importing ``torch`` / ``genesis`` on a bare ``import eden``.
+_LAZY_ATTRIBUTES: dict[str, tuple[str, str]] = {
+    "EdenConfig": ("eden.utils.configs", "EdenConfig"),
+    "EdenRLConfig": ("eden.utils.configs", "EdenRLConfig"),
+    "EdenMimicConfig": ("eden.utils.configs", "EdenMimicConfig"),
+    "EdenSplatConfig": ("eden.utils.configs", "EdenSplatConfig"),
+    "EdenNyxSplatConfig": ("eden.utils.configs", "EdenNyxSplatConfig"),
 }
 
 # `eden._logging` is the submodule (underscore avoids shadowing stdlib `logging`);
@@ -543,12 +561,18 @@ def __getattr__(name: str) -> Any:
         # Bind it, so this runs once per name and `eden.rewards is eden.rewards` holds.
         globals()[name] = module
         return module
+    attr_target = _LAZY_ATTRIBUTES.get(name)
+    if attr_target is not None:
+        target_module_path, attr_name = attr_target
+        value = getattr(importlib.import_module(target_module_path), attr_name)
+        globals()[name] = value
+        return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
     """Include the lazily-resolved names, which ``globals()`` alone does not yet hold."""
-    return sorted({*globals(), *_LAZY_SUBMODULES, "log_dir", "__version__"})
+    return sorted({*globals(), *_LAZY_SUBMODULES, *_LAZY_ATTRIBUTES, "log_dir", "__version__"})
 
 
 __all__ = [
@@ -557,7 +581,18 @@ __all__ = [
     "get_run_id",
     "get_run_timestamp",
     "distributed",
+    "DatasetExportMode",
     "EventMode",
+    "MetricDirection",
+    "MetricMode",
+    "NoiseOperation",
+    "ReferenceSource",
+    "EdenConfig",
+    "EdenRLConfig",
+    "EdenMimicConfig",
+    "EdenSplatConfig",
+    "EdenNyxSplatConfig",
+    "options",
     "robots",
     "scenes",
     "actions",
