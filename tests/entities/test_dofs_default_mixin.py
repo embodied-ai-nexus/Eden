@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 import torch
 
+from eden.entities.dofs_default_mixin import DofSelection
 from eden.entities.rigid import RigidEntity
 from eden.options import BoxOptions, EntityOptions, EnvOptions, SceneOptions
 from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES, RobotOptions
@@ -342,8 +344,6 @@ def test_jacobian_columns_and_get_jacobian_with_dof_selection(env, chain):
     slices the exact joint columns in selection order (verified both against explicit column indices and finite
     differences).
     """
-    from eden.entities.dofs_default_mixin import DofSelection
-
     # Floating base (chain): columns are c=0, a=1, b=2 -> jacobian_columns are c=6, a=7, b=8.
     sel = chain.find_named_dofs(["b_joint", "c_joint"])
     assert sel.columns.tolist() == [2, 0]
@@ -541,3 +541,33 @@ def test_robot_state_entity_accepts_dof_selection_and_refuses_foreign_selection(
     for method_name in ("get_dofs_pos", "get_dofs_vel", "get_dofs_force", "get_dofs_control_force"):
         with pytest.raises(ValueError, match=rf"resolved on entity 'ball' was passed to {method_name}"):
             getattr(wrapper, method_name)(wrong)
+
+
+def test_host_index_tuples_contain_python_ints_and_index_numpy_directly(chain):
+    """``column_indices`` and ``local_indices`` are plain Python ``int`` tuples usable with NumPy without
+    ``.cpu().tolist()`` (whereas ``list(sel.columns)`` yields device tensors that fail NumPy indexing on CUDA).
+    """
+    sel = chain.find_named_dofs(["b_joint", "c_joint"])
+    assert sel.column_indices == (2, 0)
+    assert sel.local_indices == (7, 8)
+    assert all(type(i) is int for i in sel.column_indices)
+    assert all(type(i) is int for i in sel.local_indices)
+
+    dof_lo, _ = chain.get_dofs_limit()
+    dof_lo_np = dof_lo[0].cpu().numpy()
+    np.testing.assert_allclose(dof_lo_np[list(sel.column_indices)], [_RANGE["b_joint"][0], _RANGE["c_joint"][0]])
+
+    # Direct construction without host tuples still derives them consistently.
+    manual = DofSelection(
+        entity_name=sel.entity_name,
+        names=sel.names,
+        columns=sel.columns,
+        dofs_idx_local=sel.dofs_idx_local,
+    )
+    assert manual.column_indices == sel.column_indices
+    assert manual.local_indices == sel.local_indices
+
+    # Empty selection yields empty tuples.
+    empty = chain.find_named_dofs([])
+    assert empty.column_indices == ()
+    assert empty.local_indices == ()

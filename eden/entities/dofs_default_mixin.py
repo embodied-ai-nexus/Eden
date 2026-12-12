@@ -39,12 +39,16 @@ class DofSelection:
     .. code-block:: python
 
         dofs = robot.find_named_dofs([".*_knee_joint"])          # in build()
-        robot.soft_dofs_pos_limits[:, dofs.columns]              # a property tensor: columns
+        robot.soft_dofs_pos_limits[:, dofs.columns]              # GPU property tensor: columns
+        dof_lo_np[list(dofs.column_indices)]                     # NumPy / Python: host int tuple
         robot.get_dofs_pos(dofs)                                 # DOF getter / setter / controller
         robot.get_jacobian(ee_link, dofs=dofs)                   # Jacobian columns (base offset handled)
         robot.get_default_dofs_kp(dofs)                          # default-property getter
 
-    All index tensors live on the entity's device; ``len(dofs)`` is the number of DOFs.
+    The tensor fields live on the entity's device for zero-sync GPU indexing; ``column_indices`` and
+    ``local_indices`` hold the same indices as host-side ``tuple[int, ...]`` (populated from the
+    host lists built during resolution, with no device-to-host sync), so NumPy arrays and Python
+    code can index without ``.cpu().tolist()``. ``len(dofs)`` is the number of DOFs.
 
     Attributes
     ----------
@@ -64,6 +68,10 @@ class DofSelection:
         ``long``; column indices into :meth:`RigidEntity.get_jacobian` (``columns`` shifted by 6 on a
         floating base, equal to ``columns`` on an immobile base). Always populated by
         :meth:`DofDefaultsMixin.find_named_dofs`.
+    column_indices : tuple[int, ...]
+        Host-side Python ``int`` twin of :attr:`columns`, safe for NumPy indexing and Python loops.
+    local_indices : tuple[int, ...]
+        Host-side Python ``int`` twin of :attr:`dofs_idx_local`.
     """
 
     entity_name: str
@@ -71,6 +79,17 @@ class DofSelection:
     columns: torch.Tensor
     dofs_idx_local: torch.Tensor
     jacobian_columns: torch.Tensor | None = None
+    column_indices: tuple[int, ...] = ()
+    local_indices: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        # When constructed directly without host tuples, derive them from the tensors so every
+        # DofSelection carries consistent host metadata; ``find_named_dofs`` passes them directly
+        # to avoid a device-to-host sync.
+        if len(self.column_indices) != len(self.names):
+            object.__setattr__(self, "column_indices", tuple(int(i) for i in self.columns.tolist()))
+        if len(self.local_indices) != len(self.names):
+            object.__setattr__(self, "local_indices", tuple(int(i) for i in self.dofs_idx_local.tolist()))
 
     def __len__(self) -> int:
         return len(self.names)
@@ -156,15 +175,18 @@ class DofDefaultsMixin:
         else:
             names, dofs_idx_local = self._resolve_controlled_dofs(dofs_name)
         # ``dofs_idx_map`` takes a controlled DOF's local index to its column.
-        columns = [self.dofs_idx_map[int(i)] for i in dofs_idx_local]
+        local_indices = tuple(int(i) for i in dofs_idx_local)
+        column_indices = tuple(self.dofs_idx_map[i] for i in local_indices)
         base_offset = 0 if self.has_immobile_base else 6
-        jacobian_columns = [base_offset + col for col in columns]
+        jacobian_columns = [base_offset + col for col in column_indices]
         return DofSelection(
             entity_name=self.name,
             names=tuple(names),
-            columns=torch.tensor(columns, dtype=torch.long, device=self.device),
-            dofs_idx_local=torch.tensor(dofs_idx_local, dtype=gs.tc_int, device=self.device),
+            columns=torch.tensor(column_indices, dtype=torch.long, device=self.device),
+            dofs_idx_local=torch.tensor(local_indices, dtype=gs.tc_int, device=self.device),
             jacobian_columns=torch.tensor(jacobian_columns, dtype=torch.long, device=self.device),
+            column_indices=column_indices,
+            local_indices=local_indices,
         )
 
     def _check_dof_selection(self, dofs: DofSelection, caller: str) -> DofSelection:
