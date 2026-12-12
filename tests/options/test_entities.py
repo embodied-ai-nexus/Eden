@@ -862,22 +862,33 @@ def test_capsule_and_ellipsoid_primitives_validate_and_build_morphs():
 
 def test_sol_params_accepts_two_tuple_shorthand_and_expands_defaults(tmp_path):
     """A 2-tuple ``(timeconst, dampratio)`` expands to MuJoCo/Genesis's canonical 7-tuple and round-trips cleanly."""
+    import numpy as np
+
     from eden.options.entities import DEFAULT_SOLIMP
 
     box = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": (0.005, 1.0)})
     expected = (0.005, 1.0, *DEFAULT_SOLIMP)
     assert box.default_geoms_sol_params == {"*": expected}
 
-    # Explicit 7-tuple stays untouched.
+    # Lists, 1-D numpy arrays, and arbitrary iterables also expand to the canonical 7-tuple.
+    for shorthand in ([0.005, 1.0], np.array([0.005, 1.0]), (x for x in (0.005, 1.0))):
+        assert BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": shorthand}).default_geoms_sol_params == {
+            "*": expected
+        }
+
+    # Explicit 7-tuple (and 7-element 1-D array) stay untouched.
     custom = (0.002, 1.0, 0.95, 0.999, 0.001, 0.5, 2.0)
     box7 = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={".*": custom})
     assert box7.default_geoms_sol_params == {".*": custom}
+    box7_arr = BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={".*": np.array(custom)})
+    assert box7_arr.default_geoms_sol_params == {".*": custom}
 
-    # Equality sol_params also accepts the 2-tuple shorthand.
+    # Equality sol_params also accepts the 2-tuple shorthand (and keeps None as None).
     ent = EntityOptions(file="x.urdf", default_equalities_sol_params=(0.004, 0.9))
     assert ent.default_equalities_sol_params == (0.004, 0.9, *DEFAULT_SOLIMP)
+    assert EntityOptions(file="x.urdf", default_equalities_sol_params=None).default_equalities_sol_params is None
 
-    # Save/load round-trip preserves the normalized 7-tuple.
+    # Save/load round-trip preserves the normalized 7-tuple, and dict/YAML-style 2-element list overrides expand.
     config = EdenConfig(
         env_options=EnvOptions(num_envs=1),
         scene_options=SceneOptions(plane=PlaneOptions(), box=box),
@@ -887,17 +898,44 @@ def test_sol_params_accepts_two_tuple_shorthand_and_expands_defaults(tmp_path):
     reloaded = EdenConfig.load_from_file(str(path))
     assert reloaded.scene_options.box.default_geoms_sol_params == {"*": expected}
 
+    overridden = config.with_overrides_from_dict(
+        {"scene_options": {"box": {"default_geoms_sol_params": {"*": [0.006, 0.8]}}}}
+    )
+    assert overridden.scene_options.box.default_geoms_sol_params == {"*": (0.006, 0.8, *DEFAULT_SOLIMP)}
 
-@pytest.mark.parametrize("bad", [(0.005,), (0.005, 1.0, 0.9), (0.005, 1.0, 0.9, 0.95, 0.001, 0.5), (0.005,) * 8])
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        (),
+        (0.005,),
+        (0.005, 1.0, 0.9),
+        [0.005, 1.0, 0.9],
+        (0.005, 1.0, 0.9, 0.95, 0.001, 0.5),
+        (0.005,) * 8,
+    ],
+)
 def test_sol_params_rejects_lengths_other_than_two_or_seven(bad):
     with pytest.raises(ValidationError, match=r"2-tuple.*7-tuple"):
         BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": bad})
 
 
+def test_sol_params_rejects_invalid_ndarray_length():
+    import numpy as np
+
+    with pytest.raises(ValidationError, match=r"2-tuple.*7-tuple"):
+        BoxOptions(size=(0.1, 0.1, 0.1), default_geoms_sol_params={"*": np.array([0.005, 1.0, 0.9])})
+
+
 def test_sol_params_two_tuple_with_glob_star_applies_at_build():
-    """Glob ``"*"`` with a 2-tuple shorthand applies the expected solver parameters to built geoms."""
+    """Glob ``"*"`` with a 2-tuple shorthand applies at build (including post-construction ``updated()`` and events)."""
     import torch
 
+    from eden.managers.terms.events.solver import set_contact_sol_params
+
+    mutated_box = BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.5, 0.0, 0.05)).updated(
+        default_geoms_sol_params={"*": (0.006, 0.8)}
+    )
     env = build_env(
         EdenConfig(
             env_options=EnvOptions(num_envs=1, sim_dt=0.01, sim_substeps=5),
@@ -908,11 +946,22 @@ def test_sol_params_two_tuple_with_glob_star_applies_at_build():
                     default_root_pos=(0.0, 0.0, 0.05),
                     default_geoms_sol_params={"*": (0.004, 1.0)},
                 ),
+                mutated_box=mutated_box,
             ),
         )
     )
     try:
         sol = env.entities["box"].geoms[0].get_sol_params().cpu()
         torch.testing.assert_close(sol, torch.tensor([0.004, 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]))
+
+        mutated_sol = env.entities["mutated_box"].geoms[0].get_sol_params().cpu()
+        torch.testing.assert_close(mutated_sol, torch.tensor([0.006, 0.8, 0.9, 0.95, 0.001, 0.5, 2.0]))
+
+        # set_contact_sol_params accepts the same 2-tuple shorthand and rejects other lengths.
+        set_contact_sol_params(env, None, sol_params=(0.008, 0.9), entity_links={"box": None})
+        event_sol = env.entities["box"].geoms[0].get_sol_params().cpu()
+        torch.testing.assert_close(event_sol, torch.tensor([0.008, 0.9, 0.9, 0.95, 0.001, 0.5, 2.0]))
+        with pytest.raises(ValueError, match=r"2-tuple.*7-tuple"):
+            set_contact_sol_params(env, None, sol_params=(0.008, 0.9, 0.9), entity_links={"box": None})
     finally:
         env.destroy()

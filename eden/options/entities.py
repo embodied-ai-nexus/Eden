@@ -31,7 +31,7 @@ from genesis.typing import (
     Vec2FType,
     Vec3FType,
 )
-from pydantic import BeforeValidator, Field, field_validator
+from pydantic import AfterValidator, BeforeValidator, Field, field_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -228,19 +228,57 @@ def _has_own_value(options: BaseEntityOptions, name: str) -> bool:
 # caller passes the 2-tuple ``(timeconst, dampratio)`` shorthand for ``sol_params``.
 DEFAULT_SOLIMP: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
 
+_SOL_PARAMS_ERROR = (
+    "sol_params must be a 2-tuple (timeconst, dampratio) or a 7-tuple "
+    "(timeconst, dampratio, dmin, dmax, width, mid, power)"
+)
 
-def _normalize_sol_params(value: object) -> object:
-    """Expand a 2-tuple ``(timeconst, dampratio)`` to a 7-tuple using :data:`DEFAULT_SOLIMP`."""
+
+def _extract_sol_params_items(value: object) -> tuple[object, ...] | None:
     if isinstance(value, (tuple, list)):
-        if len(value) == 2:
-            return (*value, *DEFAULT_SOLIMP)
-        if len(value) == 7:
-            return tuple(value)
-        raise ValueError(
-            f"sol_params must be a 2-tuple (timeconst, dampratio) or a 7-tuple "
-            f"(timeconst, dampratio, dmin, dmax, width, mid, power), got {len(value)} values: {value!r}."
-        )
+        return tuple(value)
+    if isinstance(value, np.ndarray) and value.ndim == 1:
+        return tuple(value.tolist())
+    return None
+
+
+def _expand_sol_params_before(value: object) -> object:
+    """Expand a 2-element sequence ``(timeconst, dampratio)`` to 7 elements using :data:`DEFAULT_SOLIMP`."""
+    items = _extract_sol_params_items(value)
+    if items is None:
+        return value
+    if len(items) == 2:
+        return (*items, *DEFAULT_SOLIMP)
+    if len(items) == 7:
+        return items
+    raise ValueError(f"{_SOL_PARAMS_ERROR}, got {len(items)} values: {value!r}.")
+
+
+def _expand_sol_params_after(
+    value: tuple[float, float] | tuple[float, float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float, float]:
+    """Ensure any 2-tuple coerced by Pydantic from another iterable still expands to a 7-tuple."""
+    if len(value) == 2:
+        return (value[0], value[1], *DEFAULT_SOLIMP)
     return value
+
+
+def normalize_sol_params(value: object) -> tuple[float, float, float, float, float, float, float]:
+    """Normalize a 2-tuple ``(timeconst, dampratio)`` or 7-tuple of solver params to a 7-tuple of floats.
+
+    Accepts a 2- or 7-element ``tuple``, ``list``, or 1-D ``np.ndarray``; 2-element inputs are
+    expanded with :data:`DEFAULT_SOLIMP`. Raises :class:`ValueError` on any other length or type.
+    """
+    items = _extract_sol_params_items(value)
+    if items is None:
+        raise ValueError(f"{_SOL_PARAMS_ERROR}, got {type(value).__name__}: {value!r}.")
+    if len(items) == 2:
+        timeconst, dampratio = items
+        return (float(timeconst), float(dampratio), *DEFAULT_SOLIMP)
+    if len(items) == 7:
+        tc, dr, dmin, dmax, width, mid, power = items
+        return (float(tc), float(dr), float(dmin), float(dmax), float(width), float(mid), float(power))
+    raise ValueError(f"{_SOL_PARAMS_ERROR}, got {len(items)} values: {value!r}.")
 
 
 # Constraint solver parameters (timeconst, dampratio, dmin, dmax, width, mid, power);
@@ -248,8 +286,9 @@ def _normalize_sol_params(value: object) -> object:
 # ``(timeconst, dampratio)`` shorthand (expanded with MuJoCo/Genesis's default solimp),
 # and rejects any other length at construction time.
 SolParamsType: TypeAlias = Annotated[
-    tuple[float, float, float, float, float, float, float],
-    BeforeValidator(_normalize_sol_params),
+    tuple[float, float] | tuple[float, float, float, float, float, float, float],
+    BeforeValidator(_expand_sol_params_before),
+    AfterValidator(_expand_sol_params_after),
 ]
 
 

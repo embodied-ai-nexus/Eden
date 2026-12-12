@@ -797,8 +797,8 @@ The build-time knobs are fields of every entity options class (`BaseEntityOption
 |---|---|
 | `default_dofs_frictionloss` | per-DOF dry friction (stiction) torque |
 | `default_dofs_spring_ref` | the reference a passive spring pulls toward |
-| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` for all of the entity's equality constraints (loop closures, joint couplings) |
-| `default_geoms_sol_params` | the same seven numbers for the collision geoms of links matching each pattern |
+| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` — or the 2-tuple shorthand `(timeconst, dampratio)` using MuJoCo/Genesis's default impedance `(0.9, 0.95, 0.001, 0.5, 2.0)` — for all of the entity's equality constraints (loop closures, joint couplings) |
+| `default_geoms_sol_params` | the same 7-tuple or 2-tuple shorthand for the collision geoms of links matching each pattern (exact name, glob such as `"*"`, or regex such as `".*"`) |
 
 `en.robots.Robotiq2f85` ships defaults tuned against MuJoCo: drive cap 2.4 N·m per driver (tendon `forcerange`
 5 × wrap coef 0.485), loop closures and pads at `timeconst` 0.002 with `dmax` 0.999, spring reference 2.62 rad,

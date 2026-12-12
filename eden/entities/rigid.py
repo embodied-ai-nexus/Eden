@@ -42,7 +42,7 @@ from eden.entities.base import Entity
 from eden.entities.dofs_default_mixin import DofDefaultsMixin
 from eden.entities.support_mixin import PLACEMENT_MARGIN, SupportSurfaceMixin, _kernel_broad_phase
 from eden.options.actuators import ActuatorSpecOptions
-from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES, RIGID_CONSTRAINT_FIELD_NAMES
+from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES, RIGID_CONSTRAINT_FIELD_NAMES, normalize_sol_params
 from eden.utils.misc import (
     DofPermutation,
     DofRuns,
@@ -1596,8 +1596,12 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                     f"Entity '{self.name}': `default_equalities_sol_params` is set but the entity "
                     "has no equality constraints."
                 )
+            # Re-normalize at build: options do not ``validate_assignment`` (and ``updated()`` /
+            # ``model_copy(update=...)`` skip field validators), so a 2-tuple written after
+            # construction arrives here unexpanded.
+            sol_params = normalize_sol_params(self.default_equalities_sol_params)
             for equality in equalities:
-                equality.set_sol_params(self.default_equalities_sol_params)
+                equality.set_sol_params(sol_params)
 
         # A heterogeneous entity's variants may each have their own material friction, which Genesis could not
         # build (it takes one material per entity); written first, so the per-link coefficients below win, as
@@ -1607,7 +1611,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         for patterns, geoms, scope in self._geom_field_targets("default_geoms_sol_params"):
             for pattern, sol_params in patterns.items():
                 matched = self._match_geoms("default_geoms_sol_params", pattern, geoms, scope)
-                self._env.set_sol_params(sol_params, geoms_idx=[geom.idx for geom in matched])
+                self._env.set_sol_params(normalize_sol_params(sol_params), geoms_idx=[geom.idx for geom in matched])
 
         # The three per-geom friction coefficients: sliding (unitless), plus the opt-in torsional and
         # rolling ones (in meters, and only read by the solver when the matching EnvOptions switch is
