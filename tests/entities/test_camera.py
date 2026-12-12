@@ -1002,8 +1002,11 @@ def test_fisheye_and_thin_lens_camera_options_validate_fast():
         CameraOptions(cam_aperture=4.0, lens=thin_lens)
 
 
-def test_fisheye_cameras_build_and_render_on_both_backends():
-    """Equidistant and calibrated ``FisheyeLens`` cameras build and render on both legacy and sensor backends."""
+def test_fisheye_cameras_build_and_render_on_both_backends(tmp_path):
+    """Equidistant and calibrated ``FisheyeLens`` cameras build and render on both legacy and sensor backends,
+    ``cam_fov`` reaches ``RasterizerCameraOptions`` past Genesis 1.5.1's post-init default, and serialized reloads
+    preserve ``sensor_options.model``.
+    """
     lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
     config = EdenConfig(
         env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
@@ -1014,18 +1017,94 @@ def test_fisheye_cameras_build_and_render_on_both_backends():
         cameras_options=CamerasOptions(
             equidistant=CameraOptions(**LOOK, model="fisheye", cam_fov=200.0, debug=True),
             calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
+            sensor_fov=CameraOptions(**LOOK, cam_fov=45.0, sensor_options=RasterizerCameraOptions()),
+            sensor_own_fov=CameraOptions(**LOOK, cam_fov=45.0, sensor_options=RasterizerCameraOptions(fov=72.0)),
+            sensor_equidistant=CameraOptions(
+                **LOOK, model="fisheye", cam_fov=200.0, sensor_options=RasterizerCameraOptions()
+            ),
+            sensor_own_fisheye=CameraOptions(
+                **LOOK, sensor_options=RasterizerCameraOptions(model="fisheye", fov=200.0)
+            ),
             sensor_own_lens=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(lens=lens)),
             sensor_forwarded_lens=CameraOptions(**LOOK, lens=lens, sensor_options=RasterizerCameraOptions()),
         ),
     )
     env = _build_or_skip(config)
     try:
-        for name in ("equidistant", "calibrated", "sensor_own_lens", "sensor_forwarded_lens"):
+        for name in (
+            "equidistant",
+            "calibrated",
+            "sensor_fov",
+            "sensor_own_fov",
+            "sensor_equidistant",
+            "sensor_own_fisheye",
+            "sensor_own_lens",
+            "sensor_forwarded_lens",
+        ):
             rgb = env.cameras[name].render_rgb()
             assert rgb.shape[-3:] == (RES[1], RES[0], 3), (name, rgb.shape)
+        assert env.cameras["sensor_fov"]._sensor._options.fov == pytest.approx(45.0)
+        assert env.cameras["sensor_own_fov"]._sensor._options.fov == pytest.approx(72.0)
+        assert env.cameras["sensor_equidistant"]._sensor._options.model == "fisheye"
+        assert env.cameras["sensor_equidistant"]._sensor._options.fov == pytest.approx(200.0)
+        assert env.cameras["sensor_own_fisheye"]._sensor._options.model == "fisheye"
+        assert env.cameras["sensor_own_fisheye"]._sensor._options.fov == pytest.approx(200.0)
         # Calibrated sensor cameras must keep fov=None rather than inheriting CameraOptions.cam_fov
         assert env.cameras["sensor_own_lens"]._sensor._options.fov is None
         assert env.cameras["sensor_forwarded_lens"]._sensor._options.fov is None
         assert env.cameras["sensor_forwarded_lens"]._sensor._options.lens == lens
     finally:
         env.destroy()
+
+    # Round-trip through JSON: serialized default `model="pinhole"` on CameraOptions must not overwrite
+    # `sensor_options.model="fisheye"` on load.
+    path = tmp_path / "fisheye.json"
+    reload_cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(
+            sensor_own_fisheye=CameraOptions(
+                **LOOK, sensor_options=RasterizerCameraOptions(model="fisheye", fov=200.0, res=RES)
+            ),
+            calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
+        ),
+    )
+    reload_cfg.save_as_json(str(path), lock_config=False)
+    reloaded = EdenConfig.load_from_file(str(path))
+    env2 = _build_or_skip(reloaded)
+    try:
+        assert env2.cameras["sensor_own_fisheye"]._sensor._options.model == "fisheye"
+        assert env2.cameras["sensor_own_fisheye"]._sensor._options.fov == pytest.approx(200.0)
+        assert env2.cameras["calibrated"].model == "fisheye"
+    finally:
+        env2.destroy()
+
+
+@pytest.mark.parametrize(
+    ("make_options", "match"),
+    [
+        (
+            lambda: CameraOptions(
+                **LOOK, lens=gs.options.ThinLens(aperture=2.8), sensor_options=RasterizerCameraOptions()
+            ),
+            "only supports FisheyeLens",
+        ),
+        (
+            lambda: CameraOptions(
+                **LOOK,
+                lens=gs.options.FisheyeLens.equidistant(RES, 180.0),
+                sensor_options=RasterizerCameraOptions(fov=90.0),
+            ),
+            "conflicts with RasterizerCameraOptions.fov=90.0",
+        ),
+    ],
+    ids=["thin_lens_on_rasterizer_sensor", "fisheye_lens_with_explicit_sensor_fov"],
+)
+def test_sensor_camera_rejects_incompatible_lens_options_at_build(make_options, match):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=make_options()),
+    )
+    with pytest.raises(ValueError, match=match):
+        build_env(config)

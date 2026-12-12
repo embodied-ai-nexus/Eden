@@ -361,6 +361,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
         # Propagate lens (e.g. FisheyeLens) before auto-populating fov, since a calibrated fisheye lens determines
         # its own field of view and Genesis rejects an explicit fov alongside it.
+        # Note: Genesis 1.5.1's `RasterizerCameraOptions.model_post_init` assigns defaults `model="pinhole"` and
+        # `fov=60.0`, which puts both keys in `model_fields_set` even on a bare `RasterizerCameraOptions()`.
+        _rasterizer_default_fov = 60.0
+        is_rasterizer_sensor = isinstance(sensor_opts, RasterizerCameraOptions)
         if self.lens is not None:
             if not hasattr(sensor_opts, "lens"):
                 raise ValueError(
@@ -368,21 +372,35 @@ class Camera(ConfigurableMixin[CameraOptions]):
                     "'lens' field. Remove lens, or use a sensor backend that supports it "
                     "(e.g. RasterizerCameraOptions)."
                 )
+            if is_rasterizer_sensor and not isinstance(self.lens, FisheyeLens):
+                raise ValueError(
+                    f"RasterizerCameraOptions only supports FisheyeLens, got {type(self.lens).__name__}. "
+                    "Remove lens, or use the legacy RayTracer backend for ThinLens."
+                )
             if "lens" in sensor_opts.model_fields_set and sensor_opts.lens != self.lens:
                 raise ValueError(
                     "CameraOptions.lens conflicts with sensor_options.lens. "
                     f"Set lens in exactly one place — either on CameraOptions or on {type(sensor_opts).__name__}."
                 )
             if isinstance(self.lens, FisheyeLens):
-                # RasterizerCameraOptions.model_post_init defaults model='pinhole' and fov=60.0 (putting both in
-                # model_fields_set even on a bare RasterizerCameraOptions()), so set model/fov to match the lens.
+                if is_rasterizer_sensor and sensor_opts.fov not in (None, _rasterizer_default_fov):
+                    raise ValueError(
+                        f"CameraOptions.lens is a FisheyeLens, which conflicts with "
+                        f"RasterizerCameraOptions.fov={sensor_opts.fov}."
+                    )
                 if hasattr(sensor_opts, "model"):
                     sensor_opts.model = "fisheye"
                 if hasattr(sensor_opts, "fov"):
                     sensor_opts.fov = None
             sensor_opts.lens = self.lens
 
-        if "model" in self._options.model_fields_set and hasattr(sensor_opts, "model") and self.lens is None:
+        # Compare against the default, not `self._options.model_fields_set`: serialized configs write every default
+        # field (including `model="pinhole"`), which would otherwise overwrite `sensor_options.model="fisheye"` on load.
+        if (
+            self.model != CameraOptions.model_fields["model"].default
+            and hasattr(sensor_opts, "model")
+            and self.lens is None
+        ):
             if self.model == "thinlens":
                 raise ValueError(
                     f"model='thinlens' is not supported on {type(sensor_opts).__name__}. "
@@ -399,13 +417,21 @@ class Camera(ConfigurableMixin[CameraOptions]):
             "up": list(self.cam_up),
             "res": self.cam_resolution,
         }
-        # A calibrated FisheyeLens derives its field of view from its intrinsics; overwriting fov=None with
-        # cam_fov would conflict with the lens.
-        if not isinstance(getattr(sensor_opts, "lens", None), FisheyeLens):
-            _defaults["fov"] = self.cam_fov
         for attr, val in _defaults.items():
             if hasattr(sensor_opts, attr) and attr not in sensor_opts.model_fields_set:
                 setattr(sensor_opts, attr, val)
+
+        # A calibrated FisheyeLens derives its field of view from its intrinsics; overwriting fov=None with
+        # cam_fov would conflict with the lens. Otherwise populate `fov` when unset — treating Genesis 1.5.1's
+        # `RasterizerCameraOptions` post-init default (60.0) as unset so `cam_fov` still reaches it.
+        if hasattr(sensor_opts, "fov") and not isinstance(getattr(sensor_opts, "lens", None), FisheyeLens):
+            fov_unset = (
+                sensor_opts.fov in (None, _rasterizer_default_fov)
+                if is_rasterizer_sensor
+                else "fov" not in sensor_opts.model_fields_set
+            )
+            if fov_unset:
+                sensor_opts.fov = self.cam_fov
 
         # Propagate near/far only when set (None keeps the sensor's own defaults). Unlike the
         # pose/fov defaults above, a clipping plane is part of the trained depth observation, so it
