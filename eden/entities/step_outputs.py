@@ -33,6 +33,7 @@ from typing import Any
 import genesis as gs
 import torch
 from genesis.engine import state_change
+from genesis.engine.solvers.rigid.collider import collider as rigid_collider
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.utils import misc
 
@@ -46,6 +47,10 @@ require_members(
         state_change: ("_ARRAY_READERS", "TrackedCache"),
         # Rebound inside `last_step_read` too, so that the cache keeps nothing computed from a stale array
         state_change.TrackedCache: ("get",),
+        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1 (#4053) gathers padded contacts via Quadrants
+        # kernels, which launch off torch's CUDA-graph capture stream; during capture we gather in pure PyTorch.
+        rigid_collider: ("Collider", "_CONTACT_POINT_KEYS"),
+        rigid_collider.Collider: ("_get_contacts_fields",),
     },
 )
 
@@ -105,8 +110,53 @@ _lift_lock = threading.Lock()
 _lift_count = 0
 
 
-#: Genesis' own ``TrackedCache.get``, while :func:`_tracked_cache_get` stands in for it.
+#: Genesis' own ``TrackedCache.get`` and ``Collider._get_contacts_fields``, while our wrappers stand in for them.
 _cache_get = None
+_collider_get_contacts_fields = None
+
+
+def _capture_safe_get_contacts_fields(
+    collider,
+    arrays,
+    keys,
+    as_tensor: bool,
+    to_torch: bool,
+    keep_batch_dim: bool,
+    is_padded: bool,
+):
+    """``Collider._get_contacts_fields`` as :func:`uncached_contact_reads` installs it.
+
+    Genesis 1.5.1 (#4053) gathers padded contacts through Quadrants kernels
+    (``collider_kernel_get_contact_{points,forces}_padded``), which launch on Quadrants' stream rather than
+    PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture, those launches are not recorded
+    into the graph and every replay reads sentinel zeros. Inside :func:`uncached_contact_reads` (the graded phase's
+    capture scope), gather the same live contact prefix in pure PyTorch over the zero-copy views so every op is
+    recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    """
+    if getattr(_lifted, "uncached", 0) == 0 or not (is_padded and gs.use_zerocopy and to_torch and as_tensor):
+        return _collider_get_contacts_fields(collider, arrays, keys, as_tensor, to_torch, keep_batch_dim, is_padded)
+
+    n_envs = collider._solver.n_envs
+    n_contacts, sort_idx_view, *fields = [misc.qd_to_torch(array, transpose=True, copy=False) for array in arrays]
+    _, capacity = sort_idx_view.shape
+    pad_mask = torch.arange(capacity, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
+    # Unused sort slots may hold arbitrary indices; clamp them to 0 before gathering, then overwrite with sentinels.
+    gather_idx_flat = torch.where(pad_mask, 0, sort_idx_view).to(torch.long)
+    gather_idx_vec = gather_idx_flat.unsqueeze(-1).expand(-1, -1, 3)
+    if gs.backend == gs.metal:
+        gather_idx_vec = gather_idx_vec.contiguous()
+
+    contact_data: dict[str, Any] = {}
+    for key, data in zip(keys, fields):
+        gidx = gather_idx_vec if data.dim() == 3 else gather_idx_flat
+        mask = pad_mask if data.dim() == 2 else pad_mask[..., None]
+        gathered = data.gather(dim=1, index=gidx).masked_fill_(mask, -1 if data.dtype == gs.tc_int else 0)
+        if n_envs == 0 and not keep_batch_dim:
+            gathered = gathered[0]
+        contact_data[key] = gathered
+    if keys is rigid_collider._CONTACT_POINT_KEYS:
+        contact_data["n_contacts"] = n_contacts
+    return contact_data
 
 
 def _tracked_cache_get(cache):
@@ -129,20 +179,25 @@ def _tracked_cache_get(cache):
 
 
 def _install_permissive_readers() -> None:
-    global _cache_get
+    global _cache_get, _collider_get_contacts_fields
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
     _cache_get = state_change.TrackedCache.get
     state_change.TrackedCache.get = _tracked_cache_get
+    _collider_get_contacts_fields = rigid_collider.Collider._get_contacts_fields
+    rigid_collider.Collider._get_contacts_fields = _capture_safe_get_contacts_fields
 
 
 def _restore_readers() -> None:
-    global _cache_get
+    global _cache_get, _collider_get_contacts_fields
     # Only a registry still the one installed: something else may have rebound it since
     if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
         state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
     if state_change.TrackedCache.get is _tracked_cache_get:
         state_change.TrackedCache.get = _cache_get
     _cache_get = None
+    if rigid_collider.Collider._get_contacts_fields is _capture_safe_get_contacts_fields:
+        rigid_collider.Collider._get_contacts_fields = _collider_get_contacts_fields
+    _collider_get_contacts_fields = None
 
 
 @contextmanager

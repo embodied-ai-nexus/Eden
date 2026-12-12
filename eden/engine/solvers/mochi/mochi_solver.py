@@ -3237,14 +3237,20 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "viscous_friction",
             "normal_viscous_damping",
         )
+        updates = {}
         values = []
         for key in keys:
             value = params.get(key)
             if value is None:
                 value = getattr(material, key)
             else:
-                setattr(material, key, value)
+                updates[key] = value
             values.append(float(value))
+        if updates:
+            # Materials are frozen in Genesis 1.5.1 (#3859): validate an updated copy and rebind the entity's spec.
+            updated_material = type(material).model_validate({**material.model_dump(), **updates})
+            entity._spec = entity._spec._held_copy(update={"material": updated_material})
+            entity._desc.spec = entity._spec
         kernel_soft_set_entity_contact_params(
             entity.idx_in_solver, self._pc_hash_cell, np.array(values, dtype=gs.np_float), self.soft_info
         )

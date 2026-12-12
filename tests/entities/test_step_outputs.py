@@ -125,6 +125,14 @@ def test_genesis_cache_of_the_contacts_serves_and_keeps_nothing_inside_uncached_
             assert [cache.get() for cache in caches] == [{}, {}]
     assert [cache.get() for cache in caches] == kept
 
+    # Pure-PyTorch padded gather inside uncached_contact_reads must match Genesis' kernel-gathered padded read bit for bit
+    eager_padded = box.entity.get_contacts(is_padded=True)
+    with uncached_contact_reads():
+        capture_padded = box.entity.get_contacts(is_padded=True)
+    assert set(eager_padded) == set(capture_padded)
+    for key in eager_padded:
+        torch.testing.assert_close(capture_padded[key], eager_padded[key], rtol=0.0, atol=0.0)
+
     box.set_pos(torch.tensor([[0.0, 0.0, 1.0]], device=env.device), envs_idx=_envs(env, 1))
     with uncached_contact_reads():  # the guard stays: stale contacts still read as None
         assert box.entity.get_contacts() is None
@@ -132,12 +140,16 @@ def test_genesis_cache_of_the_contacts_serves_and_keeps_nothing_inside_uncached_
 
 def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
     from genesis.engine import state_change
+    from genesis.engine.solvers.rigid.collider import collider as rigid_collider
 
-    readers, cache_get = state_change._ARRAY_READERS, state_change.TrackedCache.get
+    readers = state_change._ARRAY_READERS
+    cache_get = state_change.TrackedCache.get
+    get_fields = rigid_collider.Collider._get_contacts_fields
     with pytest.raises(ValueError, match="inside"), last_step_read(), uncached_contact_reads(), last_step_read():
         raise ValueError("inside")
     assert state_change._ARRAY_READERS is readers
     assert state_change.TrackedCache.get is cache_get
+    assert rigid_collider.Collider._get_contacts_fields is get_fields
 
 
 def test_a_change_log_without_its_commit_count_is_refused_naming_it():
