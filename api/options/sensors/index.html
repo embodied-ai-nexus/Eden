@@ -3453,6 +3453,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eden.options.camera.CameraOptions.lens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;lens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden.options.camera.CameraOptions.cam_pos" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5410,6 +5421,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eden.options.camera.CameraOptions.lens" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;lens
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden.options.camera.CameraOptions.cam_pos" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6270,7 +6292,9 @@ for one). See <code>Sensor</code> for details.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Camera model.</p>
+                <p>Camera model. <code>"pinhole"</code> (default) is a perspective camera; <code>"fisheye"</code> renders a wide-angle
+equidistant or calibrated Kannala-Brandt fisheye camera (rasterizer, or equidistant on batch renderer);
+<code>"thinlens"</code> is deprecated in Genesis in favor of <code>model="pinhole"</code> with <code>lens=gs.options.ThinLens(...)</code>.</p>
               </div>
               <p>
               </p>
@@ -6572,7 +6596,30 @@ cam_pos/cam_lookat/cam_fov/cam_resolution/cam_up during build if not explicitly 
   </span>
 
 <a href="#eden.options.camera.CameraOptions.model" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">model</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" title="&lt;code&gt;typing.Literal&lt;/code&gt;" href="https://docs.python.org/3/library/typing.html#typing.Literal">Literal</a></span><span class="p">[</span><span class="s1">'pinhole'</span><span class="p">,</span> <span class="s1">'thinlens'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'pinhole'</span>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">model</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" title="&lt;code&gt;typing.Literal&lt;/code&gt;" href="https://docs.python.org/3/library/typing.html#typing.Literal">Literal</a></span><span class="p">[</span><span class="s1">'pinhole'</span><span class="p">,</span> <span class="s1">'thinlens'</span><span class="p">,</span> <span class="s1">'fisheye'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'pinhole'</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="eden.options.camera.CameraOptions.lens" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">lens</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.camera.CameraOptions.lens" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">lens</span><span class="p">:</span> <span class="n"><span title="genesis.options.vis.ThinLens">ThinLens</span></span> <span class="o">|</span> <span class="n"><span title="genesis.options.vis.FisheyeLens">FisheyeLens</span></span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
@@ -7035,23 +7082,23 @@ cam_pos/cam_lookat/cam_fov/cam_resolution/cam_up during build if not explicitly 
 
                   <details class="mkdocstrings-source">
                     <summary>Source code in <code>eden/options/camera.py</code></summary>
-                    <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-169">169</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-170">170</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-171">171</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-172">172</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-173">173</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-174">174</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-175">175</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-176">176</a></span>
-<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-177">177</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.camera.CamerasOptions--source--__span-0-169"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-169" name="eden.options.camera.CamerasOptions--source--__codelineno-0-169"></a><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">data</span><span class="p">):</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-170"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-170" name="eden.options.camera.CamerasOptions--source--__codelineno-0-170"></a>    <span class="n">entity_data</span> <span class="o">=</span> <span class="p">{}</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-171"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-171" name="eden.options.camera.CamerasOptions--source--__codelineno-0-171"></a>    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">entity</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-172"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-172" name="eden.options.camera.CamerasOptions--source--__codelineno-0-172"></a>        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">entity</span><span class="p">,</span> <span class="n">CameraOptions</span><span class="p">):</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-173"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-173" name="eden.options.camera.CamerasOptions--source--__codelineno-0-173"></a>            <span class="n">entity_data</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">entity</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-174"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-174" name="eden.options.camera.CamerasOptions--source--__codelineno-0-174"></a>        <span class="k">else</span><span class="p">:</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-175"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-175" name="eden.options.camera.CamerasOptions--source--__codelineno-0-175"></a>            <span class="n">entity_data</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">CameraOptions</span><span class="p">(</span><span class="o">**</span><span class="n">entity</span><span class="p">)</span>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-176"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-176" name="eden.options.camera.CamerasOptions--source--__codelineno-0-176"></a>
-</span><span id="eden.options.camera.CamerasOptions--source--__span-0-177"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-177" name="eden.options.camera.CamerasOptions--source--__codelineno-0-177"></a>    <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">entity_data</span><span class="p">)</span>
+                    <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-212">212</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-213">213</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-214">214</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-215">215</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-216">216</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-217">217</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-218">218</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-219">219</a></span>
+<span class="normal"><a href="#eden.options.camera.CamerasOptions--source--__codelineno-0-220">220</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.camera.CamerasOptions--source--__span-0-212"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-212" name="eden.options.camera.CamerasOptions--source--__codelineno-0-212"></a><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">data</span><span class="p">):</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-213"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-213" name="eden.options.camera.CamerasOptions--source--__codelineno-0-213"></a>    <span class="n">entity_data</span> <span class="o">=</span> <span class="p">{}</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-214"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-214" name="eden.options.camera.CamerasOptions--source--__codelineno-0-214"></a>    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">entity</span> <span class="ow">in</span> <span class="n">data</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-215"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-215" name="eden.options.camera.CamerasOptions--source--__codelineno-0-215"></a>        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">entity</span><span class="p">,</span> <span class="n">CameraOptions</span><span class="p">):</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-216"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-216" name="eden.options.camera.CamerasOptions--source--__codelineno-0-216"></a>            <span class="n">entity_data</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">entity</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-217"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-217" name="eden.options.camera.CamerasOptions--source--__codelineno-0-217"></a>        <span class="k">else</span><span class="p">:</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-218"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-218" name="eden.options.camera.CamerasOptions--source--__codelineno-0-218"></a>            <span class="n">entity_data</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">CameraOptions</span><span class="p">(</span><span class="o">**</span><span class="n">entity</span><span class="p">)</span>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-219"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-219" name="eden.options.camera.CamerasOptions--source--__codelineno-0-219"></a>
+</span><span id="eden.options.camera.CamerasOptions--source--__span-0-220"><a id="eden.options.camera.CamerasOptions--source--__codelineno-0-220" name="eden.options.camera.CamerasOptions--source--__codelineno-0-220"></a>    <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">**</span><span class="n">entity_data</span><span class="p">)</span>
 </span></code></pre></div></td></tr></table></div>
                   </details>
 

@@ -3451,6 +3451,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eden.options.surfaces.WaterSurfaceOptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;WaterSurfaceOptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden.options.surfaces.EmissionSurfaceOptions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5393,6 +5404,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#eden.options.surfaces.WaterSurfaceOptions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;WaterSurfaceOptions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#eden.options.surfaces.EmissionSurfaceOptions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -6525,6 +6547,88 @@ every non-<code>None</code> field (declared or extra) is forwarded to it.</p>
 
 
 
+<h3 id="eden.options.surfaces.WaterSurfaceOptions" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <span class="doc doc-object-name doc-class-name">WaterSurfaceOptions</span>
+
+
+<a href="#eden.options.surfaces.WaterSurfaceOptions" class="headerlink" title="Permanent link">&para;</a></h3>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nf">WaterSurfaceOptions</span><span class="p">(</span><span class="o">**</span><span class="n">data</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-class&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-class-name&quot;&gt;SurfaceOptions&lt;/span&gt; (&lt;code&gt;eden.options.surfaces.SurfaceOptions&lt;/code&gt;)" href="#eden.options.surfaces.SurfaceOptions">SurfaceOptions</a></code></p>
+
+
+
+        <p>Options for <code>gs.surfaces.Water</code>.</p>
+
+
+
+
+
+
+
+
+                  <details class="mkdocstrings-source">
+                    <summary>Source code in <code>eden/options/options.py</code></summary>
+                    <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-502">502</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-503">503</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-504">504</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-505">505</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-506">506</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-507">507</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-508">508</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-509">509</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-510">510</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-511">511</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-512">512</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-513">513</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-514">514</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-515">515</a></span>
+<span class="normal"><a href="#eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-516">516</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-502"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-502" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-502"></a><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">data</span><span class="p">):</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-503"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-503" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-503"></a>    <span class="c1"># Seed type metadata as construction data so BaseModel validates it into</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-504"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-504" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-504"></a>    <span class="c1"># __pydantic_extra__ (no-op for extra="forbid" classes, which use</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-505"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-505" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-505"></a>    <span class="c1"># the serialization envelope instead).</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-506"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-506" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-506"></a>    <span class="n">data</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">option_metadata</span><span class="p">(</span><span class="bp">self</span><span class="p">))</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-507"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-507" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-507"></a>    <span class="c1"># NOTE: all of the option modifications/validations should be done in the __init__ method</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-508"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-508" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-508"></a>    <span class="k">try</span><span class="p">:</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-509"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-509" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-509"></a>        <span class="n">BaseModel</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">**</span><span class="n">data</span><span class="p">)</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-510"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-510" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-510"></a>    <span class="k">except</span> <span class="n">ValidationError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-511"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-511" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-511"></a>        <span class="c1"># A misspelled field on an extra="forbid" class should teach the field set, not just</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-512"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-512" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-512"></a>        <span class="c1"># name the typo. Only rewritten when every error is extra_forbidden.</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-513"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-513" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-513"></a>        <span class="n">enriched</span> <span class="o">=</span> <span class="n">_enrich_extra_forbidden</span><span class="p">(</span><span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">),</span> <span class="n">exc</span><span class="p">)</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-514"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-514" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-514"></a>        <span class="k">if</span> <span class="n">enriched</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-515"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-515" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-515"></a>            <span class="k">raise</span>
+</span><span id="eden.options.surfaces.WaterSurfaceOptions--source--__span-0-516"><a id="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-516" name="eden.options.surfaces.WaterSurfaceOptions--source--__codelineno-0-516"></a>        <span class="k">raise</span> <span class="n">enriched</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
+</span></code></pre></div></td></tr></table></div>
+                  </details>
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
 <h3 id="eden.options.surfaces.EmissionSurfaceOptions" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <span class="doc doc-object-name doc-class-name">EmissionSurfaceOptions</span>
 
@@ -6627,15 +6731,15 @@ every non-<code>None</code> field (declared or extra) is forwarded to it.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>eden/options/surfaces.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-109">109</a></span>
-<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-110">110</a></span>
-<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-111">111</a></span>
-<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-112">112</a></span>
-<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-113">113</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.surfaces.resolve_surface--source--__span-0-109"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-109" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-109"></a><span class="k">def</span><span class="w"> </span><span class="nf">resolve_surface</span><span class="p">(</span><span class="n">surface</span><span class="p">:</span> <span class="n">SurfaceLike</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Surface</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
-</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-110"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-110" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-110"></a><span class="w">    </span><span class="sd">"""Resolve a surface spec to a Genesis surface, building deferred ``SurfaceOptions``."""</span>
-</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-111"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-111" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-111"></a>    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">surface</span><span class="p">,</span> <span class="n">SurfaceOptions</span><span class="p">):</span>
-</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-112"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-112" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-112"></a>        <span class="k">return</span> <span class="n">surface</span><span class="o">.</span><span class="n">to_genesis_surface</span><span class="p">()</span>
-</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-113"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-113" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-113"></a>    <span class="k">return</span> <span class="n">surface</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-115">115</a></span>
+<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-116">116</a></span>
+<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-117">117</a></span>
+<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-118">118</a></span>
+<span class="normal"><a href="#eden.options.surfaces.resolve_surface--source--__codelineno-0-119">119</a></span></pre></div></td><td class="code"><div><pre><span></span><code><span id="eden.options.surfaces.resolve_surface--source--__span-0-115"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-115" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-115"></a><span class="k">def</span><span class="w"> </span><span class="nf">resolve_surface</span><span class="p">(</span><span class="n">surface</span><span class="p">:</span> <span class="n">SurfaceLike</span> <span class="o">|</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Surface</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-116"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-116" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-116"></a><span class="w">    </span><span class="sd">"""Resolve a surface spec to a Genesis surface, building deferred ``SurfaceOptions``."""</span>
+</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-117"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-117" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-117"></a>    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">surface</span><span class="p">,</span> <span class="n">SurfaceOptions</span><span class="p">):</span>
+</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-118"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-118" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-118"></a>        <span class="k">return</span> <span class="n">surface</span><span class="o">.</span><span class="n">to_genesis_surface</span><span class="p">()</span>
+</span><span id="eden.options.surfaces.resolve_surface--source--__span-0-119"><a id="eden.options.surfaces.resolve_surface--source--__codelineno-0-119" name="eden.options.surfaces.resolve_surface--source--__codelineno-0-119"></a>    <span class="k">return</span> <span class="n">surface</span>
 </span></code></pre></div></td></tr></table></div>
             </details>
     </div>

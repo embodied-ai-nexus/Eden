@@ -5600,9 +5600,9 @@ flange:</p>
 <td>Clipping planes in meters; <code>None</code> keeps the renderer's default.</td>
 </tr>
 <tr>
-<td><code>model</code>, <code>cam_aperture</code></td>
-<td><code>"pinhole"</code>, <code>2.0</code></td>
-<td>Camera model (<code>"pinhole"</code> or <code>"thinlens"</code>) and aperture.</td>
+<td><code>model</code>, <code>lens</code>, <code>cam_aperture</code></td>
+<td><code>"pinhole"</code>, <code>None</code>, <code>2.0</code></td>
+<td>Camera model (<code>"pinhole"</code>, <code>"fisheye"</code>, or deprecated <code>"thinlens"</code>), optional Genesis lens (<code>gs.options.ThinLens</code> or calibrated Kannala-Brandt <code>gs.options.FisheyeLens</code>), and aperture (for <code>"thinlens"</code>). Passing <code>lens=FisheyeLens(...)</code> selects <code>"fisheye"</code> and derives the field of view from the lens.</td>
 </tr>
 <tr>
 <td><code>follow_entity_name</code></td>
@@ -5824,8 +5824,8 @@ use) and one overhead light. Several Eden features refuse it at build: the Mochi
 background composite with a non-zero <code>shadow_strength</code>.</p>
 <h3 id="surfaces">Surfaces<a class="headerlink" href="#surfaces" title="Permanent link">&para;</a></h3>
 <p>What a body looks like is its <code>surface</code>, an <code>eden.options.surfaces</code> class: <code>DefaultSurfaceOptions</code>,
-<code>PlasticSurfaceOptions</code>, <code>MetalSurfaceOptions</code>, <code>BSDFSurfaceOptions</code>, <code>GlassSurfaceOptions</code> or
-<code>EmissionSurfaceOptions</code>. A Genesis <code>gs.surfaces.*</code> object is accepted too.</p>
+<code>PlasticSurfaceOptions</code>, <code>MetalSurfaceOptions</code>, <code>BSDFSurfaceOptions</code>, <code>GlassSurfaceOptions</code>,
+<code>WaterSurfaceOptions</code> or <code>EmissionSurfaceOptions</code>. A Genesis <code>gs.surfaces.*</code> object is accepted too.</p>
 <h2 id="gaussian-splats">Gaussian splats<a class="headerlink" href="#gaussian-splats" title="Permanent link">&para;</a></h2>
 <p>A Gaussian splat gives a scene a photoreal background (a captured kitchen, a table top) while the physics runs on
 simple collision geometry. Eden has two backends, each with its own config leaf and env class:</p>
@@ -6045,11 +6045,11 @@ sensor options. From <code>examples/recipes/sensors/sensors_imu_contact_go1.py</
 </tr>
 <tr>
 <td><code>attach_entity_name</code>, <code>attach_link_name</code></td>
-<td>The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them into the sensor's <code>entity_idx</code> / <code>link_idx_local</code> at build.</td>
+<td>The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them at build into the anchor it hands <code>scene.add_sensor(anchor, options)</code>: the entity (its base link) or the named link.</td>
 </tr>
 <tr>
 <td><code>track_link_names</code></td>
-<td>For sensors with a <code>track_link_idx</code> field: links to track, each <code>"entity"</code> (all its links) or <code>"entity/link"</code>.</td>
+<td>For sensors with a <code>track_link_idx</code> field: links to track, each <code>"entity"</code> (all its links) or <code>"entity/link"</code>. Eden writes them into <code>track_link_idx</code> as <code>gs.indices</code> selectors, which genesis-world prefers to raw link indices.</td>
 </tr>
 <tr>
 <td><code>filter_link_names</code></td>

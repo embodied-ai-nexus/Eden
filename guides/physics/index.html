@@ -5756,8 +5756,8 @@ whose collision meshes genuinely interpenetrate at qpos0 then fights itself from
 <tbody>
 <tr>
 <td><code>friction_cone</code></td>
-<td><code>"pyramidal"</code></td>
-<td><code>"pyramidal"</code> (robust, easy to solve) or <code>"elliptic"</code> (the exact isotropic cone).</td>
+<td><code>None</code></td>
+<td><code>"pyramidal"</code> (robust, easy to solve) or <code>"elliptic"</code> (the exact isotropic cone). <code>None</code> resolves to <code>"elliptic"</code> under <code>contact_resolution="signorini"</code>, <code>"pyramidal"</code> otherwise.</td>
 </tr>
 <tr>
 <td><code>contact_resolution</code></td>
@@ -5782,9 +5782,9 @@ whose collision meshes genuinely interpenetrate at qpos0 then fights itself from
 </tbody>
 </table>
 <p><code>"signorini"</code> bounds friction by the normal force the contact has developed, so fast sliding never inflates the
-normal force: a body launched horizontally decelerates at mu times g instead of lifting off. It needs
-<code>friction_cone="elliptic"</code> and <code>solver="newton"</code>, and costs extra solver iterations. The elliptic cone is not
-supported with the noslip pass (<code>noslip_iterations &gt; 0</code>) or with <code>requires_grad</code>.</p>
+normal force: a body launched horizontally decelerates at mu times g instead of lifting off. It needs the elliptic
+cone, which <code>friction_cone=None</code> then picks, and <code>solver="newton"</code>, and costs extra solver iterations. The elliptic
+cone is not supported with the noslip pass (<code>noslip_iterations &gt; 0</code>) or with <code>requires_grad</code>.</p>
 <p>Friction coefficients themselves are per geom, on the entity and its material; the entities guide covers them. In
 short:</p>
 <ul>

@@ -5551,8 +5551,9 @@ different points unless you pass <code>relative=True</code> (see
 <a href="../entities/#which-frame-relativefalse-vs-relativetrue">Which frame?</a>). The gap is largest for tools and
 long objects whose centre of mass sits far from the mesh origin (2.9 to 14.8 cm on the DexToolBench tools).</p>
 </div>
-<p>Primitives (<code>BoxOptions</code>, <code>SphereOptions</code>, <code>CylinderOptions</code>, <code>PlaneOptions</code>) need no asset. A primitive's mass
-comes from its volume and <code>material.rho</code> (<code>RigidMaterialOptions</code> defaults to <code>rho=200.0</code>).</p>
+<p>Primitives (<code>BoxOptions</code>, <code>SphereOptions</code>, <code>CylinderOptions</code>, <code>CapsuleOptions</code>, <code>EllipsoidOptions</code>, <code>PlaneOptions</code>)
+need no asset. A primitive's mass comes from its volume and <code>material.rho</code> (<code>RigidMaterialOptions</code> defaults to
+<code>rho=200.0</code>).</p>
 <h3 id="finding-an-asset">Finding an asset<a class="headerlink" href="#finding-an-asset" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>eden view &lt;Name&gt;</code> opens any robot or object in the viewer (<code>-c</code> shows collision geometry); <code>eden snap &lt;Name&gt;</code>

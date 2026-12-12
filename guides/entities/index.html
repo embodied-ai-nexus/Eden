@@ -6097,8 +6097,9 @@ the options type and its <code>material</code> (<code>_entity_class_for_options<
   <code>--inexact</code> on later <code>uv sync</code> calls so it stays.</li>
 <li><code>RobotOptions</code> is an <code>EntityOptions</code> that is articulated and actuated by default; every robot preset
   subclasses it (see <a href="../robots/">Robots</a>).</li>
-<li><code>PlaneOptions</code>, <code>BoxOptions</code>, <code>SphereOptions</code> and <code>CylinderOptions</code> are primitives (<code>PrimitiveOptions</code>). A
-  primitive has no joints, so any <code>default_dofs_*</code> field on one raises. <code>RodOptions</code> is a Mochi-only primitive.</li>
+<li><code>PlaneOptions</code>, <code>BoxOptions</code>, <code>SphereOptions</code>, <code>CylinderOptions</code>, <code>CapsuleOptions</code> and <code>EllipsoidOptions</code> are
+  primitives (<code>PrimitiveOptions</code>). A primitive has no joints, so any <code>default_dofs_*</code> field on one raises. <code>RodOptions</code>
+  is a Mochi-only primitive.</li>
 <li><code>TerrainOptions</code> builds a height field from generators (see <a href="../scenes-and-terrains/#terrains">Terrains</a>).</li>
 <li><code>GroupedEntityOptions</code> builds one entity that holds a different variant per environment (see
   <a href="#heterogeneous-entities-groupedentityoptions">Heterogeneous entities</a>).</li>
