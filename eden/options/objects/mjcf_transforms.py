@@ -464,3 +464,34 @@ def flatten_cube_textures(root: ET.Element, source_dir: Path) -> bool:
         material.attrib.pop("texrepeat", None)
         material.attrib.pop("texuniform", None)
     return True
+
+
+def add_frame_body(
+    root: ET.Element,
+    source_dir: Path,
+    *,
+    parent_name: str,
+    name: str,
+    pos: tuple[float, float, float],
+    quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+) -> bool:
+    """Attach an empty frame ``<body>`` under the body named ``parent_name`` (idempotent if already present).
+
+    Genesis keeps empty MJCF bodies as rigid links (unlike sites), so injecting a frame body exposes a standard
+    reference frame (such as a hand's palm/grasp TCP) to ``get_link``, ``get_links_pos`` and ``get_jacobian``
+    without mutating the upstream asset file. If ``parent_name`` is absent (e.g. a custom MJCF override), this is
+    a no-op.
+    """
+    worldbody = root.find("worldbody")
+    if worldbody is None:
+        return False
+    parent = next((b for b in worldbody.iter("body") if b.get("name") == parent_name), None)
+    if parent is None:
+        return False
+    if any(child.get("name") == name for child in parent.findall("body")):
+        return False
+    attrib = {"name": name, "pos": " ".join(f"{v:.6g}" for v in pos)}
+    if quat != (1.0, 0.0, 0.0, 0.0):
+        attrib["quat"] = " ".join(f"{v:.6g}" for v in quat)
+    ET.SubElement(parent, "body", attrib)
+    return True

@@ -52,6 +52,7 @@ from eden.options.actuators import (
 from eden.options.catalog import ROBOT_REGISTRY
 from eden.options.entities import MetadataOptions, RobotOptions
 from eden.options.objects.mjcf_transforms import (
+    add_frame_body,
     add_freejoint_to_root_body,
     clone_collision_geoms_for_rendering,
     materialize_xml,
@@ -118,6 +119,35 @@ _ARMATURE = {
 }
 
 
+# Palm / grasp TCP geometry measured directly from the upstream hand2_2 MJCF & STL collision meshes
+# (pinned against the mesh bounds in ``tests/options/robots/test_wuji_hand2_2.py``).
+#
+# In the asset's ``{r,l}_wrist`` frame, fingers extend along ``-Z`` and the palm normal is ``+Y`` (right)
+# or ``-Y`` (left). ``{r,l}_mount`` -> ``{r,l}_wrist`` translates by ``_MOUNT_TO_WRIST_OFFSET``.
+# The palm frame sits at the midpoint of ``{r,l}_midpalm_cover`` in ``(x, z)`` on the outer palm contact
+# surface: ``y = ±0.0209`` m with the cover vs ``±0.0144`` m on the bare skeleton (``0.0064`` m midpalm cover
+# thickness). The proudest palm-side extent (thenar pad vs bare wrist) is ``0.0376`` m covered vs ``0.0176`` m
+# bare (``0.0200`` m envelope thickness).
+_MOUNT_TO_WRIST_OFFSET: tuple[float, float, float] = (0.0030, 0.0, -0.0285)
+_PALM_MID_XZ: tuple[float, float] = (-0.0016, -0.0383)
+_BARE_MIDPALM_Y: float = 0.0144
+_COVER_MIDPALM_Y: float = 0.0209
+_PALM_COVER_THICKNESS: float = round(_COVER_MIDPALM_Y - _BARE_MIDPALM_Y, 4)
+_BARE_PALM_MAX_EXTENT: float = 0.0176
+_COVER_PALM_MAX_EXTENT: float = 0.0376
+
+
+def _palm_offset_in_wrist(side_sign: float, *, covered: bool) -> tuple[float, float, float]:
+    y = side_sign * (_COVER_MIDPALM_Y if covered else _BARE_MIDPALM_Y)
+    return (_PALM_MID_XZ[0], y, _PALM_MID_XZ[1])
+
+
+def _palm_offset_in_mount(side_sign: float, *, covered: bool) -> tuple[float, float, float]:
+    wx, wy, wz = _palm_offset_in_wrist(side_sign, covered=covered)
+    mx, my, mz = _MOUNT_TO_WRIST_OFFSET
+    return (round(mx + wx, 4), round(my + wy, 4), round(mz + wz, 4))
+
+
 class _WujiHand2_2(RobotOptions):
     dofs_spec: ClassVar[dict[str, type[ActuatorSpecOptions]]] = {p: m for p, (m, _) in _PEN_SPIN_MOTORS.items()}
 
@@ -148,9 +178,23 @@ class _WujiHand2_2(RobotOptions):
     default_dofs_frictionloss: dict[str, float] = {"*": 0.0}
     default_dofs_damping: dict[str, float] = {"*": 0.0}
 
+    @property
+    def palm_link(self) -> str:
+        """Standard palm/grasp TCP link injected at load (``'r_palm'`` or ``'l_palm'``)."""
+        return str(type(self).metadata.palm_link)
+
+    @property
+    def resolved_tcp_offset(self) -> tuple[float, float, float]:
+        """Palm/grasp TCP offset in this hand's active base-link frame (``{r,l}_mount`` if ``with_mount``,
+        else ``{r,l}_wrist``).
+        """
+        if self.with_mount:
+            return tuple(type(self).tcp_offset)
+        return tuple(type(self).metadata.palm_offset_in_wrist)
+
     def resolve_runtime_file(self) -> str:
-        """``file`` as Genesis should load it: the root from ``with_mount``, the base from ``is_fixed_base``, and each
-        surface drawn once.
+        """``file`` as Genesis should load it: the root from ``with_mount``, the base from ``is_fixed_base``, a
+        standard ``{r,l}_palm`` frame link on ``{r,l}_wrist``, and each surface drawn once.
 
         Without the mount, the plate's body goes and ``{r,l}_wrist`` becomes the root. Genesis has no ``fixed``
         switch for MJCF, so a free base (the default) puts a free joint on the root body and a fixed one removes any.
@@ -158,10 +202,18 @@ class _WujiHand2_2(RobotOptions):
         geom of group 0-2 as a visual geom too, so each of those moves to group 3, where it still collides and is not
         drawn. ``groups=()``: no visual copies are made, as none is missing.
         """
+        meta = type(self).metadata
+        prefix = "r" if meta.side == "right" else "l"
         return materialize_xml(
             self.file,
             transforms=(
                 partial(clone_collision_geoms_for_rendering, groups=()),
+                partial(
+                    add_frame_body,
+                    parent_name=f"{prefix}_wrist",
+                    name=meta.palm_link,
+                    pos=meta.palm_offset_in_wrist,
+                ),
                 *(() if self.with_mount else (root_at_child_body,)),
                 remove_freejoint_from_root_body if self.is_fixed_base else add_freejoint_to_root_body,
             ),
@@ -180,12 +232,18 @@ class WujiHand2_2_R(_WujiHand2_2):
     front: tuple[int, int, int] = (0, 1, 0)
 
     dofs_name: list[str] = [f"r_{joint}" for joint in _JOINTS]
+    tcp_offset: ClassVar[tuple[float, float, float]] = _palm_offset_in_mount(+1.0, covered=True)
 
-    # No ``links_to_keep``: Genesis merges fixed links only when it loads a URDF, so ``r_wrist``, the IMU frame and
-    # the tips (empty bodies in Eden's MJCF) stay links.
+    # No ``links_to_keep``: Genesis merges fixed links only when it loads a URDF, so ``r_wrist``, ``r_palm``,
+    # the IMU frame and the tips (empty bodies in Eden's MJCF) stay links.
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="right",
+        palm_link="r_palm",
+        palm_offset_in_wrist=_palm_offset_in_wrist(+1.0, covered=True),
+        mount_to_wrist_offset=_MOUNT_TO_WRIST_OFFSET,
+        palm_cover_thickness=_PALM_COVER_THICKNESS,
+        palm_max_extent=_COVER_PALM_MAX_EXTENT,
         # NOTE: the order of ``target_hand_links`` matches the order of ``mano_hand_idx``.
         target_hand_links=[f"r_{tip}" for tip in _TIPS],
         mano_hand_idx=[16, 17, 18, 19, 20],
@@ -201,9 +259,15 @@ class WujiHand2_2_L(_WujiHand2_2):
     front: tuple[int, int, int] = (0, -1, 0)
 
     dofs_name: list[str] = [f"l_{joint}" for joint in _JOINTS]
+    tcp_offset: ClassVar[tuple[float, float, float]] = _palm_offset_in_mount(-1.0, covered=True)
 
     metadata: ClassVar[MetadataOptions] = MetadataOptions(
         side="left",
+        palm_link="l_palm",
+        palm_offset_in_wrist=_palm_offset_in_wrist(-1.0, covered=True),
+        mount_to_wrist_offset=_MOUNT_TO_WRIST_OFFSET,
+        palm_cover_thickness=_PALM_COVER_THICKNESS,
+        palm_max_extent=_COVER_PALM_MAX_EXTENT,
         # NOTE: the order of ``target_hand_links`` matches the order of ``mano_hand_idx``.
         target_hand_links=[f"l_{tip}" for tip in _TIPS],
         mano_hand_idx=[16, 17, 18, 19, 20],
@@ -216,8 +280,34 @@ class WujiHand2_2_L(_WujiHand2_2):
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_r")
 class WujiHand2_2Skeleton_R(WujiHand2_2_R):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_right.xml"
+    tcp_offset: ClassVar[tuple[float, float, float]] = _palm_offset_in_mount(+1.0, covered=False)
+
+    metadata: ClassVar[MetadataOptions] = MetadataOptions(
+        side="right",
+        palm_link="r_palm",
+        palm_offset_in_wrist=_palm_offset_in_wrist(+1.0, covered=False),
+        mount_to_wrist_offset=_MOUNT_TO_WRIST_OFFSET,
+        palm_cover_thickness=0.0,
+        palm_max_extent=_BARE_PALM_MAX_EXTENT,
+        # NOTE: the order of ``target_hand_links`` matches the order of ``mano_hand_idx``.
+        target_hand_links=[f"r_{tip}" for tip in _TIPS],
+        mano_hand_idx=[16, 17, 18, 19, 20],
+    )
 
 
 @ROBOT_REGISTRY.register(name="wuji_hand2_2_skeleton_l")
 class WujiHand2_2Skeleton_L(WujiHand2_2_L):
     file: str = "hands/wuji_hand2_2/wuji_hand2_2_left.xml"
+    tcp_offset: ClassVar[tuple[float, float, float]] = _palm_offset_in_mount(-1.0, covered=False)
+
+    metadata: ClassVar[MetadataOptions] = MetadataOptions(
+        side="left",
+        palm_link="l_palm",
+        palm_offset_in_wrist=_palm_offset_in_wrist(-1.0, covered=False),
+        mount_to_wrist_offset=_MOUNT_TO_WRIST_OFFSET,
+        palm_cover_thickness=0.0,
+        palm_max_extent=_BARE_PALM_MAX_EXTENT,
+        # NOTE: the order of ``target_hand_links`` matches the order of ``mano_hand_idx``.
+        target_hand_links=[f"l_{tip}" for tip in _TIPS],
+        mano_hand_idx=[16, 17, 18, 19, 20],
+    )
