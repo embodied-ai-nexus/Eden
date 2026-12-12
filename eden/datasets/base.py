@@ -28,6 +28,7 @@ from eden.utils.motion_reference.motion_data import LINK_FIELDS, MotionSequence,
 from eden.utils.misc import describe_provenance_change, get_eden_provenance, get_package_provenance, to_jsonish
 from eden.utils.registry import Registry
 from eden.utils.torch import numpy_to_tensor
+from eden.utils.motion_reference.filter_mixin import FilterMixin
 
 if TYPE_CHECKING:
     from eden.options.entities import EntityOptions
@@ -416,7 +417,7 @@ def _assert_consistent_buffer_lengths(
             )
 
 
-class DatasetBase(ConfigurableMixin[DatasetOptions]):
+class DatasetBase(ConfigurableMixin[DatasetOptions], FilterMixin):
     """Base class for motion datasets backed by a HuggingFace repo.
 
     Parameters
