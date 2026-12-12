@@ -1121,3 +1121,28 @@ def test_sensor_camera_rejects_incompatible_lens_options_at_build(make_options, 
     )
     with pytest.raises(ValueError, match=match):
         build_env(config)
+
+
+def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch):
+    """Legacy ``model='thinlens'`` + ``cam_aperture`` translates to ``model='pinhole', lens=ThinLens(...)`` cleanly."""
+    warnings_logged: list[str] = []
+    original_warning = gs.logger.warning
+
+    def record_warning(msg, *args, **kwargs):
+        warnings_logged.append(str(msg))
+        return original_warning(msg, *args, **kwargs)
+
+    monkeypatch.setattr(gs.logger, "warning", record_warning)
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, model="thinlens", cam_aperture=4.0)),
+    )
+    env = _build_or_skip(config)
+    try:
+        cam = env.cameras["cam"]._cam
+        assert isinstance(cam.lens, gs.options.ThinLens)
+        assert cam.lens.aperture == pytest.approx(4.0)
+        assert not any("thinlens" in w or "aperture" in w for w in warnings_logged), warnings_logged
+    finally:
+        env.destroy()

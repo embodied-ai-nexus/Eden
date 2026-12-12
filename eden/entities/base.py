@@ -358,37 +358,47 @@ class Entity(ConfigurableMixin[EntityOptions]):
                 # first Mochi entity, after which the scene's `add_entity` takes Mochi materials.
                 self._env._install_mochi_solver(subject)
             surface = self._parse_surface()
-            # Genesis 1.5 moved `use_visual_raycasting` from the material onto the entity spec (`gs.entities.Rigid` /
-            # `gs.entities.Kinematic`). Route it through `spec=` when set so Genesis emits no deprecation warning.
-            if (
-                use_visual_raycasting
-                and self.vis_mode == "visual"
-                and isinstance(material, (gs.materials.Rigid, gs.materials.Kinematic))
-            ):
-                spec_kwargs: dict[str, Any] = dict(
-                    morph=self.morph,
+            # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
+            # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
+            # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
+            # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
+            vis_mode = None if self.vis_mode == "visual" else self.vis_mode
+            # Genesis 1.5 moved `use_visual_raycasting` from the material onto the entity spec (`gs.entities.Rigid`,
+            # `gs.entities.Kinematic`, and `MochiRigidSpec`). Route through the matching spec when set so Genesis emits
+            # no deprecation warning while preserving `vis_mode`, `visualize_contact` validation, and Mochi dispatch.
+            if use_visual_raycasting and isinstance(material, mochi_materials.MochiRigid):
+                from eden.engine.solvers.mochi import specs as mochi_specs
+
+                mochi_surface = surface
+                if vis_mode is not None:
+                    mochi_surface = (gs.surfaces.Default() if surface is None else surface).model_copy(
+                        update={"vis_mode": vis_mode}
+                    )
+                spec = mochi_specs.mochi_spec(
+                    self.morph,
+                    material,
+                    surface=mochi_surface,
+                    visualize_contact=self.visualize_contact,
+                    name=name,
+                ).model_copy(update={"use_visual_raycasting": True})
+                self._entity: GenesisEntity = self._env.scene.add_entity(spec=spec)
+            elif use_visual_raycasting and isinstance(material, (gs.materials.Rigid, gs.materials.Kinematic)):
+                spec = gs.entities.get_entity_spec(
+                    self.morph,
                     material=material,
                     surface=surface,
-                    use_visual_raycasting=True,
+                    visualize_contact=self.visualize_contact,
+                    vis_mode=vis_mode,
                     name=name,
-                )
-                if isinstance(material, gs.materials.Rigid):
-                    spec_cls = gs.entities.Rigid
-                    spec_kwargs["visualize_contact"] = self.visualize_contact
-                else:
-                    spec_cls = gs.entities.Kinematic
-                self._entity: GenesisEntity = self._env.scene.add_entity(spec=spec_cls(**spec_kwargs))
+                ).model_copy(update={"use_visual_raycasting": True})
+                self._entity = self._env.scene.add_entity(spec=spec)
             else:
                 self._entity = self._env.scene.add_entity(
                     self.morph,
                     material=material,
                     surface=surface,
                     visualize_contact=self.visualize_contact,
-                    # genesis-world 1.5.0 lets the material decide how an entity is drawn and deprecates `vis_mode`, so
-                    # "visual" goes as unset. A debug representation ("collision", "sdf", "particle") stays on the surface,
-                    # which Genesis keeps showing in every camera (with a deprecation warning), where its replacement,
-                    # `EntityVisOptions(debug=True)`, shows it in the viewer and the debug cameras only.
-                    vis_mode=None if self.vis_mode == "visual" else self.vis_mode,
+                    vis_mode=vis_mode,
                     name=name,
                 )
 

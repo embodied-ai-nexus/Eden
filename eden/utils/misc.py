@@ -852,10 +852,16 @@ def get_cache_dir(*parts: str) -> str:
 def get_gs_assets_dir() -> str:
     """Return the path to the installed ``genesis`` package's ``assets`` directory without importing Genesis."""
     spec = importlib_util.find_spec("genesis")
-    if spec is not None and spec.origin is not None:
-        assets_dir = os.path.join(os.path.dirname(os.path.abspath(spec.origin)), "assets")
-        if os.path.isdir(assets_dir):
-            return assets_dir
+    if spec is not None:
+        roots: list[str] = []
+        if spec.origin is not None:
+            roots.append(os.path.dirname(os.path.abspath(spec.origin)))
+        if spec.submodule_search_locations:
+            roots.extend(os.path.abspath(loc) for loc in spec.submodule_search_locations)
+        for root in roots:
+            assets_dir = os.path.join(root, "assets")
+            if os.path.isdir(assets_dir):
+                return assets_dir
 
     raise FileNotFoundError(
         "Could not locate the Genesis 'assets' directory from the installed 'genesis' package spec."
