@@ -1,4 +1,4 @@
-"""Miscellaneous helpers (env-index sanitization, entity resolution, hashing, snake_case, key loading, paths)."""
+"""Miscellaneous helpers (env-index sanitization, entity resolution, hashing, snake_case, paths)."""
 
 import datetime
 import functools
