@@ -6436,21 +6436,25 @@ bundles all three so callers rarely need raw indices at all:</p>
 <tbody>
 <tr>
 <td><strong>column</strong> (position in <code>dofs_name</code>)</td>
-<td><code>find_named_dofs(...).columns</code></td>
+<td><code>find_named_dofs(...).columns</code> (GPU tensor) / <code>.column_indices</code> (host <code>tuple[int, ...]</code>)</td>
 <td>the columns of <code>default_dofs_*</code>, <code>soft_dofs_pos_limits</code>, <code>get_dofs_limit()</code>, and every full-width <code>get_dofs_*()</code> read</td>
 </tr>
 <tr>
 <td><strong>Jacobian column</strong></td>
-<td><code>find_named_dofs(...).jacobian_columns</code>, or pass <code>dofs=sel</code> to <code>get_jacobian()</code></td>
+<td><code>find_named_dofs(...).jacobian_columns</code> / <code>.jacobian_column_indices</code>, or pass <code>dofs=sel</code> to <code>get_jacobian()</code></td>
 <td>the columns of <code>get_jacobian()</code> (automatically shifted by <code>+6</code> on a floating base and <code>0</code> on an immobile base)</td>
 </tr>
 <tr>
 <td><strong>local</strong> (Genesis' index within the entity)</td>
-<td><code>find_named_dofs(...).dofs_idx_local</code>, or <code>find_named_dofs_idx_local</code> for an uncontrolled joint</td>
+<td><code>find_named_dofs(...).dofs_idx_local</code> / <code>.local_indices</code>, or <code>find_named_dofs_idx_local</code> for an uncontrolled joint</td>
 <td>raw Genesis-level <code>dofs_idx_local=</code> calls (Eden's <code>get_dofs_*</code> / <code>set_dofs_*</code> / <code>control_dofs_*</code> / <code>inverse_kinematics</code> also accept the <code>DofSelection</code> directly)</td>
 </tr>
 </tbody>
 </table>
+<p>For NumPy arrays and Python loops, use the host-side <code>tuple[int, ...]</code> fields (<code>column_indices</code>,
+<code>local_indices</code>, <code>jacobian_column_indices</code>) rather than <code>list(dofs.columns)</code>: iterating a 1-D CUDA tensor
+yields 0-D CUDA tensors that raise <code>TypeError</code> on NumPy indexing, whereas the host tuples are populated
+during resolution with zero device-to-host sync.</p>
 <p><code>get_jacobian</code> is column space offset by the base. On an entity whose base can move, its first six columns are
 the free base joint's DOFs and the joints follow in <code>dofs_name</code> order, so joint column <code>c</code> is Jacobian column
 <code>c + 6</code>. An immobile base (<code>entity.has_immobile_base</code>: a fixed base, or a hand or gripper welded into a rig) has no
