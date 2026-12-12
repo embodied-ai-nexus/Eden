@@ -69,12 +69,6 @@ dependencies = [
   # URDF parser writes 11, so a scene holding both (an MJCF robot and a URDF gripper with a mimic joint) fails to
   # build with "inhomogeneous shape" in RigidSolver._init_equality_fields. Lift once Genesis pads eq_data.
   "mujoco>=3.3.6,<3.17",
-  # genesis-world imports matplotlib at module scope (`genesis/utils/hybrid.py`, reached from `import genesis`) but
-  # declares it only in its `dev` extra; `vtk` used to pull it in, and
-  # https://github.com/Genesis-Embodied-AI/Genesis/pull/3654 dropped `vtk`. Without this line a fresh install
-  # cannot `import genesis`. Drop it once genesis-world declares matplotlib itself.
-  # 3.7.3: the first release with CPython 3.12 wheels (older sdists fail to build).
-  "matplotlib>=3.7.3",
   # 0.26: offline `snapshot_download(local_dir=...)` resolves from the files already there; 0.25 raises
   # LocalEntryNotFoundError, which breaks every HF_HUB_OFFLINE run on fetched assets.
   "huggingface_hub>=0.26",

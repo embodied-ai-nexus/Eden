@@ -1681,12 +1681,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self.scene.step()
             return
 
-        sim = self.scene._sim
-        if not hasattr(sim, "_sensor_manager"):
-            self.scene.step()
-            return
-
-        sm = sim._sensor_manager
+        sm = self.scene._sim._sensor_manager
         # Decided once (the sensor options do not change after build), then a single attribute read.
         cached = getattr(self, "_sensor_substep_skip_safe", None)
         if cached is None:

@@ -53,10 +53,9 @@ def _isolate_gpu_for_ddp() -> None:
         gpu = str(local_rank)
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
     os.environ["QD_VISIBLE_DEVICE"] = gpu
-    os.environ["TI_VISIBLE_DEVICE"] = gpu
 
     # Give each rank its own Quadrants kernel cache to avoid lock contention.
-    # Without this, all ranks fight over the same ticache.lock file and crash.
+    # Without this, all ranks fight over the same qdcache.lock file and crash.
     default_cache = os.path.join(
         os.path.expanduser("~"), ".cache", "quadrants", "qdcache", "kernel_compilation_manager"
     )

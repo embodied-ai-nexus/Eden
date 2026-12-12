@@ -156,7 +156,7 @@ class CuroboPlanner(MotionPlannerBase):
         obstacles: list[list[Mesh]] = [[] for _ in range(num_envs)]
         for entity in collision_entities:
             for geom in entity._entity.geoms:
-                geom_trimesh = geom.get_trimesh()
+                geom_trimesh = geom.trimesh
                 # relative=False: world frame, consistent with the world-frame robot pose
                 # this is later transformed against. Genesis >=1.1.1 geom getters default
                 # to the user frame (alignment/inertial offset stripped).

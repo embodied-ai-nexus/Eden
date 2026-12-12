@@ -9,11 +9,10 @@ import re
 import reprlib
 import socket
 import subprocess
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from importlib import metadata
+from importlib import metadata, util as importlib_util
 from typing import Any
 
 import numpy as np
@@ -850,37 +849,22 @@ def get_cache_dir(*parts: str) -> str:
     return os.path.join(root, "eden", *parts)
 
 
-def get_gs_assets_dir():
-    # Resolve the actual Genesis package root (e.g. .../site-packages/genesis)
-    # instead of matching arbitrary nested paths that merely contain "genesis".
-    try:
-        genesis_module = __import__("genesis")
-        genesis_dir = os.path.dirname(os.path.abspath(genesis_module.__file__))
-        assets_dir = os.path.join(genesis_dir, "assets")
-        if os.path.isdir(assets_dir):
-            return assets_dir
-    except Exception:
-        pass
-
-    # Fallback: recover package root from sys.path entries that may include
-    # nested paths like ".../genesis/ext/.../bin".
-    for path in sys.path:
-        normalized_path = os.path.abspath(path)
-        marker = f"{os.sep}genesis{os.sep}"
-        if marker in normalized_path:
-            genesis_root = normalized_path.split(marker, 1)[0] + marker.rstrip(os.sep)
-        elif os.path.basename(normalized_path) == "genesis":
-            genesis_root = normalized_path
-        else:
-            continue
-
-        assets_dir = os.path.join(genesis_root, "assets")
-        if os.path.isdir(assets_dir):
-            return assets_dir
+def get_gs_assets_dir() -> str:
+    """Return the path to the installed ``genesis`` package's ``assets`` directory without importing Genesis."""
+    spec = importlib_util.find_spec("genesis")
+    if spec is not None:
+        roots: list[str] = []
+        if spec.origin is not None:
+            roots.append(os.path.dirname(os.path.abspath(spec.origin)))
+        if spec.submodule_search_locations:
+            roots.extend(os.path.abspath(loc) for loc in spec.submodule_search_locations)
+        for root in roots:
+            assets_dir = os.path.join(root, "assets")
+            if os.path.isdir(assets_dir):
+                return assets_dir
 
     raise FileNotFoundError(
-        "Could not locate the Genesis 'assets' directory. "
-        "Tried resolving it via the 'genesis' package location and entries in sys.path."
+        "Could not locate the Genesis 'assets' directory from the installed 'genesis' package spec."
     )
 
 
