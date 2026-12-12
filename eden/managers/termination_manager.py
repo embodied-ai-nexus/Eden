@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 
 import torch
 
@@ -35,10 +35,6 @@ class TerminationTerm(ConfigurableTermBase[TerminationTermOptions], _Termination
 
 class TerminationTermFuncWrapper(ConfigurableTermFuncWrapper[TerminationTermOptions], _TerminationTermFields):
     """Base class for termination terms defined as a function."""
-
-
-TerminationTermLike: TypeAlias = TerminationTerm | TerminationTermFuncWrapper
-"""Union of a class-based termination term and its function-wrapper form."""
 
 
 TERMINATION_TERM_REGISTRY = TermRegistry(

@@ -915,56 +915,6 @@ def _compute_single_frame_init_states(
     return init_states, init_frame_errors
 
 
-def _maybe_stabilize_live_frame(
-    data,
-    ik_solver,
-    target,
-    base_state,
-    motion,
-    t,
-    base_pos_err,
-    stab_state,
-    active_until,
-    params,
-):
-    trigger_err = float(params.ik_stabilizer_trigger_mm) / 1000.0
-    cooldown = max(int(params.ik_stabilizer_cooldown_frames), 0)
-    if base_pos_err > trigger_err:
-        active_until = max(active_until, t + cooldown)
-
-    left_contact = motion.left_contact[t]
-    right_contact = motion.right_contact[t]
-    need_lb_stab = bool(left_contact or right_contact) and (base_pos_err > trigger_err or t <= active_until)
-    if need_lb_stab:
-        stabilized_state = _run_lower_body_stabilizer_frame(
-            data,
-            ik_solver,
-            target,
-            base_state,
-            left_contact,
-            right_contact,
-            stab_state,
-            params,
-        )
-        _apply_state_to_model(data, ik_solver, target, stabilized_state)
-        final_pos_err = max(
-            np.linalg.norm(data.xpos[ik_solver.left_foot_body_id] - target.left_pos),
-            np.linalg.norm(data.xpos[ik_solver.right_foot_body_id] - target.right_pos),
-        )
-        return stabilized_state, final_pos_err, active_until
-
-    _update_lower_body_stabilizer_memory(
-        data,
-        ik_solver,
-        target,
-        base_state,
-        left_contact,
-        right_contact,
-        stab_state,
-    )
-    return base_state, base_pos_err, active_until
-
-
 def _apply_state_to_model(data, ik_solver, target, state):
     """Write one packed (root_xyz + leg_q) IK state back into MuJoCo qpos and run forward kinematics."""
     root_pos, leg_q = ik_solver.unpack_state(state)
@@ -1257,73 +1207,6 @@ def _latch_stance_foot_targets(
             anchor[2] = float(terrain.height_at(float(anchor[0]), float(anchor[1]))) + float(foot_nominal_z)
         out[anchor_idx:en_] = anchor[None, :]
     return out
-
-
-def _collision_frame_count(
-    motion,
-    pelvis_positions,
-    left_foot_pos,
-    right_foot_pos,
-    left_foot_quats,
-    right_foot_quats,
-    shin_radius,
-    foot_radius,
-    collision_margin,
-):
-    """Count frames with any lower-leg/foot capsule interference."""
-    capsules = _estimate_leg_capsules(
-        motion,
-        pelvis_positions,
-        left_foot_pos,
-        right_foot_pos,
-        left_foot_quats,
-        right_foot_quats,
-    )
-    n = left_foot_pos.shape[0]
-    count = 0
-    for i in range(n):
-        pairs = (
-            (
-                capsules["left_knee"][i],
-                left_foot_pos[i],
-                shin_radius,
-                capsules["right_knee"][i],
-                right_foot_pos[i],
-                shin_radius,
-            ),
-            (
-                capsules["left_knee"][i],
-                left_foot_pos[i],
-                shin_radius,
-                capsules["right_heel"][i],
-                capsules["right_toe"][i],
-                foot_radius,
-            ),
-            (
-                capsules["left_heel"][i],
-                capsules["left_toe"][i],
-                foot_radius,
-                capsules["right_knee"][i],
-                right_foot_pos[i],
-                shin_radius,
-            ),
-            (
-                capsules["left_heel"][i],
-                capsules["left_toe"][i],
-                foot_radius,
-                capsules["right_heel"][i],
-                capsules["right_toe"][i],
-                foot_radius,
-            ),
-        )
-        frame_collide = False
-        for seg0_a, seg0_b, r0, seg1_a, seg1_b, r1 in pairs:
-            clearance, _, _ = _capsule_clearance(seg0_a, seg0_b, r0, seg1_a, seg1_b, r1)
-            if clearance < collision_margin:
-                frame_collide = True
-                break
-        count += int(frame_collide)
-    return count
 
 
 def _resolve_lower_leg_foot_collisions(
@@ -1738,77 +1621,6 @@ def apply_zero_phase_lowpass(traj, fps, cutoff_hz=10.0, order=4):
     else:
         out = traj.copy()
     return out
-
-
-def _smooth_quaternions_logmap(quats, fps, cutoff_hz, order):
-    """Smooth quaternion sequences via log-map + zero-phase lowpass + exp-map.
-
-    For each body:
-      1. Ensure quaternion sign continuity (flip to shortest arc).
-      2. Compute incremental rotations relative to the first frame.
-      3. Map to axis-angle (log map) — 3D signal per frame.
-      4. Apply zero-phase lowpass on the 3D log signal.
-      5. Map back to quaternions (exp map).
-
-    This avoids component-wise filtering artefacts (non-unit quaternions,
-    wrong interpolation paths).
-    """
-    from scipy.spatial.transform import Rotation
-
-    quats = np.asarray(quats, dtype=np.float64).copy()  # (N, n_bodies, 4) wxyz
-    n_bodies = quats.shape[1]
-
-    for bi in range(n_bodies):
-        q = quats[:, bi]  # (N, 4) wxyz
-
-        # Sign continuity: flip if dot with previous < 0
-        for i in range(1, len(q)):
-            if np.dot(q[i], q[i - 1]) < 0:
-                q[i] *= -1
-
-        # Convert wxyz → xyzw for scipy
-        q_xyzw = q[:, [1, 2, 3, 0]]
-        R0_inv = Rotation.from_quat(q_xyzw[0]).inv()
-        # Incremental rotations relative to frame 0
-        R_all = Rotation.from_quat(q_xyzw)
-        R_inc = R0_inv * R_all  # relative rotation
-        rotvec = R_inc.as_rotvec()  # (N, 3) axis-angle
-
-        # Lowpass the 3D rotation vector
-        rotvec_filt = apply_zero_phase_lowpass(rotvec, fps, cutoff_hz, order)
-
-        # Map back: R0 * exp(filtered rotvec)
-        R_filt = Rotation.from_rotvec(rotvec_filt)
-        R_out = Rotation.from_quat(q_xyzw[0]) * R_filt
-        q_out_xyzw = R_out.as_quat()  # (N, 4) xyzw
-        quats[:, bi] = q_out_xyzw[:, [3, 0, 1, 2]]  # back to wxyz
-
-    return quats
-
-
-def filter_motion_for_export(
-    dofs_pos,
-    links_pos,
-    links_quat,
-    fps,
-    cutoff_hz=10.0,
-    order=4,
-):
-    """Apply zero-phase lowpass to all exported channels consistently.
-
-    - dofs_pos, links_pos: Butterworth filtfilt.
-    - links_quat: log-map → filtfilt → exp-map (proper SO(3) smoothing).
-
-    (Upstream also recomputed velocities from the filtered channels; the port
-    returns positions/quaternions only.)
-    """
-    if cutoff_hz <= 0:
-        return dofs_pos.copy(), links_pos.copy(), links_quat.copy()
-
-    filt_dofs_pos = apply_zero_phase_lowpass(dofs_pos, fps, cutoff_hz, order)
-    filt_links_pos = apply_zero_phase_lowpass(links_pos, fps, cutoff_hz, order)
-    filt_links_quat = _smooth_quaternions_logmap(links_quat, fps, cutoff_hz, order)
-    return filt_dofs_pos, filt_links_pos, filt_links_quat
 
 
 def filter_lower_body_motion_for_export(

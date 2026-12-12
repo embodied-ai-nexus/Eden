@@ -247,7 +247,6 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         super().__init__(env=env, options=options)
 
         self._group_obs_dim: dict[str, tuple[int, ...] | list[tuple[int, ...]]] = dict()
-        self._obs_buffer: dict[str, torch.Tensor | dict[str, torch.Tensor]] | None = None
 
         for group_name, group_term_dims in self._group_obs_term_dim.items():
             if self._group_obs_options[group_name].concatenate_terms:
@@ -573,7 +572,6 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         with self.compute_pass():
             for group_name in self._group_obs_term_names:
                 obs_buffer[group_name] = self.compute_group(group_name, update_history)
-        self._obs_buffer = obs_buffer
         return obs_buffer
 
     def compute_group(self, group_name: str, update_history: bool = False) -> torch.Tensor | dict[str, torch.Tensor]:

@@ -183,56 +183,6 @@ class MotionClip:
         pelvis_z = self.links_pos[:, pelvis_idx, 2]
         self.pelvis_height_above_foot = float(np.median(pelvis_z) - self.foot_nominal_z)
 
-    def get_pelvis_pos(self, frame: int) -> np.ndarray:
-        return self.links_pos[frame, self.robot_spec.pelvis_index].copy()
-
-    def _future_indices(self, frame: int, horizon: int) -> np.ndarray:
-        if horizon <= 0:
-            raise ValueError(f"horizon must be > 0, got {horizon}")
-        return (int(frame) + np.arange(int(horizon), dtype=np.int64)) % self.n_frames
-
-    def get_future_indices(self, frame: int, horizon: int) -> np.ndarray:
-        return self._future_indices(frame, horizon)
-
-    def get_future_segment(self, frame: int, horizon: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        idx = self._future_indices(frame, horizon)
-        return (
-            self.links_pos[idx, self.robot_spec.pelvis_index].copy(),
-            self.links_pos[idx, self.robot_spec.left_foot_index].copy(),
-            self.links_pos[idx, self.robot_spec.right_foot_index].copy(),
-        )
-
-    def get_future_contacts(self, frame: int, horizon: int) -> tuple[np.ndarray, np.ndarray]:
-        idx = self._future_indices(frame, horizon)
-        return (
-            self.left_contact[idx].copy(),
-            self.right_contact[idx].copy(),
-        )
-
-    def get_future_support_weights(self, frame: int, horizon: int) -> tuple[np.ndarray, np.ndarray]:
-        """Return continuous support weights for pelvis z computation.
-
-        When phase clock is available, returns smooth cosine-decay weights.
-        Otherwise, falls back to binary weights from contact masks (1.0/0.0).
-        """
-        idx = self._future_indices(frame, horizon)
-        if self.per_frame_phase is not None:
-            return (
-                self.per_frame_phase.support_weight_left[idx].copy(),
-                self.per_frame_phase.support_weight_right[idx].copy(),
-            )
-        return (
-            self.left_contact[idx].astype(np.float64),
-            self.right_contact[idx].astype(np.float64),
-        )
-
-    def get_future_foot_quats(self, frame: int, horizon: int) -> tuple[np.ndarray, np.ndarray]:
-        idx = self._future_indices(frame, horizon)
-        return (
-            self.links_quat[idx, self.robot_spec.left_foot_index].copy(),
-            self.links_quat[idx, self.robot_spec.right_foot_index].copy(),
-        )
-
 
 class FootstepResolver:
     """Footstep resolver: snaps raw mocap ankle positions onto safe terrain support surfaces.
@@ -321,14 +271,6 @@ class FootstepResolver:
         self.touchdown_support = np.full((self.n_frames, 3), np.nan, dtype=np.float64)
         for td in np.flatnonzero(self.touchdown):
             self.touchdown_support[td] = self._resolve_landing_pose(self.raw_foot[td], self.foot_quats[td])
-
-        # Build prev/next contact-frame index maps (used during swing to find adjacent stance frames).
-        (
-            self.prev_contact_idx,  # prev_contact_idx[i] = nearest contact frame index before frame i
-            self.next_contact_idx,  # next_contact_idx[i] = nearest contact frame index after frame i
-        ) = self._build_prev_next_indices(self.contact_mask)
-        # Build per-frame "next touchdown frame" indices (wrap=True: wraps to the start past the end).
-        self.next_touchdown_idx = self._build_next_event_indices(self.touchdown, wrap=True)
 
         # Broadcast touchdown landing poses across the whole stance phase:
         # contact_support[i] = the locked position of that stance segment.
@@ -464,74 +406,6 @@ class FootstepResolver:
         ref_dev = abs(h_ankle - ref_h)
         return (0 if same else 1, spread, ref_dev, shift)
 
-    def _build_prev_next_indices(self, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Build "previous event frame" and "next event frame" index maps for every frame.
-
-        Uses binary search (searchsorted) over the event-frame list:
-        - prev_idx[i]: nearest event frame at or before frame i, -1 if none.
-        - next_idx[i]: nearest event frame at or after frame i, wrapping to the
-          first event past the end.
-
-        Parameters
-        ----------
-        mask : np.ndarray
-            (N,) boolean array; True positions are event frames.
-
-        Returns
-        -------
-        tuple
-            (prev_idx, next_idx): two (N,) int64 index arrays.
-        """
-        n = int(mask.shape[0])
-        event_idx = np.flatnonzero(mask)  # indices of all event frames (sorted)
-        prev_idx = np.full(n, -1, dtype=np.int64)
-        next_idx = np.full(n, -1, dtype=np.int64)
-        if event_idx.size == 0:
-            return prev_idx, next_idx
-
-        for i in range(n):
-            # Previous event frame: largest value <= i in event_idx.
-            p = np.searchsorted(event_idx, i, side="right") - 1
-            prev_idx[i] = int(event_idx[p]) if p >= 0 else -1
-            # Next event frame: smallest value >= i in event_idx.
-            q = np.searchsorted(event_idx, i, side="left")
-            next_idx[i] = int(event_idx[q]) if q < event_idx.size else int(event_idx[0])
-        return prev_idx, next_idx
-
-    def _build_next_event_indices(self, mask: np.ndarray, wrap: bool = False) -> np.ndarray:
-        """Build a "next event frame" index map for every frame.
-
-        Like :meth:`_build_prev_next_indices` but only in the next direction.
-        With wrap=True, frames past the last event wrap around to the first one.
-
-        Parameters
-        ----------
-        mask : np.ndarray
-            (N,) boolean array; True positions are event frames.
-        wrap : bool
-            Whether to wrap around at the end of the sequence.
-
-        Returns
-        -------
-        np.ndarray
-            (N,) int64 index array; -1 means no subsequent event frame.
-        """
-        n = int(mask.shape[0])
-        event_idx = np.flatnonzero(mask)
-        next_idx = np.full(n, -1, dtype=np.int64)
-        if event_idx.size == 0:
-            return next_idx
-
-        for i in range(n):
-            q = np.searchsorted(event_idx, i, side="left")
-            if q < event_idx.size:
-                next_idx[i] = int(event_idx[q])
-            elif wrap:
-                next_idx[i] = int(event_idx[0])  # wrap to the start of the sequence
-            else:
-                next_idx[i] = -1  # no subsequent event
-        return next_idx
-
     def _build_contact_support(self) -> None:
         """Broadcast touchdown landing poses across the whole stance phase.
 
@@ -564,46 +438,6 @@ class FootstepResolver:
                     # Edge case: the sequence starts in contact but was not flagged as a touchdown.
                     current = self._resolve_landing_pose(self.raw_foot[i], self.foot_quats[i])
                 self.contact_support[i] = current.copy()
-
-    def prev_support_pose(self, frame_idx: int) -> np.ndarray | None:
-        """Query the nearest support position before frame ``frame_idx``.
-
-        Used during swing to determine the liftoff position: the contact_support
-        of the last contact frame before the swing is the liftoff point.
-
-        Returns
-        -------
-        np.ndarray or None
-            (3,) position array [x, y, z], or None (no preceding support frame).
-        """
-        idx = int(frame_idx) % self.n_frames
-        prev_contact = int(self.prev_contact_idx[idx])
-        if prev_contact < 0:
-            return None
-        pose = self.contact_support[prev_contact]
-        if not np.isfinite(pose[2]):
-            return None
-        return pose.copy()
-
-    def next_touchdown_pose(self, frame_idx: int) -> np.ndarray | None:
-        """Query the nearest touchdown (landing) position after frame ``frame_idx``.
-
-        Used during swing to determine the landing target: the safe position the
-        foot must reach at the end of the swing.
-
-        Returns
-        -------
-        np.ndarray or None
-            (3,) position array [x, y, z], or None (no subsequent touchdown).
-        """
-        idx = int(frame_idx) % self.n_frames
-        td = int(self.next_touchdown_idx[idx])
-        if td < 0:
-            return None
-        pose = self.touchdown_support[td]
-        if not np.isfinite(pose[2]):
-            return None
-        return pose.copy()
 
 
 class TerrainReference:
@@ -670,7 +504,6 @@ class TerrainReference:
         self.alpha = float(smoothing_alpha)
         self.swing_floor_margin = max(float(swing_floor_margin), 0.0)
         self.soft_reach_limit = max(float(soft_reach_limit), 0.1)
-        self._ema_z = None  # exponential moving average of the pelvis z
 
         # Local x offsets of the foot key points: [heel, midfoot, toe].
         # FootstepResolver uses these three points to check whether the whole foot fits on a step.
@@ -846,60 +679,6 @@ class TerrainReference:
             # Rebuild a pure-yaw quaternion: pitch = roll = 0 → the sole is level.
             quats[i] = [np.cos(half), 0.0, 0.0, np.sin(half)]
 
-    def reset(self) -> None:
-        """Reset the pelvis-z EMA state."""
-        self._ema_z = None
-
-    def _target_height(self, x: float, y: float) -> float:
-        """Query the target terrain height = max(height here, height ``lookahead`` m ahead along world +x).
-
-        Lookahead: sense upcoming steps ahead of time so the pelvis lifts early.
-        Taking the max is conservative — the terrain height ahead is never underestimated.
-        """
-        h_here = self.terrain.height_at(x, y)
-        h_ahead = self.terrain.height_at(x + self.lookahead, y)
-        return max(h_here, h_ahead)
-
-    def update(self, pelvis_x: float, pelvis_y: float) -> float:
-        """Single-frame update of the pelvis-z exponential moving average (EMA).
-
-        Formula: ema_z += alpha * (target - ema_z).
-        The smaller alpha, the smoother (but slower) the pelvis z response.
-        For real-time per-frame use (not precomputation).
-
-        Returns
-        -------
-        float
-            The smoothed pelvis z reference for the current frame.
-        """
-        target = self._target_height(pelvis_x, pelvis_y)
-        if self._ema_z is None:
-            self._ema_z = target  # initialize directly on the first frame
-        else:
-            self._ema_z += self.alpha * (target - self._ema_z)
-        return self._ema_z
-
-    def segment_offsets(self, pelvis_positions: np.ndarray) -> np.ndarray:
-        """Batch-compute EMA z offsets for a sequence of pelvis positions.
-
-        Parameters
-        ----------
-        pelvis_positions : np.ndarray
-            (N, 3) pelvis position sequence.
-
-        Returns
-        -------
-        np.ndarray
-            (N,) EMA-smoothed z reference per frame.
-        """
-        offsets = np.zeros(pelvis_positions.shape[0], dtype=np.float64)
-        ema = 0.0 if self._ema_z is None else float(self._ema_z)
-        for i, pelvis in enumerate(pelvis_positions):
-            target = self._target_height(pelvis[0], pelvis[1])
-            ema += self.alpha * (target - ema)
-            offsets[i] = ema
-        return offsets
-
     def _swing_indices(self, start: int, end: int, n_frames: int) -> np.ndarray:
         """Generate the swing-phase frame index array [start, start+1, ..., end-1].
 
@@ -1061,36 +840,3 @@ class TerrainReference:
 
         # Global floor clamp: a final pass so no frame penetrates the ground.
         return self._apply_floor_clamp(out, resolver.foot_nominal_z)
-
-    def build_segment(
-        self,
-        pelvis: np.ndarray,
-        lfoot: np.ndarray,
-        rfoot: np.ndarray,
-        left_contact: np.ndarray,
-        right_contact: np.ndarray,
-        indices: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        pelvis_z_offsets = self.segment_offsets(pelvis)
-
-        ref_pelvis = pelvis.copy()
-        ref_pelvis[:, 2] += pelvis_z_offsets
-        idx = np.asarray(indices, dtype=np.int64)
-        ref_lfoot = self.left_precomputed[idx].copy()
-        ref_rfoot = self.right_precomputed[idx].copy()
-        ref_lfoot_quats = self.left_precomputed_quats[idx].copy()
-        ref_rfoot_quats = self.right_precomputed_quats[idx].copy()
-
-        # Layer 1: enforce reachability by lowering pelvis z when either foot
-        # exceeds the soft reach limit.  Compute pelvis-to-foot distance and
-        # lower pelvis z per horizon step so that both legs stay within L_soft.
-        L = self.soft_reach_limit
-        for i in range(ref_pelvis.shape[0]):
-            for foot in (ref_lfoot[i], ref_rfoot[i]):
-                dxy = np.sqrt((ref_pelvis[i, 0] - foot[0]) ** 2 + (ref_pelvis[i, 1] - foot[1]) ** 2)
-                # max allowed vertical distance given horizontal offset
-                max_dz = np.sqrt(max(L**2 - dxy**2, 0.0))
-                # pelvis must be above foot, so cap: pelvis_z <= foot_z + max_dz
-                ref_pelvis[i, 2] = min(ref_pelvis[i, 2], foot[2] + max_dz)
-
-        return ref_pelvis, ref_lfoot, ref_rfoot, ref_lfoot_quats, ref_rfoot_quats

@@ -1279,7 +1279,7 @@ def _audited_heads(runner, ckpt: dict) -> list[tuple[str, str]]:
     return [("student", "student_state_dict"), teacher]
 
 
-def _audit_rsl_rl_checkpoint_keys(runner, checkpoint_path: str, device) -> list[str] | None:
+def _audit_rsl_rl_checkpoint_keys(runner, checkpoint_path: str) -> list[str] | None:
     """Log a summary of key mismatches between checkpoint and runner models.
 
     rsl_rl's ``runner.load`` uses ``load_state_dict(..., strict=False)``,
@@ -1578,7 +1578,7 @@ def load_runner_checkpoint(runner, checkpoint: str) -> None:
         # would otherwise swallow. Purely informational; load proceeds either
         # way so a mismatched key still results in a partially-loaded policy
         # (just one the user knows about).
-        loaded_keys = _audit_rsl_rl_checkpoint_keys(runner, load_path, device)
+        loaded_keys = _audit_rsl_rl_checkpoint_keys(runner, load_path)
     try:
         if "strict" in _load_parameters(runner):
             runner.load(load_path, map_location=device, strict=False)
