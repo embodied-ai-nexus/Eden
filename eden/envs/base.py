@@ -1716,8 +1716,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     def _reset_scene_and_events(self, envs_idx: slice | torch.Tensor | None) -> slice | torch.Tensor | None:
         """Shared ``_reset_idx`` prologue: reset the scene and fire RESET-mode events.
 
-        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (honoring the
-        MPM-no-slice and IPC-full-scene-only constraints), then runs RESET-mode events.
+        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (converting slice
+        indices to an index tensor and honoring the IPC full-scene reset constraint), then runs RESET-mode events.
         Returns the sanitized ``envs_idx`` that the caller's per-manager resets and
         ``episode_length_buf`` zeroing should use, or ``None`` when no envs need
         resetting (caller should early-return an empty info dict).
@@ -1725,7 +1725,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         envs_idx, n_envs = sanitize_envs_idx(envs_idx, self.num_envs, return_n_envs=True)
         if n_envs == 0:
             return None
-        # Genesis MPM coupler kernels don't accept slice; convert to index tensor.
+        # Convert slice to a tensor so downstream index-based helpers (e.g. `_keep_recurring_errors`) receive a Tensor.
         if isinstance(envs_idx, slice):
             _scene_envs_idx = self._all_indices[envs_idx]
         else:

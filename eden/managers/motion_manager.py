@@ -1664,7 +1664,7 @@ class MotionManager(FlatManagerBase[MotionManagerOptions], SymmetricAugmentation
         When any motion term sets ``freeze_at_timestep_zero_prob > 0``, envs
         currently at ``_timestamp == 0`` and assigned to that term are
         per-step-randomly held at 0 (re-rolled every step — see
-        :class:`MotionTermOptions.freeze_at_timestep_zero_prob`).
+        :attr:`MotionTermOptions.freeze_at_timestep_zero_prob`).
         """
         self._advance_timestamp(dt)
         # Blend the death-bin failure counts recorded at the previous reset

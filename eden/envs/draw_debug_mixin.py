@@ -28,7 +28,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.Lines
             The created debug object.
         """
         return self.scene.draw_debug_line(start, end, radius, color)
@@ -178,7 +178,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
         return self.scene.draw_debug_mesh(mesh, pos, T)
@@ -199,7 +199,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
         return self.scene.draw_debug_sphere(pos, radius, color)
@@ -220,7 +220,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.Points
             The created debug object.
         """
         return self.scene.draw_debug_spheres(poss, radius, color)
@@ -249,7 +249,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
         return self.scene.draw_debug_box(bounds, color, wireframe=wireframe, wireframe_radius=wireframe_radius)
@@ -268,7 +268,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.Points
             The created debug object.
         """
         return self.scene.draw_debug_points(poss, colors)
@@ -336,8 +336,18 @@ class DrawDebugMixin:
             frame_scaling=frame_scaling,
         )
 
+    @assert_built
     def clear_debug_object(self, node):
+        """Remove a single debug marker previously returned by a ``draw_debug_*`` call.
+
+        Parameters
+        ----------
+        node : Any
+            The debug marker object returned by ``draw_debug_*``.
+        """
         self.scene.clear_debug_object(node)
 
+    @assert_built
     def clear_debug_objects(self):
+        """Remove all debug markers currently drawn in the scene."""
         self.scene.clear_debug_objects()

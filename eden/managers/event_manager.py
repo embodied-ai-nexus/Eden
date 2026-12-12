@@ -135,6 +135,8 @@ class ResetTermBatch:
 
 
 class EventManager(ManagerBase[EventManagerOptions]):
+    """Schedules and executes startup, reset, and interval event terms in priority order."""
+
     _registry = EVENT_TERM_REGISTRY
 
     def summary(self) -> str:

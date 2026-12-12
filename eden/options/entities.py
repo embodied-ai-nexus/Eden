@@ -443,8 +443,6 @@ class BaseEntityOptions(ConfigurableOptions):
         objects onto auxiliary cart / gantry tops.
     dofs_name : list[str]
         Controllable DOF names.
-    dofs_spec : ClassVar[dict[str, type[ActuatorSpecOptions]]]
-        Class-level default actuator specification map for DOFs.
     default_dofs_pos : dict[str, float]
         Default DOF positions.
     default_dofs_vel : dict[str, float]
@@ -671,8 +669,6 @@ class EntityOptions(BaseEntityOptions):
         is attached to another entity.
     dofs_name: list[str]
         The names of the DOFs to be treated as controllable DOFs.
-    dofs_spec : ClassVar[dict[str, type[ActuatorSpecOptions]]]
-        Class-level default actuator specification map for entity DOFs.
     default_dofs_pos: dict[str, float]
         The default positions of the DOFs of the entity.
     default_dofs_vel: dict[str, float]
@@ -852,10 +848,6 @@ class PrimitiveOptions(BaseEntityOptions):
         Default root orientation as quaternion in (w, x, y, z).
     fixed: bool
         Whether the entity is fixed.
-    is_articulated : bool
-        Whether the entity has articulation.
-    is_actuated : bool
-        Whether the entity is actuated.
     material : MaterialLike | None
         Material used for the entity.
     surface : SurfaceOptions | Surface | None
@@ -939,6 +931,8 @@ class PrimitiveOptions(BaseEntityOptions):
 
 
 class PlaneOptions(PrimitiveOptions):
+    """Infinite ground plane primitive (``gs.morphs.Plane``)."""
+
     fixed: bool = True
     normal: UnitVec3FType = (0.0, 0.0, 1.0)
     plane_size: PositiveVec2FType = (1e3, 1e3)
@@ -955,6 +949,8 @@ class PlaneOptions(PrimitiveOptions):
 
 
 class BoxOptions(PrimitiveOptions):
+    """Axis-aligned box primitive (``gs.morphs.Box``)."""
+
     size: Vec3FType = (0.1, 0.1, 0.1)
 
     def get_morph(self) -> gs.morphs.Primitive:
@@ -966,6 +962,8 @@ class BoxOptions(PrimitiveOptions):
 
 
 class SphereOptions(PrimitiveOptions):
+    """Sphere primitive (``gs.morphs.Sphere``)."""
+
     radius: float = 0.1
 
     def get_morph(self) -> gs.morphs.Primitive:
@@ -977,6 +975,8 @@ class SphereOptions(PrimitiveOptions):
 
 
 class CylinderOptions(PrimitiveOptions):
+    """Cylinder primitive along its local z-axis (``gs.morphs.Cylinder``)."""
+
     radius: float = 0.1
     height: float = 0.1
 
@@ -1240,8 +1240,6 @@ class GroupedEntityOptions(BaseEntityOptions):
         Whether grouped entities should be treated as fixed base.
     dofs_name : list[str]
         Controllable DOF names shared by the group.
-    dofs_spec : ClassVar[dict[str, type[ActuatorSpecOptions]]]
-        Class-level default actuator specification map for grouped DOFs.
     default_dofs_pos : dict[str, float]
         Default grouped DOF positions.
     default_dofs_vel : dict[str, float]

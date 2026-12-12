@@ -126,7 +126,7 @@ class _ObservationTermFields(ConfigurableMixin):
         Not the configured ``scale`` option: a vector is resolved to a device tensor, and anything that
         multiplies out to identity — the scalar ``1.0`` *or* an all-ones vector — resolves to ``None``,
         meaning the manager skips the multiply entirely. ``None`` before the term is built into a group.
-        Mirrors :attr:`~eden.managers.terms.actions.joint_actions.JointAction.effective_scale`.
+        Mirrors :attr:`~eden.managers.terms.actions.joint_actions._JointPDControllerBase.effective_scale`.
         """
         return self._resolved_scale
 
@@ -241,6 +241,8 @@ def _format_settings(settings: dict[str, int | bool]) -> str:
 
 
 class ObservationManager(ManagerBase[ObservationManagerOptions]):
+    """Manages named observation groups, per-term modifiers/noise/clipping/scaling, and history buffers."""
+
     _registry = OBSERVATION_TERM_REGISTRY
 
     def __init__(self, env: EnvBase, options: ObservationManagerOptions):
