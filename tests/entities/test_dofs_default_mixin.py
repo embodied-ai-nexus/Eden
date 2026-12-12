@@ -335,3 +335,73 @@ def test_every_resolved_property_has_a_getter_named_after_its_field(chain):
         assert getter is not None, f"no get_{field_name}"
         stored = getattr(chain, field_name)
         torch.testing.assert_close(getter(chain), stored.expand(NUM_ENVS, *stored.shape[1:]), msg=field_name)
+
+
+def test_jacobian_columns_and_get_jacobian_with_dof_selection(env, chain):
+    """``jacobian_columns`` shifts by 6 on a floating base and 0 on a fixed base, and ``get_jacobian(..., dofs=...)``
+    slices the exact joint columns in selection order.
+    """
+    # Floating base (chain): columns are c=0, a=1, b=2 -> jacobian_columns are c=6, a=7, b=8.
+    sel = chain.find_named_dofs(["b_joint", "c_joint"])
+    assert sel.columns.tolist() == [2, 0]
+    assert sel.jacobian_columns.tolist() == [8, 6]
+
+    tip = chain.get_link("c")
+    J_full = chain.get_jacobian(tip)
+    J_sel = chain.get_jacobian(tip, dofs=sel)
+    J_by_name = chain.get_jacobian(tip, dofs=["b_joint", "c_joint"])
+    assert J_sel.shape == (NUM_ENVS, 6, 2)
+    torch.testing.assert_close(J_sel, J_full[..., sel.jacobian_columns])
+    torch.testing.assert_close(J_by_name, J_sel)
+
+    # Fixed base (quirky): no 6-column base prefix -> jacobian_columns == columns.
+    quirky = env.entities["quirky"]
+    q_sel = quirky.find_named_dofs(["arm(2)", "pin.1"])
+    assert q_sel.jacobian_columns.tolist() == q_sel.columns.tolist() == [2, 0]
+    q_tip = quirky.get_link("p3")
+    torch.testing.assert_close(
+        quirky.get_jacobian(q_tip, dofs=q_sel),
+        quirky.get_jacobian(q_tip)[..., q_sel.columns],
+    )
+
+
+def test_dof_getters_setters_and_controllers_accept_dof_selection_directly(chain):
+    """Passing a ``DofSelection`` straight into ``get_dofs_*`` / ``set_dofs_*`` / ``control_dofs_*`` addresses the
+    selected joints without exposing raw local indices.
+    """
+    sel = chain.find_named_dofs(["b_joint", "c_joint"])
+    saved = chain.get_dofs_pos().clone()
+    try:
+        # Limits & gains match the local-index path exactly.
+        lo_sel, hi_sel = chain.get_dofs_limit(sel)
+        lo_loc, hi_loc = chain.get_dofs_limit(dofs_idx_local=sel.dofs_idx_local)
+        torch.testing.assert_close(lo_sel, lo_loc)
+        torch.testing.assert_close(hi_sel, hi_loc)
+        torch.testing.assert_close(chain.get_dofs_kp(sel), chain.get_dofs_kp(dofs_idx_local=sel.dofs_idx_local))
+
+        # set_dofs_pos + get_dofs_pos write and read the exact selected joints (leaving a_joint untouched).
+        before_a = chain.get_dofs_pos(chain.find_named_dofs("a_joint")).clone()
+        target = torch.tensor([[0.25, -0.75], [-0.15, -0.45]], device=chain.device)
+        chain.set_dofs_pos(target, sel)
+        torch.testing.assert_close(chain.get_dofs_pos(sel), target, atol=1e-5, rtol=0)
+        torch.testing.assert_close(chain.get_dofs_pos(chain.find_named_dofs("a_joint")), before_a, atol=1e-5, rtol=0)
+
+        # control_dofs_pos accepts DofSelection directly without error.
+        chain.control_dofs_pos(target, sel)
+    finally:
+        chain.set_dofs_pos(saved)
+
+
+def test_dof_selection_from_another_entity_is_refused_by_entity_methods(env, chain):
+    """Cross-entity DofSelection fails loudly in getters, setters, controllers, and get_jacobian."""
+    ball = env.entities["ball"]
+    wrong = chain.find_named_dofs("a_joint")
+    for call in (
+        lambda: ball.get_dofs_pos(wrong),
+        lambda: ball.get_dofs_limit(wrong),
+        lambda: ball.set_dofs_pos(torch.zeros((NUM_ENVS, 1), device=ball.device), wrong),
+        lambda: ball.control_dofs_pos(torch.zeros((NUM_ENVS, 1), device=ball.device), wrong),
+        lambda: ball.get_jacobian(ball.get_link("spindle"), dofs=wrong),
+    ):
+        with pytest.raises(ValueError, match="resolved on entity 'chain'"):
+            call()

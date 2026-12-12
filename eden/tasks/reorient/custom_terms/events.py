@@ -146,6 +146,11 @@ class ResetDofsByPatternOffset(EventTerm):
             names=tuple(name for matched in selections for name in matched.names),
             columns=torch.cat([matched.columns for matched in selections]),
             dofs_idx_local=torch.cat([matched.dofs_idx_local for matched in selections]),
+            jacobian_columns=(
+                torch.cat([matched.jacobian_columns for matched in selections])
+                if all(matched.jacobian_columns is not None for matched in selections)
+                else None
+            ),
         )
         self._low = torch.tensor(low, device=self.device)
         self._high = torch.tensor(high, device=self.device)

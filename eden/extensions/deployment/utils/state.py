@@ -12,7 +12,7 @@ import torch
 
 from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
 
-from eden.entities.dofs_default_mixin import DofDefaultsMixin
+from eden.entities.dofs_default_mixin import DofDefaultsMixin, DofSelection
 from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES
 from eden.utils.geom import heading_from_quat, quat_mul, yaw_from_quat
 
@@ -437,6 +437,9 @@ class RobotStateEntity(DofDefaultsMixin):
     def _select_dofs(self, data: torch.Tensor, dofs_idx_local) -> torch.Tensor:
         if dofs_idx_local is None:
             return data
+        if isinstance(dofs_idx_local, DofSelection):
+            self._check_dof_selection(dofs_idx_local, "DOF read")
+            return data[:, dofs_idx_local.columns.to(data.device)]
         return data[:, self._dofs_columns(dofs_idx_local)]
 
     def _dofs_columns(self, dofs_idx_local) -> torch.Tensor:
