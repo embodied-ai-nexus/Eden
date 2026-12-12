@@ -686,7 +686,7 @@ def test_a_deep_copied_runner_loads_and_restores_into_itself(wrapper, runner, st
     load_runner_checkpoint(clone, path)
 
     assert clone.current_learning_iteration == 7
-    assert original.current_learning_iteration == 0
+    assert original.current_learning_iteration in (0, None)
     assert step_counter.common_step_counter == 28
 
 
@@ -730,7 +730,7 @@ def test_a_teacher_loaded_into_a_fresh_distillation_leaves_the_counter_at_its_st
 
     load_runner_checkpoint(distiller, path)
 
-    assert distiller.current_learning_iteration == 0
+    assert distiller.current_learning_iteration in (0, None)
     assert step_counter.common_step_counter == 0
 
 

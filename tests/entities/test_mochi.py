@@ -60,6 +60,12 @@ def test_mochi_rigid_and_soft_entities_build_and_step():
     assert blob.get_vertex_positions().shape == (2, blob.n_vertices, 3)
     assert blob.get_vertex_velocities().shape == (2, blob.n_vertices, 3)
     assert blob.get_quat().shape == (2, 4) and float(blob.get_mass()) > 0.0
+    assert blob.get_pos(relative=False).shape == (2, 3)
+    assert blob.get_quat(relative=False).shape == (2, 4)
+    with pytest.raises(ValueError, match="relative=True"):
+        blob.get_pos(relative=True)
+    with pytest.raises(ValueError, match="relative=True"):
+        blob.get_quat(relative=True)
     assert rope.is_rod and rope.n_vertices == 8
     assert box.get_pos().shape == (2, 3)
 

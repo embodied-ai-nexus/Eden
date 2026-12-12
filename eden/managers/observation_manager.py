@@ -468,10 +468,12 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         resolved = _resolve_term_scale(
             term_name, group_name, scale, self._group_obs_term_raw_dim[group_name][index], self._env.device
         )
-        term._resolved_scale = resolved
-        # Assignment on an options model is not validated (``validate_assignment`` is off), so normalize to
-        # the declared ``float | list[float]`` rather than letting a tuple survive into the options.
+        # Write the options copy first: if ``term._options`` is locked, this raises before ``_resolved_scale`` is
+        # updated so the running manager and options can never diverge. Assignment on an options model is not
+        # validated (``validate_assignment`` is off), so normalize to ``float | list[float]`` rather than letting a
+        # tuple survive into the options.
         term._options.scale = float(scale) if isinstance(scale, (int, float)) else [float(v) for v in scale]
+        term._resolved_scale = resolved
 
     def _assert_history_not_started(self, group_name: str, term_name: str) -> None:
         """Refuse a post-compute retune that would splice two scales into one history window.

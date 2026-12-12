@@ -65,7 +65,6 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         if that link were not touching. Same token grammar as ``track_link_names``.
     """
 
-    sensor_options: gs.sensors.SensorOptions
     attach_entity_name: str = ""
     attach_link_name: str = ""
     track_link_names: list[str] = []
@@ -84,6 +83,10 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         mirror_options_onto(self, self._options)
 
     def pre_build(self):
+        # Copy the Genesis sensor options before resolving attachment / link selectors so building never mutates
+        # the caller's SensorOptions (which may also be locked, e.g. after save_as_json).
+        sensor_opts = self._options.sensor.model_copy() if self._options.sensor is not None else None
+
         # The anchor is what the sensor attaches to: the entity, or one of its links. None for a static sensor.
         anchor = None
         if self.attach_entity_name:
@@ -93,25 +96,24 @@ class Sensor(ConfigurableMixin[SensorOptions]):
                 hint="SensorOptions.attach_entity_name names it; set it to one of those.",
             )
             anchor = entity.get_link(self.attach_link_name) if self.attach_link_name else entity._entity
-            self._options.sensor = _without_written_attachment(self._options.sensor)
+            sensor_opts = _without_written_attachment(sensor_opts)
         elif self.attach_link_name:
             raise ValueError("Should provide attach_entity_name if attach_link_name is provided.")
 
-        self._apply_track_link_indices_from_names()
-        self._apply_filter_link_indices_from_names()
+        self._apply_track_link_indices_from_names(sensor_opts)
+        self._apply_filter_link_indices_from_names(sensor_opts)
 
-        self._sensor = self._env.scene.add_sensor(anchor, self._options.sensor)
+        self._sensor = self._env.scene.add_sensor(anchor, sensor_opts)
 
-    def _apply_track_link_indices_from_names(self) -> None:
+    def _apply_track_link_indices_from_names(self, sensor_opts: gs.sensors.SensorOptions | None) -> None:
         """Set ``sensor.track_link_idx`` from link names when the Genesis sensor model defines that field."""
         names = list(self.track_link_names)
         if not names:
             return
 
-        so = self._options.sensor
-        if so is None or "track_link_idx" not in getattr(type(so), "model_fields", {}):
+        if sensor_opts is None or "track_link_idx" not in getattr(type(sensor_opts), "model_fields", {}):
             raise ValueError(
-                f"track_link_names set but sensor {type(so).__name__ if so is not None else None} has no "
+                f"track_link_names set but sensor {type(sensor_opts).__name__ if sensor_opts is not None else None} has no "
                 "track_link_idx field."
             )
 
@@ -124,9 +126,9 @@ class Sensor(ConfigurableMixin[SensorOptions]):
                 f"Entity '{self.attach_entity_name}' does not support link name lookup; cannot resolve track_link names."
             )
 
-        so.track_link_idx = self._resolve_link_names_to_idx(names, source="track_link_names")
+        sensor_opts.track_link_idx = self._resolve_link_names_to_idx(names, source="track_link_names")
 
-    def _apply_filter_link_indices_from_names(self) -> None:
+    def _apply_filter_link_indices_from_names(self, sensor_opts: gs.sensors.SensorOptions | None) -> None:
         """Set ``sensor.filter_link_idx`` from link names when the sensor model defines that field.
 
         Contact sensors (``Contact`` / ``ContactForce``) ignore contacts whose counterpart link is one
@@ -136,13 +138,12 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         names = list(self.filter_link_names)
         if not names:
             return
-        so = self._options.sensor
-        if so is None or "filter_link_idx" not in getattr(type(so), "model_fields", {}):
+        if sensor_opts is None or "filter_link_idx" not in getattr(type(sensor_opts), "model_fields", {}):
             raise ValueError(
-                f"filter_link_names set but sensor {type(so).__name__ if so is not None else None} has no "
+                f"filter_link_names set but sensor {type(sensor_opts).__name__ if sensor_opts is not None else None} has no "
                 "filter_link_idx field (only contact sensors such as Contact / ContactForce support link filtering)."
             )
-        so.filter_link_idx = self._resolve_link_names_to_idx(names, source="filter_link_names")
+        sensor_opts.filter_link_idx = self._resolve_link_names_to_idx(names, source="filter_link_names")
 
     def _resolve_link_names_to_idx(self, names: list[str], source: str) -> tuple[gs.indices.Link, ...]:
         """Resolve link-name tokens to ``gs.indices.Link`` selectors, one per token.
@@ -214,8 +215,9 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             World position of shape (num_envs, 3).
         """
         if not self.is_attached:
-            pos = torch.tensor(self._options.sensor.pos_offset, dtype=torch.float32, device=self._env.device)
-            return pos.unsqueeze(0).expand(self._env.num_envs, -1)
+            pos = torch.tensor(self._options.sensor.pos_offset, dtype=gs.tc_float, device=self._env.device)
+            pos = pos.unsqueeze(0).expand(self._env.num_envs, -1)
+            return pos if envs_idx is None else pos[envs_idx]
 
         link = self._sensor.link
         # relative=False: world-frame link pose (pre-1.1.1 default) so the sensor pose is
@@ -242,8 +244,9 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         """
         if not self.is_attached:
             quat_np = euler_to_quat([self._options.sensor.euler_offset])  # (1, 4)
-            quat = torch.tensor(quat_np, dtype=torch.float32, device=self._env.device).reshape(4)
-            return quat.unsqueeze(0).expand(self._env.num_envs, -1)
+            quat = torch.tensor(quat_np, dtype=gs.tc_float, device=self._env.device).reshape(4)
+            quat = quat.unsqueeze(0).expand(self._env.num_envs, -1)
+            return quat if envs_idx is None else quat[envs_idx]
 
         link = self._sensor.link
         # relative=False: world-frame link orientation (pre-1.1.1 default).

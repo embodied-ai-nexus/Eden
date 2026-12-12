@@ -588,6 +588,8 @@ class RewardManager(FlatManagerBase[RewardManagerOptions]):
                 )
         if not math.isfinite(term.weight):
             raise ValueError(f"{label} has non-finite weight {term.weight!r}; give it a finite nonzero weight.")
+        if term.weight == 0.0:
+            raise ValueError(f"{label} has weight 0.0, so it would have no column; give it a nonzero weight.")
         step_range = self._step_range(label, term)
 
         def widened(buf: torch.Tensor, fill: float) -> torch.Tensor:

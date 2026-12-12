@@ -214,7 +214,12 @@ class CamerasOptions(DynamicConfigurableOptions):
         for key, entity in data.items():
             if isinstance(entity, CameraOptions):
                 entity_data[key] = entity
-            else:
+            elif isinstance(entity, dict):
                 entity_data[key] = CameraOptions(**entity)
+            else:
+                raise TypeError(
+                    f"CamerasOptions entry {key!r} expects a CameraOptions or dict of CameraOptions fields; "
+                    f"got {entity!r} ({type(entity).__name__})."
+                )
 
         super().__init__(**entity_data)

@@ -226,8 +226,12 @@ class MochiSoftEntity(Entity):
 
     # ---- generic Entity interface --------------------------------------------------------------
 
-    def get_pos(self, envs_idx=None):
-        """Mean vertex position (unweighted centroid), shape ``(B, 3)``."""
+    def get_pos(self, envs_idx=None, *, relative: bool = False):
+        """Mean vertex position (unweighted centroid), shape ``(B, 3)``.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_pos")
         pos = self.get_vertex_positions()
         centroid = pos.mean(dim=1)
         return centroid if envs_idx is None else centroid[envs_idx]
@@ -239,8 +243,12 @@ class MochiSoftEntity(Entity):
         vel = self.get_vertex_velocities().mean(dim=1)
         return vel if envs_idx is None else vel[envs_idx]
 
-    def get_quat(self, envs_idx=None):
-        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation."""
+    def get_quat(self, envs_idx=None, *, relative: bool = False):
+        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_quat")
         if self._identity_quat is None or self._identity_quat.shape[0] != self._env.num_envs:
             self._identity_quat = (
                 torch.tensor([1.0, 0.0, 0.0, 0.0], device=self.device).expand(self._env.num_envs, -1).contiguous()
@@ -267,7 +275,11 @@ class MochiSoftEntity(Entity):
     def set_com_offset(self, offset, envs_idx=None):
         """Translate the body by an offset of its rest positions, shape ``(3,)`` or ``(B, 3)``."""
         offset = torch.as_tensor(offset)
-        if offset.shape[-1] != 3 or offset.ndim > 2 or (offset.ndim == 2 and offset.shape[0] == self.n_vertices):
+        if (
+            offset.shape[-1] != 3
+            or offset.ndim > 2
+            or (offset.ndim == 2 and offset.shape[0] == self.n_vertices and self.n_vertices != self._env.num_envs)
+        ):
             raise ValueError(
                 f"set_com_offset expects (3,) or (num_envs, 3); got {tuple(offset.shape)}. For absolute "
                 f"per-vertex positions (vertex dim {self.n_vertices}) use set_vertex_positions()."

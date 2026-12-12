@@ -449,75 +449,75 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Build default scene kwargs from env_options fields
         scene_kwargs = dict(
             sim_options=gs.options.SimOptions(
-                dt=env_options.sim_dt,
-                substeps=env_options.sim_substeps,
-                requires_grad=env_options.requires_grad,
+                dt=self.env_options.sim_dt,
+                substeps=self.env_options.sim_substeps,
+                requires_grad=self.env_options.requires_grad,
             ),
             viewer_options=gs.options.ViewerOptions(
-                refresh_rate=int(1 / env_options.sim_dt),
+                refresh_rate=int(1 / self.env_options.sim_dt),
                 camera_pos=(2.0, 0.0, 2.5),
                 camera_lookat=(0.0, 0.0, 0.5),
                 camera_fov=40,
-                enable_default_keybinds=env_options.enable_default_keybinds,
+                enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
             vis_options=gs.options.VisOptions(
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
-                split_envs=env_options.env_separate_rigid,
-                show_world_frame=env_options.show_world_frame,
-                show_cameras=env_options.show_camera_frustums,
-                segmentation_level=env_options.segmentation_level,
-                background_color=env_options.background_color,
-                shadow=env_options.rasterizer_shadows,
+                split_envs=self.env_options.env_separate_rigid,
+                show_world_frame=self.env_options.show_world_frame,
+                show_cameras=self.env_options.show_camera_frustums,
+                segmentation_level=self.env_options.segmentation_level,
+                background_color=self.env_options.background_color,
+                shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
                 # No ``dt=`` here: a solver dt is now an *authored* integration interval, and
                 # authoring the step dt while also passing ``SimOptions.substeps > 1`` is a
                 # conflict Genesis rejects. The rigid solver derives its rate from
                 # ``SimOptions(dt, substeps)`` like every other solver.
-                constraint_solver=_CONSTRAINT_SOLVERS[env_options.solver],
-                constraint_timeconst=env_options.constraint_timeconst
-                if env_options.constraint_timeconst is not None
-                else max(0.01, 2 * env_options.sim_dt / env_options.sim_substeps),
-                use_gjk_collision=env_options.use_gjk_collision,
-                max_collision_pairs=env_options.max_collision_pairs,
-                multiplier_collision_broad_phase=env_options.multiplier_collision_broad_phase,
-                iterations=env_options.iterations,
-                tolerance=env_options.tolerance,
-                ls_iterations=env_options.ls_iterations,
-                ls_tolerance=env_options.ls_tolerance,
+                constraint_solver=_CONSTRAINT_SOLVERS[self.env_options.solver],
+                constraint_timeconst=self.env_options.constraint_timeconst
+                if self.env_options.constraint_timeconst is not None
+                else max(0.01, 2 * self.env_options.sim_dt / self.env_options.sim_substeps),
+                use_gjk_collision=self.env_options.use_gjk_collision,
+                max_collision_pairs=self.env_options.max_collision_pairs,
+                multiplier_collision_broad_phase=self.env_options.multiplier_collision_broad_phase,
+                iterations=self.env_options.iterations,
+                tolerance=self.env_options.tolerance,
+                ls_iterations=self.env_options.ls_iterations,
+                ls_tolerance=self.env_options.ls_tolerance,
                 enable_collision=True,
-                enable_self_collision=env_options.enable_self_collision,
-                enable_neutral_collision=env_options.enable_neutral_collision,
+                enable_self_collision=self.env_options.enable_self_collision,
+                enable_neutral_collision=self.env_options.enable_neutral_collision,
                 enable_joint_limit=True,
-                use_hibernation=env_options.use_hibernation,
-                batch_links_info=env_options.batch_links_info,
-                batch_joints_info=env_options.batch_joints_info,
-                batch_dofs_info=env_options.batch_dofs_info,
-                enable_multi_contact=env_options.enable_multi_contact,
-                enable_torsional_friction=env_options.enable_torsional_friction,
-                enable_rolling_friction=env_options.enable_rolling_friction,
-                friction_cone=_FRICTION_CONES[env_options.friction_cone],
-                integrator=_INTEGRATORS[env_options.integrator],
-                impratio=env_options.impratio,
-                contact_resolution=_CONTACT_RESOLUTIONS[env_options.contact_resolution],
-                noslip_iterations=env_options.noslip_iterations,
-                vis=gs.options.RigidVisOptions(link_frames=env_options.show_link_frame),
+                use_hibernation=self.env_options.use_hibernation,
+                batch_links_info=self.env_options.batch_links_info,
+                batch_joints_info=self.env_options.batch_joints_info,
+                batch_dofs_info=self.env_options.batch_dofs_info,
+                enable_multi_contact=self.env_options.enable_multi_contact,
+                enable_torsional_friction=self.env_options.enable_torsional_friction,
+                enable_rolling_friction=self.env_options.enable_rolling_friction,
+                friction_cone=_FRICTION_CONES[self.env_options.friction_cone],
+                integrator=_INTEGRATORS[self.env_options.integrator],
+                impratio=self.env_options.impratio,
+                contact_resolution=_CONTACT_RESOLUTIONS[self.env_options.contact_resolution],
+                noslip_iterations=self.env_options.noslip_iterations,
+                vis=gs.options.RigidVisOptions(link_frames=self.env_options.show_link_frame),
             ),
-            coupler_options=env_options.coupler_options,
-            fem_options=env_options.fem_options,
-            mpm_options=env_options.mpm_options,
-            sph_options=env_options.sph_options,
-            pbd_options=env_options.pbd_options,
+            coupler_options=self.env_options.coupler_options,
+            fem_options=self.env_options.fem_options,
+            mpm_options=self.env_options.mpm_options,
+            sph_options=self.env_options.sph_options,
+            pbd_options=self.env_options.pbd_options,
             profiling_options=gs.options.ProfilingOptions(
-                show_FPS=env_options.show_FPS,
+                show_FPS=self.env_options.show_FPS,
             ),
-            renderer=renderer_options,
+            renderer=self.renderer_options,
             show_viewer=show_viewer,
         )
 
         # Allow extra fields on EnvOptions to override auto-constructed defaults
-        extras = env_options.__pydantic_extra__ or {}
+        extras = self.env_options.__pydantic_extra__ or {}
         internal_keys = set(OPTION_METADATA_KEYS)
         for key, value in extras.items():
             if key not in internal_keys:
