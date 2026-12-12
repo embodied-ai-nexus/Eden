@@ -5072,7 +5072,7 @@ the run is an ordinary single-GPU run; an algorithm that cannot train distribute
 <p><code>torchrun</code> sets <code>WORLD_SIZE</code>, <code>RANK</code> and <code>LOCAL_RANK</code> for every process. When <code>WORLD_SIZE &gt; 1</code>, Eden:</p>
 <ol>
 <li><strong>Isolates one GPU per rank, at <code>import eden</code>.</strong> Before anything initializes CUDA, it sets <code>CUDA_VISIBLE_DEVICES</code>
-   (and Quadrants' <code>QD_VISIBLE_DEVICE</code> / <code>TI_VISIBLE_DEVICE</code>) to the rank's GPU: entry <code>LOCAL_RANK</code> of an existing
+   and Quadrants' <code>QD_VISIBLE_DEVICE</code> to the rank's GPU: entry <code>LOCAL_RANK</code> of an existing
    <code>CUDA_VISIBLE_DEVICES</code>, or GPU <code>LOCAL_RANK</code> when none is set. Every rank then sees its GPU as <code>cuda:0</code>, and the
    runner's <code>device="auto"</code> resolves to it.</li>
 <li><strong>Gives each rank its own kernel cache.</strong> Each rank compiles into <code>&lt;cache&gt;/rank_&lt;LOCAL_RANK&gt;</code> (under
