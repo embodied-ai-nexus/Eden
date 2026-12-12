@@ -118,40 +118,6 @@ def rejection_sample_uniform(
     return hit, hit_count
 
 
-def rejection_sample_gaussian(
-    polygon: shapely.geometry.Polygon,
-    num_points: int,
-    offset: float | np.ndarray = 0.0,
-    std: float = 1.0,
-) -> tuple[np.ndarray, int]:
-    """
-    Random sample points within the polygon.
-
-    Only the candidates that land inside the polygon are kept, so the returned count varies.
-
-    Parameters
-    ----------
-    polygon : shapely.geometry.Polygon
-        Polygon to sample from
-    num_points : int
-        Number of points to sample
-    offset : float
-        Offset for the randomly generated points
-    std : float
-        Standard deviation for the randomly generated points
-
-    Returns
-    -------
-    tuple[np.ndarray, int]:
-        Points sampled from the polygon and the number of points
-    """
-    points = np.random.normal(np.array(polygon.centroid.coords) + offset, std, size=(num_points, 2))
-    mask = shapely.contains_xy(polygon, *points.T)
-    hit = points[mask]
-    hit_count = len(hit)
-    return hit, hit_count
-
-
 def sample_polygon_grid(
     polygon: shapely.geometry.Polygon,
     grid_size: float,
@@ -238,64 +204,6 @@ def sample_polygon_uniform(
     # if we have to do iterations loop here slowly
     for _ in range(max_iter):
         hit, hit_count_ = rejection_sample_uniform(polygon, num_points=per_loop, scale=extents, bias=bounds[0])
-
-        hits.append(hit)
-        hit_count += hit_count_
-
-        if hit_count > count:
-            break
-
-    # stack the hits into an (n,2) array and truncate
-    return np.vstack(hits)[:count]
-
-
-def sample_polygon_gaussian(
-    polygon: shapely.geometry.Polygon,
-    count: int,
-    holes: Sequence[shapely.geometry.Polygon] | None = None,
-    factor: float = 1.5,
-    max_iter: int = 10,
-    offset: float | np.ndarray = 0.0,
-    std: float = 1.0,
-) -> np.ndarray:
-    """Use rejection sampling to generate Gaussian-distributed points inside a polygon.
-
-    Parameters
-    ----------
-    polygon : shapely.geometry.Polygon
-        Polygon that will contain points
-    count : int
-        Number of points to return
-    holes : Sequence[shapely.geometry.Polygon], optional
-        Holes to carve out of the polygon before sampling.
-    factor : float
-        Increase the initial count by this factor for rejection sampling
-    max_iter : int
-        Maximum number of extra sampling rounds after the first, so at most
-        ``int(count * factor) * (max_iter + 1)`` candidate points are checked.
-    offset : float or np.ndarray
-        Offset added to the polygon centroid to center the Gaussian.
-    std : float
-        Standard deviation of the Gaussian used for sampling.
-
-    Returns
-    -------
-    np.ndarray:
-        Random points inside polygon where n <= count
-    """
-    # how many points to check per loop iteration
-    per_loop = int(count * factor)
-    polygon = _polygon_with_holes(polygon, holes)
-
-    hit, hit_count = rejection_sample_gaussian(polygon, num_points=per_loop, offset=offset, std=std)
-
-    if hit_count >= count:
-        return hit[:count]
-
-    hits = [hit]
-    # if we have to do iterations loop here slowly
-    for _ in range(max_iter):
-        hit, hit_count_ = rejection_sample_gaussian(polygon, num_points=per_loop, offset=offset, std=std)
 
         hits.append(hit)
         hit_count += hit_count_

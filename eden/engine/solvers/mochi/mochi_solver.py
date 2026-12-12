@@ -936,7 +936,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.mochi_state = get_mochi_state(self, self._max_pairs, has_dense)
         self.mochi_state.all_envs.from_numpy(np.arange(self.n_envs_, dtype=gs.np_int))
         self.contact_state = get_mochi_contact_state(self, self._max_pairs)
-        self.eq_info = get_mochi_equalities_info(self, self._equalities)
+        self.eq_info = get_mochi_equalities_info(self._equalities)
         self.eq_state = get_mochi_equalities_state(self, len(self._equalities))
 
         kernel_init_mochi_fields(

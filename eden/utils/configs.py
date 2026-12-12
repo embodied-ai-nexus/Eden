@@ -798,14 +798,10 @@ def serialize_obj_with_metadata(obj):
                 # (including fields not in __dict__ due to defaults, properties, etc)
                 try:
                     actual_value = getattr(obj, field_name)
-                    # If the actual value is an Options object, recursively serialize it
-                    if isinstance(actual_value, Options):
-                        result[field_name] = serialize_obj_with_metadata(actual_value)
-                    else:
-                        # Recurse over the live field value so container fields
-                        # (for example list[Union[...Options]]) keep subclass data
-                        # that may be erased by model_dump() schema narrowing.
-                        result[field_name] = serialize_obj_with_metadata(actual_value)
+                    # Recurse over the live field value so both nested Options and container
+                    # fields (for example list[Union[...Options]]) keep subclass data that
+                    # may be erased by model_dump() schema narrowing.
+                    result[field_name] = serialize_obj_with_metadata(actual_value)
                 except AttributeError:
                     # Field doesn't exist, keep the dumped value and recurse
                     result[field_name] = serialize_obj_with_metadata(result[field_name])

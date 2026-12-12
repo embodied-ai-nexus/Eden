@@ -6,7 +6,7 @@ import os
 import copy
 
 import torch
-import genesis.utils.geom as gu
+from eden.utils.geom import subtract_frame_transforms
 
 import eden as en
 from eden.extensions.motion_planning import (
@@ -87,11 +87,6 @@ class CuroboPlanner(MotionPlannerBase):
         self._init_robot_config()
         self._motion_gen: MotionGen | None = None
         self._world_model_list: list[WorldConfig] | None = None
-
-    @property
-    def allow_batch(self) -> bool:
-        """Whether the planner allows batch processing."""
-        return True
 
     def _init_robot_config(self) -> None:
         if not os.path.exists(self.robot_config_file):
@@ -191,14 +186,7 @@ class CuroboPlanner(MotionPlannerBase):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         robot_pos = self.entity.get_pos(envs_idx).to(self._dtype)
         robot_quat = self.entity.get_quat(envs_idx).to(self._dtype)
-
-        input_pos = input_pos - robot_pos
-
-        input_pos_robot_frame, input_quat_robot_frame = gu.transform_pos_quat_by_trans_quat(
-            input_pos, input_quat, robot_pos * 0, gu.inv_quat(robot_quat)
-        )
-
-        return input_pos_robot_frame, input_quat_robot_frame
+        return subtract_frame_transforms(robot_pos, robot_quat, input_pos, input_quat)
 
     def _compute_ee_goal_robot_frame(
         self,

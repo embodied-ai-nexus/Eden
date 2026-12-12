@@ -1093,7 +1093,7 @@ def test_the_key_audit_names_what_strict_false_would_silently_skip(runner, tmp_p
     assert "missing in ckpt: 1, unexpected in ckpt: 1" in actor
     assert "mlp.0.bias" in actor and "stale_buffer" in actor
     assert not _warnings(eden_caplog, "critic checkpoint key audit")
-    assert _audit_rsl_rl_checkpoint_keys(runner, path, "cpu") == sorted(saved)  # names only, never the weights
+    assert _audit_rsl_rl_checkpoint_keys(runner, path) == sorted(saved)  # names only, never the weights
 
 
 @split_layout
