@@ -134,11 +134,13 @@ class EnvOptions(ConfigurableOptions):
         is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling`` or
         ``default_geoms_friction_rolling``. Defaults to False. Enable it when rolling resistance
         matters (e.g. a ball settling on a plane).
-    friction_cone: Literal["pyramidal", "elliptic"]
-        Shape of the friction cone. ``"pyramidal"`` (default) is robust and easy to solve;
-        ``"elliptic"`` is the exact isotropic cone, harder to solve but the only one that
-        supports ``contact_resolution="signorini"``. Unsupported with the noslip solver
-        (``noslip_iterations > 0``) or ``requires_grad``.
+    friction_cone: Literal["pyramidal", "elliptic"] | None
+        Shape of the friction cone. ``"pyramidal"`` is robust and easy to solve; ``"elliptic"``
+        is the exact isotropic cone, harder to solve but the only one that supports
+        ``contact_resolution="signorini"``. Unsupported with the noslip solver
+        (``noslip_iterations > 0``) or ``requires_grad``. Defaults to None, which Genesis
+        resolves to ``"elliptic"`` under ``contact_resolution="signorini"`` and to
+        ``"pyramidal"`` otherwise.
     contact_resolution: Literal["convex", "signorini"] | None
         How a contact's normal force and friction force are resolved against each other.
         ``"signorini"`` bounds friction against the normal force the contact has developed, so
@@ -286,7 +288,7 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
-    friction_cone: Literal["pyramidal", "elliptic"] = "pyramidal"
+    friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
     noslip_iterations: int = 0
     use_hibernation: bool = False

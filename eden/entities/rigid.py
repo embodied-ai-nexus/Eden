@@ -3126,6 +3126,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         - 'position'   : The contact position in world frame.
         - 'force_a'    : The contact force applied to geom A.
         - 'force_b'    : The contact force applied to geom B.
+        - 'torque_a'   : The contact torque from torsional and rolling friction applied to geom A
+                        (present when torsional friction is enabled).
+        - 'torque_b'   : The contact torque from torsional and rolling friction applied to geom B
+                        (present when torsional friction is enabled).
         - 'valid_mask' : A boolean mask indicating whether the contact information is valid.
                         (Only when scene is parallelized)
 
@@ -3364,17 +3368,37 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             zero_velocity=zero_velocity,
         )
 
-    def set_friction(self, friction: float) -> None:
-        """Set the friction coefficient for all of the entity's geoms.
+    def set_friction(self, friction: float | torch.Tensor) -> None:
+        """Set the sliding friction coefficient for all of the entity's geoms.
 
         The friction coefficient must be in range [1e-2, 5.0] for simulation stability.
 
         Parameters
         ----------
-        friction : float
-            The friction coefficient to set for all the entity's links.
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set for all the entity's geoms.
         """
         self._entity.set_friction(friction)
+
+    def set_friction_torsional(self, friction_torsional: float | torch.Tensor) -> None:
+        """Set the torsional friction coefficient for all of the entity's geoms.
+
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            Non-negative torsional friction coefficient to set for all the entity's geoms.
+        """
+        self._entity.set_friction_torsional(friction_torsional)
+
+    def set_friction_rolling(self, friction_rolling: float | torch.Tensor) -> None:
+        """Set the rolling friction coefficient for all of the entity's geoms.
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            Non-negative rolling friction coefficient to set for all the entity's geoms.
+        """
+        self._entity.set_friction_rolling(friction_rolling)
 
     def set_friction_ratio(self, friction_ratio, ls_idx_local, envs_idx=None) -> None:
         """Set per-link friction ratio (Genesis).

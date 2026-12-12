@@ -1,4 +1,4 @@
-"""Mixin adding debug-draw helpers (points, arrows, frames) to environments."""
+"""Mixin adding debug-draw helpers (points, arrows, circular arrows, frames, frustums, trajectories) to environments."""
 
 from __future__ import annotations
 
@@ -51,13 +51,39 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
-            The created debug object.
+        marker : genesis.engine.render_context.Arrows | None
+            The created debug object, or None for a zero vector.
         """
         return self.scene.draw_debug_arrow(pos, vec, radius, color)
 
     @assert_built
-    def draw_debug_frame(self, T, axis_length=1.0, origin_size=0.015, axis_radius=0.01):
+    def draw_debug_circular_arrow(self, pos, vec=(0, 0, 0.1), radius=0.01, color=(1.0, 0.0, 0.0, 0.5)):
+        """
+        Draws a circular arrow revolving around an axis in the scene for visualization.
+
+        The circular arrow lies in the plane perpendicular to ``vec``, sweeping counterclockwise around it (right-hand
+        rule) at a ring radius equal to the norm of ``vec``, with a translucent cylinder marking the axis.
+
+        Parameters
+        ----------
+        pos : array_like, shape (3,)
+            The center position of the circular arrow.
+        vec : array_like, shape (3,), optional
+            The axis vector of the circular arrow, whose norm is its ring radius. Defaults to ``(0, 0, 0.1)``.
+        radius : float, optional
+            The radius of the circular arrow tube cross-section. Defaults to ``0.01``.
+        color : array_like, shape (4,), optional
+            The color of the circular arrow in RGBA format. Defaults to ``(1.0, 0.0, 0.0, 0.5)``.
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.CircularArrows | None
+            The created debug object, or None for a vector of zero length.
+        """
+        return self.scene.draw_debug_circular_arrow(pos, vec, radius, color)
+
+    @assert_built
+    def draw_debug_frame(self, T, axis_length=1.0, origin_size=0.015, axis_radius=0.01, color=None):
         """
         Draws a 3-axis coordinate frame in the scene for visualization.
 
@@ -71,16 +97,18 @@ class DrawDebugMixin:
             The size of the origin point (represented as a sphere).
         axis_radius : float, optional
             The radius of the axes (represented as cylinders).
+        color : array_like, shape (4,), optional
+            Uniform RGBA color override for the entire frame. If None, uses standard RGB axis coloring.
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
-        return self.scene.draw_debug_frame(T, axis_length, origin_size, axis_radius)
+        return self.scene.draw_debug_frame(T, axis_length, origin_size, axis_radius, color=color)
 
     @assert_built
-    def draw_debug_frames(self, Ts, axis_length=1.0, origin_size=0.015, axis_radius=0.01):
+    def draw_debug_frames(self, Ts, axis_length=1.0, origin_size=0.015, axis_radius=0.01, color=None):
         """
         Draws 3-axis coordinate frames in the scene for visualization.
 
@@ -94,13 +122,44 @@ class DrawDebugMixin:
             The size of the origin point (represented as a sphere).
         axis_radius : float, optional
             The radius of the axes (represented as cylinders).
+        color : array_like, shape (4,), optional
+            Uniform RGBA color override for the entire frame. If None, uses standard RGB axis coloring.
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
-        return self.scene.draw_debug_frames(Ts, axis_length, origin_size, axis_radius)
+        return self.scene.draw_debug_frames(Ts, axis_length, origin_size, axis_radius, color=color)
+
+    @assert_built
+    def draw_debug_frustum(self, camera, color=(1.0, 1.0, 1.0, 0.3)):
+        """
+        Draws a camera frustum in the scene for visualization.
+
+        Parameters
+        ----------
+        camera : Camera | gs.vis.camera.Camera
+            The camera whose frustum will be visualized (either a legacy Eden :class:`~eden.entities.camera.Camera`
+            without ``sensor_options`` or a raw Genesis ``gs.vis.camera.Camera``).
+        color : array_like, shape (4,), optional
+            The color of the frustum in RGBA format. Defaults to ``(1.0, 1.0, 1.0, 0.3)``.
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.StaticMeshBatch
+            The created debug object.
+        """
+        if hasattr(camera, "_cam") or hasattr(camera, "_sensor"):
+            if getattr(camera, "_cam", None) is None:
+                name = getattr(camera, "display_name", repr(camera))
+                raise ValueError(
+                    f"draw_debug_frustum requires a legacy `scene.add_camera()` camera; sensor-backed camera {name} "
+                    "has no Genesis `Camera` object (`create_camera_frustum` reads `res`, `intrinsics` and "
+                    "`transform`). Build the camera without `sensor_options` to draw its frustum."
+                )
+            camera = camera._cam
+        return self.scene.draw_debug_frustum(camera, color)
 
     @assert_built
     def draw_debug_mesh(self, mesh, pos=np.zeros(3), T=None):
@@ -215,6 +274,27 @@ class DrawDebugMixin:
         return self.scene.draw_debug_points(poss, colors)
 
     @assert_built
+    def draw_debug_trajectory(self, poss, radius=0.002, color=(1.0, 0.5, 0.0, 0.8)):
+        """
+        Draws a trajectory as a series of connected lines in the scene for visualization.
+
+        Parameters
+        ----------
+        poss : array_like, shape (N, 3)
+            The positions of the trajectory points.
+        radius : float, optional
+            The radius of the trajectory lines. Defaults to ``0.002``.
+        color : array_like, shape (4,), optional
+            The color of the trajectory in RGBA format. Defaults to ``(1.0, 0.5, 0.0, 0.8)``.
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.StaticMeshBatch | None
+            The created debug object (a single merged mesh of all segments), or None for fewer than two points.
+        """
+        return self.scene.draw_debug_trajectory(poss, radius, color)
+
+    @assert_built
     def draw_debug_path(self, qposs, entity, link_idx=-1, density=0.3, frame_scaling=1.0):
         """
         Draws a planned joint trajectory in the scene for visualization.
@@ -225,8 +305,9 @@ class DrawDebugMixin:
             The joint positions of the planned points.
             N is the number of configurations (i.e., trajectory points).
             M is the number of degrees of freedom for the entity (i.e., joint dimensions).
-        entity : gs.engine.entities.RigidEntity
-            The rigid entity whose forward kinematics are used to compute the trajectory path.
+        entity : Entity | gs.engine.entities.RigidEntity
+            The rigid entity (Eden wrapper or raw Genesis entity) whose forward kinematics are used to compute the
+            trajectory path.
         link_idx : int, optional
             The link id of the rigid entity to visualize. Default is -1.
         density : float, optional
@@ -237,7 +318,7 @@ class DrawDebugMixin:
 
         Returns
         -------
-        node : pyrender.mesh.Mesh
+        marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object representing the visualized trajectory.
 
         Notes
@@ -246,7 +327,8 @@ class DrawDebugMixin:
         The density parameter reduces FK computational load by sampling fewer points, with 1.0 representing the whole
         trajectory.
         """
-        return self.scene.draw_debug_frames(
+        entity = getattr(entity, "_entity", entity)
+        return self.scene.draw_debug_path(
             qposs=qposs,
             entity=entity,
             link_idx=link_idx,

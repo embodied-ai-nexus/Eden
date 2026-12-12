@@ -40,7 +40,7 @@ from genesis.typing import Vec2FType
 
 import eden as en
 from eden.constants import EventMode
-from eden.entities.step_outputs import StepOutputStaleness
+from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
@@ -98,7 +98,7 @@ _STARTUP, _RESET, _INTERVAL = EventMode
 # `EnvOptions` spells the rigid-solver enums as strings so a config round-trips as plain
 # data; these are the only place that vocabulary meets the Genesis enums.
 _CONSTRAINT_SOLVERS = {"newton": gs.constraint_solver.Newton, "cg": gs.constraint_solver.CG}
-_FRICTION_CONES = {"pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
+_FRICTION_CONES = {None: None, "pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
 _INTEGRATORS = {
     "approximate_implicitfast": gs.integrator.approximate_implicitfast,
     "implicitfast": gs.integrator.implicitfast,
@@ -464,7 +464,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
                 split_envs=env_options.env_separate_rigid,
-                show_link_frame=env_options.show_link_frame,
                 show_world_frame=env_options.show_world_frame,
                 show_cameras=env_options.show_camera_frustums,
                 segmentation_level=env_options.segmentation_level,
@@ -503,6 +502,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 impratio=env_options.impratio,
                 contact_resolution=_CONTACT_RESOLUTIONS[env_options.contact_resolution],
                 noslip_iterations=env_options.noslip_iterations,
+                vis=gs.options.RigidVisOptions(link_frames=env_options.show_link_frame),
             ),
             coupler_options=env_options.coupler_options,
             fem_options=env_options.fem_options,
@@ -2008,16 +2008,18 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
 
     @contextmanager
     def graded_capture_scope(self) -> Iterator[None]:
-        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase.
+        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase, and read the
+        contacts without Genesis' cache of them (:func:`~eden.entities.step_outputs.uncached_contact_reads`).
 
         :class:`~eden.envs.graded_graph.GradedPhaseGraph` captures in one: the graph would replay the count a
-        term read there on every later step. Leaving it restores the guard as it found it, so a nested scope
-        leaves the outer one open.
+        term read there on every later step, and the contacts the cache served it, those of the capture step.
+        Leaving it restores the guard as it found it, so a nested scope leaves the outer one open.
         """
         previous = self._graded_capture_active
         self._graded_capture_active = True
         try:
-            yield
+            with uncached_contact_reads():
+                yield
         finally:
             self._graded_capture_active = previous
 

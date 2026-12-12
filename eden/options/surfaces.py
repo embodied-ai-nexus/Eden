@@ -96,6 +96,12 @@ class GlassSurfaceOptions(SurfaceOptions):
     _genesis_surface_cls: ClassVar[type[Surface]] = gs.surfaces.Glass
 
 
+class WaterSurfaceOptions(SurfaceOptions):
+    """Options for ``gs.surfaces.Water``."""
+
+    _genesis_surface_cls: ClassVar[type[Surface]] = gs.surfaces.Water
+
+
 class EmissionSurfaceOptions(SurfaceOptions):
     """Options for ``gs.surfaces.Emission``."""
 

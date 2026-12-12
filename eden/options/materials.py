@@ -43,8 +43,13 @@ class MaterialOptions(ConfigurableOptions):
         # defaults rather than seeing an explicit ``None``. Several Genesis materials
         # reject an explicit ``sampler=None`` even though it is their ``__init__``
         # default (e.g. ``gs.materials.MPM.Elastic``), so forwarding None would make
-        # ``MPMElasticMaterialOptions()`` unusable.
-        return cls(**{k: v for k, v in self.dict().items() if v is not None})
+        # ``MPMElasticMaterialOptions()`` unusable. Also omit ``use_visual_raycasting=False``
+        # (its default): Genesis 1.5 deprecated setting it on the material and warns on
+        # every call that passes it explicitly.
+        kwargs = {k: v for k, v in self.dict().items() if v is not None}
+        if not kwargs.get("use_visual_raycasting"):
+            kwargs.pop("use_visual_raycasting", None)
+        return cls(**kwargs)
 
 
 class KinematicMaterialOptions(MaterialOptions):

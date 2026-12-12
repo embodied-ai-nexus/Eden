@@ -1063,11 +1063,13 @@ def _convert_value(value, target_annotation=None):
         return {_coerce_dict_key(k, kt): _convert_at(f"[{k!r}]", v, nested_annotation) for k, v in value.items()}
     # Handle lists (may contain nested dynamic configs; NamedTuple rows load via target_annotation)
     elif isinstance(value, (list, tuple)):
-        if target_annotation is not None and _is_namedtuple_class(target_annotation):
-            seq = value
-            fields = target_annotation._fields
-            if len(seq) == len(fields):
-                return target_annotation(*(_convert_at(f"[{i}]", v, None) for i, v in enumerate(seq)))
+        # A NamedTuple field, or an Optional/Union one with a NamedTuple arm (``TemperatureGrid.default_properties``)
+        arms = (
+            get_args(target_annotation) if get_origin(target_annotation) in (Union, UnionType) else (target_annotation,)
+        )
+        rows = [arm for arm in arms if _is_namedtuple_class(arm) and len(arm._fields) == len(value)]
+        if len(rows) == 1:
+            return rows[0](*(_convert_at(f"[{i}]", v, None) for i, v in enumerate(value)))
         nested_annotation = _item_annotation(target_annotation)
         return [_convert_at(f"[{i}]", item, nested_annotation) for i, item in enumerate(value)]
     # Coerce serialized enum values (dumped as their ``.value``) back to the enum instance. Load
