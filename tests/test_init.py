@@ -510,7 +510,7 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
         en._require_genesis_api()
     assert "uv sync" in str(raised.value) and (GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised.value))
     assert str(old) in str(raised.value)  # the Genesis it found, which may shadow the one installed
-    assert "1.5.1" in str(raised.value)
+    assert "1.5.0" in str(raised.value) and "1.5.1" in str(raised.value)
     sourceless = old / "engine" / "render_context.pyc"
     sourceless.touch()
     # A 1.5.0 Genesis has `render_context` but lacks the 1.5.1 API (fisheye shaders, anchored sensors, etc.)

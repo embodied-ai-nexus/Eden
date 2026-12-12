@@ -6,8 +6,9 @@ import contextlib
 import dataclasses
 import math
 import os
+import types
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 
 import genesis as gs
 import numpy as np
@@ -33,6 +34,20 @@ from eden.utils.torch import numpy_to_tensor
 
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
+
+
+def _allowed_literal_values(annotation) -> tuple[object, ...]:
+    """Flatten ``Literal[...]`` values from a field annotation, including ``Optional`` / ``Union``."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return tuple(get_args(annotation))
+    if origin in (Union, types.UnionType):
+        values: list[object] = []
+        for arm in get_args(annotation):
+            if get_origin(arm) is Literal:
+                values.extend(get_args(arm))
+        return tuple(values)
+    return ()
 
 
 def _apply_rasterizer_sensor_shadow_setting(sensor, *, shadow: bool) -> None:
@@ -401,10 +416,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
             and hasattr(sensor_opts, "model")
             and self.lens is None
         ):
-            if self.model == "thinlens":
+            model_field = type(sensor_opts).model_fields.get("model")
+            allowed_models = _allowed_literal_values(model_field.annotation) if model_field is not None else ()
+            if allowed_models and self.model not in allowed_models:
                 raise ValueError(
-                    f"model='thinlens' is not supported on {type(sensor_opts).__name__}. "
-                    "Use model='pinhole' or model='fisheye'."
+                    f"model={self.model!r} is not supported on {type(sensor_opts).__name__} "
+                    f"(allowed: {list(allowed_models)}). Use one of those models or pick a matching sensor backend."
                 )
             if getattr(sensor_opts, "lens", None) is None:
                 sensor_opts.model = self.model

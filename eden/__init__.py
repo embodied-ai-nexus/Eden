@@ -167,17 +167,16 @@ def _require_genesis_api() -> None:
         else "`pip install --upgrade genesis-world`"
     )
     version = installed_version("genesis-world") or "of unknown version"
-    missing = (
-        "`genesis.engine.render_context`"
+    detail = (
+        "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.5.1)"
         if not has_render_context
-        else "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`)"
+        else "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1)"
     )
     raise ImportError(
         f"The Genesis found at {os.pathsep.join(roots)} (genesis-world {version}) predates the Genesis API Eden is "
-        f"written for: it lacks {missing}, which genesis-world 1.5.1 is the first release to "
-        "have. In a checkout of Eden, run `uv sync`, which installs the Genesis that pyproject.toml pins; otherwise "
-        f"run {install}. If that path is not the environment you installed into, another Genesis shadows it (PYTHONPATH, "
-        "an editable checkout)."
+        f"written for: it lacks {detail}. In a checkout of Eden, run `uv sync`, which installs the Genesis that "
+        f"pyproject.toml pins; otherwise run {install}. If that path is not the environment you installed into, another "
+        "Genesis shadows it (PYTHONPATH, an editable checkout)."
     )
 
 

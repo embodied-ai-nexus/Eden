@@ -1097,8 +1097,21 @@ def test_fisheye_cameras_build_and_render_on_both_backends(tmp_path):
             ),
             "conflicts with RasterizerCameraOptions.fov=90.0",
         ),
+        (
+            lambda: CameraOptions(**LOOK, model="thinlens", sensor_options=RasterizerCameraOptions()),
+            r"model='thinlens' is not supported on RasterizerCameraOptions",
+        ),
+        (
+            lambda: CameraOptions(**LOOK, model="fisheye", sensor_options=RaytracerCameraOptions()),
+            r"model='fisheye' is not supported on RaytracerCameraOptions",
+        ),
     ],
-    ids=["thin_lens_on_rasterizer_sensor", "fisheye_lens_with_explicit_sensor_fov"],
+    ids=[
+        "thin_lens_on_rasterizer_sensor",
+        "fisheye_lens_with_explicit_sensor_fov",
+        "thinlens_model_on_rasterizer_sensor",
+        "fisheye_model_on_raytracer_sensor",
+    ],
 )
 def test_sensor_camera_rejects_incompatible_lens_options_at_build(make_options, match):
     config = EdenConfig(
