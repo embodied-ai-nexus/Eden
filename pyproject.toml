@@ -49,12 +49,10 @@ classifiers = [
 ]
 dependencies = [
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
-  # .github/workflows/release.yml refuses to publish one. 1.5.0 is genesis-world commit 4a8ee4bb (tag v1.5.0), the
-  # first release with the render context and the lazily refreshed state Eden's engine addons build on; Eden does not
-  # run on 1.4.7. A checkout runs an unreleased commit past it, which `[tool.uv.sources]` below substitutes for this
-  # requirement, and needs it: Eden's sensors attach through an API the 1.5.0 release lacks. That commit still calls
-  # itself 1.5.0, so the requirement holds for both. See the note there before releasing.
-  "genesis-world==1.5.0",
+  # .github/workflows/release.yml refuses to publish one. 1.5.1 is genesis-world commit 5797a18f (tag v1.5.1), the
+  # first release with the entity/link-anchored sensor API (#3989), frozen materials and entity descriptions (#3859),
+  # Capsule and Ellipsoid primitive morphs (#4033), and the rasterizer / GJK / elliptic-cone fixes Eden builds on.
+  "genesis-world==1.5.1",
   "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
@@ -419,20 +417,3 @@ required-environments = [
   "sys_platform == 'darwin' and platform_machine == 'arm64'",
   "sys_platform == 'win32' and platform_machine == 'AMD64'"
 ]
-
-# genesis-world at an unreleased commit of its main branch, 71 commits past v1.5.0 (commit 4a8ee4bb). Among them,
-# https://github.com/Genesis-Embodied-AI/genesis-world/pull/3924 makes the rasterizer show the geometry behind a
-# transparent texel rather than the background, and #3989 attaches a sensor through `scene.add_sensor(anchor, options)`,
-# the call `eden.entities.sensor` and the audio sensors make: Eden no longer runs on an earlier commit, 7472e1a6
-# included. #4028 fixes the spurious deep GJK contacts that make the whiteboard tasks' marker jump out of the grip from
-# #3998 on (98a27e05 among them). The commit still calls itself 1.5.0, which satisfies the requirement above and
-# gs-nyx-plugin's `genesis-world ~= 1.5.0`. GitHub's archive of the commit rather than a `git` source: uv clones a git
-# source with every submodule, recursively, which for genesis-world is LuisaRender and its dependencies, none of which
-# the Python package holds.
-# uv applies a source wherever it builds Eden from source (`uv sync`, `uv pip install -e .`, a path or git dependency
-# of another project); pip ignores it, and a built wheel's metadata keeps `genesis-world==1.5.0` above, which installs
-# the 1.5.0 release, so .github/workflows/release.yml refuses to publish while this table names genesis-world. Once a
-# genesis-world release holds this commit, pin it above, drop the table, and set
-# `eden.utils.distribution.GENESIS_SOURCE` to None.
-[tool.uv.sources]
-genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/3896899c282d664916e248bf6a80ccb7077f2b23.tar.gz"}

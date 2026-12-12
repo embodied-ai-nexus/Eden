@@ -975,3 +975,57 @@ def test_resolved_fov_comes_from_the_intrinsic_when_one_is_given():
     intrinsic = np.array([[300.0, 0.0, 160.0], [0.0, 250.0, 120.0], [0.0, 0.0, 1.0]])
     expected = math.degrees(2 * math.atan(120.0 / 250.0))
     assert resolved_cam_fov(CameraOptions(cam_fov=42.0, cam_intrinsic=intrinsic)) == pytest.approx(expected)
+
+
+def test_fisheye_and_thin_lens_camera_options_validate_fast():
+    """``CameraOptions.lens`` resolves ``model='fisheye'`` for a ``FisheyeLens`` and refuses conflicting settings."""
+    fisheye_lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
+    thin_lens = gs.options.ThinLens(aperture=2.8)
+
+    opts = CameraOptions(lens=fisheye_lens)
+    assert opts.model == "fisheye" and opts.lens == fisheye_lens
+
+    thin_opts = CameraOptions(lens=thin_lens)
+    assert thin_opts.model == "pinhole" and thin_opts.lens == thin_lens
+
+    with pytest.raises(ValueError, match="FisheyeLens applies to model='fisheye'"):
+        CameraOptions(model="pinhole", lens=fisheye_lens)
+    with pytest.raises(ValueError, match="comes from its lens"):
+        CameraOptions(cam_fov=90.0, lens=fisheye_lens)
+    with pytest.raises(ValueError, match="cam_intrinsic cannot be combined"):
+        CameraOptions(cam_intrinsic=np.eye(3), lens=fisheye_lens)
+    with pytest.raises(ValueError, match="ThinLens applies to model='pinhole'"):
+        CameraOptions(model="fisheye", lens=thin_lens)
+    with pytest.raises(ValueError, match="deprecated model='thinlens'"):
+        CameraOptions(model="thinlens", lens=thin_lens)
+    with pytest.raises(ValueError, match="cam_aperture cannot be combined"):
+        CameraOptions(cam_aperture=4.0, lens=thin_lens)
+
+
+def test_fisheye_cameras_build_and_render_on_both_backends():
+    """Equidistant and calibrated ``FisheyeLens`` cameras build and render on both legacy and sensor backends."""
+    lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.0, 0.0, 0.5)),
+        ),
+        cameras_options=CamerasOptions(
+            equidistant=CameraOptions(**LOOK, model="fisheye", cam_fov=200.0, debug=True),
+            calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
+            sensor_own_lens=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(lens=lens)),
+            sensor_forwarded_lens=CameraOptions(**LOOK, lens=lens, sensor_options=RasterizerCameraOptions()),
+        ),
+    )
+    env = _build_or_skip(config)
+    try:
+        for name in ("equidistant", "calibrated", "sensor_own_lens", "sensor_forwarded_lens"):
+            rgb = env.cameras[name].render_rgb()
+            assert rgb.shape[-3:] == (RES[1], RES[0], 3), (name, rgb.shape)
+        # Calibrated sensor cameras must keep fov=None rather than inheriting CameraOptions.cam_fov
+        assert env.cameras["sensor_own_lens"]._sensor._options.fov is None
+        assert env.cameras["sensor_forwarded_lens"]._sensor._options.fov is None
+        assert env.cameras["sensor_forwarded_lens"]._sensor._options.lens == lens
+    finally:
+        env.destroy()

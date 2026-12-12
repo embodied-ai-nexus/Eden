@@ -384,11 +384,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if isinstance(spec, mochi_specs.MochiSoftSpec):
             is_rod = isinstance(spec.material, mochi_materials.Rod)
             if not is_rod and not isinstance(
-                morph, (gs.morphs.Box, gs.morphs.Sphere, gs.morphs.Cylinder, gs.morphs.Mesh)
+                morph,
+                (
+                    gs.morphs.Box,
+                    gs.morphs.Sphere,
+                    gs.morphs.Cylinder,
+                    gs.morphs.Capsule,
+                    gs.morphs.Ellipsoid,
+                    gs.morphs.Mesh,
+                ),
             ):
                 gs.raise_exception(
                     f"Morph {type(morph).__name__} is not supported for deformable Mochi bodies (Box, Sphere, "
-                    "Cylinder or Mesh expected)."
+                    "Cylinder, Capsule, Ellipsoid or Mesh expected)."
                 )
             if is_rod and not isinstance(morph, Rod):
                 gs.raise_exception(

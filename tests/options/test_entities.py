@@ -829,3 +829,29 @@ def test_fetch_family_asset_refuses_a_family_with_no_hub_dataset():
 
     with pytest.raises(ValueError, match=r"LocalOnly\.fetch_family_asset\('table\.png'\).*dataset=None"):
         LocalOnly.fetch_family_asset("table.png")
+
+
+def test_capsule_and_ellipsoid_primitives_validate_and_build_morphs():
+    """Genesis 1.5.1's Capsule and Ellipsoid primitive morphs validate positive dimensions and build cleanly."""
+    import genesis as gs
+    from eden.options import CapsuleOptions, EllipsoidOptions
+
+    capsule = CapsuleOptions(radius=0.05, height=0.3, default_root_pos=(0.0, 0.0, 0.5))
+    capsule_morph = capsule.get_morph()
+    assert type(capsule_morph) is gs.morphs.Capsule
+    assert capsule_morph.radius == pytest.approx(0.05)
+    assert capsule_morph.height == pytest.approx(0.3)
+    assert tuple(capsule_morph.pos) == (0.0, 0.0, 0.5)
+
+    ellipsoid = EllipsoidOptions(radii=(0.05, 0.1, 0.2), fixed=True)
+    ellipsoid_morph = ellipsoid.get_morph()
+    assert type(ellipsoid_morph) is gs.morphs.Ellipsoid
+    assert tuple(ellipsoid_morph.radii) == pytest.approx((0.05, 0.1, 0.2))
+    assert ellipsoid_morph.fixed is True
+
+    with pytest.raises(ValidationError):
+        CapsuleOptions(radius=-0.1)
+    with pytest.raises(ValidationError):
+        CapsuleOptions(height=0.0)
+    with pytest.raises(ValidationError):
+        EllipsoidOptions(radii=(0.1, 0.0, 0.1))

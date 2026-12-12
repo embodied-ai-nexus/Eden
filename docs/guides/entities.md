@@ -43,8 +43,9 @@ The options side has one class per shape of asset:
   `--inexact` on later `uv sync` calls so it stays.
 - `RobotOptions` is an `EntityOptions` that is articulated and actuated by default; every robot preset
   subclasses it (see [Robots](robots.md)).
-- `PlaneOptions`, `BoxOptions`, `SphereOptions` and `CylinderOptions` are primitives (`PrimitiveOptions`). A
-  primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions` is a Mochi-only primitive.
+- `PlaneOptions`, `BoxOptions`, `SphereOptions`, `CylinderOptions`, `CapsuleOptions` and `EllipsoidOptions` are
+  primitives (`PrimitiveOptions`). A primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions`
+  is a Mochi-only primitive.
 - `TerrainOptions` builds a height field from generators (see [Terrains](scenes-and-terrains.md#terrains)).
 - `GroupedEntityOptions` builds one entity that holds a different variant per environment (see
   [Heterogeneous entities](#heterogeneous-entities-groupedentityoptions)).

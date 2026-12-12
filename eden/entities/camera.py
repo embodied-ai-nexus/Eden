@@ -13,6 +13,7 @@ import genesis as gs
 import numpy as np
 import torch
 from genesis.options.sensors import RasterizerCameraOptions
+from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import Vec2IType, Vec3FType
 from genesis.utils.geom import T_to_pos_lookat_up, trans_quat_to_T
 from genesis.utils.misc import tensor_to_array
@@ -162,6 +163,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     """
 
     model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    lens: ThinLens | FisheyeLens | None = None
     cam_pos: Vec3FType = (5.0, 0.0, 1.8)
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
     cam_resolution: Vec2IType = (1280, 720)
@@ -305,21 +307,26 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_legacy(self):
         """Build camera using the legacy scene.add_camera() API."""
-        # Only forward near/far when set, so leaving them None keeps Genesis's own defaults.
-        clip_kwargs = {}
+        # Only forward near/far/lens/aperture when applicable, so leaving them unset keeps Genesis's own defaults
+        # and avoids Genesis's deprecation warning for `aperture` on pinhole/fisheye cameras.
+        extra_kwargs: dict[str, object] = {}
         if self.cam_near is not None:
-            clip_kwargs["near"] = self.cam_near
+            extra_kwargs["near"] = self.cam_near
         if self.cam_far is not None:
-            clip_kwargs["far"] = self.cam_far
+            extra_kwargs["far"] = self.cam_far
+        if self.lens is not None:
+            extra_kwargs["lens"] = self.lens
+        if self.model == "thinlens":
+            extra_kwargs["aperture"] = self.cam_aperture
+        if not isinstance(self.lens, FisheyeLens):
+            extra_kwargs["fov"] = self.cam_fov
         self._cam = self._env.scene.add_camera(
             model=self.model,
             pos=self.cam_pos,
             lookat=self.cam_lookat,
             res=self.cam_resolution,
-            fov=self.cam_fov,
             up=self.cam_up,
-            aperture=self.cam_aperture,
-            **clip_kwargs,
+            **extra_kwargs,
             GUI=False,
             debug=self.debug,
         )
@@ -352,15 +359,50 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # `gs_nyx` assets, which `copy.deepcopy` rejects outright ("cannot pickle ...").
         sensor_opts = self._sensor_options.model_copy()
 
+        # Propagate lens (e.g. FisheyeLens) before auto-populating fov, since a calibrated fisheye lens determines
+        # its own field of view and Genesis rejects an explicit fov alongside it.
+        if self.lens is not None:
+            if not hasattr(sensor_opts, "lens"):
+                raise ValueError(
+                    f"lens={type(self.lens).__name__}(...) was set, but {type(sensor_opts).__name__} has no "
+                    "'lens' field. Remove lens, or use a sensor backend that supports it "
+                    "(e.g. RasterizerCameraOptions)."
+                )
+            if "lens" in sensor_opts.model_fields_set and sensor_opts.lens != self.lens:
+                raise ValueError(
+                    "CameraOptions.lens conflicts with sensor_options.lens. "
+                    f"Set lens in exactly one place — either on CameraOptions or on {type(sensor_opts).__name__}."
+                )
+            if isinstance(self.lens, FisheyeLens):
+                # RasterizerCameraOptions.model_post_init defaults model='pinhole' and fov=60.0 (putting both in
+                # model_fields_set even on a bare RasterizerCameraOptions()), so set model/fov to match the lens.
+                if hasattr(sensor_opts, "model"):
+                    sensor_opts.model = "fisheye"
+                if hasattr(sensor_opts, "fov"):
+                    sensor_opts.fov = None
+            sensor_opts.lens = self.lens
+
+        if "model" in self._options.model_fields_set and hasattr(sensor_opts, "model") and self.lens is None:
+            if self.model == "thinlens":
+                raise ValueError(
+                    f"model='thinlens' is not supported on {type(sensor_opts).__name__}. "
+                    "Use model='pinhole' or model='fisheye'."
+                )
+            if getattr(sensor_opts, "lens", None) is None:
+                sensor_opts.model = self.model
+
         # Auto-populate sensor_options fields from CameraOptions for any field
         # the user did not explicitly set when constructing sensor_options.
-        _defaults = {
+        _defaults: dict[str, object] = {
             "pos": list(self.cam_pos),
             "lookat": list(self.cam_lookat),
             "up": list(self.cam_up),
-            "fov": self.cam_fov,
             "res": self.cam_resolution,
         }
+        # A calibrated FisheyeLens derives its field of view from its intrinsics; overwriting fov=None with
+        # cam_fov would conflict with the lens.
+        if not isinstance(getattr(sensor_opts, "lens", None), FisheyeLens):
+            _defaults["fov"] = self.cam_fov
         for attr, val in _defaults.items():
             if hasattr(sensor_opts, attr) and attr not in sensor_opts.model_fields_set:
                 setattr(sensor_opts, attr, val)

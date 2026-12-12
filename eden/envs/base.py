@@ -464,7 +464,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
                 split_envs=env_options.env_separate_rigid,
-                show_link_frame=env_options.show_link_frame,
                 show_world_frame=env_options.show_world_frame,
                 show_cameras=env_options.show_camera_frustums,
                 segmentation_level=env_options.segmentation_level,
@@ -503,6 +502,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 impratio=env_options.impratio,
                 contact_resolution=_CONTACT_RESOLUTIONS[env_options.contact_resolution],
                 noslip_iterations=env_options.noslip_iterations,
+                vis=gs.options.RigidVisOptions(link_frames=env_options.show_link_frame),
             ),
             coupler_options=env_options.coupler_options,
             fem_options=env_options.fem_options,

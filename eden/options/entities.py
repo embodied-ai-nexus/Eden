@@ -2,7 +2,8 @@
 
 :class:`EntityOptions` describes an entity to add to the scene (file/morph, default root
 pose, material). ``PrimitiveOptions`` is an abstract base — use its concrete subclasses
-(``BoxOptions`` / ``SphereOptions`` / ``CylinderOptions`` / ``PlaneOptions``) for rigid
+(``BoxOptions`` / ``SphereOptions`` / ``CylinderOptions`` / ``CapsuleOptions`` /
+``EllipsoidOptions`` / ``PlaneOptions``) for rigid
 primitives. For deformables, position/orientation are baked in via ``default_root_pos``
 and ``default_root_quat`` (the runtime ``ParticleEntity.set_pos`` / ``set_quat`` raise).
 :class:`GroupedEntityOptions` supports heterogeneous batching of entities that share a
@@ -20,7 +21,16 @@ from typing import ClassVar, Literal, TypeAlias
 import genesis as gs
 import numpy as np
 from genesis.options.morphs import Morph
-from genesis.typing import FArrayType, PositiveVec2FType, UnitVec3FType, UnitVec4FType, Vec2FType, Vec3FType
+from genesis.typing import (
+    FArrayType,
+    PositiveFloat,
+    PositiveVec2FType,
+    PositiveVec3FType,
+    UnitVec3FType,
+    UnitVec4FType,
+    Vec2FType,
+    Vec3FType,
+)
 from pydantic import Field, field_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
@@ -908,7 +918,7 @@ class PrimitiveOptions(BaseEntityOptions):
         if type(self) is PrimitiveOptions:
             raise ValueError(
                 "PrimitiveOptions is an abstract base. Use one of: "
-                "PlaneOptions, BoxOptions, SphereOptions, CylinderOptions."
+                "PlaneOptions, BoxOptions, SphereOptions, CylinderOptions, CapsuleOptions, EllipsoidOptions."
             )
         # Unify: either ``fixed`` or ``is_fixed_base`` opts the entity in.
         # ``is_fixed_base`` is the canonical Eden field; ``fixed`` is the
@@ -975,6 +985,40 @@ class CylinderOptions(PrimitiveOptions):
             **self._collect_morph_kwargs(
                 radius=self.radius,
                 height=self.height,
+            ),
+        )
+
+
+class CapsuleOptions(PrimitiveOptions):
+    """Cylinder along its local z-axis capped by two hemispheres (``gs.morphs.Capsule``).
+
+    ``height`` spans the centers of the two hemispheres, so the total length is ``height + 2 * radius``.
+    """
+
+    #: Radius of the capsule in meters.
+    radius: PositiveFloat = 0.1
+    #: Distance between the centers of the two hemispheres in meters.
+    height: PositiveFloat = 0.1
+
+    def get_morph(self) -> gs.morphs.Primitive:
+        return gs.morphs.Capsule(
+            **self._collect_morph_kwargs(
+                radius=self.radius,
+                height=self.height,
+            ),
+        )
+
+
+class EllipsoidOptions(PrimitiveOptions):
+    """Ellipsoid aligned with the entity's local axes (``gs.morphs.Ellipsoid``)."""
+
+    #: Semi-axes of the ellipsoid along x, y and z in meters.
+    radii: PositiveVec3FType = (0.1, 0.1, 0.1)
+
+    def get_morph(self) -> gs.morphs.Primitive:
+        return gs.morphs.Ellipsoid(
+            **self._collect_morph_kwargs(
+                radii=self.radii,
             ),
         )
 

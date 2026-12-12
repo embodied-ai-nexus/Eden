@@ -221,12 +221,8 @@ class MochiSoftEntity(Entity):
         if self._is_rod:
             return "rod"
         prefix = "shell" if self._is_shell else "soft"
-        if isinstance(morph, gs.morphs.Box):
-            return f"{prefix}_box"
-        if isinstance(morph, gs.morphs.Sphere):
-            return f"{prefix}_sphere"
-        if isinstance(morph, gs.morphs.Cylinder):
-            return f"{prefix}_cylinder"
+        if isinstance(morph, gs.morphs.Primitive):
+            return f"{prefix}_{morph._identifier()}"
         if isinstance(morph, gs.morphs.Mesh):
             return f"{prefix}_{os.path.splitext(os.path.basename(morph.file))[0]}"
         return f"{prefix}_body"

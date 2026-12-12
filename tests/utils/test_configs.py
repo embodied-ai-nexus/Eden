@@ -21,7 +21,9 @@ from eden.managers.modifiers.observations import ExponentialMovingAverage, Obser
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY
 from eden.options import (
     BoxOptions,
+    CapsuleOptions,
     CylinderOptions,
+    EllipsoidOptions,
     EnvOptions,
     GroupedEntityOptions,
     ObservationGroupOptions,
@@ -546,20 +548,33 @@ def test_genesis_options_round_trip_to_their_concrete_classes(tmp_path):
             plane=PlaneOptions(surface=gs.surfaces.Plastic()),
             box=BoxOptions(size=(0.2, 0.3, 0.4)),
             group=GroupedEntityOptions(
-                grouped_entities=[SphereOptions(radius=0.2), CylinderOptions(radius=0.2, height=0.3)]
+                grouped_entities=[
+                    SphereOptions(radius=0.2),
+                    CylinderOptions(radius=0.2, height=0.3),
+                    CapsuleOptions(radius=0.05, height=0.25),
+                    EllipsoidOptions(radii=(0.1, 0.2, 0.3)),
+                ]
             ),
+        ),
+        cameras_options=CamerasOptions(
+            fisheye=CameraOptions(lens=gs.options.FisheyeLens.equidistant((64, 48), 180.0)),
         ),
     )
     path = _saved(tmp_path, config)
 
     surface = json.loads(open(path).read())["config"]["scene_options"]["plane"]["surface"]
     assert (surface["_option_module_"], surface["_option_class_"]) == ("genesis.options.surfaces", "Plastic")
-    loaded = EdenConfig.load_from_file(path).scene_options
+    loaded_cfg = EdenConfig.load_from_file(path)
+    loaded = loaded_cfg.scene_options
     assert type(loaded.plane.surface) is gs.surfaces.Plastic
     assert tuple(loaded.box.size) == (0.2, 0.3, 0.4)
-    sphere, cylinder = loaded.group.grouped_entities
+    sphere, cylinder, capsule, ellipsoid = loaded.group.grouped_entities
     assert (type(sphere), sphere.radius) == (SphereOptions, 0.2)
     assert (type(cylinder), cylinder.height) == (CylinderOptions, 0.3)
+    assert (type(capsule), capsule.radius, capsule.height) == (CapsuleOptions, 0.05, 0.25)
+    assert (type(ellipsoid), tuple(ellipsoid.radii)) == (EllipsoidOptions, (0.1, 0.2, 0.3))
+    fisheye = loaded_cfg.cameras_options.fisheye
+    assert fisheye.model == "fisheye" and type(fisheye.lens) is gs.options.FisheyeLens
     with pytest.raises(gs.GenesisException, match="colour"):  # Genesis' own validation is intact
         gs.surfaces.Plastic(colour=(1.0, 0.0, 0.0))
 
