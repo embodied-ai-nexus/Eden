@@ -372,6 +372,30 @@ class DexManipulatorOptions(_ArmCompositeOptions):
         """Fingertip links whose centroid is the grasp point (== ``grasp_links``)."""
         return list(self.grasp_links)
 
+    @property
+    def palm_link(self) -> str:
+        """The hand's declared palm/grasp TCP link (read off ``hand.metadata.palm_link``)."""
+        link = getattr(type(self.hand).metadata, "palm_link", None)
+        if not link:
+            raise ValueError(
+                f"{type(self.hand).__name__} declares no metadata.palm_link; set it on the hand options "
+                f"to query palm_link on {type(self).__name__}."
+            )
+        return str(link)
+
+    @property
+    def tcp_offset(self) -> tuple[float, float, float]:
+        """The hand's declared TCP offset carried through the wrist mount into the ``ee_link`` frame (m)."""
+        hand_tcp = getattr(self.hand, "resolved_tcp_offset", None) or self.hand.tcp_offset
+        if hand_tcp is None:
+            raise ValueError(
+                f"{type(self.hand).__name__} declares no tcp_offset; set the ``tcp_offset`` ClassVar on the "
+                f"hand options to query tcp_offset on {type(self).__name__}."
+            )
+        pos, quat = self._mount_pose(self.hand)
+        tcp = gu.quat_to_R(np.asarray(quat, dtype=np.float64)) @ np.asarray(hand_tcp, dtype=np.float64)
+        return tuple(float(v) for v in np.asarray(pos, dtype=np.float64) + tcp)
+
     # --- composite contract: name -> sub-entity, plus the arm->hand weld ---
     def entity_parts(self) -> list[tuple[str, BaseEntityOptions]]:
         return [(self.arm_name, self.arm), (self.hand_name, self.hand)]
@@ -552,6 +576,53 @@ class HumanoidOptions(CompositeEntityOptions):
         if self.feet_links_name is not None:
             return tuple(self.feet_links_name)
         return tuple(self.robot.feet_links_name)
+
+    def _side_palm_link(self, side: str, hand: RobotOptions) -> str:
+        link = getattr(type(hand).metadata, "palm_link", None)
+        if not link:
+            raise ValueError(
+                f"{type(hand).__name__} ({side}_hand) declares no metadata.palm_link; set it on the hand "
+                f"options to query {side}_palm_link on {type(self).__name__}."
+            )
+        return str(link)
+
+    @property
+    def left_palm_link(self) -> str:
+        """Left hand's declared palm/grasp TCP link (read off ``left_hand.metadata.palm_link``)."""
+        return self._side_palm_link("left", self.left_hand)
+
+    @property
+    def right_palm_link(self) -> str:
+        """Right hand's declared palm/grasp TCP link (read off ``right_hand.metadata.palm_link``)."""
+        return self._side_palm_link("right", self.right_hand)
+
+    def _side_tcp_offset(
+        self,
+        side: str,
+        hand: RobotOptions,
+        offset_override: Vec3FType | None,
+        quat_override: UnitVec4FType | None,
+    ) -> tuple[float, float, float]:
+        hand_tcp = getattr(hand, "resolved_tcp_offset", None) or hand.tcp_offset
+        if hand_tcp is None:
+            raise ValueError(
+                f"{type(hand).__name__} ({side}_hand) declares no tcp_offset; set the ``tcp_offset`` ClassVar "
+                f"on the hand options to query {side}_tcp_offset on {type(self).__name__}."
+            )
+        offset = self.mount_offset if offset_override is None else offset_override
+        quat = self.mount_quat if quat_override is None else quat_override
+        tcp = gu.quat_to_R(np.asarray(quat, dtype=np.float64)) @ np.asarray(hand_tcp, dtype=np.float64)
+        return tuple(float(v) for v in np.asarray(offset, dtype=np.float64) + tcp)
+
+    @property
+    def left_tcp_offset(self) -> tuple[float, float, float]:
+        """Left end-effector's declared TCP offset carried through its mount into ``left_ee_link`` frame (m)."""
+        return self._side_tcp_offset("left", self.left_hand, self.left_mount_offset, self.left_mount_quat)
+
+    @property
+    def right_tcp_offset(self) -> tuple[float, float, float]:
+        """Right end-effector's declared TCP offset carried through its mount into ``right_ee_link`` frame (m)."""
+        return self._side_tcp_offset("right", self.right_hand, self.right_mount_offset, self.right_mount_quat)
 
     def _mount_spec(
         self,

@@ -80,7 +80,7 @@ def test_every_declared_joint_and_frame_resolves_on_the_root(env, name):
     assert hand.num_dofs == 20
     assert dofs_in_declared_order(hand, declared) == declared
     assert hand.base_link_name == f"{prefix}_{'mount' if mount else 'wrist'}"
-    kept = _frames(prefix)
+    kept = _frames(prefix) + [f"{prefix}_palm"]
     assert set(hand.find_named_links_idx_local(kept, preserve_order=True)[0]) == set(kept)
 
 
@@ -192,6 +192,10 @@ def test_the_cover_adds_contact_geometry_and_mass_on_the_same_frames(env, covere
         set_dofs(hand, {})
     rel = [links_pos(h, _frames(prefix)) - links_pos(h, _frames(prefix))[:1] for h in hands]
     np.testing.assert_allclose(rel[0], rel[1], atol=1e-6)
+    # The injected palm TCP shifts outward along the palm normal (+X in world) by the midpalm cover thickness.
+    palm_rel = [links_pos(h, [f"{prefix}_wrist", f"{prefix}_palm"]) for h in hands]
+    palm_delta = (palm_rel[0][1] - palm_rel[0][0]) - (palm_rel[1][1] - palm_rel[1][0])
+    np.testing.assert_allclose(palm_delta, [_HANDS[covered][0].metadata.palm_cover_thickness, 0.0, 0.0], atol=1e-5)
     masses = [sum(float(link.get_mass()) for link in h.links) for h in hands]
     np.testing.assert_allclose(masses, [0.7836, 0.6878], atol=1e-6)
     assert [len(h.geoms) for h in hands] == [48, 27]
@@ -281,3 +285,98 @@ def test_closing_into_wuji_sims_fist_brings_no_pair_the_mjcf_keeps_into_contact(
     for alpha in np.linspace(0.0, 1.0, 11):
         set_dofs(hand, {f"{prefix}_{joint}": alpha * q for joint, q in WUJI_SIM_FIST.items()})
         assert len(hand.detect_collision()) == 0, f"self-contact at {alpha:.1f} of the way to the fist"
+
+
+@pytest.mark.parametrize("name", _HANDS)
+def test_palm_frame_link_matches_declared_tcp_offset_and_wrist_offset(env, name):
+    """The injected ``{r,l}_palm`` link agrees with ``resolved_tcp_offset`` from the active root (mount or wrist)
+    and with ``metadata.palm_offset_in_wrist`` from ``{r,l}_wrist``.
+    """
+    hand, (cls, prefix, _, _) = env.entities[name], _HANDS[name]
+    opts = _options(name)
+    meta = cls.metadata
+    assert opts.palm_link == f"{prefix}_palm"
+
+    palm_pos, palm_quat = link_pose(hand, opts.palm_link)
+    wrist_pos, wrist_quat = link_pose(hand, f"{prefix}_wrist")
+    root_pos, root_quat = link_pose(hand, hand.base_link_name)
+
+    # Palm link inherits wrist orientation and sits at palm_offset_in_wrist in the wrist frame.
+    expected_from_wrist = wrist_pos + gu.quat_to_R(wrist_quat) @ np.asarray(meta.palm_offset_in_wrist)
+    np.testing.assert_allclose(palm_pos, expected_from_wrist, atol=1e-4)
+    np.testing.assert_allclose(gu.quat_to_R(palm_quat), gu.quat_to_R(wrist_quat), atol=1e-4)
+
+    # From the active base link (mount when with_mount=True, wrist when False), resolved_tcp_offset matches.
+    expected_from_root = root_pos + gu.quat_to_R(root_quat) @ np.asarray(opts.resolved_tcp_offset)
+    np.testing.assert_allclose(palm_pos, expected_from_root, atol=1e-4)
+
+
+def test_welded_arm_rig_and_humanoid_rigs_expose_palm_link_and_tcp_offset(env):
+    """``DexManipulatorOptions`` and ``HumanoidOptions`` (``OliWuji``, ``G1Wuji``) carry ``tcp_offset`` through the
+    wrist mount so it agrees with the built ``{r,l}_palm`` link in the flange frame.
+    """
+    from eden.options.robots import G1Wuji, OliWuji
+
+    arm, hand = env.entities["robot"], env.entities["hand"]
+    arm_rig = DexManipulatorOptions(
+        arm=FrankaResearch3(default_root_pos=(4.0, 0.0, 0.0)),
+        ee_link="attachment",
+        attach_quat=(0.0, 1.0, 0.0, 0.0),
+        hand=WujiHand2_2_R(),
+    )
+    assert arm_rig.palm_link == "r_palm"
+
+    flange_pos, flange_quat = link_pose(arm, "attachment")
+    palm_pos, _ = link_pose(hand, "r_palm")
+    expected_palm = flange_pos + gu.quat_to_R(flange_quat) @ np.asarray(arm_rig.tcp_offset)
+    np.testing.assert_allclose(palm_pos, expected_palm, atol=1e-4)
+
+    for rig_cls in (OliWuji, G1Wuji):
+        rig = rig_cls()
+        assert (rig.left_palm_link, rig.right_palm_link) == ("l_palm", "r_palm")
+        assert len(rig.left_tcp_offset) == 3 and len(rig.right_tcp_offset) == 3
+    # OliWuji mounts with identity offset/quat, so left/right TCP offsets equal the hands' own tcp_offsets.
+    oli = OliWuji()
+    np.testing.assert_allclose(oli.left_tcp_offset, WujiHand2_2_L.tcp_offset, atol=1e-6)
+    np.testing.assert_allclose(oli.right_tcp_offset, WujiHand2_2_R.tcp_offset, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("cls", "prefix", "side_sign", "covered"),
+    [
+        (WujiHand2_2_R, "r", +1.0, True),
+        (WujiHand2_2_L, "l", -1.0, True),
+        (WujiHand2_2Skeleton_R, "r", +1.0, False),
+        (WujiHand2_2Skeleton_L, "l", -1.0, False),
+    ],
+)
+def test_declared_palm_surface_and_cover_thickness_match_asset_meshes(cls, prefix, side_sign, covered):
+    """Pin declared palm surface offset, cover thickness, and max extent against the MJCF's STL collision meshes."""
+    import os
+
+    import trimesh
+
+    xml_path = cls().fetch_asset()
+    root = ET.parse(xml_path).getroot()
+    meshdir = root.find("compiler").attrib.get("meshdir", "")
+    base_dir = os.path.dirname(xml_path)
+    meshes = {m.attrib["name"]: os.path.join(base_dir, meshdir, m.attrib["file"]) for m in root.findall("asset/mesh")}
+
+    bare = trimesh.load(meshes[f"{prefix}_wrist"], force="mesh").vertices
+    bare_y = side_sign * bare[:, 1]
+    meta = cls.metadata
+
+    if covered:
+        mid = trimesh.load(meshes[f"{prefix}_midpalm_cover"], force="mesh").vertices
+        thenar = trimesh.load(meshes[f"{prefix}_thenar_cover"], force="mesh").vertices
+        expected_mid_y = float((side_sign * mid[:, 1]).max())
+        expected_max_y = float((side_sign * thenar[:, 1]).max())
+        assert meta.palm_cover_thickness == pytest.approx(0.0065, abs=2e-4)
+    else:
+        mid_mask = (bare[:, 0] >= -0.017) & (bare[:, 0] <= 0.014) & (bare[:, 2] >= -0.055) & (bare[:, 2] <= -0.022)
+        expected_mid_y = float(bare_y[mid_mask].max())
+        expected_max_y = float(bare_y.max())
+        assert meta.palm_cover_thickness == 0.0
+
+    assert side_sign * meta.palm_offset_in_wrist[1] == pytest.approx(expected_mid_y, abs=2e-4)
+    assert meta.palm_max_extent == pytest.approx(expected_max_y, abs=2e-4)
