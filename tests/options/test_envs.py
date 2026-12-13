@@ -1,4 +1,4 @@
-"""``EnvOptions`` reaching the built rigid solver: the convergence tolerance and the contact-friction switches."""
+"""``EnvOptions`` reaching the built rigid solver: tolerance, collision detection, and contact-friction switches."""
 
 from __future__ import annotations
 
@@ -47,6 +47,19 @@ def test_the_default_friction_setup_is_a_pyramidal_convex_program(default_env):
     assert (solver._options.enable_torsional_friction, solver._options.enable_rolling_friction) == (False, False)
     assert solver._options.friction_cone == gs.friction_cone.pyramidal
     assert solver._contact_resolution == gs.contact_resolution.convex
+
+
+def test_the_default_collision_detection_delegates_to_genesis_mpr(default_env):
+    """``use_gjk_collision=None`` lets Genesis pick MPR for standard scenes and GJK for differentiable ones."""
+    assert EnvOptions(num_envs=1).use_gjk_collision is None
+    assert default_env.rigid_solver._options.use_gjk_collision is False
+
+
+def test_explicit_gjk_and_differentiable_collision_resolution():
+    assert _build(use_gjk_collision=True).rigid_solver._options.use_gjk_collision is True
+    assert _build(requires_grad=True).rigid_solver._options.use_gjk_collision is True
+    with pytest.raises(gs.GenesisException, match="use_gjk_collision"):
+        _build(requires_grad=True, use_gjk_collision=False)
 
 
 def test_explicit_options_reach_the_solver(tuned_env):

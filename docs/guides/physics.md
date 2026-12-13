@@ -227,7 +227,7 @@ The noslip pass is a cheap fix for objects creeping in a grasp; the LIBERO, Simp
 
 | Field | Default | Meaning |
 |---|---|---|
-| `use_gjk_collision` | `True` | Use GJK for convex collision; `False` uses MPR+GJK. |
+| `use_gjk_collision` | `None` | Use GJK for convex collision instead of MPR. `None` delegates to Genesis: MPR when `requires_grad=False`, GJK when `requires_grad=True`. |
 | `max_collision_pairs` | `50` | Contact capacity per environment. |
 | `multiplier_collision_broad_phase` | `8` | Broad-phase capacity multiplier. |
 | `enable_multi_contact` | `True` | Generate several contact points per pair. |

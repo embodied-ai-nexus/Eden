@@ -71,8 +71,10 @@ class EnvOptions(ConfigurableOptions):
         Whether to enable differentiable mode. Defaults to False.
     episode_length_s: float
         Length of the episode in seconds.
-    use_gjk_collision: bool
-        Whether to use GJK collision detection. Defaults to True. If False, MPR+GJK will be used.
+    use_gjk_collision: bool | None
+        Whether to use GJK for convex collision detection instead of MPR. ``None`` (default) lets Genesis pick:
+        MPR when ``requires_grad=False`` and GJK when ``requires_grad=True`` (MPR is not differentiable). Set
+        ``True`` to force GJK or ``False`` to force MPR.
     solver: Literal["newton", "cg"]
         Constraint solver (Newton or conjugate gradient).
     integrator: Literal["approximate_implicitfast", "implicitfast", "euler"]
@@ -268,7 +270,7 @@ class EnvOptions(ConfigurableOptions):
     decimation: int = 4
     requires_grad: bool = False
     episode_length_s: float = 20.0
-    use_gjk_collision: bool | None = True
+    use_gjk_collision: bool | None = None
     solver: Literal["newton", "cg"] = "newton"
     integrator: Literal["approximate_implicitfast", "implicitfast", "euler"] = "approximate_implicitfast"
     impratio: PositiveFloat | None = None
