@@ -27,7 +27,7 @@ run the same policy on a real robot.
 ## Highlights
 
 - **One typed config per task**: scene, MDP and learning runner in one Pydantic object; variants become CLI flags.
-- **246 composable MDP terms**, searchable with `eden terms --grep <text>`; any decorated function becomes a new term.
+- **247 composable MDP terms**, searchable with `eden terms --grep <text>`; any decorated function becomes a new term.
 - **47 robots and 11 composite rigs**: humanoids, quadrupeds, arms and dexterous hands.
 - **67 tasks**, from locomotion and piano to calligraphy, plus robosuite, LIBERO, SIMPLER and PolaRiS ports.
 - **Multi-physics**: every Genesis solver, plus GPU Mochi for coupled rigid, cloth, soft-body and rod dynamics.
