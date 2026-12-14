@@ -42,16 +42,23 @@ def _argument_errors(*types: type[Exception]) -> Iterator[None]:
         raise AuditArgumentError(err.args[0]) from err
 
 
-def _resolve_audit_target(target: str, fixed_base: bool | None):
+def _resolve_audit_target(target: str, fixed_base: bool | None, *, assembled: bool = False):
     """Entity options for ``target``: an asset file when it exists or ends in a known suffix, else an entity name.
 
     ``fixed_base`` pins or frees the base; ``None`` keeps the declaration (an entity's class, or what
-    :func:`~eden.utils.asset_audit.options_for_file` reads from a file).
+    :func:`~eden.utils.asset_audit.options_for_file` reads from a file). When ``assembled=True``, a
+    :class:`~eden.options.entities.CompositeEntityOptions` target is returned directly for
+    :func:`~eden.utils.asset_audit.audit_composite`.
     """
     from eden.options.catalog import base_follows_is_fixed_base, find_entity_or_rig_options
+    from eden.options.entities import CompositeEntityOptions
     from eden.utils.asset_audit import ASSET_FILE_SUFFIXES, check_asset_file, check_auditable, options_for_file
 
     if os.path.isfile(target) or target.lower().endswith(ASSET_FILE_SUFFIXES):
+        if assembled:
+            raise AuditArgumentError(
+                f"eden audit: --assembled applies to a composite rig, not raw asset file {target!r}."
+            )
         with _argument_errors(FileNotFoundError, ValueError):
             check_asset_file(target)
         return options_for_file(target, fixed_base=fixed_base)
@@ -59,6 +66,13 @@ def _resolve_audit_target(target: str, fixed_base: bool | None):
     with _argument_errors(ValueError):  # the catalog's "no entity options found", with its suggestions
         options_cls = find_entity_or_rig_options(target)
     options = options_cls()
+    if assembled:
+        if not isinstance(options, CompositeEntityOptions):
+            raise AuditArgumentError(
+                f"eden audit: --assembled expects a composite rig; {target!r} is a single {type(options).__name__}. "
+                "Drop --assembled to audit it directly."
+            )
+        return options
     with _argument_errors(TypeError):  # a composite rig names its parts; a terrain or a soft body is refused
         check_auditable(options, target)
     if fixed_base is None or fixed_base == options.is_fixed_base:
@@ -203,6 +217,11 @@ def _parse_args(extra_args: list[str]):
         help="Simulated time for the settle and hold checks (default: 2.0; at least about 0.85, so the drop and the "
         "landing finish before the graded rest window).",
     )
+    parser.add_argument(
+        "--assembled",
+        action="store_true",
+        help="Audit a composite rig (e.g. OliWuji, ur5e_2f85) assembled with all its parts and welds.",
+    )
     parser.add_argument("--json", default=None, help="Also write the report as JSON to this path.")
     add_result_json_arg(parser)
     args = parser.parse_args(extra_args)
@@ -275,18 +294,37 @@ def _parse_args(extra_args: list[str]):
 
 def _resolve(parser: argparse.ArgumentParser, args):
     """The entity to audit, the physics to audit it at, and its report label: ``(options, env_options, label)``."""
+    from eden.options.entities import CompositeEntityOptions
     from eden.tasks.parser import get_task_config_from_args
+    from eden.utils.cli.result import NextAction
 
     config = get_task_config_from_args(args) if args.task else None
     try:
         if args.target is not None:
-            options, label = _resolve_audit_target(args.target, args.fixed_base), args.target
+            options, label = _resolve_audit_target(args.target, args.fixed_base, assembled=args.assembled), args.target
+        elif args.assembled:
+            composites = {
+                k: v for k, v in (config.scene_options.model_extra or {}).items() if isinstance(v, CompositeEntityOptions)
+            }
+            chosen = args.entity or DEFAULT_TASK_ENTITY
+            if chosen not in composites:
+                raise AuditArgumentError(
+                    f"eden audit --assembled: task {args.task!r} has no composite rig named {chosen!r}; "
+                    f"composite rigs in this task: {sorted(composites)}."
+                )
+            options, label = composites[chosen], f"{args.task}:{chosen}"
         else:
             options, label = _task_entity_options(config, args.task, args.entity or DEFAULT_TASK_ENTITY)
     except AuditArgumentError as err:
         msg = str(err)
-        reason_code = "composite_rig_not_single_entity" if "composite rig" in msg else "invalid_target"
-        _audit_usage_error(parser, args.result_json, msg, reason_code=reason_code)
+        is_composite = "composite rig" in msg
+        reason_code = "composite_rig_not_single_entity" if is_composite else "invalid_target"
+        next_actions = (
+            [NextAction(summary="Re-run with --assembled to audit the welded composite rig", suggested_args=["--assembled"])]
+            if is_composite
+            else []
+        )
+        _audit_usage_error(parser, args.result_json, msg, reason_code=reason_code, next_actions=next_actions)
     return options, (config.env_options if config is not None else None), label
 
 
@@ -305,10 +343,14 @@ def audit_command(extra_args: list[str]) -> None:
         import genesis as gs
 
         import eden as en
-        from eden.utils.asset_audit import audit_entity
+        from eden.options.entities import CompositeEntityOptions
+        from eden.utils.asset_audit import audit_composite, audit_entity
 
         en.init(backend=gs.cpu if args.cpu else gs.gpu)
-        report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
+        if isinstance(options, CompositeEntityOptions):
+            report = audit_composite(options, env_options=env_options, target=label, thresholds=thresholds)
+        else:
+            report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
         if args.result_json is None:
             print(report.render())
         if args.json:
@@ -321,6 +363,15 @@ def audit_command(extra_args: list[str]) -> None:
         artifacts = {"report_json": os.path.abspath(args.json)} if args.json else {}
         skipped = [c["name"] for c in report_dict["checks"] if c["status"] == "skip"]
         failed = [c["name"] for c in report_dict["checks"] if c["status"] == "fail"]
+        data: dict[str, object] = {
+            "target": report_dict["target"],
+            "mode": report_dict["mode"],
+            "failed": report_dict["failed"],
+            "physics": report_dict["physics"],
+            "skipped_checks": skipped,
+        }
+        if "assembly" in report_dict:
+            data["assembly"] = report_dict["assembly"]
         emit_and_exit(
             CommandResult(
                 command="audit",
@@ -331,12 +382,7 @@ def audit_command(extra_args: list[str]) -> None:
                     if report.failed
                     else f"Audit of {label} passed ({len(skipped)} skipped)."
                 ),
-                data={
-                    "target": report_dict["target"],
-                    "failed": report_dict["failed"],
-                    "physics": report_dict["physics"],
-                    "skipped_checks": skipped,
-                },
+                data=data,
                 checks=report_dict["checks"],
                 artifacts=artifacts,
             ),
