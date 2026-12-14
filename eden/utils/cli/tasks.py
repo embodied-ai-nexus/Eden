@@ -23,7 +23,16 @@ _DEFAULT_POLICY_INFERENCE_STEPS = 1000
 def smoke_task(extra_args: list[str]) -> None:
     """Build a registered task and step it a few times with no action (end-to-end smoke check)."""
     from eden.tasks.parser import get_task_argparser, get_task_config_from_args
+    from eden.utils.cli.result import (
+        CommandResult,
+        NextAction,
+        add_result_json_arg,
+        emit_and_exit,
+        extract_result_json_arg,
+        stdout_to_stderr_if,
+    )
 
+    result_json_hint = extract_result_json_arg(extra_args)
     parser = get_task_argparser(
         description="Build a task by name and step it a few times — a one-call end-to-end sanity check.",
         argv=extra_args,
@@ -41,49 +50,150 @@ def smoke_task(extra_args: list[str]) -> None:
         "--profile_warmup", type=int, default=10, help="Warmup steps before measuring, with --profile (default: 10)."
     )
     parser.add_argument("--profile_steps", type=int, default=50, help="Measured steps, with --profile (default: 50).")
+    add_result_json_arg(parser)
+
+    def _invalid(message: str, reason_code: str, next_actions: list[NextAction] | None = None) -> None:
+        if result_json_hint is not None:
+            emit_and_exit(
+                CommandResult(
+                    command="smoke",
+                    status="invalid_input",
+                    reason_code=reason_code,
+                    message=message,
+                    next_actions=next_actions or [],
+                ),
+                result_json_hint,
+            )
+        parser.error(message)
+
     args = parser.parse_args(extra_args)
-    _validate_task_arg(args, parser)
-    if args.num_envs <= 0:
-        parser.error("--num_envs must be a positive integer.")
-    if args.steps <= 0:
-        parser.error("--steps must be a positive integer.")
-    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
-        parser.error("--profile_warmup must be >= 0 and --profile_steps must be a positive integer.")
-
-    import eden as en
-    import genesis as gs
-
-    en.init(
-        backend=gs.gpu if not args.cpu else gs.cpu,
-        log_root_path=f"logs/smoke/{args.task}",
-        performance_mode=True,
-    )
-
-    config = get_task_config_from_args(args, run_name=args.run_name)
-
-    if args.profile:
-        from eden.utils.profiling import run_smoke_profile
-
-        report, path = run_smoke_profile(
-            config,
-            num_envs=args.num_envs,
-            warmup=args.profile_warmup,
-            measure=args.profile_steps,
-            eval_mode=args.eval_mode,
+    result_json = args.result_json
+    if not args.task:
+        _invalid(
+            "--task is required (run 'eden list' to see available tasks).",
+            "missing_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
         )
-        print(report.render())
-        print(f"📊 wrote {path}")
+    from eden.tasks import TASK_REGISTRY
+
+    if args.task not in TASK_REGISTRY:
+        _invalid(
+            TASK_REGISTRY.missing_task_message(args.task),
+            "unknown_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+        )
+    if args.num_envs <= 0:
+        _invalid("--num_envs must be a positive integer.", "invalid_num_envs")
+    if args.steps <= 0:
+        _invalid("--steps must be a positive integer.", "invalid_steps")
+    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
+        _invalid("--profile_warmup must be >= 0 and --profile_steps must be a positive integer.", "invalid_profile_args")
+
+    try:
+        with stdout_to_stderr_if(result_json == "-"):
+            import eden as en
+            import genesis as gs
+
+            en.init(
+                backend=gs.gpu if not args.cpu else gs.cpu,
+                log_root_path=f"logs/smoke/{args.task}",
+                performance_mode=True,
+            )
+
+            config = get_task_config_from_args(args, run_name=args.run_name)
+
+            if args.profile:
+                from eden.utils.profiling import run_smoke_profile
+
+                report, path = run_smoke_profile(
+                    config,
+                    num_envs=args.num_envs,
+                    warmup=args.profile_warmup,
+                    measure=args.profile_steps,
+                    eval_mode=args.eval_mode,
+                )
+                if result_json is None:
+                    print(report.render())
+                    print(f"📊 wrote {path}")
+                    return
+                emit_and_exit(
+                    CommandResult(
+                        command="smoke",
+                        status="ok",
+                        reason_code="ok",
+                        message=f"Profiled '{args.task}' ({args.num_envs} env(s), {args.profile_steps} step(s)).",
+                        data={
+                            "task": args.task,
+                            "num_envs": args.num_envs,
+                            "profile_warmup": args.profile_warmup,
+                            "profile_steps": args.profile_steps,
+                            "eval_mode": args.eval_mode,
+                            "cpu": bool(args.cpu),
+                        },
+                        artifacts={"term_cost": str(path)},
+                    ),
+                    result_json,
+                )
+                return
+
+            from eden.utils.smoke import build_and_step
+
+            build_and_step(
+                config,
+                num_envs=args.num_envs,
+                num_steps=args.steps,
+                eval_mode=args.eval_mode,
+                show_viewer=args.show_viewer,
+            )
+    except Exception as exc:
+        if result_json is None:
+            raise
+        err_name = type(exc).__name__
+        err_msg = str(exc)
+        is_offline_or_missing = isinstance(exc, FileNotFoundError) or "LocalEntryNotFoundError" in err_name
+        status = "blocked" if is_offline_or_missing else "failed"
+        reason_code = "missing_prerequisite" if is_offline_or_missing else f"runtime_error:{err_name}"
+        next_actions = (
+            [
+                NextAction(
+                    summary="Run preflight diagnostics for this task",
+                    command=["eden", "doctor", "--task", args.task, "--result-json"],
+                )
+            ]
+            if args.task
+            else []
+        )
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status=status,
+                reason_code=reason_code,
+                message=f"{err_name}: {err_msg}",
+                data={"task": args.task, "num_envs": args.num_envs, "steps": args.steps, "cpu": bool(args.cpu)},
+                next_actions=next_actions,
+            ),
+            result_json,
+        )
         return
 
-    from eden.utils.smoke import build_and_step
-
-    build_and_step(
-        config,
-        num_envs=args.num_envs,
-        num_steps=args.steps,
-        eval_mode=args.eval_mode,
-        show_viewer=args.show_viewer,
-    )
+    if result_json is not None:
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "steps": args.steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+            ),
+            result_json,
+        )
+        return
     print(f"✅ smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).")
 
 

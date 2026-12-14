@@ -130,12 +130,41 @@ def _task_entity_options(config, task: str, entity: str):
     return options, f"{label} (welded to {parent}; audited alone with a {'fixed' if fixed else 'free'} base)"
 
 
+def _audit_usage_error(
+    parser: argparse.ArgumentParser,
+    result_json: str | None,
+    message: str,
+    *,
+    reason_code: str = "invalid_arguments",
+    next_actions: list | None = None,
+) -> None:
+    """Emit a structured ``invalid_input`` envelope when ``--result-json`` is active, else ``parser.error``."""
+    if result_json is not None:
+        from eden.utils.cli.result import CommandResult, emit_and_exit
+
+        emit_and_exit(
+            CommandResult(
+                command="audit",
+                status="invalid_input",
+                reason_code=reason_code,
+                message=message,
+                next_actions=next_actions or [],
+            ),
+            result_json,
+        )
+    parser.error(message)
+
+
 def _parse_args(extra_args: list[str]):
     """Parse and check ``eden audit``'s arguments: ``(parser, args, thresholds)``, or exit 2 with a usage message."""
+    import math
+
     from eden.tasks import TASK_REGISTRY
     from eden.tasks.parser import get_task_argparser
     from eden.utils.asset_audit import AuditThresholds
+    from eden.utils.cli.result import NextAction, add_result_json_arg, extract_result_json_arg
 
+    result_json_hint = extract_result_json_arg(extra_args)
     parser = get_task_argparser(
         description="Build one entity alone on a ground plane and check it for physics problems.",
         argv=extra_args,
@@ -175,29 +204,72 @@ def _parse_args(extra_args: list[str]):
         "landing finish before the graded rest window).",
     )
     parser.add_argument("--json", default=None, help="Also write the report as JSON to this path.")
+    add_result_json_arg(parser)
     args = parser.parse_args(extra_args)
+    result_json = args.result_json if args.result_json is not None else result_json_hint
 
     # The shared task parser adds these for the commands that train or replay; the audit has no use for them.
     unused = [flag for flag, value in (("--checkpoint", args.checkpoint), ("--run_name", args.run_name)) if value]
     if unused:
         verb = "does" if len(unused) == 1 else "do"
-        parser.error(f"{' and '.join(unused)} {verb} nothing in eden audit, which loads no policy and writes no run.")
+        _audit_usage_error(
+            parser,
+            result_json,
+            f"{' and '.join(unused)} {verb} nothing in eden audit, which loads no policy and writes no run.",
+            reason_code="unsupported_flag",
+        )
     if args.target is None and not args.task:
-        parser.error("name an entity or asset file to audit, or pass --task to audit the task's own entity.")
+        _audit_usage_error(
+            parser,
+            result_json,
+            "name an entity or asset file to audit, or pass --task to audit the task's own entity.",
+            reason_code="missing_target",
+        )
     if args.task and args.task not in TASK_REGISTRY:
-        parser.error(TASK_REGISTRY.missing_task_message(args.task))
+        _audit_usage_error(parser, result_json, TASK_REGISTRY.missing_task_message(args.task), reason_code="unknown_task")
     if args.entity is not None and (args.target is not None or not args.task):
-        parser.error("--entity picks a scene entity of --task; it cannot be combined with a target.")
+        _audit_usage_error(
+            parser,
+            result_json,
+            "--entity picks a scene entity of --task; it cannot be combined with a target.",
+            reason_code="conflicting_flags",
+        )
     if args.target is None and args.fixed_base is not None:
-        parser.error("--fixed-base / --free-base apply to a target; a task's entity is audited as the task builds it.")
+        _audit_usage_error(
+            parser,
+            result_json,
+            "--fixed-base / --free-base apply to a target; a task's entity is audited as the task builds it.",
+            reason_code="conflicting_flags",
+        )
     if args.json:
         json_dir = os.path.dirname(os.path.abspath(args.json))
         if not os.path.isdir(json_dir):
-            parser.error(f"--json {args.json!r}: the directory {json_dir!r} does not exist.")
+            _audit_usage_error(
+                parser,
+                result_json,
+                f"--json {args.json!r}: the directory {json_dir!r} does not exist.",
+                reason_code="missing_output_dir",
+            )
     try:
         thresholds = AuditThresholds(seconds=args.seconds)
     except ValueError as err:
-        parser.error(str(err))
+        next_actions = []
+        default_min = AuditThresholds().min_seconds
+        if args.seconds is not None and not math.isnan(args.seconds) and 0 < args.seconds < default_min:
+            recommended = math.ceil(default_min * 10) / 10
+            next_actions.append(
+                NextAction(
+                    summary=f"Pass --seconds {recommended} (or larger) so the drop and landing finish before grading.",
+                    suggested_args=["--seconds", str(recommended)],
+                )
+            )
+        _audit_usage_error(
+            parser,
+            result_json,
+            str(err),
+            reason_code="invalid_duration",
+            next_actions=next_actions,
+        )
     return parser, args, thresholds
 
 
@@ -212,7 +284,9 @@ def _resolve(parser: argparse.ArgumentParser, args):
         else:
             options, label = _task_entity_options(config, args.task, args.entity or DEFAULT_TASK_ENTITY)
     except AuditArgumentError as err:
-        parser.error(str(err))
+        msg = str(err)
+        reason_code = "composite_rig_not_single_entity" if "composite rig" in msg else "invalid_target"
+        _audit_usage_error(parser, args.result_json, msg, reason_code=reason_code)
     return options, (config.env_options if config is not None else None), label
 
 
@@ -221,20 +295,54 @@ def audit_command(extra_args: list[str]) -> None:
 
     Every argument is checked before Eden initializes or anything is built.
     """
+    from eden.utils.cli.result import CommandResult, emit_and_exit, stdout_to_stderr_if
+
     parser, args, thresholds = _parse_args(extra_args)
     options, env_options, label = _resolve(parser, args)
 
-    # ``eden`` is already imported (through ``eden.tasks`` in the parsing), so genesis loads after it as required.
-    import genesis as gs
+    with stdout_to_stderr_if(args.result_json == "-"):
+        # ``eden`` is already imported (through ``eden.tasks`` in the parsing), so genesis loads after it as required.
+        import genesis as gs
 
-    import eden as en
-    from eden.utils.asset_audit import audit_entity
+        import eden as en
+        from eden.utils.asset_audit import audit_entity
 
-    en.init(backend=gs.cpu if args.cpu else gs.gpu)
-    report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
-    print(report.render())
-    if args.json:
-        report.to_json(args.json)
-        print(f"Report written to {args.json}")
+        en.init(backend=gs.cpu if args.cpu else gs.gpu)
+        report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
+        if args.result_json is None:
+            print(report.render())
+        if args.json:
+            report.to_json(args.json)
+            if args.result_json is None:
+                print(f"Report written to {args.json}")
+
+    if args.result_json is not None:
+        report_dict = report.as_dict()
+        artifacts = {"report_json": os.path.abspath(args.json)} if args.json else {}
+        skipped = [c["name"] for c in report_dict["checks"] if c["status"] == "skip"]
+        failed = [c["name"] for c in report_dict["checks"] if c["status"] == "fail"]
+        emit_and_exit(
+            CommandResult(
+                command="audit",
+                status="failed" if report.failed else "ok",
+                reason_code="audit_checks_failed" if report.failed else "ok",
+                message=(
+                    f"Audit of {label} failed ({len(failed)} check(s): {', '.join(failed)})."
+                    if report.failed
+                    else f"Audit of {label} passed ({len(skipped)} skipped)."
+                ),
+                data={
+                    "target": report_dict["target"],
+                    "failed": report_dict["failed"],
+                    "physics": report_dict["physics"],
+                    "skipped_checks": skipped,
+                },
+                checks=report_dict["checks"],
+                artifacts=artifacts,
+            ),
+            args.result_json,
+        )
+        return
+
     if report.failed:
         raise SystemExit(1)
