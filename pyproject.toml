@@ -373,7 +373,7 @@ convention = "numpy"
 # working against an installed Eden reads the package, not the repo. Scoped to the one
 # data package (not a repo-wide *.md glob) so the intent — and what ships — stays obvious.
 [tool.setuptools.package-data]
-"eden.resources" = ["*.md"]
+"eden.resources" = ["*.md", "*.json"]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
 

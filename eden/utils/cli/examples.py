@@ -14,8 +14,16 @@ def _configure_examples_smoke(parser: argparse.ArgumentParser) -> None:
 def _run_examples_smoke(args) -> None:
     import sys
 
-    from eden.utils.examples_catalog import CATALOG
     from eden.utils.example_smoke import has_gpu, skip_reason, smoke_run
+    from eden.utils.examples_catalog import CATALOG, EXAMPLES
+
+    if not CATALOG.is_available:
+        print(
+            f"Examples catalog unavailable: directory {EXAMPLES} does not exist and no bundled catalog was found. "
+            "Clone Eden or run `git sparse-checkout add examples` to run examples.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     try:
         spec = CATALOG.get(args.key)
@@ -49,23 +57,59 @@ def _configure_examples_list(parser: argparse.ArgumentParser) -> None:
 
 
 def _run_examples_list(args) -> None:
-    from eden.utils.examples_catalog import CATALOG
+    import json
+    import sys
+    from dataclasses import asdict
 
-    if args.search:
-        keys = CATALOG.search(args.search)
-    else:
-        cap = cap_kind = None
-        if args.capability:
-            cap, cap_kind = (args.capability, None) if "." in args.capability else (None, args.capability)
-        keys = CATALOG.names(tier=args.tier, capability=cap, capability_kind=cap_kind, hardware=args.hardware)
+    from eden.utils.examples_catalog import CATALOG, EXAMPLES
+
+    source = CATALOG.source
+    if source == "unavailable":
+        hint = "Clone Eden or run `git sparse-checkout add examples` to browse examples."
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "status": "catalog_unavailable",
+                        "reason_code": "examples_catalog_unavailable",
+                        "examples_dir": str(EXAMPLES),
+                        "hint": hint,
+                        "examples": [],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                f"Examples catalog unavailable: directory {EXAMPLES} does not exist and no bundled catalog "
+                f"was found. {hint}",
+                file=sys.stderr,
+            )
+        sys.exit(1)
+
+    cap = cap_kind = None
+    if args.capability:
+        cap, cap_kind = (args.capability, None) if "." in args.capability else (None, args.capability)
+    keys = CATALOG.names(tier=args.tier, capability=cap, capability_kind=cap_kind, hardware=args.hardware)
+    if args.search is not None:
+        try:
+            matches = set(CATALOG.search(args.search))
+        except ValueError as err:
+            print(f"eden examples list: {err}", file=sys.stderr)
+            sys.exit(2)
+        keys = [k for k in keys if k in matches]
     specs = [CATALOG.get(k) for k in keys]
 
+    if source == "bundled":
+        print(
+            f"Note: showing bundled examples catalog (examples/ is absent at {EXAMPLES}); "
+            "scripts are not locally runnable here. Clone Eden or run `git sparse-checkout add examples` to fetch them.",
+            file=sys.stderr,
+        )
+
     if args.json:
-        import json
-
-        from dataclasses import asdict
-
-        print(json.dumps([asdict(s) for s in specs], indent=2))
+        records = [{**asdict(s), "local_available": CATALOG.is_local_file_present(s)} for s in specs]
+        print(json.dumps(records, indent=2))
         return
 
     if not specs:
