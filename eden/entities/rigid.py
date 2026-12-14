@@ -3338,6 +3338,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Whether ``pos`` is expressed in Genesis's user frame, with the morph pose offset and inertial alignment
             applied to reach the solver/world frame. Defaults to False: ``pos`` is the solver/world-frame position.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_pos", envs_idx)
         self._entity.set_pos(
             pos,
             envs_idx=envs_idx,
@@ -3363,6 +3365,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             If True, ``quat`` is composed with the morph pose offset in Genesis's user frame. If False, ``quat`` is
             written directly in the solver/world frame. Defaults to True.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_quat", envs_idx)
         self._entity.set_quat(
             quat,
             envs_idx=envs_idx,
@@ -3401,6 +3405,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         qpos, envs_idx = _mask_rows(
             qpos, envs_idx, on_device=isinstance(qs_idx_local, range) and self.setters_take_every_row
         )
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_qpos", envs_idx)
         self._entity.set_qpos(
             qpos,
             qs_idx_local,
@@ -3905,6 +3911,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         free or ball joint's DOFs goes through Genesis ``set_dofs_position``. Either way the entity's
         DOF positions read back as ``position``.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_dofs_pos", envs_idx)
         dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_pos")
         qs = self._hinge_qs(dofs_idx_local) if self.setters_take_every_row else None
         if qs is None:
