@@ -32,6 +32,7 @@ from eden.utils.cli.devices import (
     _run_wuji_monitor,
     _run_wuji_scan,
 )
+from eden.utils.cli.doctor import _configure_doctor, _run_doctor
 from eden.utils.cli.examples import (
     _configure_examples_list,
     _configure_examples_smoke,
@@ -71,6 +72,12 @@ from eden.utils.cli.viewers import (
 )
 
 COMMANDS: tuple[Command, ...] = (
+    Command(
+        "doctor",
+        "Run read-only preflight checks for Python/Eden/Genesis versions, renderer stack, GPU visibility, and task assets",
+        handler=_run_doctor,
+        configure=_configure_doctor,
+    ),
     Command(
         "list",
         "List all available tasks, or those carrying a tag (e.g. 'eden list --tag locomotion')",
