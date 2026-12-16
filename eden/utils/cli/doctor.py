@@ -8,7 +8,9 @@ import argparse
 def _configure_doctor(parser: argparse.ArgumentParser) -> None:
     from eden.utils.cli.result import add_result_json_arg
 
-    parser.add_argument("--task", default=None, help="Check cached assets for this registered task without building it.")
+    parser.add_argument(
+        "--task", default=None, help="Check cached assets for this registered task without building it."
+    )
     parser.add_argument(
         "--renderer",
         choices=["rasterizer", "raytracer", "batch", "nyx"],

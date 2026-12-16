@@ -167,3 +167,13 @@ def test_missing_instrumentation_or_grasp_attachment_cannot_certify():
     assert res_grasp["unassisted_physics_certified"] is False
     assert any("grasp_attachment" in r for r in res_grasp["reasons"])
     assert not any("assembly_weld" in r for r in res_grasp["reasons"])
+
+    mid_reset = {
+        "stages": [{"name": "sim", "backend": "genesis", "mode": "simulated", "instrumentation": "measured"}],
+        "measured": {"resets": [0, 12], "post_init_state_writes": []},
+        "declared": {},
+        "unobserved": {"direct_backend_calls_possible": False, "uninstrumented_stages": []},
+    }
+    res_reset = evaluate_unassisted_claim(mid_reset)
+    assert res_reset["unassisted_physics_certified"] is False
+    assert "mid_episode_reset:step_12" in res_reset["reasons"]

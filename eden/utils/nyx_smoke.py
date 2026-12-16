@@ -81,7 +81,11 @@ def verify_moving_frames(
             "wrong_dimensions",
             f"Expected RGB frame shape {expected_shape} for res={expected_res}, "
             f"got frame0={arr0.shape} and frame1={arr1.shape}.",
-            {"expected_shape": list(expected_shape), "frame0_shape": list(arr0.shape), "frame1_shape": list(arr1.shape)},
+            {
+                "expected_shape": list(expected_shape),
+                "frame0_shape": list(arr0.shape),
+                "frame1_shape": list(arr1.shape),
+            },
         )
 
     f0 = arr0.astype(np.float32)
@@ -203,7 +207,9 @@ def run_nyx_smoke(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        stderr_str = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        stderr_str = (
+            exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        )
         stage = _extract_last_stage(stderr_str)
         return NyxSmokeResult(
             status="failed",

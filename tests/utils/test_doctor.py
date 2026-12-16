@@ -73,7 +73,11 @@ def test_inaccessible_gpu_reports_cuda_unavailable(monkeypatch):
 def test_offline_asset_miss_names_file_dataset_cache_and_marks_unknown_deps(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EDEN_ASSETS_DIR", str(tmp_path))
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    monkeypatch.setattr(doctor, "check_genesis_api", lambda: ({"name": "genesis_api", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []))
+    monkeypatch.setattr(
+        doctor,
+        "check_genesis_api",
+        lambda: ({"name": "genesis_api", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+    )
 
     exit_code = _run_doctor_cli(monkeypatch, "--task", "reacher", "--cpu", "--offline", "--json")
     assert exit_code == 1
@@ -119,9 +123,32 @@ def test_unknown_extra_stays_marked_unknown():
     assert actions == []
 
 
+def test_evaluate_extra_handles_wheel_metadata_extra_marker(monkeypatch):
+    monkeypatch.setattr(doctor.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        doctor,
+        "get_extra_requirements",
+        lambda extra: ['gs-nyx==0.2.0; platform_system == "Linux" and extra == "nyx"'],
+    )
+    monkeypatch.setattr(doctor, "installed_version", lambda name: "0.2.0" if name == "gs-nyx" else None)
+
+    check, actions = doctor._evaluate_extra("nyx")
+    assert check["status"] == "pass"
+    assert check["reason_code"] == "ok"
+    assert actions == []
+
+
 def test_doctor_cpu_mode_passes_when_environment_is_healthy(monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "check_eden_version", lambda: ({"name": "eden_version", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []))
-    monkeypatch.setattr(doctor, "check_genesis_api", lambda: ({"name": "genesis_api", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []))
+    monkeypatch.setattr(
+        doctor,
+        "check_eden_version",
+        lambda: ({"name": "eden_version", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "check_genesis_api",
+        lambda: ({"name": "genesis_api", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+    )
 
     assert _run_doctor_cli(monkeypatch, "--cpu", "--json") is None
     payload = json.loads(capsys.readouterr().out)

@@ -52,8 +52,14 @@ def smoke_task(extra_args: list[str]) -> None:
     parser.add_argument("--profile_steps", type=int, default=50, help="Measured steps, with --profile (default: 50).")
     add_result_json_arg(parser)
 
-    def _invalid(message: str, reason_code: str, next_actions: list[NextAction] | None = None) -> None:
-        if result_json_hint is not None:
+    def _invalid(
+        message: str,
+        reason_code: str,
+        next_actions: list[NextAction] | None = None,
+        dest: str | None = None,
+    ) -> None:
+        target = dest if dest is not None else result_json_hint
+        if target is not None:
             emit_and_exit(
                 CommandResult(
                     command="smoke",
@@ -62,17 +68,18 @@ def smoke_task(extra_args: list[str]) -> None:
                     message=message,
                     next_actions=next_actions or [],
                 ),
-                result_json_hint,
+                target,
             )
         parser.error(message)
 
     args = parser.parse_args(extra_args)
-    result_json = args.result_json
+    result_json = args.result_json if args.result_json is not None else result_json_hint
     if not args.task:
         _invalid(
             "--task is required (run 'eden list' to see available tasks).",
             "missing_task",
             [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
         )
     from eden.tasks import TASK_REGISTRY
 
@@ -81,14 +88,20 @@ def smoke_task(extra_args: list[str]) -> None:
             TASK_REGISTRY.missing_task_message(args.task),
             "unknown_task",
             [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
         )
     if args.num_envs <= 0:
-        _invalid("--num_envs must be a positive integer.", "invalid_num_envs")
+        _invalid("--num_envs must be a positive integer.", "invalid_num_envs", dest=result_json)
     if args.steps <= 0:
-        _invalid("--steps must be a positive integer.", "invalid_steps")
+        _invalid("--steps must be a positive integer.", "invalid_steps", dest=result_json)
     if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
-        _invalid("--profile_warmup must be >= 0 and --profile_steps must be a positive integer.", "invalid_profile_args")
+        _invalid(
+            "--profile_warmup must be >= 0 and --profile_steps must be a positive integer.",
+            "invalid_profile_args",
+            dest=result_json,
+        )
 
+    profile_result: tuple[object, object] | None = None
     try:
         with stdout_to_stderr_if(result_json == "-"):
             import eden as en
@@ -112,39 +125,17 @@ def smoke_task(extra_args: list[str]) -> None:
                     measure=args.profile_steps,
                     eval_mode=args.eval_mode,
                 )
-                if result_json is None:
-                    print(report.render())
-                    print(f"📊 wrote {path}")
-                    return
-                emit_and_exit(
-                    CommandResult(
-                        command="smoke",
-                        status="ok",
-                        reason_code="ok",
-                        message=f"Profiled '{args.task}' ({args.num_envs} env(s), {args.profile_steps} step(s)).",
-                        data={
-                            "task": args.task,
-                            "num_envs": args.num_envs,
-                            "profile_warmup": args.profile_warmup,
-                            "profile_steps": args.profile_steps,
-                            "eval_mode": args.eval_mode,
-                            "cpu": bool(args.cpu),
-                        },
-                        artifacts={"term_cost": str(path)},
-                    ),
-                    result_json,
+                profile_result = (report, path)
+            else:
+                from eden.utils.smoke import build_and_step
+
+                build_and_step(
+                    config,
+                    num_envs=args.num_envs,
+                    num_steps=args.steps,
+                    eval_mode=args.eval_mode,
+                    show_viewer=args.show_viewer,
                 )
-                return
-
-            from eden.utils.smoke import build_and_step
-
-            build_and_step(
-                config,
-                num_envs=args.num_envs,
-                num_steps=args.steps,
-                eval_mode=args.eval_mode,
-                show_viewer=args.show_viewer,
-            )
     except Exception as exc:
         if result_json is None:
             raise
@@ -171,6 +162,32 @@ def smoke_task(extra_args: list[str]) -> None:
                 message=f"{err_name}: {err_msg}",
                 data={"task": args.task, "num_envs": args.num_envs, "steps": args.steps, "cpu": bool(args.cpu)},
                 next_actions=next_actions,
+            ),
+            result_json,
+        )
+        return
+
+    if profile_result is not None:
+        report, path = profile_result
+        if result_json is None:
+            print(report.render())
+            print(f"📊 wrote {path}")
+            return
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"Profiled '{args.task}' ({args.num_envs} env(s), {args.profile_steps} step(s)).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "profile_warmup": args.profile_warmup,
+                    "profile_steps": args.profile_steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+                artifacts={"term_cost": str(path)},
             ),
             result_json,
         )

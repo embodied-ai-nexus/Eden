@@ -110,6 +110,11 @@ def evaluate_unassisted_claim(record: dict[str, Any]) -> dict[str, Any]:
             f"post_init_state_overwrite:{first.get('entity')}:step_{first.get('step')}:{first.get('method')}"
         )
 
+    resets = measured.get("resets") or []
+    mid_resets = [int(step) for step in resets if int(step) > 0]
+    if mid_resets:
+        reasons.append(f"mid_episode_reset:step_{mid_resets[0]}")
+
     for section_name, section in (("measured", measured), ("declared", declared)):
         for c in section.get("constraints") or []:
             kind = c.get("kind")
@@ -180,9 +185,7 @@ class EpisodeProvenanceTracker:
         from eden.options.entities import CompositeEntityOptions
 
         self._env = env
-        self.stages.append(
-            StageRecord(name=stage_name, backend=backend, mode="simulated", instrumentation="measured")
-        )
+        self.stages.append(StageRecord(name=stage_name, backend=backend, mode="simulated", instrumentation="measured"))
 
         # Classify composite rig welds as structural assembly welds (distinct from grasp attachments).
         scene_opts = getattr(env, "scene_options", None)
@@ -262,16 +265,12 @@ class EpisodeProvenanceTracker:
             ConstraintRecord(parent=parent, child=child, kind="grasp_attachment", notes=notes)
         )
 
-    def record_measured_external_force(
-        self, target: str, *, force_n: float = 0.0, torque_nm: float = 0.0
-    ) -> None:
+    def record_measured_external_force(self, target: str, *, force_n: float = 0.0, torque_nm: float = 0.0) -> None:
         cur = self.measured_external_forces.setdefault(target, {"peak_force_n": 0.0, "peak_torque_nm": 0.0})
         cur["peak_force_n"] = max(cur["peak_force_n"], abs(float(force_n)))
         cur["peak_torque_nm"] = max(cur["peak_torque_nm"], abs(float(torque_nm)))
 
-    def record_measured_prop_actuator(
-        self, target: str, *, torque_nm: float = 0.0, force_n: float = 0.0
-    ) -> None:
+    def record_measured_prop_actuator(self, target: str, *, torque_nm: float = 0.0, force_n: float = 0.0) -> None:
         cur = self.measured_prop_actuators.setdefault(target, {"peak_torque_nm": 0.0, "peak_force_n": 0.0})
         cur["peak_torque_nm"] = max(cur["peak_torque_nm"], abs(float(torque_nm)))
         cur["peak_force_n"] = max(cur["peak_force_n"], abs(float(force_n)))

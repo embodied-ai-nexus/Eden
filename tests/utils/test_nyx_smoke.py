@@ -79,7 +79,10 @@ def test_run_nyx_smoke_reports_blocked_when_gpu_unavailable(monkeypatch):
     monkeypatch.setattr(
         doctor,
         "_evaluate_extra",
-        lambda extra: ({"name": f"extra:{extra}", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+        lambda extra: (
+            {"name": f"extra:{extra}", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}},
+            [],
+        ),
     )
     monkeypatch.setattr(
         doctor,

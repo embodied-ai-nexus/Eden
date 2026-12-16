@@ -126,3 +126,27 @@ def test_eden_examples_list_result_json(monkeypatch, capsys):
     assert payload["status"] == "ok"
     assert payload["reason_code"] == "no_matches"
     assert payload["data"]["examples"] == []
+
+
+def test_eden_smoke_profile_result_json_writes_to_stdout_not_stderr(monkeypatch, tmp_path, capsys):
+    import eden as en
+    import eden.tasks.parser as task_parser
+    import eden.utils.profiling as profiling
+
+    monkeypatch.setattr(en, "init", lambda **kwargs: print("banner noise"))
+    monkeypatch.setattr(task_parser, "get_task_config_from_args", lambda args, run_name=None: object())
+
+    class _FakeReport:
+        def render(self) -> str:
+            return "fake report"
+
+    out_path = tmp_path / "term_cost.json"
+    monkeypatch.setattr(profiling, "run_smoke_profile", lambda *a, **kw: (_FakeReport(), out_path))
+
+    assert _run_main(monkeypatch, "smoke", "--task", "reacher", "--cpu", "--profile", "--result-json") is None
+    captured = capsys.readouterr()
+    assert "banner noise" in captured.err
+    payload = json.loads(captured.out)
+    assert payload["command"] == "smoke"
+    assert payload["status"] == "ok"
+    assert payload["artifacts"]["term_cost"] == str(out_path)

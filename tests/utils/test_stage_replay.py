@@ -17,6 +17,7 @@ from eden.utils.stage_replay import (
     StageRecording,
     reexecute_stage,
     replay_visual,
+    summarize_pair_contacts,
 )
 
 # Fixed bottle base with a freely rotating twist cap (hinge around Z).
@@ -83,9 +84,7 @@ def _build_cap_env(tmp_path, *, reverse_entities: bool = False, cap_joint_name: 
     )
 
     entities = (
-        {"cap": cap_opts, "finger": finger_opts}
-        if reverse_entities
-        else {"finger": finger_opts, "cap": cap_opts}
+        {"cap": cap_opts, "finger": finger_opts} if reverse_entities else {"finger": finger_opts, "cap": cap_opts}
     )
     env = EnvBase(
         env_options=EnvOptions(num_envs=1, sim_dt=0.01, sim_substeps=4),
@@ -213,3 +212,30 @@ def test_cap_opening_friction_intervention_entity_reordering_and_visual_guard(tm
             reexecute_stage(loaded, env_renamed, _twist_controller)
     finally:
         env_renamed.destroy()
+
+
+def test_summarize_pair_contacts_handles_unbatched_valid_mask_with_multiple_contacts():
+    class _FakeEntity:
+        def __init__(self, link_start: int, num_links: int, raw: dict | None = None):
+            self.link_start = link_start
+            self.num_links = num_links
+            self._raw = raw
+
+        def get_contacts(self, with_entity=None, is_padded=False):
+            return self._raw
+
+    raw = {
+        "link_a": np.array([1, 1], dtype=np.int64),
+        "link_b": np.array([5, 5], dtype=np.int64),
+        "force_a": np.array([[0.0, 0.0, 3.0], [0.0, 0.0, -3.0]], dtype=np.float32),
+        "force_b": np.array([[0.0, 0.0, -3.0], [0.0, 0.0, 3.0]], dtype=np.float32),
+        "normal": np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
+        "valid_mask": np.array([True, True], dtype=bool),
+    }
+    ent_a = _FakeEntity(0, 3, raw=raw)
+    ent_b = _FakeEntity(4, 3)
+
+    summary = summarize_pair_contacts(ent_a, ent_b)
+    assert summary["contact_count"] == 2
+    assert math.isclose(summary["net_force_norm_n"], 0.0, abs_tol=1e-6)
+    assert math.isclose(summary["summed_load_n"], 6.0, rel_tol=1e-5)

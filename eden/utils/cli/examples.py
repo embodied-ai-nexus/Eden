@@ -33,7 +33,11 @@ def _run_examples_smoke(args) -> None:
                     status="blocked",
                     reason_code="examples_catalog_unavailable",
                     message=msg,
-                    next_actions=[NextAction(summary="Fetch examples directory", command=["git", "sparse-checkout", "add", "examples"])],
+                    next_actions=[
+                        NextAction(
+                            summary="Fetch examples directory", command=["git", "sparse-checkout", "add", "examples"]
+                        )
+                    ],
                 ),
                 args.result_json,
             )
@@ -52,7 +56,9 @@ def _run_examples_smoke(args) -> None:
                     status="invalid_input",
                     reason_code="unknown_example",
                     message=msg,
-                    next_actions=[NextAction(summary="Browse available examples", command=["eden", "examples", "list", "--json"])],
+                    next_actions=[
+                        NextAction(summary="Browse available examples", command=["eden", "examples", "list", "--json"])
+                    ],
                 ),
                 args.result_json,
             )

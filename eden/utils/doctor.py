@@ -68,11 +68,7 @@ def check_python_and_paths() -> tuple[dict[str, Any], list[NextAction]]:
     status = "fail" if assets_error else "pass"
     reason_code = "invalid_assets_dir" if assets_error else "ok"
     message = assets_error or f"Python {platform.python_version()} at {sys.executable}; eden={eden_path}"
-    actions = (
-        [NextAction(summary="Export an absolute EDEN_ASSETS_DIR path")]
-        if assets_error
-        else []
-    )
+    actions = [NextAction(summary="Export an absolute EDEN_ASSETS_DIR path")] if assets_error else []
     return (
         {
             "name": "python_and_paths",
@@ -241,7 +237,7 @@ def _evaluate_extra(extra: str) -> tuple[dict[str, Any], list[NextAction]]:
             [],
         )
 
-    env = {"platform_system": platform.system(), "sys_platform": sys.platform}
+    env = {"platform_system": platform.system(), "sys_platform": sys.platform, "extra": extra}
     pkg_results: list[dict[str, Any]] = []
     blockers: list[str] = []
     unsupported_platform = False
@@ -323,9 +319,7 @@ def _evaluate_extra(extra: str) -> tuple[dict[str, Any], list[NextAction]]:
     )
 
 
-def check_device_visibility(
-    *, require_cuda: bool, check_torch: bool = True
-) -> tuple[dict[str, Any], list[NextAction]]:
+def check_device_visibility(*, require_cuda: bool, check_torch: bool = True) -> tuple[dict[str, Any], list[NextAction]]:
     """Report CUDA visibility without initializing Genesis or launching a GPU kernel."""
     cuda_visible_env = os.environ.get("CUDA_VISIBLE_DEVICES")
     nvidia_devs = sorted(glob.glob("/dev/nvidia*"))
@@ -550,7 +544,9 @@ def run_doctor(
     if failed_checks:
         primary_reason = str(failed_checks[0]["reason_code"])
         status = "invalid_input" if primary_reason == "unknown_task" else "blocked"
-        msg = f"Preflight blocked ({len(failed_checks)} failing check(s): {', '.join(c['name'] for c in failed_checks)})."
+        msg = (
+            f"Preflight blocked ({len(failed_checks)} failing check(s): {', '.join(c['name'] for c in failed_checks)})."
+        )
     else:
         primary_reason = "ok"
         status = "ok"

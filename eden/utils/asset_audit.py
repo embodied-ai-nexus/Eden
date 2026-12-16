@@ -1035,9 +1035,7 @@ def _check_assembly_welds(
         parent_links = {link.name: link for link in parent_ent.links}
         if parent_link_name not in parent_links:
             rec["status"] = "missing_parent_link"
-            errors.append(
-                f"weld {child_name}: parent {parent_name!r} has no link {parent_link_name!r}"
-            )
+            errors.append(f"weld {child_name}: parent {parent_name!r} has no link {parent_link_name!r}")
             weld_records.append(rec)
             continue
 
@@ -1104,9 +1102,7 @@ def _check_assembly_covers(
         if part_name == "plane":
             continue
         link_map = {link.name: link for link in entity.links}
-        found_covers = [
-            link.name for link in entity.links if "cover" in link.name.lower()
-        ]
+        found_covers = [link.name for link in entity.links if "cover" in link.name.lower()]
         present[part_name] = found_covers
         for link_name in found_covers:
             link = link_map[link_name]
@@ -1119,8 +1115,15 @@ def _check_assembly_covers(
                     missing.append(f"{part_name}:{req_cover}")
                 else:
                     link = link_map[req_cover]
-                    if len(link.geoms) == 0 and len(getattr(link, "vgeoms", ())) == 0:
-                        empty_covers.append(f"{part_name}:{req_cover}")
+                    tag = f"{part_name}:{req_cover}"
+                    if len(link.geoms) == 0 and len(getattr(link, "vgeoms", ())) == 0 and tag not in empty_covers:
+                        empty_covers.append(tag)
+
+    if expected_covers:
+        for part_name, req_covers in expected_covers.items():
+            if part_name not in env.entities:
+                for req_cover in req_covers:
+                    missing.append(f"{part_name}:{req_cover}")
 
     problems = [*(f"missing {m}" for m in missing), *(f"no geometry on {e}" for e in empty_covers)]
     details = {"present_cover_links": present, "missing": missing, "empty": empty_covers}

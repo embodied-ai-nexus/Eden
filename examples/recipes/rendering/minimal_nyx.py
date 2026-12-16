@@ -79,31 +79,33 @@ def main():
         )
     )
 
-    _mark("build")
-    scene.build(n_envs=1)
+    try:
+        _mark("build")
+        scene.build(n_envs=1)
 
-    _mark("frame_0")
-    scene.step()
-    rgb0 = tensor_to_array(cam.read().rgb[0])
-    print(f"Frame 0 RGB shape: {rgb0.shape}")
+        _mark("frame_0")
+        scene.step()
+        rgb0 = tensor_to_array(cam.read().rgb[0])
+        print(f"Frame 0 RGB shape: {rgb0.shape}")
 
-    _mark("displace")
-    sphere.set_pos((1.0, 0.0, 0.0))
-    scene.step()
+        _mark("displace")
+        sphere.set_pos((1.0, 0.0, 0.0))
+        scene.step()
 
-    _mark("frame_1")
-    rgb1 = tensor_to_array(cam.read().rgb[0])
+        _mark("frame_1")
+        rgb1 = tensor_to_array(cam.read().rgb[0])
 
-    _mark("verify")
-    metrics = verify_moving_frames(rgb0, rgb1, expected_res=res)
-    print(f"Verified moving Nyx frames: {metrics}")
+        _mark("verify")
+        metrics = verify_moving_frames(rgb0, rgb1, expected_res=res)
+        print(f"Verified moving Nyx frames: {metrics}")
 
-    plt.imsave("nyx_output.png", rgb0)
-    plt.imsave("nyx_output_moved.png", rgb1)
-    print("Saved nyx_output.png and nyx_output_moved.png")
-
-    _mark("shutdown")
-    scene.destroy()
+        if not smoke:
+            plt.imsave("nyx_output.png", rgb0)
+            plt.imsave("nyx_output_moved.png", rgb1)
+            print("Saved nyx_output.png and nyx_output_moved.png")
+    finally:
+        _mark("shutdown")
+        scene.destroy()
 
 
 if __name__ == "__main__":

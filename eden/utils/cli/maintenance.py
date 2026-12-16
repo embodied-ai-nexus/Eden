@@ -148,11 +148,7 @@ def _run_list(args) -> None:
         msg = (
             f"Found {len(records)} task(s)."
             if records
-            else (
-                f"No task carries every tag of {list(dict.fromkeys(tags))}."
-                if tags
-                else "No tasks registered."
-            )
+            else (f"No task carries every tag of {list(dict.fromkeys(tags))}." if tags else "No tasks registered.")
         )
         result = CommandResult(
             command="list",

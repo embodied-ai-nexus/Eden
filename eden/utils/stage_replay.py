@@ -104,9 +104,11 @@ def summarize_pair_contacts(
     a_start, a_end = entity_a.link_start, entity_a.link_start + entity_a.num_links
     b_start, b_end = entity_b.link_start, entity_b.link_start + entity_b.num_links
 
+    is_batched = torch.as_tensor(raw["link_a"]).ndim >= 2
+
     def _slice_env(arr):
         t = torch.as_tensor(arr)
-        return t[env_id] if t.ndim >= 2 and "valid_mask" in raw else t
+        return t[env_id] if is_batched else t
 
     link_a = _slice_env(raw["link_a"]).detach().cpu().numpy().reshape(-1)
     link_b = _slice_env(raw["link_b"]).detach().cpu().numpy().reshape(-1)
@@ -117,11 +119,7 @@ def summarize_pair_contacts(
         if "valid_mask" in raw
         else np.ones(len(link_a), dtype=bool)
     )
-    normals = (
-        _slice_env(raw["normal"]).detach().cpu().numpy().reshape(-1, 3)
-        if "normal" in raw
-        else None
-    )
+    normals = _slice_env(raw["normal"]).detach().cpu().numpy().reshape(-1, 3) if "normal" in raw else None
 
     net_force = np.zeros(3, dtype=np.float64)
     summed_load = 0.0
@@ -180,9 +178,7 @@ def _resolve_global_links(entity, link_names: tuple[str, ...]) -> set[int] | Non
     by_name = {link.name: entity.link_start + link.idx_local for link in entity.links}
     missing = [name for name in link_names if name not in by_name]
     if missing:
-        raise ValueError(
-            f"Entity {entity.name!r} has no link(s) {missing}; available links: {sorted(by_name)}."
-        )
+        raise ValueError(f"Entity {entity.name!r} has no link(s) {missing}; available links: {sorted(by_name)}.")
     return {by_name[name] for name in link_names}
 
 
@@ -351,7 +347,13 @@ def _resolve_named_mappings(recording: StageRecording, env: EnvBase) -> dict[str
     return mappings
 
 
-def _apply_step_state(recording: StageRecording, mappings: dict[str, Any], step_idx: int) -> None:
+def _apply_step_state(
+    recording: StageRecording,
+    mappings: dict[str, Any],
+    step_idx: int,
+    *,
+    restore_velocity: bool = False,
+) -> None:
     """Restore every mapped entity to its recorded pose and DOF positions at ``step_idx``."""
     for entity_name, (ent, selection) in mappings.items():
         sample = recording.states[entity_name][step_idx]
@@ -359,7 +361,13 @@ def _apply_step_state(recording: StageRecording, mappings: dict[str, Any], step_
             ent.set_pos(sample["pos"], relative=True)
             ent.set_quat(sample["quat"], relative=True)
         if selection is not None and sample["dofs_pos"]:
-            ent.set_dofs_pos(sample["dofs_pos"], dofs_idx_local=selection.dofs_idx_local, zero_velocity=True)
+            ent.set_dofs_pos(
+                sample["dofs_pos"],
+                dofs_idx_local=selection.dofs_idx_local,
+                zero_velocity=not restore_velocity,
+            )
+            if restore_velocity and sample.get("dofs_vel"):
+                ent.set_dofs_vel(sample["dofs_vel"], dofs_idx_local=selection.dofs_idx_local)
 
 
 def replay_visual(
@@ -368,7 +376,7 @@ def replay_visual(
     *,
     physics_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Kinhematically replay recorded poses by entity and DOF name (visual playback only).
+    """Kinematically replay recorded poses by entity and DOF name (visual playback only).
 
     Refuses ``physics_overrides``: replaying saved poses alone cannot pass a physics intervention
     test — use :func:`reexecute_stage` for counterfactual controller/physics re-execution.
@@ -422,7 +430,7 @@ def reexecute_stage(
         raise IndexError(f"start_step={start_step} out of range for recording with {n_recorded} steps.")
 
     env.reset()
-    _apply_step_state(recording, mappings, start_step)
+    _apply_step_state(recording, mappings, start_step, restore_velocity=start_step > 0)
     if physics_overrides:
         _apply_physics_overrides(env, physics_overrides)
 

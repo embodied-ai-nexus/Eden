@@ -245,7 +245,9 @@ def _parse_args(extra_args: list[str]):
             reason_code="missing_target",
         )
     if args.task and args.task not in TASK_REGISTRY:
-        _audit_usage_error(parser, result_json, TASK_REGISTRY.missing_task_message(args.task), reason_code="unknown_task")
+        _audit_usage_error(
+            parser, result_json, TASK_REGISTRY.missing_task_message(args.task), reason_code="unknown_task"
+        )
     if args.entity is not None and (args.target is not None or not args.task):
         _audit_usage_error(
             parser,
@@ -304,7 +306,9 @@ def _resolve(parser: argparse.ArgumentParser, args):
             options, label = _resolve_audit_target(args.target, args.fixed_base, assembled=args.assembled), args.target
         elif args.assembled:
             composites = {
-                k: v for k, v in (config.scene_options.model_extra or {}).items() if isinstance(v, CompositeEntityOptions)
+                k: v
+                for k, v in (config.scene_options.model_extra or {}).items()
+                if isinstance(v, CompositeEntityOptions)
             }
             chosen = args.entity or DEFAULT_TASK_ENTITY
             if chosen not in composites:
@@ -320,7 +324,11 @@ def _resolve(parser: argparse.ArgumentParser, args):
         is_composite = "composite rig" in msg
         reason_code = "composite_rig_not_single_entity" if is_composite else "invalid_target"
         next_actions = (
-            [NextAction(summary="Re-run with --assembled to audit the welded composite rig", suggested_args=["--assembled"])]
+            [
+                NextAction(
+                    summary="Re-run with --assembled to audit the welded composite rig", suggested_args=["--assembled"]
+                )
+            ]
             if is_composite
             else []
         )
@@ -338,25 +346,42 @@ def audit_command(extra_args: list[str]) -> None:
     parser, args, thresholds = _parse_args(extra_args)
     options, env_options, label = _resolve(parser, args)
 
-    with stdout_to_stderr_if(args.result_json == "-"):
-        # ``eden`` is already imported (through ``eden.tasks`` in the parsing), so genesis loads after it as required.
-        import genesis as gs
+    try:
+        with stdout_to_stderr_if(args.result_json == "-"):
+            # ``eden`` is already imported (through ``eden.tasks`` in the parsing), so genesis loads after it as required.
+            import genesis as gs
 
-        import eden as en
-        from eden.options.entities import CompositeEntityOptions
-        from eden.utils.asset_audit import audit_composite, audit_entity
+            import eden as en
+            from eden.options.entities import CompositeEntityOptions
+            from eden.utils.asset_audit import audit_composite, audit_entity
 
-        en.init(backend=gs.cpu if args.cpu else gs.gpu)
-        if isinstance(options, CompositeEntityOptions):
-            report = audit_composite(options, env_options=env_options, target=label, thresholds=thresholds)
-        else:
-            report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
-        if args.result_json is None:
-            print(report.render())
-        if args.json:
-            report.to_json(args.json)
+            en.init(backend=gs.cpu if args.cpu else gs.gpu)
+            if isinstance(options, CompositeEntityOptions):
+                report = audit_composite(options, env_options=env_options, target=label, thresholds=thresholds)
+            else:
+                report = audit_entity(options, env_options=env_options, target=label, thresholds=thresholds)
             if args.result_json is None:
-                print(f"Report written to {args.json}")
+                print(report.render())
+            if args.json:
+                report.to_json(args.json)
+                if args.result_json is None:
+                    print(f"Report written to {args.json}")
+    except Exception as exc:
+        if args.result_json is None:
+            raise
+        err_name = type(exc).__name__
+        is_offline_or_missing = isinstance(exc, FileNotFoundError) or "LocalEntryNotFoundError" in err_name
+        emit_and_exit(
+            CommandResult(
+                command="audit",
+                status="blocked" if is_offline_or_missing else "failed",
+                reason_code="missing_prerequisite" if is_offline_or_missing else f"runtime_error:{err_name}",
+                message=f"{err_name}: {exc}",
+                data={"target": label, "assembled": bool(args.assembled), "cpu": bool(args.cpu)},
+            ),
+            args.result_json,
+        )
+        return
 
     if args.result_json is not None:
         report_dict = report.as_dict()

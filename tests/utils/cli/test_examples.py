@@ -13,9 +13,7 @@ import eden.__main__ as m
 from eden.utils import example_smoke, examples_catalog
 from eden.utils.examples_catalog import ExampleCatalog, render_catalog_json
 
-_MINIMAL_NYX_SRC = (
-    Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "minimal_nyx.py"
-)
+_MINIMAL_NYX_SRC = Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "minimal_nyx.py"
 
 
 def _run_examples(monkeypatch, *argv: str) -> int | None:
