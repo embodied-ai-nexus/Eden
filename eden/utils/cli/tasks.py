@@ -29,6 +29,7 @@ def smoke_task(extra_args: list[str]) -> None:
         add_result_json_arg,
         emit_and_exit,
         extract_result_json_arg,
+        parse_args_with_result_json,
         stdout_to_stderr_if,
     )
 
@@ -72,7 +73,7 @@ def smoke_task(extra_args: list[str]) -> None:
             )
         parser.error(message)
 
-    args = parser.parse_args(extra_args)
+    args = parse_args_with_result_json(parser, extra_args, command="smoke", result_json=result_json_hint)
     result_json = args.result_json if args.result_json is not None else result_json_hint
     if not args.task:
         _invalid(

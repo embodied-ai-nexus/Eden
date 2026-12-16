@@ -1177,6 +1177,62 @@ def _build_composite_audit_env(
     return env
 
 
+def _check_assembly_hold(
+    env: EnvBase,
+    parts_options: dict[str, Any],
+    thresholds: AuditThresholds,
+) -> AuditCheck:
+    """Command every assembled part's driven DOFs to hold default pose and grade drift/speed across all parts."""
+    import torch
+
+    env.reset()
+    tracked: list[tuple[str, RigidEntity, list[int], list[str], list[bool], torch.Tensor]] = []
+    for part_name in parts_options:
+        entity = env.entities[part_name]
+        dofs, names, linear = _rotors(entity)
+        if not dofs:
+            continue
+        kp = entity.get_dofs_kp(dofs)[0].tolist()
+        driven = [i for i, gain in enumerate(kp) if gain > 0.0]
+        if not driven:
+            continue
+        d_dofs = [dofs[i] for i in driven]
+        d_names = [f"{part_name}:{names[i]}" for i in driven]
+        d_linear = [linear[i] for i in driven]
+        target = entity.get_dofs_pos(d_dofs).clone()
+        entity.control_dofs_pos(target, d_dofs)
+        tracked.append((part_name, entity, d_dofs, d_names, d_linear, target))
+
+    if not tracked:
+        return AuditCheck("assembly_hold", "skip", "no driven hinge or slide joints across assembled parts")
+
+    max_drifts = [torch.zeros(len(d_dofs), device=target.device) for _, _, d_dofs, _, _, target in tracked]
+    max_speeds = [torch.zeros(len(d_dofs), device=target.device) for _, _, d_dofs, _, _, target in tracked]
+    finite = True
+    for _ in range(_steps(env, thresholds.seconds)):
+        env.scene.step()
+        for idx, (_, entity, d_dofs, _, _, target) in enumerate(tracked):
+            pos, vel = entity.get_dofs_pos(d_dofs)[0], entity.get_dofs_vel(d_dofs)[0]
+            if not bool(torch.isfinite(pos).all() & torch.isfinite(vel).all()):
+                finite = False
+            max_drifts[idx] = torch.maximum(max_drifts[idx], (pos - target[0]).abs())
+            max_speeds[idx] = torch.maximum(max_speeds[idx], vel.abs())
+    env.reset()
+
+    drift: dict[str, float] = {}
+    speed: dict[str, float] = {}
+    linear_set: set[str] = set()
+    for (_, _, _, d_names, d_linear, _), md, ms in zip(tracked, max_drifts, max_speeds):
+        for name, is_lin, d_val, s_val in zip(d_names, d_linear, md.tolist(), ms.tolist()):
+            drift[name] = d_val
+            speed[name] = s_val
+            if is_lin:
+                linear_set.add(name)
+
+    graded = grade_hold(HoldRun(finite=finite, drift=drift, speed=speed, linear=frozenset(linear_set)), thresholds)
+    return AuditCheck("assembly_hold", graded.status, graded.message, graded.details)
+
+
 def audit_composite(
     composite,
     *,
@@ -1236,11 +1292,11 @@ def audit_composite(
             primary_name = composite.entity_parts()[0][0]
             primary_entity = env.entities[primary_name]
             if primary_entity.has_immobile_base:
-                hold = _check_hold(env, primary_entity, thresholds)
-                checks.append(AuditCheck("assembly_hold", hold.status, hold.message, hold.details))
+                checks.append(_check_assembly_hold(env, parts_options, thresholds))
             else:
                 settle = _check_settle(env, primary_entity, thresholds)
                 checks.append(AuditCheck("assembly_settle", settle.status, settle.message, settle.details))
+                checks.append(_check_assembly_hold(env, parts_options, thresholds))
         else:
             checks.append(AuditCheck("assembly_dynamic", "skip", "dynamic simulation skipped by request"))
 

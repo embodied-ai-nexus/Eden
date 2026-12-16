@@ -144,3 +144,34 @@ def emit_and_exit(result: CommandResult, destination: str | None = "-") -> None:
     code = result.exit_code()
     if code != 0:
         raise SystemExit(code)
+
+
+def parse_args_with_result_json(
+    parser: argparse.ArgumentParser,
+    argv: list[str],
+    *,
+    command: str,
+    result_json: str | None,
+) -> argparse.Namespace:
+    """Run ``parser.parse_args(argv)``, emitting a structured ``invalid_input`` envelope on argparse errors."""
+    if result_json is None:
+        return parser.parse_args(argv)
+    orig_error = parser.error
+
+    def _structured_error(message: str):
+        emit_and_exit(
+            CommandResult(
+                command=command,
+                status="invalid_input",
+                reason_code="invalid_arguments",
+                message=message,
+            ),
+            result_json,
+        )
+        raise SystemExit(2)
+
+    parser.error = _structured_error  # type: ignore[method-assign]
+    try:
+        return parser.parse_args(argv)
+    finally:
+        parser.error = orig_error  # type: ignore[method-assign]

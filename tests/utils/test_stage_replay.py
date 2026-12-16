@@ -187,6 +187,16 @@ def test_cap_opening_friction_intervention_entity_reordering_and_visual_guard(tm
         assert normal_deg > 10.0
         assert deg_high > 10.0
         assert deg_low < deg_high * 0.25, f"expected reduced friction to drop twist: high={deg_high}, low={deg_low}"
+
+        # Friction overrides must be restored on env after reexecute_stage exits.
+        reexec_after_restore = reexecute_stage(
+            loaded,
+            env,
+            _twist_controller,
+            start_step=0,
+            metric_fn=_cap_angle_deg,
+        )
+        assert reexec_after_restore["metrics"]["cap_rotation_deg"] > 10.0
     finally:
         env.destroy()
 

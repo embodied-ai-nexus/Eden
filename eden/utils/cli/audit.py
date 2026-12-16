@@ -176,7 +176,12 @@ def _parse_args(extra_args: list[str]):
     from eden.tasks import TASK_REGISTRY
     from eden.tasks.parser import get_task_argparser
     from eden.utils.asset_audit import AuditThresholds
-    from eden.utils.cli.result import NextAction, add_result_json_arg, extract_result_json_arg
+    from eden.utils.cli.result import (
+        NextAction,
+        add_result_json_arg,
+        extract_result_json_arg,
+        parse_args_with_result_json,
+    )
 
     result_json_hint = extract_result_json_arg(extra_args)
     parser = get_task_argparser(
@@ -224,7 +229,7 @@ def _parse_args(extra_args: list[str]):
     )
     parser.add_argument("--json", default=None, help="Also write the report as JSON to this path.")
     add_result_json_arg(parser)
-    args = parser.parse_args(extra_args)
+    args = parse_args_with_result_json(parser, extra_args, command="audit", result_json=result_json_hint)
     result_json = args.result_json if args.result_json is not None else result_json_hint
 
     # The shared task parser adds these for the commands that train or replay; the audit has no use for them.

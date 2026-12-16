@@ -267,11 +267,18 @@ class StageDiagnosticRecorder:
                 dvel = ent.get_dofs_vel(dofs_idx_local=sel.dofs_idx_local)[self._env_id].detach().cpu().tolist()
             else:
                 dpos, dvel = [], []
+            root_vel: list[float] = []
+            if not ent.has_immobile_base and getattr(ent, "n_dofs", 0) >= 6:
+                root_vel = [
+                    float(v)
+                    for v in ent.get_dofs_vel(dofs_idx_local=list(range(6)))[self._env_id].detach().cpu().tolist()
+                ]
             sample = {
                 "pos": [float(v) for v in pos],
                 "quat": [float(v) for v in quat],
                 "dofs_pos": [float(v) for v in dpos],
                 "dofs_vel": [float(v) for v in dvel],
+                "root_vel": root_vel,
             }
             self.recording.states[name].append(sample)
             step_states[name] = sample
@@ -360,6 +367,8 @@ def _apply_step_state(
         if not ent.has_immobile_base:
             ent.set_pos(sample["pos"], relative=True)
             ent.set_quat(sample["quat"], relative=True)
+            if restore_velocity and len(sample.get("root_vel") or []) == 6 and getattr(ent, "n_dofs", 0) >= 6:
+                ent.set_dofs_vel(sample["root_vel"], dofs_idx_local=list(range(6)))
         if selection is not None and sample["dofs_pos"]:
             ent.set_dofs_pos(
                 sample["dofs_pos"],
@@ -398,8 +407,9 @@ def replay_visual(
     }
 
 
-def _apply_physics_overrides(env: EnvBase, physics_overrides: dict[str, Any]) -> None:
-    """Apply supported counterfactual physics overrides (e.g. ``{"friction": {entity: value}}``)."""
+def _apply_physics_overrides(env: EnvBase, physics_overrides: dict[str, Any]) -> list[Callable[[], None]]:
+    """Apply supported counterfactual physics overrides and return restore callbacks."""
+    restorers: list[Callable[[], None]] = []
     for key, spec in physics_overrides.items():
         if key == "friction":
             for entity_name, friction_val in spec.items():
@@ -408,9 +418,21 @@ def _apply_physics_overrides(env: EnvBase, physics_overrides: dict[str, Any]) ->
                         f"physics_overrides['friction']: unknown entity {entity_name!r}; "
                         f"available: {sorted(env.entities)}."
                     )
-                env.entities[entity_name].set_friction(float(friction_val))
+                ent = env.entities[entity_name]
+                gs_ent = getattr(ent, "_entity", None)
+                solver = getattr(gs_ent, "_solver", None)
+                if (
+                    solver is not None
+                    and hasattr(solver, "get_geoms_friction")
+                    and hasattr(solver, "set_geoms_friction")
+                ):
+                    geom_slice = slice(gs_ent.geom_start, gs_ent.geom_end)
+                    prev_friction = solver.get_geoms_friction(geom_slice).clone()
+                    restorers.append(lambda s=solver, pf=prev_friction, sl=geom_slice: s.set_geoms_friction(pf, sl))
+                ent.set_friction(float(friction_val))
         else:
             raise ValueError(f"Unsupported physics override key {key!r}; supported keys: ['friction'].")
+    return restorers
 
 
 def reexecute_stage(
@@ -431,15 +453,17 @@ def reexecute_stage(
 
     env.reset()
     _apply_step_state(recording, mappings, start_step, restore_velocity=start_step > 0)
-    if physics_overrides:
-        _apply_physics_overrides(env, physics_overrides)
+    restorers = _apply_physics_overrides(env, physics_overrides) if physics_overrides else []
+    try:
+        steps = (n_recorded - start_step) if num_steps is None else int(num_steps)
+        for offset in range(steps):
+            step_fn(env, start_step + offset)
+            env.scene.step()
 
-    steps = (n_recorded - start_step) if num_steps is None else int(num_steps)
-    for offset in range(steps):
-        step_fn(env, start_step + offset)
-        env.scene.step()
-
-    metrics = metric_fn(env) if metric_fn is not None else {}
+        metrics = metric_fn(env) if metric_fn is not None else {}
+    finally:
+        for restore in reversed(restorers):
+            restore()
     return {
         "mode": "controller_reexecution",
         "stage_name": recording.stage_name,

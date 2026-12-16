@@ -150,3 +150,17 @@ def test_eden_smoke_profile_result_json_writes_to_stdout_not_stderr(monkeypatch,
     assert payload["command"] == "smoke"
     assert payload["status"] == "ok"
     assert payload["artifacts"]["term_cost"] == str(out_path)
+
+
+def test_argparse_errors_emit_result_json_envelope(monkeypatch, capsys):
+    assert _run_main(monkeypatch, "smoke", "--not-a-real-flag", "--result-json") == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "smoke"
+    assert payload["status"] == "invalid_input"
+    assert payload["reason_code"] == "invalid_arguments"
+
+    assert _run_main(monkeypatch, "audit", "--seconds", "not_a_float", "--result-json") == 2
+    audit_payload = json.loads(capsys.readouterr().out)
+    assert audit_payload["command"] == "audit"
+    assert audit_payload["status"] == "invalid_input"
+    assert audit_payload["reason_code"] == "invalid_arguments"

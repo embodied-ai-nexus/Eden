@@ -177,3 +177,13 @@ def test_missing_instrumentation_or_grasp_attachment_cannot_certify():
     res_reset = evaluate_unassisted_claim(mid_reset)
     assert res_reset["unassisted_physics_certified"] is False
     assert "mid_episode_reset:step_12" in res_reset["reasons"]
+
+    uninit = {
+        "stages": [{"name": "sim", "backend": "genesis", "mode": "simulated", "instrumentation": "measured"}],
+        "measured": {"initialization_recorded": False, "post_init_state_writes": []},
+        "declared": {},
+        "unobserved": {"direct_backend_calls_possible": False, "uninstrumented_stages": []},
+    }
+    res_uninit = evaluate_unassisted_claim(uninit)
+    assert res_uninit["unassisted_physics_certified"] is False
+    assert "tracker_never_initialized" in res_uninit["reasons"]

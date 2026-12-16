@@ -114,6 +114,8 @@ def evaluate_unassisted_claim(record: dict[str, Any]) -> dict[str, Any]:
     mid_resets = [int(step) for step in resets if int(step) > 0]
     if mid_resets:
         reasons.append(f"mid_episode_reset:step_{mid_resets[0]}")
+    if measured.get("initialization_recorded") is False:
+        reasons.append("tracker_never_initialized")
 
     for section_name, section in (("measured", measured), ("declared", declared)):
         for c in section.get("constraints") or []:
@@ -158,6 +160,7 @@ class EpisodeProvenanceTracker:
     def __init__(self, *, run_manifest_path: str | None = None) -> None:
         self.run_manifest_path = run_manifest_path
         self._env: EnvBase | None = None
+        self._attached: bool = False
         self._step: int = 0
         self._in_reset: bool = False
         self._initialized: bool = False
@@ -185,6 +188,7 @@ class EpisodeProvenanceTracker:
         from eden.options.entities import CompositeEntityOptions
 
         self._env = env
+        self._attached = True
         self.stages.append(StageRecord(name=stage_name, backend=backend, mode="simulated", instrumentation="measured"))
 
         # Classify composite rig welds as structural assembly welds (distinct from grasp attachments).
@@ -320,18 +324,22 @@ class EpisodeProvenanceTracker:
 
     def build_record(self) -> dict[str, Any]:
         """Assemble the complete JSON-serializable episode provenance record."""
+        measured_payload: dict[str, Any] = {
+            "resets": list(self.measured_resets),
+            "post_init_state_writes": [asdict(w) for w in self.measured_state_writes],
+            "constraints": [asdict(c) for c in self.measured_constraints],
+            "external_forces": dict(self.measured_external_forces),
+            "prop_actuators": dict(self.measured_prop_actuators),
+        }
+        if self._attached:
+            measured_payload["initialization_recorded"] = self._initialized
+
         record: dict[str, Any] = {
             "schema_version": EPISODE_RECORD_SCHEMA_VERSION,
             "run_manifest_path": self.run_manifest_path,
             "parent_recording": self.parent_recording,
             "stages": [asdict(s) for s in self.stages],
-            "measured": {
-                "resets": list(self.measured_resets),
-                "post_init_state_writes": [asdict(w) for w in self.measured_state_writes],
-                "constraints": [asdict(c) for c in self.measured_constraints],
-                "external_forces": dict(self.measured_external_forces),
-                "prop_actuators": dict(self.measured_prop_actuators),
-            },
+            "measured": measured_payload,
             "declared": {
                 "constraints": [asdict(c) for c in self.declared_constraints],
                 "external_forces": dict(self.declared_external_forces),
