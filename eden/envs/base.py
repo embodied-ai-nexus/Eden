@@ -1736,6 +1736,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             and not self.recorder_manager.is_recording
             and isinstance(envs_idx, torch.Tensor)
             and envs_idx.dtype == torch.bool
+            and envs_idx.ndim == 1
+            and envs_idx.shape[0] == self.num_envs
+            and envs_idx.device == self.device
         ):
             self._keep_recurring_errors(envs_idx)
             self._keep_misconfigurations()
