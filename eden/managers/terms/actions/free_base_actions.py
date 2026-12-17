@@ -164,13 +164,17 @@ class FreeBasePoseController(ActionTerm):
         solver_pos = pos + transform_by_quat(self._offset_pos, quat)
         solver_quat = quat_mul(quat, self._offset_quat)
         # A free joint's DOF positions are its position and its intrinsic xyz Euler angles.
-        self._processed_action = torch.cat((solver_pos, quat_to_xyz(solver_quat, rpy=False)), dim=-1)
+        self._processed_action.copy_(torch.cat((solver_pos, quat_to_xyz(solver_quat, rpy=False)), dim=-1))
 
     def reset(self, envs_idx: slice | torch.Tensor | None = None) -> None:
         if envs_idx is None:
             envs_idx = slice(None)
         self._prev_action[envs_idx] = 0.0
         self._raw_action[envs_idx] = 0.0
+
+    @property
+    def needs_substep_apply(self) -> bool:
+        return False
 
     def apply_actions(self) -> None:
         self.verify_command_shape(self._processed_action)

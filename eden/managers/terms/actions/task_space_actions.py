@@ -199,13 +199,17 @@ class DifferentialIKController(ActionTerm):
         if self.max_dq is not None:
             delta_q = delta_q.clamp(-self.max_dq, self.max_dq)
 
-        self._processed_action = delta_q + self.entity.get_dofs_pos(dofs_idx_local=self.genesis_dofs_idx)
+        self._processed_action.copy_(delta_q + self.entity.get_dofs_pos(dofs_idx_local=self.genesis_dofs_idx))
 
     def reset(self, envs_idx: torch.Tensor | None = None) -> None:
         if envs_idx is None:
             envs_idx = slice(None)
         self._prev_action[envs_idx] = 0.0
         self._raw_action[envs_idx] = 0.0
+
+    @property
+    def needs_substep_apply(self) -> bool:
+        return False
 
     def apply_actions(self) -> None:
         self.entity.control_dofs_pos(self._processed_action, dofs_idx_local=self.genesis_dofs_idx)

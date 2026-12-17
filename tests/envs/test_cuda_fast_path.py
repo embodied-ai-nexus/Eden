@@ -7,12 +7,15 @@ import torch
 
 from eden.envs.graded_graph import MotionPhaseGraph, ObservationPhaseGraph, _capture_error, _clone_obs_tree
 from eden.managers.modifiers.actions.actuators import ActionDelay
+from eden.managers.terms.actions.binary_actions import BinaryJointController
+from eden.managers.terms.actions.free_base_actions import FreeBasePoseController
 from eden.managers.terms.actions.joint_actions import (
     ExplicitPDController,
     ImplicitPDController,
     ImplicitVelocityController,
     NullJointAction,
 )
+from eden.managers.terms.actions.task_space_actions import DifferentialIKController, OperationalSpaceController
 from eden.managers.terms.commands.velocity import UniformVelocityCommand
 from eden.options.envs import CudaGraphOptions
 from eden.tasks.reorient.custom_terms.commands import InHandReorientCommand
@@ -71,6 +74,12 @@ def test_needs_substep_apply_for_joint_controllers():
     # NullJointAction always holds default_dofs_pos via control_dofs_pos.
     null_act = object.__new__(NullJointAction)
     assert null_act.needs_substep_apply is False
+
+    # Persistent control_dofs_pos controllers need apply only on substep 0; torque OSC runs every substep.
+    assert object.__new__(FreeBasePoseController).needs_substep_apply is False
+    assert object.__new__(DifferentialIKController).needs_substep_apply is False
+    assert object.__new__(BinaryJointController).needs_substep_apply is False
+    assert object.__new__(OperationalSpaceController).needs_substep_apply is True
 
 
 def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
