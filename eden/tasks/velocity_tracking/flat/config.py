@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import eden as en
-from eden.options import CudaGraphOptions, EnvOptions, SceneOptions
+from eden.options import SceneOptions
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.velocity_tracking.base_config import (
     VelocityTrackingBaseConfig,
@@ -37,9 +37,6 @@ class VelocityTrackingFlatConfig(VelocityTrackingBaseConfig):
       ``UniformVelocityCommand``).
     """
 
-    env_options: EnvOptions = VelocityTrackingBaseConfig.model_fields["env_options"].default.model_copy(
-        update={"cuda_graph_options": CudaGraphOptions(require_cuda=False)}
-    )
     scene_options: SceneOptions = en.scenes.Empty(robot=en.robots.G1Dofs29())
     # Same runner as the base, only the experiment (log dir) name differs; the robot
     # mod prefixes the robot key -> "g1_velocity_tracking_flat". Shallow copy is fine:
