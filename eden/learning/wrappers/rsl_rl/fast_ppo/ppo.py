@@ -47,6 +47,7 @@ class FastPPO(PPO):
         self._act_graph: torch.cuda.CUDAGraph | None = None
         self._act_static_obs: TensorDict | None = None
         self._act_static_out: tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]] | None = None
+        self._act_training: bool | None = None
         self._act_warmup = 2
 
         self._upd_graph: torch.cuda.CUDAGraph | None = None
@@ -69,8 +70,11 @@ class FastPPO(PPO):
         self._act_graph = None
         self._act_static_obs = None
         self._act_static_out = None
+        self._act_training = None
+        self._act_warmup = 2
         self._upd_graph = None
         self._upd_static = None
+        self._upd_warmup = 2
 
     def load(self, loaded_dict: dict, load_cfg: dict | None = None, strict: bool = True) -> bool:
         self.release_cuda_graphs()
@@ -104,17 +108,39 @@ class FastPPO(PPO):
             return super().act(obs)
 
         self.transition.hidden_states = (None, None)
+        training = self.actor.training
+        if self._act_graph is not None and (
+            self._act_training != training or obs.batch_size != self._act_static_obs.batch_size  # type: ignore[union-attr]
+        ):
+            if self._act_training != training:
+                self._act_graph = None
+                self._act_static_obs = None
+                self._act_static_out = None
+                self._act_warmup = 2
+            else:
+                actions, values, log_prob, dist_params = self._act_body(obs)
+                self.transition.actions = actions
+                self.transition.values = values
+                self.transition.actions_log_prob = log_prob
+                self.transition.distribution_params = dist_params
+                self.transition.observations = obs
+                return actions
+
         if self._act_graph is None:
             if self._act_warmup > 0:
                 self._act_warmup -= 1
                 actions, values, log_prob, dist_params = self._act_body(obs)
             else:
-                self._act_static_obs = obs.clone()
+                # Allocate outside inference_mode so static_obs stays writable both inside and
+                # outside torch.inference_mode().
+                with torch.inference_mode(False):
+                    self._act_static_obs = obs.clone()
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph):
                     self._act_static_out = self._act_body(self._act_static_obs)
                 graph.replay()
                 self._act_graph = graph
+                self._act_training = training
                 assert self._act_static_out is not None
                 actions, values, log_prob, dist_params = self._act_static_out
         else:

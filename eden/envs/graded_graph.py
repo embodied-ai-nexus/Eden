@@ -490,6 +490,8 @@ class ObservationPhaseGraph:
                 self._outputs = self._env.observation_manager.compute(update_history=True)
         except RuntimeError as exc:
             raise _capture_error(exc, phase="observation phase") from exc
+        finally:
+            self._env.observation_manager._raw_cache.clear()
         graph.replay()
         self._graph, self._env_fingerprint = graph, env_fp
         self._watch(reads.storages)

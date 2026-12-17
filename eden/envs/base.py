@@ -1731,7 +1731,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         resetting (caller should early-return an empty info dict).
         """
         masked_reset = getattr(self, "_masked_reset", None)
-        if masked_reset is not None and isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+        if (
+            masked_reset is not None
+            and not self.recorder_manager.is_recording
+            and isinstance(envs_idx, torch.Tensor)
+            and envs_idx.dtype == torch.bool
+        ):
             self._keep_recurring_errors(envs_idx)
             self._keep_misconfigurations()
             masked_reset(envs_idx)
