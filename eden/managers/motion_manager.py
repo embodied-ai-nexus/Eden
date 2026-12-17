@@ -1662,7 +1662,11 @@ class MotionManager(FlatManagerBase[MotionManagerOptions], SymmetricAugmentation
         # mask, so no step reads on the host whether any env wrapped. None
         # when disabled. See eden.managers.motion.resync.MotionEndResync.
         wrap_mask = self._resync.pre_fill()
-        self.fill_data()
+        fill_graph = getattr(self, "_fill_graph", None)
+        if fill_graph is not None:
+            fill_graph()
+        else:
+            self.fill_data()
         if wrap_mask is not None:
             self._resync.post_fill(wrap_mask)
         self._accumulate_per_motion_metrics()

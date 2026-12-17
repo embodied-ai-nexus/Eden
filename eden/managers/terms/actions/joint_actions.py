@@ -604,6 +604,13 @@ class ImplicitPDController(_JointPDControllerBase):
     the behavior of MuJoCo, making it suitable for sim2sim transfer.
     """
 
+    @property
+    def needs_substep_apply(self) -> bool:
+        return (
+            self._modifier is not None
+            and type(self._modifier).modify_applied_target is not ActionModifier.modify_applied_target
+        )
+
     def apply_actions(self) -> None:
         target = self._applied_command()
         self.verify_command_shape(target)
@@ -817,6 +824,13 @@ class ImplicitVelocityController(_JointPDControllerBase):
             )
         super().build()
 
+    @property
+    def needs_substep_apply(self) -> bool:
+        return (
+            self._modifier is not None
+            and type(self._modifier).modify_applied_target is not ActionModifier.modify_applied_target
+        )
+
     def apply_actions(self) -> None:
         target = self._applied_command()
         self.verify_command_shape(target)
@@ -964,6 +978,10 @@ class NullJointAction(ActionTerm):
 
     def compute(self, actions: torch.Tensor) -> None:
         pass
+
+    @property
+    def needs_substep_apply(self) -> bool:
+        return False
 
     def apply_actions(self) -> None:
         # The term's DOFs may be a subset of the entity's, or ordered differently: pass its own index.

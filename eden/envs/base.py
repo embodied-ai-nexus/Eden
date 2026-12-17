@@ -48,7 +48,10 @@ from eden.envs.draw_debug_mixin import DrawDebugMixin
 from eden.envs.graded_graph import (
     BakedHostReadError,
     GradedPhaseGraph,
+    MaskedSceneResetFastPath,
+    MotionPhaseGraph,
     ObservationPhaseGraph,
+    build_masked_reset_fast_path,
     observations_graph_compatible,
 )
 from eden.options import (
@@ -914,7 +917,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for i in range(self.env_options.decimation):
             self._sim_step_counter += 1
             if apply_actions:
-                self.action_manager.apply_actions()
+                self.action_manager.apply_actions(substep=i)
             for callback in self._pre_substep_callbacks:
                 callback()
             if i == 0:  # after anything that could call a setter, right before the step that checks the flags
@@ -1727,6 +1730,18 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         ``episode_length_buf`` zeroing should use, or ``None`` when no envs need
         resetting (caller should early-return an empty info dict).
         """
+        masked_reset = getattr(self, "_masked_reset", None)
+        if masked_reset is not None and isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+            self._keep_recurring_errors(envs_idx)
+            self._keep_misconfigurations()
+            masked_reset(envs_idx)
+            if _RESET in self.event_manager.available_modes:
+                env_step_count = self._sim_step_counter // self.env_options.decimation
+                self.event_manager.compute(
+                    mode=_RESET, envs_idx=envs_idx, global_env_step_count=env_step_count, n_envs=self.num_envs
+                )
+            return envs_idx
+
         envs_idx, n_envs = sanitize_envs_idx(envs_idx, self.num_envs, return_n_envs=True)
         if n_envs == 0:
             return None
@@ -1942,6 +1957,8 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
     _graded_graph: GradedPhaseGraph | None = None
     #: The CUDA graph :meth:`step` replays phase 19 (observations) from when ``capture_observations=True``.
     _obs_graph: ObservationPhaseGraph | None = None
+    #: Sync-free CUDA-graphed masked scene reset when ``fast_masked_reset=True`` on pure rigid scenes.
+    _masked_reset: MaskedSceneResetFastPath | None = None
 
     #: True inside :meth:`graded_capture_scope`, so that :attr:`common_step_counter` can refuse a read the graph
     #: would bake in.
@@ -2199,10 +2216,15 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         else:
             final_obs = None
 
-        # Always call _reset_idx — bool-mask ops are no-ops for all-False. The mask's ids are taken once
-        # here, for every consumer that gathers the resetting rows, and its count gates the reset: one
-        # GPU->CPU sync for the whole reset rather than one per consumer.
-        with sharing_env_indices(self.reset_buf):
+        # Always call _reset_idx — bool-mask ops are no-ops for all-False. When the sync-free masked
+        # reset fast path is active (pure rigid CUDA scene, not recording), skip `sharing_env_indices`
+        # so no per-step `nonzero()` GPU->CPU sync runs.
+        reset_ctx = (
+            nullcontext()
+            if (self._masked_reset is not None and not self.recorder_manager.is_recording)
+            else sharing_env_indices(self.reset_buf)
+        )
+        with reset_ctx:
             self.reset_info = self._reset_idx(self.reset_buf)
             # Terms rebuild per-step caches from the final post-reset state, before the
             # recorder snapshots new-episode data and observations read them below.
@@ -2251,6 +2273,8 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
             self._graded_graph = GradedPhaseGraph(self, self._compute_graded, options)
             if options.capture_observations and observations_graph_compatible(self):
                 self._obs_graph = ObservationPhaseGraph(self, options)
+            if options.fast_masked_reset:
+                self._masked_reset = build_masked_reset_fast_path(self)
 
     def _compute_graded(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The graded phase of :meth:`step` (phases 6-9), eagerly: ``(reset_buf, reward_buf)``.
@@ -2426,6 +2450,17 @@ class MimicRLEnvBase(RLEnvBase, EnvBase[EdenMimicConfig]):
         self.motion_manager = MotionManager(self, self.motion_options)
 
         super()._load_managers()
+
+    @assert_built
+    def post_build_setup(self):
+        super().post_build_setup()
+        options = self.env_options.cuda_graph_options
+        if (
+            options is not None
+            and options.capture_motion
+            and (options.require_cuda or torch.device(self.device).type == "cuda")
+        ):
+            self.motion_manager._fill_graph = MotionPhaseGraph(self, self.motion_manager, options)
 
     @assert_built
     def summary(self) -> str:

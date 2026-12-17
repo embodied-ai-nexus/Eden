@@ -53,6 +53,8 @@ class CudaGraphOptions(ConfigurableOptions):
     max_recaptures_per_window: NonNegativeInt = 2
     require_cuda: bool = True
     capture_observations: bool = True
+    capture_motion: bool = True
+    fast_masked_reset: bool = True
 
 
 class EnvOptions(ConfigurableOptions):

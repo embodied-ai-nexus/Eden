@@ -536,6 +536,155 @@ def observations_graph_compatible(env: RLEnvBase) -> bool:
     return True
 
 
+class MotionPhaseGraph:
+    """Run ``motion_manager.fill_data()`` (full-batch per-step reference gather) from a CUDA graph."""
+
+    def __init__(self, env: RLEnvBase, motion_manager: Any, options: CudaGraphOptions) -> None:
+        if torch.device(env.device).type != "cuda":
+            raise ValueError(f"MotionPhaseGraph needs a CUDA device, got '{env.device}'.")
+        self._env = env
+        self._motion_manager = motion_manager
+        self._options = options
+        self._graph: torch.cuda.CUDAGraph | None = None
+        self._steps = 0
+
+    def __call__(self) -> None:
+        self._steps += 1
+        if self._graph is None:
+            if self._steps <= self._options.warmup_steps:
+                self._motion_manager.fill_data()
+                return
+            graph = torch.cuda.CUDAGraph()
+            try:
+                with torch.cuda.graph(graph):
+                    self._motion_manager.fill_data()
+            except RuntimeError as exc:
+                raise _capture_error(exc) from exc
+            graph.replay()
+            self._graph = graph
+            return
+        self._graph.replay()
+
+
+class MaskedSceneResetFastPath:
+    """Sync-free, CUDA-graphed masked ``scene.reset`` for pure rigid-body RL scenes on CUDA.
+
+    Replaces the per-step ``reset_buf.nonzero()`` GPU->CPU sync and ``scene.reset(envs_idx=ids)``
+    Python loop with a single CUDA-graphed pass of on-device ``torch.where`` / ``masked_fill_``
+    over Genesis' zero-copy rigid-solver state buffers.
+    """
+
+    def __init__(self, env: RLEnvBase) -> None:
+        import genesis as gs
+        from genesis.utils import misc
+        from genesis.utils.data import ArrayItem, DataKind
+
+        self._env = env
+        self._rigid_solver = env.rigid_solver
+        self._sim = env.scene._sim
+        self._num_envs = env.num_envs
+        self._mask_buf = torch.zeros(self._num_envs, dtype=torch.bool, device=env.device)
+        self._graph: torch.cuda.CUDAGraph | None = None
+
+        saved_arrays = env.reset_state.solvers["RigidSolver"].arrays
+        self._pairs: list[tuple[torch.Tensor, torch.Tensor, tuple[int, ...]]] = []
+        self._arrays: list[Any] = []
+        self._supported = True
+
+        for item in self._rigid_solver.data:
+            if not isinstance(item, ArrayItem) or item.kind != DataKind.STATE:
+                continue
+            if item.name not in saved_arrays:
+                continue
+            live = misc.qd_to_torch(item.array, copy=False)
+            if live is None or not live.is_cuda or live.shape[-1] != self._num_envs:
+                self._supported = False
+                return
+            saved = torch.as_tensor(saved_arrays[item.name], dtype=live.dtype, device=live.device)
+            if saved.shape != live.shape:
+                self._supported = False
+                return
+            mask_shape = (*([1] * (live.ndim - 1)), self._num_envs)
+            self._pairs.append((live, saved.contiguous(), mask_shape))
+            self._arrays.append(item.array)
+
+        # Also zero per-env sim step counter, latched errno, and contact/constraint counts.
+        self._zero_1d: list[torch.Tensor] = [self._sim._steps]
+        errno = getattr(self._rigid_solver, "_errno", None)
+        if errno is not None:
+            errno_t = misc.qd_to_torch(errno, copy=False)
+            if errno_t is not None and errno_t.is_cuda and errno_t.shape == (self._num_envs,):
+                self._zero_1d.append(errno_t)
+        latched = getattr(self._rigid_solver, "_errno_latched", None)
+        if isinstance(latched, torch.Tensor) and latched.is_cuda and latched.shape == (self._num_envs,):
+            self._zero_1d.append(latched)
+        n_contacts = misc.qd_to_torch(self._rigid_solver.collider.collider_state.n_contacts, copy=False)
+        if n_contacts is None or not n_contacts.is_cuda or n_contacts.shape != (self._num_envs,):
+            self._supported = False
+            return
+        self._zero_1d.append(n_contacts)
+        n_constraints = misc.qd_to_torch(
+            self._rigid_solver.constraint_solver.constraint_state.n_constraints, copy=False
+        )
+        if n_constraints is not None and n_constraints.is_cuda and n_constraints.shape == (self._num_envs,):
+            self._zero_1d.append(n_constraints)
+        if not gs.use_zerocopy:
+            self._supported = False
+
+    @property
+    def supported(self) -> bool:
+        return self._supported
+
+    def _restore_body(self) -> None:
+        mask = self._mask_buf
+        for live, saved, mask_shape in self._pairs:
+            torch.where(mask.view(mask_shape), saved, live, out=live)
+        for buf in self._zero_1d:
+            buf.masked_fill_(mask, 0)
+
+    def __call__(self, mask: torch.Tensor) -> None:
+        self._mask_buf.copy_(mask)
+        if self._graph is None:
+            self._restore_body()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                self._restore_body()
+            self._graph = graph
+        else:
+            self._graph.replay()
+        self._rigid_solver.changelog.add(*self._arrays, envs_idx=mask)
+        self._rigid_solver._restart()
+        self._sim._rollout_graph.restart()
+        self._sim._is_forward_ready = True
+        self._sim._cur_substep_global = 0
+
+
+def build_masked_reset_fast_path(env: RLEnvBase) -> MaskedSceneResetFastPath | None:
+    """Return a :class:`MaskedSceneResetFastPath` when ``env`` is a pure rigid-body CUDA scene, else None."""
+    import genesis as gs
+    from genesis.engine.couplers import LegacyCoupler
+    from genesis.engine.solvers import RigidSolver
+
+    from eden.envs.base import MimicRLEnvBase
+
+    if (
+        torch.device(env.device).type != "cuda"
+        or not gs.use_zerocopy
+        or isinstance(env, MimicRLEnvBase)
+        or env._has_ipc_coupler
+        or env._mochi_solver is not None
+        or env.sensors
+        or env.cameras
+        or env.rigid_solver._use_hibernation
+    ):
+        return None
+    systems = env.scene.sim._active_systems
+    if not all(isinstance(s, (RigidSolver, LegacyCoupler)) for s in systems):
+        return None
+    fast = MaskedSceneResetFastPath(env)
+    return fast if fast.supported else None
+
+
 def _capture_error(exc: RuntimeError) -> RuntimeError:
     """The error to raise for a capture that failed with ``exc``, naming the term line it started at."""
     root, where = _first_failure(exc)
@@ -683,7 +832,10 @@ def _walked(value: Any) -> bool:
     if (
         isinstance(value, type)
         or not hasattr(value, "__dict__")
-        or isinstance(value, (EnvBase, GradedPhaseGraph, ObservationPhaseGraph))
+        or isinstance(
+            value,
+            (EnvBase, GradedPhaseGraph, ObservationPhaseGraph, MotionPhaseGraph, MaskedSceneResetFastPath),
+        )
     ):
         return False
     return _walked_class(type(value))
