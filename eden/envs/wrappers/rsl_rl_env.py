@@ -259,11 +259,11 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     def get_observations(self) -> TensorDict:
         obs_dict = self.unwrapped.observation_manager.compute()
-        return TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs])
+        return TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs], device=self.device)
 
     def reset(self) -> tuple[TensorDict, dict]:
         obs_dict, extras = self.unwrapped.reset()
-        return TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs]), extras
+        return TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs], device=self.device), extras
 
     def step(self, actions: torch.Tensor) -> tuple[TensorDict, torch.Tensor, torch.Tensor, dict]:
         obs_dict, rew, terminated, truncated, extras = self.unwrapped.step(self._clamp_actions(actions))
@@ -279,9 +279,11 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
         # bootstrap), as a TensorDict like the observations; Eden's env publishes it as a dict under
         # "final_observations", which Eden's own algorithms keep reading. No copy: both hold the same tensors.
         if (final_obs := extras.get("final_observations")) is not None:
-            extras[FINAL_OBS_KEY] = TensorDict(cast(dict[str, Any], final_obs), batch_size=[self.num_envs])
+            extras[FINAL_OBS_KEY] = TensorDict(
+                cast(dict[str, Any], final_obs), batch_size=[self.num_envs], device=self.device
+            )
         return (
-            TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs]),
+            TensorDict(cast(dict[str, Any], obs_dict), batch_size=[self.num_envs], device=self.device),
             rew,
             dones,
             extras,

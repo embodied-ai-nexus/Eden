@@ -115,8 +115,13 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
     elif major == 4:
         en.logger.info("Detected rsl_rl version 4.X. Translating runner dict to v4 format.")
         out = translate_runner_dict_to_v4(runner_dict)
-    else:  # v5 and v6 take the same runner dict
+    else:  # v5 and v6 take the same runner dict (v6 adds use_mixed_precision / torch_compile_mode)
         out = copy.deepcopy(runner_dict)
+        if major < 6:
+            out.pop("torch_compile_mode", None)
+            alg = out.get("algorithm")
+            if isinstance(alg, dict):
+                alg.pop("use_mixed_precision", None)
     adapt = getattr(algorithm, "adapt_runner_dict", None)  # an optional hook, not a required field
     return adapt(out, major) if adapt is not None else out
 
@@ -196,13 +201,15 @@ def translate_runner_dict_to_v3(runner_dict: dict) -> dict:
         obs_groups["policy"] = obs_groups.pop("actor")
     out["obs_groups"] = obs_groups
 
-    # --- algorithm: strip v5-only fields -------------------------------------
+    # --- algorithm: strip v5/v6-only fields ----------------------------------
     alg = out.get("algorithm", {})
     alg.pop("share_cnn_encoders", None)
     alg.pop("check_for_nan", None)
+    alg.pop("use_mixed_precision", None)
 
-    # --- runner: strip v5-only fields ----------------------------------------
+    # --- runner: strip v5/v6-only fields -------------------------------------
     out.pop("check_for_nan", None)
+    out.pop("torch_compile_mode", None)
 
     # --- runner: add deprecated field for compat -----------------------------
     out.setdefault("empirical_normalization", None)
@@ -250,12 +257,14 @@ def translate_runner_dict_to_v4(runner_dict: dict) -> dict:
     if isinstance(out.get("critic"), dict):
         out["critic"].pop("distribution_cfg", None)
 
-    # --- algorithm: strip v5-only fields -------------------------------------
+    # --- algorithm: strip v5/v6-only fields ----------------------------------
     alg = out.get("algorithm", {})
     alg.pop("check_for_nan", None)
+    alg.pop("use_mixed_precision", None)
 
-    # --- runner: strip v5-only fields ----------------------------------------
+    # --- runner: strip v5/v6-only fields -------------------------------------
     out.pop("check_for_nan", None)
+    out.pop("torch_compile_mode", None)
 
     return out
 

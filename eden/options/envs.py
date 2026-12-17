@@ -52,6 +52,7 @@ class CudaGraphOptions(ConfigurableOptions):
     recapture_window: PositiveInt = 100
     max_recaptures_per_window: NonNegativeInt = 2
     require_cuda: bool = True
+    capture_observations: bool = True
 
 
 class EnvOptions(ConfigurableOptions):

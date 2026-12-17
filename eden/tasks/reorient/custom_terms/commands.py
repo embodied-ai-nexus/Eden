@@ -81,6 +81,7 @@ class InHandReorientCommand(CommandTerm):
     min_goal_interval: float = 0.0
     goal_marker_entity_name: str = ""
     goal_marker_in_palm: tuple[float, float, float] = REORIENT_GOAL_IN_PALM_POS
+    _resample_accepts_empty_mask = True
 
     def __init__(self, env: EnvBase, options: CommandTermOptions):
         super().__init__(env, options)
@@ -213,7 +214,7 @@ class InHandReorientCommand(CommandTerm):
         """
         tag_rel_goal = random_quat_uniform(self.num_envs, device=self.device)
         goal_w = quat_mul(self._tag_quat_w(), tag_rel_goal)
-        self.goal_quat_w = torch.where(mask.unsqueeze(-1), goal_w, self.goal_quat_w)
+        torch.where(mask.unsqueeze(-1), goal_w, self.goal_quat_w, out=self.goal_quat_w)
 
     def _resample_command(self, envs_idx: torch.Tensor) -> None:
         self._draw_goal(envs_idx)
@@ -286,13 +287,13 @@ class InHandReorientCommand(CommandTerm):
         )
         reward_hold_counter = torch.where(just_succeeded, torch.zeros_like(reward_hold_counter), reward_hold_counter)
 
-        self.within_threshold = within_threshold
-        self.success_achieved = just_succeeded
-        self.hold_counter = hold_counter
-        self.in_success_window = in_success_window
-        self.window_timer = window_timer
-        self.reward_hold_counter = reward_hold_counter
-        self.goal_timer = self.goal_timer + 1
+        self.within_threshold.copy_(within_threshold)
+        self.success_achieved.copy_(just_succeeded)
+        self.hold_counter.copy_(hold_counter)
+        self.in_success_window.copy_(in_success_window)
+        self.window_timer.copy_(window_timer)
+        self.reward_hold_counter.copy_(reward_hold_counter)
+        self.goal_timer.add_(1)
 
         # Written here rather than at phase 17 so ``CommandTerm.reset``'s per-episode averaging
         # (phase 13) still sees the episode's final step.
@@ -319,16 +320,16 @@ class InHandReorientCommand(CommandTerm):
             & (self.goal_timer >= self._min_goal_steps())
         )
         self._draw_goal(should_switch)
-        self.goal_switched = should_switch
+        self.goal_switched.copy_(should_switch)
 
-        self.in_success_window = torch.where(
-            should_switch, torch.zeros_like(self.in_success_window), self.in_success_window
+        torch.where(
+            should_switch, torch.zeros_like(self.in_success_window), self.in_success_window, out=self.in_success_window
         )
         zeros = torch.zeros_like(self.window_timer)
-        self.window_timer = torch.where(should_switch, zeros, self.window_timer)
-        self.hold_counter = torch.where(should_switch, zeros, self.hold_counter)
-        self.goal_timer = torch.where(should_switch, zeros, self.goal_timer)
-        self.reward_hold_counter = torch.where(should_switch, zeros, self.reward_hold_counter)
+        torch.where(should_switch, zeros, self.window_timer, out=self.window_timer)
+        torch.where(should_switch, zeros, self.hold_counter, out=self.hold_counter)
+        torch.where(should_switch, zeros, self.goal_timer, out=self.goal_timer)
+        torch.where(should_switch, zeros, self.reward_hold_counter, out=self.reward_hold_counter)
 
 
 __all__ = ["InHandReorientCommand"]

@@ -45,7 +45,12 @@ from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
 from eden.envs.draw_debug_mixin import DrawDebugMixin
-from eden.envs.graded_graph import BakedHostReadError, GradedPhaseGraph
+from eden.envs.graded_graph import (
+    BakedHostReadError,
+    GradedPhaseGraph,
+    ObservationPhaseGraph,
+    observations_graph_compatible,
+)
 from eden.options import (
     ActionManagerOptions,
     BatchRendererOptions,
@@ -1935,6 +1940,8 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
     #: The CUDA graph :meth:`step` replays its graded phase from (``EnvOptions.cuda_graph_options``); ``None``
     #: runs it eagerly. Created in :meth:`post_build_setup`, once the managers exist.
     _graded_graph: GradedPhaseGraph | None = None
+    #: The CUDA graph :meth:`step` replays phase 19 (observations) from when ``capture_observations=True``.
+    _obs_graph: ObservationPhaseGraph | None = None
 
     #: True inside :meth:`graded_capture_scope`, so that :attr:`common_step_counter` can refuse a read the graph
     #: would bake in.
@@ -2216,7 +2223,10 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         if _INTERVAL in self.event_manager.available_modes:
             self.event_manager.compute(mode=_INTERVAL, dt=self.dt)
 
-        self.obs_buf = self.observation_manager.compute(update_history=True)
+        if self._obs_graph is not None:
+            self.obs_buf = self._obs_graph()
+        else:
+            self.obs_buf = self.observation_manager.compute(update_history=True)
 
         if not self.training and self.command_manager is not None:
             self.command_manager.draw_vis()
@@ -2239,6 +2249,8 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         options = self.env_options.cuda_graph_options
         if options is not None and (options.require_cuda or torch.device(self.device).type == "cuda"):
             self._graded_graph = GradedPhaseGraph(self, self._compute_graded, options)
+            if options.capture_observations and observations_graph_compatible(self):
+                self._obs_graph = ObservationPhaseGraph(self, options)
 
     def _compute_graded(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The graded phase of :meth:`step` (phases 6-9), eagerly: ``(reset_buf, reward_buf)``.

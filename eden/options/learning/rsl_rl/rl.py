@@ -212,6 +212,7 @@ class RslRlPpoAlgorithmOptions(ConfigurableOptions):
     clip_param: float = 0.2
     normalize_advantage_per_mini_batch: bool = False
     share_cnn_encoders: bool = False
+    use_mixed_precision: bool = False
     rnd_cfg: RslRlRndOptions | None = None
     symmetry_cfg: RslRlSymmetryOptions | None = None
 
@@ -286,6 +287,7 @@ class RslRlBaseRunnerOptions(ConfigurableOptions):
     save_interval: int = 500
     keep_last_checkpoints: int | None = 1
     check_for_nan: bool = True
+    torch_compile_mode: Literal["default", "max-autotune-no-cudagraphs"] | None = None
     experiment_name: str = ""
     run_name: str = ""
     logger: Literal["tensorboard", "neptune", "wandb"] = "wandb"

@@ -422,6 +422,120 @@ class GradedPhaseGraph:
         return terms, tuple(frozen_value(getattr(self._env, name, None)) for name in _ENV_CONSTANTS)
 
 
+class ObservationPhaseGraph:
+    """Run phase 19 (``observation_manager.compute(update_history=True)``) from a CUDA graph.
+
+    Uses the same capture, input-binding watch and re-capture-storm protection as
+    :class:`GradedPhaseGraph`, targeting the observation phase (often 8–19% of ``env.step()``
+    wall time across locomotion, mimic, and dexterous manipulation tasks).
+    """
+
+    def __init__(self, env: RLEnvBase, options: CudaGraphOptions) -> None:
+        if torch.device(env.device).type != "cuda":
+            raise ValueError(
+                f"ObservationPhaseGraph needs a CUDA device, got '{env.device}'."
+            )
+        self._env = env
+        self._options = options
+        self._graph: torch.cuda.CUDAGraph | None = None
+        self._outputs: dict[str, torch.Tensor | dict[str, torch.Tensor]] | None = None
+        self._env_fingerprint: tuple | None = None
+        self._steps = 0
+        self._recaptures: list[int] = []
+        self._links: list[tuple[str, Any, Any, Any]] = []
+        self._leaves: list[tuple[str, Any, Any, tuple]] = []
+
+    def __call__(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        with self._env.fixed_shape_query_scope():
+            return self._obs_step()
+
+    def _obs_step(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        self._steps += 1
+        self._env.sync_device_fields()
+        env_fp = tuple(frozen_value(getattr(self._env, name, None)) for name in _ENV_CONSTANTS)
+        if self._graph is None:
+            if self._steps <= self._options.warmup_steps:
+                return self._env.observation_manager.compute(update_history=True)
+            return self._capture(env_fp)
+        changed: list[str] = []
+        if env_fp != self._env_fingerprint:
+            changed.extend(
+                f"env attribute '{name}'"
+                for name, now, then in zip(_ENV_CONSTANTS, env_fp, self._env_fingerprint)
+                if now != then
+            )
+        changed += self._rebound_inputs()
+        if changed:
+            window = self._options.recapture_window
+            recent = [step for step in self._recaptures if self._steps - step < window]
+            if len(recent) >= self._options.max_recaptures_per_window:
+                shown = ", ".join(changed[:_SHOWN_DIFFERENCES])
+                raise RuntimeError(
+                    f"EnvOptions.cuda_graph_options (observations): {shown} changed again at step {self._steps}, "
+                    f"exceeding max_recaptures_per_window={self._options.max_recaptures_per_window}. "
+                    "Write tensor state in place, or set CudaGraphOptions(capture_observations=False)."
+                )
+            self._recaptures = [*recent, self._steps]
+            return self._capture(env_fp)
+        self._graph.replay()
+        assert self._outputs is not None
+        return self._outputs
+
+    def _capture(self, env_fp: tuple) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        self._graph, self._outputs = None, None
+        graph = torch.cuda.CUDAGraph()
+        reads = _ReadRecorder()
+        try:
+            with self._env.graded_capture_scope(), torch.cuda.graph(graph), reads:
+                self._outputs = self._env.observation_manager.compute(update_history=True)
+        except RuntimeError as exc:
+            raise _capture_error(exc) from exc
+        graph.replay()
+        self._graph, self._env_fingerprint = graph, env_fp
+        self._watch(reads.storages)
+        assert self._outputs is not None
+        return self._outputs
+
+    def _watch(self, read_storages: set[int]) -> None:
+        links: dict[tuple[int, Any], tuple[str, Any, Any, Any]] = {}
+        leaves = []
+        for path, binding in _reachable_tensors(self._env).items():
+            if _storage(binding.tensor) not in read_storages:
+                continue
+            leaves.append((path, binding.container, binding.key, _address(binding.tensor)))
+            for container, key, child in binding.chain:
+                links.setdefault((id(container), key), (path, container, key, child))
+        self._links, self._leaves = list(links.values()), leaves
+
+    def _rebound_inputs(self) -> list[str]:
+        rebound = [
+            f"{path} (a container or object on the way to it was replaced)"
+            for path, container, key, child in self._links
+            if _value_at(container, key) is not child
+        ]
+        rebound += [
+            path
+            for path, container, key, address in self._leaves
+            if not isinstance(value := _value_at(container, key), torch.Tensor) or _address(value) != address
+        ]
+        return list(dict.fromkeys(rebound))
+
+
+def observations_graph_compatible(env: RLEnvBase) -> bool:
+    """Return True when ``env.observation_manager`` can safely be captured into a CUDA graph.
+
+    Groups with host-syncing ``nan_policy`` (``"warn"`` / ``"error"``) or camera terms (which
+    render outside PyTorch's CUDA stream) stay on the eager observation path.
+    """
+    obs_mgr = env.observation_manager
+    for group_opt in obs_mgr._group_obs_options.values():
+        if group_opt.nan_policy in ("warn", "error"):
+            return False
+    if env.cameras:
+        return False
+    return True
+
+
 def _capture_error(exc: RuntimeError) -> RuntimeError:
     """The error to raise for a capture that failed with ``exc``, naming the term line it started at."""
     root, where = _first_failure(exc)
@@ -566,7 +680,11 @@ def _walked(value: Any) -> bool:
     """
     from eden.envs.base import EnvBase
 
-    if isinstance(value, type) or not hasattr(value, "__dict__") or isinstance(value, (EnvBase, GradedPhaseGraph)):
+    if (
+        isinstance(value, type)
+        or not hasattr(value, "__dict__")
+        or isinstance(value, (EnvBase, GradedPhaseGraph, ObservationPhaseGraph))
+    ):
         return False
     return _walked_class(type(value))
 
