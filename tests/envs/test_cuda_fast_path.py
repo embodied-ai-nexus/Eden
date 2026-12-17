@@ -1,0 +1,78 @@
+"""Unit tests for ObservationPhaseGraph helpers, ActionTerm.needs_substep_apply, and CommandTerm sync-free flag."""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from eden.envs.graded_graph import MotionPhaseGraph, ObservationPhaseGraph, _capture_error, _clone_obs_tree
+from eden.managers.modifiers.actions.actuators import ActionDelay
+from eden.managers.terms.actions.joint_actions import (
+    ExplicitPDController,
+    ImplicitPDController,
+    ImplicitVelocityController,
+    NullJointAction,
+)
+from eden.managers.terms.commands.velocity import UniformVelocityCommand
+from eden.options.envs import CudaGraphOptions
+from eden.tasks.reorient.custom_terms.commands import InHandReorientCommand
+
+
+def test_clone_obs_tree_breaks_aliasing_for_flat_and_nested_dicts():
+    a = torch.tensor([[1.0, 2.0]])
+    b = torch.tensor([[3.0, 4.0]])
+    src = {"policy": a, "nested": {"x": b}}
+    cloned = _clone_obs_tree(src)
+
+    # Mutating source buffers in place (as a CUDA graph replay does) must not mutate the returned obs.
+    a.fill_(99.0)
+    b.fill_(-5.0)
+    assert torch.equal(cloned["policy"], torch.tensor([[1.0, 2.0]]))
+    assert torch.equal(cloned["nested"]["x"], torch.tensor([[3.0, 4.0]]))
+
+
+def test_capture_error_names_requested_phase():
+    err = _capture_error(RuntimeError("boom"), phase="observation phase")
+    assert "capturing the observation phase failed" in str(err)
+    err_motion = _capture_error(RuntimeError("boom"), phase="motion phase")
+    assert "capturing the motion phase failed" in str(err_motion)
+
+
+def test_observation_and_motion_graphs_reject_non_cuda_device():
+    class _CpuEnv:
+        device = torch.device("cpu")
+
+    with pytest.raises(ValueError, match="CUDA device"):
+        ObservationPhaseGraph(_CpuEnv(), CudaGraphOptions())  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="CUDA device"):
+        MotionPhaseGraph(_CpuEnv(), None, CudaGraphOptions())  # type: ignore[arg-type]
+
+
+def test_needs_substep_apply_for_joint_controllers():
+    # ImplicitPDController / ImplicitVelocityController without a per-substep modifier need apply only on substep 0.
+    imp = object.__new__(ImplicitPDController)
+    imp._modifier = None
+    assert imp.needs_substep_apply is False
+
+    imp_vel = object.__new__(ImplicitVelocityController)
+    imp_vel._modifier = None
+    assert imp_vel.needs_substep_apply is False
+
+    # With a per-substep modifier (ActionDelay overrides modify_applied_target), it must run every substep.
+    imp_delayed = object.__new__(ImplicitPDController)
+    imp_delayed._modifier = object.__new__(ActionDelay)
+    assert imp_delayed.needs_substep_apply is True
+
+    # Explicit torque controller computes -kd * qdot each substep, so it always runs every substep.
+    exp = object.__new__(ExplicitPDController)
+    exp._modifier = None
+    assert exp.needs_substep_apply is True
+
+    # NullJointAction always holds default_dofs_pos via control_dofs_pos.
+    null_act = object.__new__(NullJointAction)
+    assert null_act.needs_substep_apply is False
+
+
+def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
+    assert UniformVelocityCommand._resample_accepts_empty_mask is True
+    assert InHandReorientCommand._resample_accepts_empty_mask is True

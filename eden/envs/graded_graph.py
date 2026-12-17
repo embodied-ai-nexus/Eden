@@ -479,7 +479,7 @@ class ObservationPhaseGraph:
             return self._capture(env_fp)
         self._graph.replay()
         assert self._outputs is not None
-        return self._outputs
+        return _clone_obs_tree(self._outputs)
 
     def _capture(self, env_fp: tuple) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         self._graph, self._outputs = None, None
@@ -489,12 +489,12 @@ class ObservationPhaseGraph:
             with self._env.graded_capture_scope(), torch.cuda.graph(graph), reads:
                 self._outputs = self._env.observation_manager.compute(update_history=True)
         except RuntimeError as exc:
-            raise _capture_error(exc) from exc
+            raise _capture_error(exc, phase="observation phase") from exc
         graph.replay()
         self._graph, self._env_fingerprint = graph, env_fp
         self._watch(reads.storages)
         assert self._outputs is not None
-        return self._outputs
+        return _clone_obs_tree(self._outputs)
 
     def _watch(self, read_storages: set[int]) -> None:
         links: dict[tuple[int, Any], tuple[str, Any, Any, Any]] = {}
@@ -546,22 +546,30 @@ class MotionPhaseGraph:
         self._motion_manager = motion_manager
         self._options = options
         self._graph: torch.cuda.CUDAGraph | None = None
+        self._input_addrs: tuple[tuple, ...] | None = None
         self._steps = 0
+
+    def _current_input_addrs(self) -> tuple[tuple, ...]:
+        mm = self._motion_manager
+        return (_address(mm._timestamp), _address(mm._frame_interval_s))
 
     def __call__(self) -> None:
         self._steps += 1
-        if self._graph is None:
-            if self._steps <= self._options.warmup_steps:
+        addrs = self._current_input_addrs()
+        if self._graph is None or addrs != self._input_addrs:
+            if self._graph is None and self._steps <= self._options.warmup_steps:
                 self._motion_manager.fill_data()
                 return
+            self._graph = None
             graph = torch.cuda.CUDAGraph()
             try:
                 with torch.cuda.graph(graph):
                     self._motion_manager.fill_data()
             except RuntimeError as exc:
-                raise _capture_error(exc) from exc
+                raise _capture_error(exc, phase="motion phase (motion_manager.fill_data)") from exc
             graph.replay()
             self._graph = graph
+            self._input_addrs = addrs
             return
         self._graph.replay()
 
@@ -685,18 +693,22 @@ def build_masked_reset_fast_path(env: RLEnvBase) -> MaskedSceneResetFastPath | N
     return fast if fast.supported else None
 
 
-def _capture_error(exc: RuntimeError) -> RuntimeError:
+def _clone_obs_tree(obs: dict[str, Any]) -> dict[str, Any]:
+    """Clone every leaf tensor in an observation dict so the next graph replay cannot overwrite ``s_t``."""
+    return {k: (_clone_obs_tree(v) if isinstance(v, dict) else v.clone()) for k, v in obs.items()}
+
+
+def _capture_error(exc: RuntimeError, *, phase: str = "graded phase (metric, termination and reward compute)") -> RuntimeError:
     """The error to raise for a capture that failed with ``exc``, naming the term line it started at."""
     root, where = _first_failure(exc)
     if isinstance(root, BakedHostReadError):
         # Its own message says what was read and what to do instead.
-        return RuntimeError(f"EnvOptions.cuda_graph_options: capturing the graded phase failed at {where}: {root}")
+        return RuntimeError(f"EnvOptions.cuda_graph_options: capturing the {phase} failed at {where}: {root}")
     cause = str(root).splitlines()[0] if str(root) else type(root).__name__
     return RuntimeError(
-        f"EnvOptions.cuda_graph_options: capturing the graded phase (metric, termination and "
-        f"reward compute) failed at {where}: {cause}. That operation reads a value back to the host "
-        "(.item(), nonzero(), a bool-mask gather, a Python branch on a tensor) or copies from host "
-        "memory, which a CUDA graph cannot record. Set cuda_graph_options=None, or make that term stay "
+        f"EnvOptions.cuda_graph_options: capturing the {phase} failed at {where}: {cause}. That operation reads a "
+        "value back to the host (.item(), nonzero(), a bool-mask gather, a Python branch on a tensor) or copies from "
+        "host memory, which a CUDA graph cannot record. Set cuda_graph_options=None, or make that term stay "
         "on the device; catching this error would leave the phase unreplayable."
     )
 

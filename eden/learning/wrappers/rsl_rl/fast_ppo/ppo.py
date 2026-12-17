@@ -72,6 +72,26 @@ class FastPPO(PPO):
         self._upd_graph = None
         self._upd_static = None
 
+    def load(self, loaded_dict: dict, load_cfg: dict | None = None, strict: bool = True) -> bool:
+        self.release_cuda_graphs()
+        resumed = super().load(loaded_dict, load_cfg, strict)
+        if self._fast_cuda:
+            # ``optimizer.load_state_dict`` overwrites ``param_group["lr"]`` with a Python float
+            # (or detached tensor) and may leave Adam ``step`` tensors on CPU, which breaks
+            # ``capturable=True`` and decouples adaptive KL from ``self._lr_tensor``.
+            for param_group in self.optimizer.param_groups:
+                lr = param_group.get("lr", self.learning_rate)
+                lr_val = float(lr.item() if isinstance(lr, torch.Tensor) else lr)
+                self._lr_tensor.fill_(lr_val)
+                param_group["lr"] = self._lr_tensor
+                param_group["capturable"] = True
+                param_group["fused"] = True
+            for state in self.optimizer.state.values():
+                if isinstance(state.get("step"), torch.Tensor):
+                    state["step"] = state["step"].to(self._device_obj)
+            self.learning_rate = float(self._lr_tensor.item())
+        return resumed
+
     def _act_body(self, obs: TensorDict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
         actions = self.actor(obs, stochastic_output=True).detach()
         values = self.critic(obs).detach()
@@ -228,6 +248,18 @@ class FastPPO(PPO):
                     self._upd_graph = graph
             else:
                 assert self._upd_static is not None
+                if batch.observations.batch_size != self._upd_static["obs"].batch_size:  # type: ignore[union-attr]
+                    # Trailing minibatch with a different shape: run eagerly rather than mis-copying.
+                    self._minibatch_step(
+                        batch.observations,
+                        batch.actions,
+                        batch.values,
+                        batch.returns,
+                        batch.advantages,
+                        batch.old_actions_log_prob,
+                        batch.old_distribution_params,
+                    )
+                    continue
                 self._upd_static["obs"].copy_(batch.observations)  # type: ignore[union-attr]
                 self._upd_static["actions"].copy_(batch.actions)  # type: ignore[union-attr]
                 self._upd_static["values"].copy_(batch.values)  # type: ignore[union-attr]

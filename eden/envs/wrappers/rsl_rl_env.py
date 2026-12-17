@@ -932,12 +932,44 @@ class StockNanCheckGuardMixin:
 #: restore the env state; ``eden deploy`` builds a stock ``OnPolicyRunner``, whose eval env would not restore it either.
 #: :class:`MotionWeightCurriculumMixin` is not in the tuple: it steps the curriculum once per PPO iteration (a rollout
 #: of ``num_steps_per_env`` steps), which is not what an off-policy iteration is.
+class MaskedResetLogFilterMixin:
+    """Drop zero-reset ``ep_extras`` entries once per iteration when ``MaskedSceneResetFastPath`` is active.
+
+    The sync-free masked reset emits ``extras["log"]`` on every step (avoiding a per-step
+    ``reset_buf.any()`` GPU->CPU sync). ``rsl_rl``'s ``Logger.log()`` averages every dict in
+    ``ep_extras``, so without filtering, steps with 0 terminated envs would dilute logged
+    ``Episode_Reward/*`` averages toward zero. Filtering once per iteration against the
+    ``done_mask``s ``Logger.process_env_step`` already collected keeps logging exact at zero
+    per-step sync cost.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        logger = getattr(self, "logger", None)
+        env = getattr(self, "env", None)
+        unwrapped = getattr(env, "unwrapped", None)
+        if logger is None or getattr(unwrapped, "_masked_reset", None) is None:
+            return
+        orig_log = logger.log
+
+        def _filtered_log(*log_args, **log_kwargs):
+            pending = getattr(logger, "_pending_sums", None)
+            ep_extras = getattr(logger, "ep_extras", None)
+            if pending and ep_extras and len(pending) == len(ep_extras):
+                has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
+                logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
+            return orig_log(*log_args, **log_kwargs)
+
+        logger.log = _filtered_log
+
+
 EDEN_RUNNER_MIXINS = (
     ProgressFileMixin,
     AgentIterationLogMixin,
     CheckpointRetentionMixin,
     EnvStateCheckpointMixin,
     SaveBeforeLearnMixin,
+    MaskedResetLogFilterMixin,
 )
 
 
