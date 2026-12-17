@@ -1,4 +1,4 @@
-"""Tests for ``eden/resources/examples_catalog.json``: it is current, ships in the wheel, and round-trips."""
+"""Tests for ``examples/examples_catalog.json``: it is current, stays out of the wheel, and round-trips."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from pathlib import Path
 import eden
 from eden.utils.examples_catalog import (
     CATALOG_RESOURCE,
+    EXAMPLES,
     REPO_ROOT,
     ExampleCatalog,
     ExampleSpec,
@@ -29,18 +30,18 @@ def test_the_checked_in_examples_catalog_is_current():
     )
 
 
-def test_the_examples_catalog_is_packaged_for_the_wheel():
-    """Shipped in ``[tool.setuptools.package-data]``, so wheel installs carry the bundled index."""
+def test_the_examples_catalog_lives_under_examples_and_is_not_packaged():
+    """The catalog lives under ``examples/`` rather than ``eden/resources/`` because PyPI wheels omit examples."""
     eden_pkg = Path(eden.__file__).resolve().parent
     resource = CATALOG_RESOURCE.resolve()
-    assert resource.is_relative_to(eden_pkg), f"{resource} is outside the eden package"
+    assert resource.is_relative_to(EXAMPLES.resolve()), f"{resource} is outside {EXAMPLES}"
+    assert not resource.is_relative_to(eden_pkg), f"{resource} should not live inside the eden package"
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package_data = pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
-    owning_pkg = ".".join(["eden", *resource.relative_to(eden_pkg).parent.parts])
-    patterns = [*package_data.get("*", []), *package_data.get(owning_pkg, [])]
-    assert any(fnmatch(resource.name, pat) for pat in patterns), (
-        f"[tool.setuptools.package-data] ships no pattern for '{owning_pkg}' matching {resource.name}"
+    resource_patterns = package_data.get("eden.resources", [])
+    assert not any(fnmatch(resource.name, pat) for pat in resource_patterns), (
+        f"[tool.setuptools.package-data] for 'eden.resources' should not ship {resource.name}"
     )
 
 
