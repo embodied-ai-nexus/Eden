@@ -4026,7 +4026,8 @@ def _check_rsl_rl_algorithm(options) -> None:
     from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version, translate_runner_dict
 
     algorithm = options.algorithm
-    name = algorithm.class_name
+    translated = translate_runner_dict(options.dict(), algorithm)
+    name = translated["algorithm"]["class_name"]
     if ":" in name:
         alg_cls = import_class_path(name, "runner_options.algorithm.class_name")[1]
         if alg_cls is None:
@@ -4049,7 +4050,7 @@ def _check_rsl_rl_algorithm(options) -> None:
         return
     accepted, required = _accepted_keywords(alg_cls)
     # What rsl_rl's ``PPO.construct_algorithm`` passes as keywords: the translated dict, less what it consumes itself.
-    passed = set(translate_runner_dict(options.dict(), algorithm)["algorithm"]) - {"class_name", "share_cnn_encoders"}
+    passed = set(translated["algorithm"]) - {"class_name", "share_cnn_encoders"}
     unknown = sorted(passed - accepted) if accepted is not None else []
     missing = sorted(required - passed - {"device", "multi_gpu_cfg"})
     if missing:

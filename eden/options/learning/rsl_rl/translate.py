@@ -20,6 +20,8 @@ from typing import Any
 
 import eden as en
 
+_EDEN_PPO_CLASS_NAME = "eden.learning.wrappers.rsl_rl.ppo.ppo:PPO"
+
 
 # ---------------------------------------------------------------------------
 # Auto-detection
@@ -109,7 +111,25 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
             f"Detected rsl-rl-lib {major}.x, which Eden does not support: it runs on rsl-rl-lib 3.x to 6.x. Fix: "
             "`uv pip install 'rsl-rl-lib>=3.0'`."
         )
-    elif major == 3:
+
+    raw_alg = runner_dict.get("algorithm")
+    use_cuda_graph = bool(raw_alg.get("use_cuda_graph", False)) if isinstance(raw_alg, dict) else False
+    if use_cuda_graph:
+        raw_class = raw_alg.get("class_name", "PPO")
+        if raw_class not in ("PPO", _EDEN_PPO_CLASS_NAME):
+            raise ValueError(
+                f"algorithm.use_cuda_graph=True is only supported for PPO (class_name='PPO'), got {raw_class!r}. "
+                "Leave use_cuda_graph=False for custom algorithm subclasses."
+            )
+        if major < 6:
+            installed = ".".join(map(str, detect_rsl_rl_version()))
+            en.logger.warning(
+                f"algorithm.use_cuda_graph=True requires rsl-rl-lib >= 6.0.0 (installed: {installed}); "
+                "falling back to stock eager PPO."
+            )
+            use_cuda_graph = False
+
+    if major == 3:
         en.logger.info("Detected rsl_rl version 3.X. Translating runner dict to v3 format.")
         out = translate_runner_dict_to_v3(runner_dict)
     elif major == 4:
@@ -122,6 +142,22 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
             alg = out.get("algorithm")
             if isinstance(alg, dict):
                 alg.pop("use_mixed_precision", None)
+                alg.pop("use_cuda_graph", None)
+                if alg.get("class_name") == _EDEN_PPO_CLASS_NAME:
+                    alg["class_name"] = "PPO"
+        else:
+            alg = out.get("algorithm")
+            if isinstance(alg, dict):
+                if use_cuda_graph:
+                    alg["class_name"] = _EDEN_PPO_CLASS_NAME
+                elif alg.get("class_name") != _EDEN_PPO_CLASS_NAME:
+                    alg.pop("use_cuda_graph", None)
+    if (
+        major < 5
+        and isinstance(out.get("algorithm"), dict)
+        and out["algorithm"].get("class_name") == _EDEN_PPO_CLASS_NAME
+    ):
+        out["algorithm"]["class_name"] = "PPO"
     adapt = getattr(algorithm, "adapt_runner_dict", None)  # an optional hook, not a required field
     return adapt(out, major) if adapt is not None else out
 
@@ -206,6 +242,7 @@ def translate_runner_dict_to_v3(runner_dict: dict) -> dict:
     alg.pop("share_cnn_encoders", None)
     alg.pop("check_for_nan", None)
     alg.pop("use_mixed_precision", None)
+    alg.pop("use_cuda_graph", None)
 
     # --- runner: strip v5/v6-only fields -------------------------------------
     out.pop("check_for_nan", None)
@@ -261,6 +298,7 @@ def translate_runner_dict_to_v4(runner_dict: dict) -> dict:
     alg = out.get("algorithm", {})
     alg.pop("check_for_nan", None)
     alg.pop("use_mixed_precision", None)
+    alg.pop("use_cuda_graph", None)
 
     # --- runner: strip v5/v6-only fields -------------------------------------
     out.pop("check_for_nan", None)
