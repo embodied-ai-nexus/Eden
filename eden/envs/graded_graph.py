@@ -650,7 +650,7 @@ class MaskedSceneResetFastPath:
             if not isinstance(item, ArrayItem) or item.kind != DataKind.STATE:
                 continue
             # Genesis registers errno outside its field schema, so it has no envs_axis.
-            # clear_errno semantics below zero it alongside the latched flags.
+            # Clear the sticky flags separately, as Genesis does in clear_errno.
             if item.name not in saved_arrays or item.array is self._rigid_solver._errno:
                 continue
             live = misc.qd_to_torch(item.array, copy=False)
@@ -667,18 +667,11 @@ class MaskedSceneResetFastPath:
             self._pairs.append((live, saved.contiguous(), mask_shape))
             self._arrays.append(item.array)
 
-        # Also zero per-env sim step counter and latched errno.
-        self._zero_1d: list[torch.Tensor] = [self._sim._steps]
-        errno = getattr(self._rigid_solver, "_errno", None)
-        if errno is not None:
-            errno_t = misc.qd_to_torch(errno, copy=False)
-            if errno_t is not None and errno_t.is_cuda and errno_t.shape == (self._num_envs,):
-                self._zero_1d.append(errno_t)
-        latched = getattr(self._rigid_solver, "_errno_latched", None)
-        if isinstance(latched, torch.Tensor) and latched.is_cuda and latched.shape == (self._num_envs,):
-            self._zero_1d.append(latched)
-        if not gs.use_zerocopy:
+        errno = misc.qd_to_torch(self._rigid_solver._errno, copy=False)
+        if not gs.use_zerocopy or errno is None or not errno.is_cuda or errno.shape != (self._num_envs,):
             self._supported = False
+            return
+        self._zero_1d = (self._sim._steps, errno)
 
     @property
     def supported(self) -> bool:

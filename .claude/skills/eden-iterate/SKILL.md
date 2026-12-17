@@ -19,8 +19,10 @@ agents that read images rather than video, and Eden's frame and reset pitfalls w
 - Write each stage as one script under the user's workspace (or `examples/` when it is meant to ship) that builds
   the scene, acts, measures the result and prints it. Run it with a timeout:
   `timeout 300 uv run python stage_1.py`. Never put multi-line code in `python -c`.
-- For a registered task, stage 0 is `eden smoke --task <name>`: it runs every term's `build()` and catches a bad
-  name in seconds.
+- Before running stage 0 on a new machine, sandbox, or offline cache, run
+  `eden doctor --task <name> [--renderer <name>] [--offline] [--cpu] --json` (read-only, no Genesis init).
+- For a registered task, stage 0 is `eden smoke --task <name>` (add `--result-json` for structured output): it runs
+  every term's `build()` and catches a bad name in seconds.
 - After each stage, decide from the measured result whether to move on. On a failure, find in the trajectory where
   it went wrong, fix the code, re-measure the scene, and go back to the first stage whose goal no longer holds.
 
@@ -32,6 +34,9 @@ agents that read images rather than video, and Eden's frame and reset pitfalls w
 - A 3D replay anyone can scrub in a browser (the `vis` extra):
   `from eden.extensions.visualization.viser import ViserViewer`, `ViserViewer(env, enable_gui=False)`,
   `viewer.start_recording("run.html")`, `viewer.update()` per step, `viewer.stop_recording()`.
+- For contact-rich stage failures (grasping, slipping, twisting), record per-entity states and pair contacts with
+  `StageDiagnosticRecorder` in `eden.utils.stage_replay` (net force vs. summed contact load + first-failure window),
+  and run counterfactual physics checks with `reexecute_stage()` rather than kinematic `replay_visual()`.
 - To inspect a video, extract frames, for example `ffmpeg -i run.mp4 -vf fps=4 frames/%03d.png`, and read a handful
   of them. An `.mp4` cannot be read directly.
 

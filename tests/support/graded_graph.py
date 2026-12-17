@@ -322,7 +322,6 @@ def _masked_reset() -> dict:
         and item.name in env.reset_state.solvers["RigidSolver"].arrays
     }
     live["steps"] = env.scene.sim._steps
-    live["latched"] = solver._errno_latched
     live["force"] = qd_to_torch(solver.dyn_state.links.contact_force, copy=False)
     collider = solver.collider.collider_state
     live["contacts"] = qd_to_torch(collider.n_contacts, copy=False)
@@ -338,6 +337,7 @@ def _masked_reset() -> dict:
     # Exercise vector components and counters that are normally zero for a free box.
     live["dyn_state.links.cfrc_input_ang"].fill_(1)
     live["n_constraints_equality"].fill_(2)
+    live["errno"].fill_(1)  # Genesis 1.6 keeps errors in the solver until each row resets.
     before = {k: v.clone() for k, v in live.items()}
     for mask in (ids < 0, ids % 2 == 0, ids >= 0):
         for key, value in live.items():

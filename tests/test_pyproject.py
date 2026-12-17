@@ -31,15 +31,15 @@ def test_nyx_extra_is_platform_gated():
 
 
 def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_pinned_genesis():
-    """Every plugin before 0.1.12 declares `genesis-world < 1.5.0` and reads render state that 1.5.0 moved.
+    """Every plugin before 0.1.13 declares `genesis-world < 1.6.0`.
 
     uv resolves ONE universal lockfile, so one of those makes `uv sync` fail for every user rather than only for the
-    ones who asked for the extra. 0.1.12 declares `genesis-world ~= 1.5.0`, and `examples/recipes/mochi/_nyx.py`
+    ones who asked for the extra. 0.1.13 declares `genesis-world ~= 1.6.0`, and `examples/recipes/mochi/_nyx.py`
     patches its internals by name.
     """
     plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.10")
-    assert plugin.contains("0.1.12")
+    assert not plugin.contains("0.1.12")
+    assert plugin.contains("0.1.13")
 
 
 def test_nyx_extra_floors_the_renderer_at_the_one_the_plugin_pins():

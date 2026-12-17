@@ -72,7 +72,7 @@ class SensorOptions(ConfigurableOptions):
         cur = tuple(self.sensor.track_link_idx)
         # ``track_link_idx`` is resolved from ``track_link_names`` during env build. Preserve any
         # non-placeholder values if this model is revalidated after build or after an in-process reload.
-        if len(cur) != n and not any(idx != 0 for idx in cur):
+        if not any(idx != 0 for idx in cur) and (len(cur) != n or not isinstance(self.sensor.track_link_idx, tuple)):
             self.sensor = self.sensor.model_copy(update={"track_link_idx": tuple(0 for _ in range(n))})
         return self
 

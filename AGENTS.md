@@ -9,6 +9,7 @@ Robotics RL simulation framework built on Genesis. Vectorized environments for r
 - Use `uv run` for all Python execution (scripts, tests, linting).
 - Always use absolute imports in non-`__init__.py` modules (`from eden.managers.reward_manager import ...`, not relative). Relative imports are fine in `__init__.py` for package re-exports.
 - Circular imports are broken with `TYPE_CHECKING` guards, and managers import lazily inside `_load_managers()` — keep both patterns when adding a manager or a heavy import.
+- **Preflight first**: before debugging env, version, renderer, GPU, or offline-asset failures, run `uv run eden doctor [--task <name>] [--renderer <name>] [--offline] [--cpu] --json` (read-only, never initializes Genesis or downloads). Pass `--result-json [PATH]` to `eden list`, `smoke`, `audit`, `doctor`, or `examples list/smoke` for a uniform JSON envelope with `status`, `reason_code`, and `next_actions` (logs stay on `stderr`).
 - **Testing**: tests mirror `eden/` (`tests/<path>/test_<module>.py`) and are Detroit style — real options, managers, entities and built envs, test doubles only at hardware/network/clock boundaries → `docs/guides/testing.md`. Run per-file: `uv run pytest tests/<path>/test_X.py`.
 - **Geometry / quaternion / frame math**: import the helpers, never re-implement them at the call site. Prefer a `genesis.utils.geom` function with an exact torch equivalent; `eden.utils.geom` re-exports that quaternion/pose-transform family as the same objects and adds the rest (`quat_mul`, `subtract_frame_transforms`, …). If an op is missing from both, add it to `eden.utils.geom` and pin it in `tests/utils/test_geom.py` — do not inline a one-off. `genesis.utils.geom`'s numba/numpy-only converters are not torch drop-ins.
 
@@ -106,7 +107,11 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Camera recording contract | `Camera.start_recording` in `eden/entities/camera.py` |
 | Painting task state the scene doesn't render (ink, marks) onto a camera's frames | module docstring of `eden/entities/camera_overlays.py` |
 | Writing and running examples | `examples/AGENTS.md` |
-| Checking a robot or object asset for physics problems (`eden audit`: mass, armature fill, limits, self-contact, settle, hold) | `docs/reference/cli.md` ("eden audit"), `eden/utils/asset_audit.py` |
+| Preflight diagnostics (`eden doctor`) and uniform `--result-json` CLI envelopes | `eden/utils/doctor.py`, `eden/utils/cli/result.py` |
+| Checking a robot, object, or composite rig for physics problems (`eden audit [--assembled]`: mass, armature fill, limits, welds, covers, self-contact, settle, hold) | `docs/reference/cli.md` ("eden audit"), `eden/utils/asset_audit.py` |
+| Headless 2-frame Nyx moving-image smoke probe (subprocess stage capture, blank/static frame detection) | `eden/utils/nyx_smoke.py`, `examples/recipes/rendering/minimal_nyx.py` |
+| Named-entity stage contact-pair diagnostics and counterfactual replay (`StageDiagnosticRecorder`, `replay_visual`, `reexecute_stage`) | `eden/utils/stage_replay.py` |
+| Auditable episode provenance linked from `run.json` (`EpisodeProvenanceTracker`, `evaluate_unassisted_claim`, `write_episode_record`) | `eden/utils/episode_provenance.py`, `eden/utils/run_manifest.py` |
 | Robot workflows as agent skills: staged iteration, RL task authoring, scripted manipulation, MuJoCo sim-to-sim gate, hardware bring-up, asset audit | `.claude/skills/eden-{iterate,rl-task,manipulation,sim2sim,hardware-bringup,asset-audit}/SKILL.md` (plain Markdown; any agent can read them) |
 
 Three facts worth having before you open any of them:
