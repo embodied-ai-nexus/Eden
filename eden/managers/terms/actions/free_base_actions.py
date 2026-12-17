@@ -174,7 +174,7 @@ class FreeBasePoseController(ActionTerm):
 
     @property
     def needs_substep_apply(self) -> bool:
-        return False
+        return type(self).apply_actions is not FreeBasePoseController.apply_actions
 
     def apply_actions(self) -> None:
         self.verify_command_shape(self._processed_action)

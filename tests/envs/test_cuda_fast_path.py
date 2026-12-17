@@ -81,6 +81,13 @@ def test_needs_substep_apply_for_joint_controllers():
     assert object.__new__(BinaryJointController).needs_substep_apply is False
     assert object.__new__(OperationalSpaceController).needs_substep_apply is True
 
+    # Subclasses that override apply_actions() (e.g. Mochi's _PinningGripper) must still run every substep.
+    class _CustomBinaryGripper(BinaryJointController):
+        def apply_actions(self) -> None:
+            super().apply_actions()
+
+    assert object.__new__(_CustomBinaryGripper).needs_substep_apply is True
+
 
 def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
     assert UniformVelocityCommand._resample_accepts_empty_mask is True

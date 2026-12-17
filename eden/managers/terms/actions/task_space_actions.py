@@ -209,7 +209,7 @@ class DifferentialIKController(ActionTerm):
 
     @property
     def needs_substep_apply(self) -> bool:
-        return False
+        return type(self).apply_actions is not DifferentialIKController.apply_actions
 
     def apply_actions(self) -> None:
         self.entity.control_dofs_pos(self._processed_action, dofs_idx_local=self.genesis_dofs_idx)
