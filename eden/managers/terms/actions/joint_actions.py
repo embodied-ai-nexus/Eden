@@ -544,25 +544,27 @@ class _JointPDControllerBase(ActionTerm):
             )
             self._delta_reference[:] = self.entity.get_dofs_pos(dofs_idx_local=delta_idx)
         if self._accumulated_target is None:
-            self._processed_action = self._compute_pos_target(self._raw_action)
+            target = self._compute_pos_target(self._raw_action)
         else:
             # ReferenceSource.ACCUMULATE: integrate raw * scale (build rejects a non-zero offset,
             # and no reference applies) onto the running target and clamp it to the soft joint
             # limits, in place to keep the hot path allocation-free. The joint-position offset is
             # added to the result, never integrated.
             self._accumulated_target.add_(self._raw_action * self._scale).clamp_(self._target_lower, self._target_upper)
-            self._processed_action = self._accumulated_target
+            target = self._accumulated_target
             if self._mimic_cols is not None:
-                self._processed_action = self._expand_mimic(self._processed_action)
+                target = self._expand_mimic(target)
             if self._dofs_pos_offset is not None:
-                self._processed_action = self._processed_action + self._dofs_pos_offset
+                target = target + self._dofs_pos_offset
 
         # Apply the control-step modifiers (e.g., envelope clip, backlash). A delay is not one of
         # them: it acts per physics step, in `_applied_command`.
         # The target is already absolute (delta + dofs_pos), so state-dependent
         # modifiers (e.g. EnvelopeClip) receive correct absolute joint positions.
         if self._modifier is not None:
-            self._processed_action = self._modifier.modify_processed_action(self._processed_action)
+            target = self._modifier.modify_processed_action(target)
+        # Write in place so CUDA graphs watching `_processed_action` keep a fixed buffer address.
+        self._processed_action.copy_(target)
 
     def _applied_command(self) -> torch.Tensor:
         """``processed_action`` as the actuator acts on it during this physics step.

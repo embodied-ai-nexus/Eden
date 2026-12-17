@@ -135,6 +135,7 @@ class ParkourProprio(ObservationTerm):
         self._contact_filt = torch.zeros_like(self._last_contacts)
         self._delta_yaw = torch.zeros(num_envs, device=self.device)
         self._delta_next_yaw = torch.zeros(num_envs, device=self.device)
+        self._step_tick = torch.zeros((), dtype=torch.long, device=self.device)
         self._obs_dim = 53
         self._history_buffer = torch.zeros(num_envs, self.history_steps, self._obs_dim, device=self.device)
         self._history_out = torch.zeros_like(self._history_buffer)
@@ -150,11 +151,13 @@ class ParkourProprio(ObservationTerm):
         self._contact_filt.copy_(contact | self._last_contacts)
         self._last_contacts.copy_(contact)
 
-        if self._env.common_step_counter % self.update_interval == 0:
-            yaw = entity.get_heading()
-            # NOT wrapped — matches the source.
-            self._delta_yaw.copy_(self._command.target_yaw - yaw)
-            self._delta_next_yaw.copy_(self._command.next_target_yaw - yaw)
+        # Device-side cadence check (avoids reading `env.common_step_counter` on host inside CUDA graph capture).
+        self._step_tick.add_(1)
+        due = (self._step_tick % self.update_interval) == 0
+        yaw = entity.get_heading()
+        # NOT wrapped — matches the source.
+        torch.where(due, self._command.target_yaw - yaw, self._delta_yaw, out=self._delta_yaw)
+        torch.where(due, self._command.next_target_yaw - yaw, self._delta_next_yaw, out=self._delta_next_yaw)
 
         # Pre-append snapshot: the exposed history excludes the current frame.
         self._history_out.copy_(self._history_buffer)
@@ -257,11 +260,13 @@ class ParkourScanDots(GridScanDots):
         # Pre-allocated and updated with copy_ (never rebound) so reset() can mutate it
         # outside inference mode after the tick wrote it inside.
         self._scan = torch.zeros(self.num_envs, scan_dim, device=self.device)
+        self._step_tick = torch.zeros((), dtype=torch.long, device=self.device)
 
     def post_physics_refresh(self) -> None:
-        if self._env.common_step_counter % self.update_interval == 0:
-            raw = super().compute()  # terrain_z - base_z
-            self._scan.copy_(torch.clip(-raw - 0.3, -1.0, 1.0))
+        self._step_tick.add_(1)
+        due = (self._step_tick % self.update_interval) == 0
+        raw = super().compute()  # terrain_z - base_z
+        torch.where(due, torch.clip(-raw - 0.3, -1.0, 1.0), self._scan, out=self._scan)
 
     def compute(self, *args, **kwargs) -> torch.Tensor:
         return self._scan

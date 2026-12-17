@@ -208,11 +208,6 @@ BED_POS = (0.3, 0.19, 0.2286)
 class AssistMimicBedConfig(AssistMimicConfig):
     """AssistMimic's HHI-Assist task: helping a recipient out of bed (``env_im_hhi-assist.yaml``)."""
 
-    # Disabled until ``_retargeted`` in ``custom_terms/observations.py`` is made CUDA-graph-safe.
-    env_options: EnvOptions = AssistMimicConfig.model_fields["env_options"].default.model_copy(
-        update={"cuda_graph_options": None}
-    )
-
     scene_options: SceneOptions = SceneOptions(
         plane=PlaneOptions(),
         caregiver=PhcSmplHumanoid(color=CAREGIVER_COLOR),
