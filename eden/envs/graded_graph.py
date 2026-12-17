@@ -10,6 +10,13 @@ take ~70 µs.
 
 A graph replays kernels, not Python, so it is only right for code that keeps its state in tensors it writes
 in place, and reads no value back to the host — which is the term contract (``docs/guides/terms.md``).
+
+For inputs that require host scheduling or a simulator kernel outside PyTorch's stream, a term may define
+``prepare_graded_graph()`` or ``prepare_observation_graph()``. Write only the term's fixed input buffers here.
+The graded hook runs once per control step before metrics, including warmup. The observation hook runs after
+interval events, before capture and each replay. Validation shares those inputs across its two passes.
+Keep the eager path working independently when graphs are disabled.
+
 :class:`GradedPhaseGraph` does not take that on trust (its settings are
 :class:`~eden.options.envs.CudaGraphOptions`):
 
@@ -168,6 +175,10 @@ class GradedPhaseGraph:
             manager.sync_device_fields()
         self._env.sync_device_fields()
         replaced = self._replaced_terms()
+        # Host schedules and off-stream simulator reads must run once per real step,
+        # including warmup, outside both capture and the extra validation pass.
+        for prepare in self._prepare_inputs:
+            prepare()
         fingerprint = self._baked_fingerprint()
         if self._graph is None:
             if self._steps <= self._options.warmup_steps:
@@ -229,10 +240,14 @@ class GradedPhaseGraph:
 
     def _resolve_terms(self) -> list[tuple[str, Any, tuple[str, ...]]]:
         """Every graded term, as ``(label, term, the names of the configured fields a capture bakes in)``."""
-        return [
+        terms = [
             (_term_label(kind, name), term, term.fingerprint_names(exclude=manager.device_synced_fields))
             for kind, name, manager, term in _graded_terms(self._env)
         ]
+        self._prepare_inputs = [
+            term.prepare_graded_graph for _, term, _ in terms if hasattr(term, "prepare_graded_graph")
+        ]
+        return terms
 
     def _replaced_terms(self) -> list[str]:
         """Re-resolve the graded terms if one was added, removed or replaced since they were resolved; say so.
@@ -441,6 +456,11 @@ class ObservationPhaseGraph:
         self._steps = 0
         self._recaptures: list[int] = []
         self._obs_terms = self._resolve_obs_terms()
+        self._prepare_inputs = [
+            term.prepare_observation_graph
+            for _, term, _ in self._obs_terms
+            if hasattr(term, "prepare_observation_graph")
+        ]
         self._links: list[tuple[str, Any, Any, Any]] = []
         self._leaves: list[tuple[str, Any, Any, tuple]] = []
 
@@ -472,9 +492,18 @@ class ObservationPhaseGraph:
         self._steps += 1
         self._env.sync_device_fields()
         fingerprint = self._baked_fingerprint()
+        if self._graph is None and self._steps <= self._options.warmup_steps:
+            return self._env.observation_manager.compute(update_history=True)
+        # Genesis lazily runs forward kinematics after masked pose writes. Flush it
+        # here so the graph neither captures a transient reset mask nor skips the
+        # off-stream refresh when a later reset moves a different set of links.
+        solver = self._env.rigid_solver
+        if solver is not None and solver.is_active:
+            solver.changelog.refresh(solver.dyn_state.links.pos)
+        # Interval events may have changed simulator parameters since post_reset.
+        for prepare in self._prepare_inputs:
+            prepare()
         if self._graph is None:
-            if self._steps <= self._options.warmup_steps:
-                return self._env.observation_manager.compute(update_history=True)
             return self._capture(fingerprint)
         changed: list[str] = []
         assert self._fingerprint is not None

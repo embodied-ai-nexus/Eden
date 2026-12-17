@@ -94,6 +94,13 @@ def test_a_task_replays_its_graded_phase_as_its_eager_step_computes_it(task):
 
 @requires_cuda
 @pytest.mark.slow
+@pytest.mark.parametrize("task", ["homie", "extreme_parkour_teacher", "assistmimic_bed", "piano", "omnireset"])
+def test_default_graphs_survive_changing_reset_masks_and_scheduled_updates(task):
+    assert _run("task_replay", task) == {"captures": 1, "observation_recaptures": 0}
+
+
+@requires_cuda
+@pytest.mark.slow
 @pytest.mark.parametrize("scenario", ["field_change", "rebind", "rebind_holder", "env_constant", "term_replaced"])
 def test_a_baked_in_value_or_a_rebound_buffer_changed_after_validation_re_captures(scenario):
     """Long after the replays were validated: a configured field changed, a buffer the graph reads rebound to a

@@ -9,6 +9,7 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   captures ran (a weight is read from the device, so it needs none) and whether the doubled weight reached
   the replayed reward. Every capture, and the replays after it, are checked against eager runs by the graph
   itself, so finishing without an error is the equivalence result.
+* ``task_replay TASK`` — exercise both default graphs across changing reset masks and scheduled updates.
 * ``masked_reset`` — compare the graphed rigid restore with Genesis on identical state for three mask shapes.
 * ``observation_replay`` — compare history windows with eager previews across partial resets.
 * ``python_state`` — a box env whose reward reads a Python counter it advances in ``compute()``. Reports the
@@ -394,6 +395,49 @@ def _observation_replay() -> dict:
     return {"replays": replays}
 
 
+def _task_replay(task: str) -> int:
+    import torch
+
+    from eden.envs.base import env_class_for_config
+    from eden.tasks import TASK_REGISTRY
+
+    cfg = TASK_REGISTRY.build(task)
+    cfg.env_options.num_envs = 32
+    parkour = task == "extreme_parkour_teacher"
+    if parkour:
+        cfg.env_options.batch_dofs_info = True
+    env = env_class_for_config(cfg).from_config(cfg, show_viewer=False)
+    env.build()
+    if parkour:
+        env.load_state_dict({"common_step_counter": 24})
+    env.reset(seed=0)
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    with torch.inference_mode():
+        for step in range(20):
+            if step >= 6:
+                env.episode_length_buf[step % 4] = env.max_episode_length - 1
+            obs, *_ = env.step(action)
+            if task in ("assistmimic_bed", "piano") and step in (7, 18):
+                # Pose writes during reset invalidate Genesis' derived link state.
+                # Check the replay before any eager read can refresh those links.
+                eager = env.observation_manager.compute(update_history=False)
+                torch.testing.assert_close(obs, eager)
+            if parkour and step == 0:
+                assert obs["policy"][:, 53:185].abs().max() > 0  # scan due on restored step 25
+        graph = env._obs_graph
+        assert graph is not None and graph._graph is not None
+        if parkour:
+            # An interval event can write gains after post_reset, immediately before observations.
+            robot = env.entities["robot"]
+            kp = robot.default_dofs_kp.expand(env.num_envs, -1)
+            robot.set_dofs_kp(kp * 1.2, dofs_idx_local=robot.dofs_idx_local)
+            replayed = graph()["policy"][:, 199:211].clone()
+            eager = env.observation_manager.compute()["policy"][:, 199:211]
+            assert eager.abs().max() > 0.1
+            torch.testing.assert_close(replayed, eager, rtol=0, atol=0)
+    return len(graph._recaptures)
+
+
 def main(scenario: str, task: str | None) -> None:
     import eden as en  # isort: skip  # before genesis and torch (DDP import order)
     import genesis as gs
@@ -417,6 +461,11 @@ def main(scenario: str, task: str | None) -> None:
         _register_probe_terms()
         result = _masked_reset() if scenario == "masked_reset" else _observation_replay()
         print("RESULT " + json.dumps(result))
+        return
+
+    if scenario == "task_replay":
+        recaptures = _task_replay(task)
+        print("RESULT " + json.dumps({"captures": captures, "observation_recaptures": recaptures}))
         return
 
     if scenario == "task":
@@ -509,7 +558,7 @@ def main(scenario: str, task: str | None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("scenario", choices=("task", "masked_reset", "observation_replay", *BOX_REWARDS))
+    parser.add_argument("scenario", choices=("task", "task_replay", "masked_reset", "observation_replay", *BOX_REWARDS))
     parser.add_argument("task", nargs="?")
     args = parser.parse_args()
     main(args.scenario, args.task)

@@ -92,14 +92,14 @@ class GainScale(ObservationTerm):
         self._guard_conflicting_gain_events()
         self._warn_zero_baseline_dofs(entity)
         self._buf = torch.zeros(self.num_envs, 2 * self._kp0.shape[-1], dtype=torch.float32, device=self.device)
-        self._refresh()
 
     def _ensure_2d(self, t: torch.Tensor) -> torch.Tensor:
         """Normalize ``(ndof,)`` / ``(1, ndof)`` / ``(num_envs, ndof)`` to 2D."""
         t = torch.as_tensor(t, device=self.device, dtype=torch.float32)
         return t if t.ndim == 2 else t.unsqueeze(0)
 
-    def _refresh(self) -> None:
+    def prepare_observation_graph(self) -> None:
+        """Stage Genesis gain getters on their own stream before capture and each replay."""
         entity = self.resolve_entity(self.entity_name)
         kp = entity.get_dofs_kp()
         kd = entity.get_dofs_kd()
@@ -109,14 +109,9 @@ class GainScale(ObservationTerm):
         )
         self._buf.copy_(dev.float())
 
-    def post_reset(self, envs_idx: slice | torch.Tensor | None = None) -> None:
-        self._refresh()
-
     def compute(self) -> torch.Tensor:
-        # Genesis' gain getters launch outside PyTorch's CUDA stream; during graph capture return
-        # the buffer refreshed on build/post_reset (gains are episode-constant between resets).
         if not (self._buf.is_cuda and torch.cuda.is_current_stream_capturing()):
-            self._refresh()
+            self.prepare_observation_graph()
         return self._buf
 
     @staticmethod
