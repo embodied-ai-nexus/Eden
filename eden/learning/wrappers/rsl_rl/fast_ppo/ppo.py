@@ -59,6 +59,7 @@ class FastPPO(PPO):
             # 0-dim CUDA learning rate tensor so adaptive KL updates stay 100% on-device inside
             # the CUDA graph with fused + capturable Adam.
             self._lr_tensor = torch.tensor(float(self.learning_rate), dtype=torch.float32, device=self._device_obj)
+            self._last_synced_lr = float(self.learning_rate)
             params = list(dict.fromkeys(chain(self.actor.parameters(), self.critic.parameters())))
             self.optimizer = torch.optim.Adam(params, lr=self._lr_tensor, fused=True, capturable=True)
             self._val_loss_acc = torch.zeros((), dtype=torch.float32, device=self._device_obj)
@@ -94,6 +95,7 @@ class FastPPO(PPO):
                 if isinstance(state.get("step"), torch.Tensor):
                     state["step"] = state["step"].to(self._device_obj)
             self.learning_rate = float(self._lr_tensor.item())
+            self._last_synced_lr = self.learning_rate
         return resumed
 
     def _act_body(self, obs: TensorDict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
@@ -226,6 +228,10 @@ class FastPPO(PPO):
         if not self._fast_cuda:
             return super().update()
 
+        if float(self.learning_rate) != self._last_synced_lr:
+            self._lr_tensor.fill_(float(self.learning_rate))
+            self._last_synced_lr = float(self.learning_rate)
+
         self._val_loss_acc.zero_()
         self._surr_loss_acc.zero_()
         self._ent_loss_acc.zero_()
@@ -314,6 +320,7 @@ class FastPPO(PPO):
         ).tolist()
         mean_value_loss, mean_surrogate_loss, mean_entropy_loss, lr_val, mean_std = scalars
         self.learning_rate = float(lr_val)
+        self._last_synced_lr = self.learning_rate
 
         self.storage.clear()
         return (

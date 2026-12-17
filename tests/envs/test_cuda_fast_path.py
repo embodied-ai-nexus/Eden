@@ -76,3 +76,97 @@ def test_needs_substep_apply_for_joint_controllers():
 def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
     assert UniformVelocityCommand._resample_accepts_empty_mask is True
     assert InHandReorientCommand._resample_accepts_empty_mask is True
+
+
+def test_observation_phase_graph_term_fingerprint_tracks_scale_and_clip():
+    class _FakeOpts:
+        clip = (-10.0, 10.0)
+
+    class _FakeTerm:
+        def __init__(self) -> None:
+            self._options = _FakeOpts()
+            self._resolved_scale: float | torch.Tensor | None = None
+            self.threshold = 1.0
+
+        def configured_fingerprint(self, names: tuple[str, ...]) -> tuple:
+            return tuple((n, getattr(self, n)) for n in names)
+
+    term = _FakeTerm()
+    fp0 = ObservationPhaseGraph._term_obs_fingerprint(term, ("threshold",))
+
+    term._resolved_scale = 2.0
+    fp1 = ObservationPhaseGraph._term_obs_fingerprint(term, ("threshold",))
+    assert fp1 != fp0
+
+    term._resolved_scale = torch.tensor([1.0, 2.0])
+    fp2 = ObservationPhaseGraph._term_obs_fingerprint(term, ("threshold",))
+    assert fp2 != fp1
+
+    term._resolved_scale = torch.tensor([1.0, 2.0])  # new storage address
+    fp3 = ObservationPhaseGraph._term_obs_fingerprint(term, ("threshold",))
+    assert fp3 != fp2
+
+    term._options.clip = (-5.0, 5.0)
+    fp4 = ObservationPhaseGraph._term_obs_fingerprint(term, ("threshold",))
+    assert fp4 != fp3
+
+
+def test_motion_phase_graph_watches_timestamp_data_and_motion_ids():
+    class _RefData:
+        def __init__(self) -> None:
+            self.dofs_pos = torch.zeros(4, 3)
+
+    class _MotionTerm:
+        def __init__(self) -> None:
+            self._motion_ids = torch.zeros(4, dtype=torch.long)
+
+    class _MotionMgr:
+        def __init__(self) -> None:
+            self._timestamp = torch.zeros(4)
+            self._frame_interval_s = torch.ones(4)
+            self._data = {"robot": _RefData()}
+            self._terms = {"main": _MotionTerm()}
+
+    mm = _MotionMgr()
+    graph = object.__new__(MotionPhaseGraph)
+    graph._motion_manager = mm  # type: ignore[assignment]
+
+    addrs0 = graph._current_input_addrs()
+    names = [name for name, _ in addrs0]
+    assert "motion_manager._timestamp" in names
+    assert "motion_manager._frame_interval_s" in names
+    assert "motion_manager._data['robot'].dofs_pos" in names
+    assert "motion_manager._terms['main']._motion_ids" in names
+
+    mm._data["robot"].dofs_pos = torch.zeros(4, 3)
+    assert graph._current_input_addrs() != addrs0
+
+
+def test_masked_reset_log_filter_drops_zero_reset_entries():
+    from eden.envs.wrappers.rsl_rl_env import MaskedResetLogFilterMixin
+
+    logged_ep_extras: list = []
+
+    class _FakeLogger:
+        def __init__(self) -> None:
+            self._pending_sums = [
+                (torch.tensor([False, False]), torch.zeros(2)),
+                (torch.tensor([True, False]), torch.ones(2)),
+                (torch.tensor([False, False]), torch.zeros(2)),
+            ]
+            self.ep_extras = [{"r": 0.0}, {"r": 5.0}, {"r": 0.0}]
+
+        def log(self, *args, **kwargs) -> None:
+            logged_ep_extras.extend(self.ep_extras)
+
+    class _BaseRunner:
+        def __init__(self) -> None:
+            self.logger = _FakeLogger()
+            self.env = type("_Env", (), {"unwrapped": type("_U", (), {"_masked_reset": object()})()})()
+
+    class _Runner(MaskedResetLogFilterMixin, _BaseRunner):
+        pass
+
+    runner = _Runner()
+    runner.logger.log()
+    assert logged_ep_extras == [{"r": 5.0}]

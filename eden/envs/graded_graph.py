@@ -425,9 +425,9 @@ class GradedPhaseGraph:
 class ObservationPhaseGraph:
     """Run phase 19 (``observation_manager.compute(update_history=True)``) from a CUDA graph.
 
-    Uses the same capture, input-binding watch and re-capture-storm protection as
-    :class:`GradedPhaseGraph`, targeting the observation phase (often 8–19% of ``env.step()``
-    wall time across locomotion, mimic, and dexterous manipulation tasks).
+    Uses the same capture, configured-field fingerprinting, input-binding watch and re-capture-storm
+    protection as :class:`GradedPhaseGraph`, targeting the observation phase (often 8–19% of
+    ``env.step()`` wall time across locomotion, mimic, and dexterous manipulation tasks).
     """
 
     def __init__(self, env: RLEnvBase, options: CudaGraphOptions) -> None:
@@ -439,11 +439,32 @@ class ObservationPhaseGraph:
         self._options = options
         self._graph: torch.cuda.CUDAGraph | None = None
         self._outputs: dict[str, torch.Tensor | dict[str, torch.Tensor]] | None = None
-        self._env_fingerprint: tuple | None = None
+        self._fingerprint: tuple[tuple, tuple] | None = None
         self._steps = 0
         self._recaptures: list[int] = []
+        self._obs_terms = self._resolve_obs_terms()
         self._links: list[tuple[str, Any, Any, Any]] = []
         self._leaves: list[tuple[str, Any, Any, tuple]] = []
+
+    def _resolve_obs_terms(self) -> list[tuple[str, Any, tuple[str, ...]]]:
+        obs_mgr = self._env.observation_manager
+        terms: list[tuple[str, Any, tuple[str, ...]]] = []
+        for group_name, names in obs_mgr._group_obs_term_names.items():
+            for term_name, term in zip(names, obs_mgr._group_obs_terms[group_name], strict=True):
+                terms.append((f"observation.{group_name}.{term_name}", term, term.fingerprint_names()))
+        return terms
+
+    @staticmethod
+    def _term_obs_fingerprint(term: Any, names: tuple[str, ...]) -> tuple:
+        scale = getattr(term, "_resolved_scale", None)
+        scale_fp = ("tensor", _address(scale)) if isinstance(scale, torch.Tensor) else ("scalar", frozen_value(scale))
+        clip_fp = frozen_value(getattr(term._options, "clip", None))
+        return (term.configured_fingerprint(names=names), scale_fp, clip_fp)
+
+    def _baked_fingerprint(self) -> tuple[tuple, tuple]:
+        terms = tuple(self._term_obs_fingerprint(term, names) for _, term, names in self._obs_terms)
+        env_fp = tuple(frozen_value(getattr(self._env, name, None)) for name in _ENV_CONSTANTS)
+        return terms, env_fp
 
     def __call__(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         with self._env.fixed_shape_query_scope():
@@ -452,16 +473,21 @@ class ObservationPhaseGraph:
     def _obs_step(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         self._steps += 1
         self._env.sync_device_fields()
-        env_fp = tuple(frozen_value(getattr(self._env, name, None)) for name in _ENV_CONSTANTS)
+        fingerprint = self._baked_fingerprint()
         if self._graph is None:
             if self._steps <= self._options.warmup_steps:
                 return self._env.observation_manager.compute(update_history=True)
-            return self._capture(env_fp)
+            return self._capture(fingerprint)
         changed: list[str] = []
-        if env_fp != self._env_fingerprint:
+        assert self._fingerprint is not None
+        (terms_now, env_now), (terms_then, env_then) = fingerprint, self._fingerprint
+        for (label, _, _), now, then in zip(self._obs_terms, terms_now, terms_then):
+            if now != then:
+                changed.append(f"{label} config/scale/clip")
+        if env_now != env_then:
             changed.extend(
                 f"env attribute '{name}'"
-                for name, now, then in zip(_ENV_CONSTANTS, env_fp, self._env_fingerprint)
+                for name, now, then in zip(_ENV_CONSTANTS, env_now, env_then)
                 if now != then
             )
         changed += self._rebound_inputs()
@@ -476,12 +502,12 @@ class ObservationPhaseGraph:
                     "Write tensor state in place, or set CudaGraphOptions(capture_observations=False)."
                 )
             self._recaptures = [*recent, self._steps]
-            return self._capture(env_fp)
+            return self._capture(fingerprint)
         self._graph.replay()
         assert self._outputs is not None
         return _clone_obs_tree(self._outputs)
 
-    def _capture(self, env_fp: tuple) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+    def _capture(self, fingerprint: tuple[tuple, tuple]) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
         self._graph, self._outputs = None, None
         graph = torch.cuda.CUDAGraph()
         reads = _ReadRecorder()
@@ -493,7 +519,7 @@ class ObservationPhaseGraph:
         finally:
             self._env.observation_manager._raw_cache.clear()
         graph.replay()
-        self._graph, self._env_fingerprint = graph, env_fp
+        self._graph, self._fingerprint = graph, fingerprint
         self._watch(reads.storages)
         assert self._outputs is not None
         return _clone_obs_tree(self._outputs)
@@ -533,9 +559,7 @@ def observations_graph_compatible(env: RLEnvBase) -> bool:
     for group_opt in obs_mgr._group_obs_options.values():
         if group_opt.nan_policy in ("warn", "error"):
             return False
-    if env.cameras:
-        return False
-    return True
+    return not env.cameras
 
 
 class MotionPhaseGraph:
@@ -548,12 +572,25 @@ class MotionPhaseGraph:
         self._motion_manager = motion_manager
         self._options = options
         self._graph: torch.cuda.CUDAGraph | None = None
-        self._input_addrs: tuple[tuple, ...] | None = None
+        self._input_addrs: tuple[tuple[str, tuple], ...] | None = None
         self._steps = 0
+        self._recaptures: list[int] = []
 
-    def _current_input_addrs(self) -> tuple[tuple, ...]:
+    def _current_input_addrs(self) -> tuple[tuple[str, tuple], ...]:
         mm = self._motion_manager
-        return (_address(mm._timestamp), _address(mm._frame_interval_s))
+        addrs: list[tuple[str, tuple]] = [
+            ("motion_manager._timestamp", _address(mm._timestamp)),
+            ("motion_manager._frame_interval_s", _address(mm._frame_interval_s)),
+        ]
+        for entity_name, ref_data in getattr(mm, "_data", {}).items():
+            for field_name, val in vars(ref_data).items():
+                if isinstance(val, torch.Tensor):
+                    addrs.append((f"motion_manager._data[{entity_name!r}].{field_name}", _address(val)))
+        for term_name, term in getattr(mm, "_terms", {}).items():
+            motion_ids = getattr(term, "_motion_ids", None)
+            if isinstance(motion_ids, torch.Tensor):
+                addrs.append((f"motion_manager._terms[{term_name!r}]._motion_ids", _address(motion_ids)))
+        return tuple(addrs)
 
     def __call__(self) -> None:
         self._steps += 1
@@ -562,6 +599,23 @@ class MotionPhaseGraph:
             if self._graph is None and self._steps <= self._options.warmup_steps:
                 self._motion_manager.fill_data()
                 return
+            if self._graph is not None:
+                assert self._input_addrs is not None
+                changed = [
+                    name
+                    for (name, now), (_, then) in zip(addrs, self._input_addrs)
+                    if now != then
+                ] or ["motion_manager buffers"]
+                window = self._options.recapture_window
+                recent = [step for step in self._recaptures if self._steps - step < window]
+                if len(recent) >= self._options.max_recaptures_per_window:
+                    shown = ", ".join(changed[:_SHOWN_DIFFERENCES])
+                    raise RuntimeError(
+                        f"EnvOptions.cuda_graph_options (motion): {shown} changed again at step {self._steps}, "
+                        f"exceeding max_recaptures_per_window={self._options.max_recaptures_per_window}. "
+                        "Write tensor state in place, or set CudaGraphOptions(capture_motion=False)."
+                    )
+                self._recaptures = [*recent, self._steps]
             self._graph = None
             graph = torch.cuda.CUDAGraph()
             try:

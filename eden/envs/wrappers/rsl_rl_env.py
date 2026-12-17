@@ -955,7 +955,13 @@ class MaskedResetLogFilterMixin:
         def _filtered_log(*log_args, **log_kwargs):
             pending = getattr(logger, "_pending_sums", None)
             ep_extras = getattr(logger, "ep_extras", None)
-            if pending and ep_extras and len(pending) == len(ep_extras):
+            if ep_extras and pending is None:
+                warn_once(
+                    "MaskedResetLogFilterMixin: rsl_rl Logger has no '_pending_sums' attribute; "
+                    "zero-reset ep_extras entries cannot be filtered, so logged Episode_Reward/* averages "
+                    "may be diluted. Set CudaGraphOptions(fast_masked_reset=False) to disable fast masked reset."
+                )
+            elif pending and ep_extras and len(pending) == len(ep_extras):
                 has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
                 logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
             return orig_log(*log_args, **log_kwargs)
