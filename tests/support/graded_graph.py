@@ -322,21 +322,23 @@ def _masked_reset() -> dict:
         and item.name in env.reset_state.solvers["RigidSolver"].arrays
     }
     live["steps"] = env.scene.sim._steps
-    live["force"] = qd_to_torch(solver.dyn_state.links.contact_force, copy=False)
+    live["dynamic"] = qd_to_torch(solver.dyn_info.equalities.n_dynamic_constraints, copy=False)
     collider = solver.collider.collider_state
     live["contacts"] = qd_to_torch(collider.n_contacts, copy=False)
-    for field in ("link_a", "link_b", "geom_a", "geom_b", "pos", "normal", "force", "penetration"):
+    for field in ("link_a_idx", "link_b_idx", "geom_a_idx", "geom_b_idx", "pos", "normal", "force", "penetration"):
         live[f"contact.{field}"] = qd_to_torch(getattr(collider.contact_data, field), copy=False)
-    for field in ("n_constraints", "n_constraints_equality", "n_constraints_frictionloss", "n_constraints_cone"):
+    for field in ("n_rows", "n_rows_equality", "n_rows_frictionloss", "n_rows_cone"):
         live[field] = qd_to_torch(getattr(solver.constraint_solver.constraint_state, field), copy=False)
 
     ids = torch.arange(env.num_envs, device=env.device)
     for _ in range(16):
         env.scene.step()
-    assert live["contacts"].any() and live["force"].any()
+    assert live["contacts"].any() and live["contact.force"].any()
+    solver.add_weld_constraint(env.entities["box"].links[0].idx, env.entities["plane"].links[0].idx)
+    assert live["dynamic"].all()
     # Exercise vector components and counters that are normally zero for a free box.
     live["dyn_state.links.cfrc_input_ang"].fill_(1)
-    live["n_constraints_equality"].fill_(2)
+    live["n_rows_equality"].fill_(2)
     live["errno"].fill_(1)  # Genesis 1.6 keeps errors in the solver until each row resets.
     before = {k: v.clone() for k, v in live.items()}
     for mask in (ids < 0, ids % 2 == 0, ids >= 0):

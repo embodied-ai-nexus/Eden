@@ -695,6 +695,14 @@ class MaskedSceneResetFastPath:
         else:
             self._graph.replay()
         self._rigid_solver.changelog.add(*self._arrays, envs_idx=mask)
+        # Genesis 1.6 stores runtime welds in model data outside the state checkpoint.
+        # As in RigidSolver.set_state, avoid marking an unchanged model dirty.
+        if self._rigid_solver._dynamic_constraints_tracker.is_modified():
+            from genesis.utils.misc import qd_to_torch
+
+            counts = self._rigid_solver.dyn_info.equalities.n_dynamic_constraints
+            qd_to_torch(counts, copy=False).masked_fill_(mask, 0)
+            self._rigid_solver.changelog.add(counts, envs_idx=mask)
         # Match RigidSolver.set_state. The collider needs the original counts to clear live slots
         # and link forces. Its Quadrants kernel must run outside torch's graph capture.
         self._rigid_solver.collider.clear(mask, reset_warm_start=False)
