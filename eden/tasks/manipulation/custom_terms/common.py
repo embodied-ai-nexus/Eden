@@ -43,6 +43,7 @@ def _grasp_point_w(
     docstring). A nonzero ``approach_offset`` (m) nudges the point further along the approach axis,
     from ``base_link`` through the grasp center.
     """
+
     def _compute() -> torch.Tensor:
         gripper: Entity = env.entities[gripper_name]
         key = (id(env), gripper_name, tuple(grasp_links))
@@ -70,9 +71,7 @@ def _grasp_point_w(
             pt = pt + approach_offset * direction
         return pt
 
-    return env.compute_once(
-        ("_grasp_point_w", gripper_name, tuple(grasp_links), approach_offset, base_link), _compute
-    )
+    return env.compute_once(("_grasp_point_w", gripper_name, tuple(grasp_links), approach_offset, base_link), _compute)
 
 
 def _object_pos_w(env: "EnvBase", object_name: str) -> torch.Tensor:

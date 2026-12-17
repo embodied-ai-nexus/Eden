@@ -80,9 +80,7 @@ class JointPositionOffsetEma(ImplicitPDController):
         # from the default pose rather than from a target the hand never tracked.
         torch.where(in_warmup, self._default_target, self._ema_target, out=self._ema_target)
         processed = (
-            self._modifier.modify_processed_action(self._ema_target)
-            if self._modifier is not None
-            else self._ema_target
+            self._modifier.modify_processed_action(self._ema_target) if self._modifier is not None else self._ema_target
         )
         self._processed_action.copy_(processed)
 

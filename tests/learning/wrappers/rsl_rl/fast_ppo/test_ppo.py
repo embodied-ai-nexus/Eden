@@ -7,7 +7,6 @@ import torch
 from tensordict import TensorDict
 
 from eden.learning.wrappers.rsl_rl.fast_ppo import RslRlFastPpoAlgorithmOptions
-from eden.learning.wrappers.rsl_rl.fast_ppo.ppo import FastPPO
 from eden.options.learning.rsl_rl.rl import (
     RslRlActorOptions,
     RslRlCriticOptions,
@@ -15,6 +14,7 @@ from eden.options.learning.rsl_rl.rl import (
     RslRlPpoAlgorithmOptions,
 )
 from eden.options.learning.rsl_rl.translate import (
+    detect_rsl_rl_version,
     translate_runner_dict,
     translate_runner_dict_to_v3,
     translate_runner_dict_to_v4,
@@ -37,9 +37,10 @@ def test_fast_ppo_options_for_inference_and_translation():
     assert raw["algorithm"]["use_mixed_precision"] is True
     assert raw["torch_compile_mode"] == "default"
 
-    d6 = translate_runner_dict(raw, algorithm=opt.algorithm)
-    assert d6["torch_compile_mode"] == "default"
-    assert d6["algorithm"]["use_mixed_precision"] is True
+    if detect_rsl_rl_version() >= (6, 0, 0):
+        d6 = translate_runner_dict(raw, algorithm=opt.algorithm)
+        assert d6["torch_compile_mode"] == "default"
+        assert d6["algorithm"]["use_mixed_precision"] is True
 
     for legacy in (translate_runner_dict_to_v3(raw), translate_runner_dict_to_v4(raw)):
         assert "torch_compile_mode" not in legacy
@@ -51,9 +52,11 @@ def test_fast_ppo_options_for_inference_and_translation():
     assert replay.learning_rate == pytest.approx(3e-4)
 
 
-def _make_fast_ppo(device: str) -> tuple[FastPPO, TensorDict]:
+def _make_fast_ppo(device: str) -> tuple[object, TensorDict]:
     from rsl_rl.models import MLPModel
     from rsl_rl.storage import RolloutStorage
+
+    from eden.learning.wrappers.rsl_rl.fast_ppo.ppo import FastPPO
 
     num_envs, obs_dim, act_dim, horizon = 8, 6, 3, 4
     obs = TensorDict({"policy": torch.randn(num_envs, obs_dim, device=device)}, batch_size=[num_envs], device=device)
@@ -85,6 +88,7 @@ def _make_fast_ppo(device: str) -> tuple[FastPPO, TensorDict]:
     return alg, obs
 
 
+@pytest.mark.skipif(detect_rsl_rl_version() < (6, 0, 0), reason="FastPPO needs rsl-rl-lib >= 6.0.0")
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],

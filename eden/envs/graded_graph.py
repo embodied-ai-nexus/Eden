@@ -432,9 +432,7 @@ class ObservationPhaseGraph:
 
     def __init__(self, env: RLEnvBase, options: CudaGraphOptions) -> None:
         if torch.device(env.device).type != "cuda":
-            raise ValueError(
-                f"ObservationPhaseGraph needs a CUDA device, got '{env.device}'."
-            )
+            raise ValueError(f"ObservationPhaseGraph needs a CUDA device, got '{env.device}'.")
         self._env = env
         self._options = options
         self._graph: torch.cuda.CUDAGraph | None = None
@@ -486,9 +484,7 @@ class ObservationPhaseGraph:
                 changed.append(f"{label} config/scale/clip")
         if env_now != env_then:
             changed.extend(
-                f"env attribute '{name}'"
-                for name, now, then in zip(_ENV_CONSTANTS, env_now, env_then)
-                if now != then
+                f"env attribute '{name}'" for name, now, then in zip(_ENV_CONSTANTS, env_now, env_then) if now != then
             )
         changed += self._rebound_inputs()
         if changed:
@@ -601,11 +597,9 @@ class MotionPhaseGraph:
                 return
             if self._graph is not None:
                 assert self._input_addrs is not None
-                changed = [
-                    name
-                    for (name, now), (_, then) in zip(addrs, self._input_addrs)
-                    if now != then
-                ] or ["motion_manager buffers"]
+                changed = [name for (name, now), (_, then) in zip(addrs, self._input_addrs) if now != then] or [
+                    "motion_manager buffers"
+                ]
                 window = self._options.recapture_window
                 recent = [step for step in self._recaptures if self._steps - step < window]
                 if len(recent) >= self._options.max_recaptures_per_window:
@@ -754,7 +748,9 @@ def _clone_obs_tree(obs: dict[str, Any]) -> dict[str, Any]:
     return {k: (_clone_obs_tree(v) if isinstance(v, dict) else v.clone()) for k, v in obs.items()}
 
 
-def _capture_error(exc: RuntimeError, *, phase: str = "graded phase (metric, termination and reward compute)") -> RuntimeError:
+def _capture_error(
+    exc: RuntimeError, *, phase: str = "graded phase (metric, termination and reward compute)"
+) -> RuntimeError:
     """The error to raise for a capture that failed with ``exc``, naming the term line it started at."""
     root, where = _first_failure(exc)
     if isinstance(root, BakedHostReadError):
