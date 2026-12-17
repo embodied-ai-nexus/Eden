@@ -117,27 +117,53 @@ _collider_get_contacts_fields = None
 
 def _capture_safe_get_contacts_fields(
     collider,
-    arrays,
-    keys,
+    keys: tuple[str, ...],
+    envs_idx,
+    envs_idx_t: torch.Tensor,
+    n_contacts_sel: torch.Tensor | None,
+    width: int,
     as_tensor: bool,
     to_torch: bool,
     keep_batch_dim: bool,
     is_padded: bool,
-):
+) -> tuple[dict[str, Any], bool]:
     """``Collider._get_contacts_fields`` as :func:`uncached_contact_reads` installs it.
 
-    Genesis 1.5.1 (#4053) gathers padded contacts through Quadrants kernels
-    (``collider_kernel_get_contact_{points,forces}_padded``), which launch on Quadrants' stream rather than
+    Genesis 1.5.1+ gathers padded contacts through Quadrants kernels
+    (``kernel_collider_get_contact_{points,forces}``), which launch on Quadrants' stream rather than
     PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture, those launches are not recorded
     into the graph and every replay reads sentinel zeros. Inside :func:`uncached_contact_reads` (the graded phase's
     capture scope), gather the same live contact prefix in pure PyTorch over the zero-copy views so every op is
     recorded on torch's stream. Outside the block, delegate straight to Genesis.
     """
     if getattr(_lifted, "uncached", 0) == 0 or not (is_padded and gs.use_zerocopy and to_torch and as_tensor):
-        return _collider_get_contacts_fields(collider, arrays, keys, as_tensor, to_torch, keep_batch_dim, is_padded)
+        return _collider_get_contacts_fields(
+            collider, keys, envs_idx, envs_idx_t, n_contacts_sel, width, as_tensor, to_torch, keep_batch_dim, is_padded
+        )
 
     n_envs = collider._solver.n_envs
+    contact_data_state = collider.collider_state.contact_data
+    if keys is rigid_collider._CONTACT_POINT_KEYS:
+        field_arrays = (
+            contact_data_state.link_a_idx,
+            contact_data_state.link_b_idx,
+            contact_data_state.geom_a_idx,
+            contact_data_state.geom_b_idx,
+            contact_data_state.penetration,
+            contact_data_state.pos,
+            contact_data_state.normal,
+        )
+    elif "torque" in keys:
+        field_arrays = (contact_data_state.force, contact_data_state.torque)
+    else:
+        field_arrays = (contact_data_state.force,)
+
+    arrays = (collider.collider_state.n_contacts, collider.collider_state.contact_sort_idx, *field_arrays)
     n_contacts, sort_idx_view, *fields = [misc.qd_to_torch(array, transpose=True, copy=False) for array in arrays]
+    if envs_idx is not None:
+        n_contacts = n_contacts[envs_idx_t]
+        sort_idx_view = sort_idx_view[envs_idx_t]
+        fields = [field[envs_idx_t] for field in fields]
     _, capacity = sort_idx_view.shape
     pad_mask = torch.arange(capacity, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
     # Unused sort slots may hold arbitrary indices; clamp them to 0 before gathering, then overwrite with sentinels.
@@ -156,10 +182,10 @@ def _capture_safe_get_contacts_fields(
         contact_data[key] = gathered
     if keys is rigid_collider._CONTACT_POINT_KEYS:
         contact_data["n_contacts"] = n_contacts
-    return contact_data
+    return contact_data, False
 
 
-def _tracked_cache_get(cache):
+def _tracked_cache_get(cache, envs_idx=None):
     """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
 
     The cache keeps the values a read computes (the contacts, by layout) until its arrays next change, and serves
@@ -170,11 +196,11 @@ def _tracked_cache_get(cache):
     are served as they are.
     """
     if getattr(_lifted, "uncached", 0) > 0:
-        return None if _cache_get(cache) is None else {}
+        return None if _cache_get(cache, envs_idx) is None else {}
     if getattr(_lifted, "depth", 0) == 0:
-        return _cache_get(cache)
+        return _cache_get(cache, envs_idx)
     _lifted.passed_stale = False
-    values = _cache_get(cache)
+    values = _cache_get(cache, envs_idx)
     return {} if values is not None and _lifted.passed_stale else values
 
 
@@ -319,6 +345,14 @@ class StepOutputStaleness:
             self.sync()
         return self._is_written
 
+    def _select_stale(self, envs_idx: Any) -> torch.Tensor:
+        stale = self.stale_envs()
+        if isinstance(envs_idx, slice) or (isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool):
+            return stale[envs_idx]
+        if envs_idx is not None:
+            return stale[misc.sanitize_index(envs_idx, -1, stale.shape[0], 0, "envs_idx")]
+        return stale
+
     def zero_stale(self, value: torch.Tensor | None, envs_idx: Any = None) -> torch.Tensor | None:
         """``value`` (a read of a step output, its rows the envs of ``envs_idx``) with the rows of the stale envs zeroed.
 
@@ -332,20 +366,17 @@ class StepOutputStaleness:
         """
         if value is None:
             return None
-        stale = self.stale_envs()
         if not self._is_batched:
-            return value.masked_fill(stale[0], 0)
+            return value.masked_fill(self.stale_envs()[0], 0)
         # The rows a getter returns for `envs_idx`, as Genesis selects them (a mask's in order), with no read to the
         # host: the getter checked `envs_idx` already.
-        if isinstance(envs_idx, slice) or (isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool):
-            stale = stale[envs_idx]
-        elif envs_idx is not None:
-            stale = stale[misc.sanitize_index(envs_idx, -1, stale.shape[0], 0, "envs_idx")]
+        stale = self._select_stale(envs_idx)
         return value.masked_fill(stale.view(*stale.shape, *(1,) * (value.dim() - stale.dim())), 0)
 
-    def drop_stale_contacts(self, contacts: dict[str, Any]) -> dict[str, Any]:
-        """``contacts`` (a contact query of every env, env-first) with the slots of the stale envs marked invalid."""
+    def drop_stale_contacts(self, contacts: dict[str, Any], envs_idx: Any = None) -> dict[str, Any]:
+        """``contacts`` (a contact query of ``envs_idx`` or every env, env-first) with stale envs marked invalid."""
         valid = contacts["valid_mask"]
         if valid.dim() != 2:  # a scene without parallel environments
             return {**contacts, "valid_mask": valid & ~self.stale_envs()[0]}
-        return {**contacts, "valid_mask": valid & ~self.stale_envs()[:, None]}
+        stale = self._select_stale(envs_idx)
+        return {**contacts, "valid_mask": valid & ~stale[:, None]}

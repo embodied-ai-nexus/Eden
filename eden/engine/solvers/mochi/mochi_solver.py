@@ -233,7 +233,7 @@ require_members(
     {
         DynInfo: ("edges", "faces", "geoms", "verts"),
         DynState: ("fixed_verts", "free_verts", "geoms"),
-        RigidInfo: ("geoms_init_AABB",),
+        RigidInfo: ("geoms_AABB0",),
         KinematicSolver: (
             "_build_config",
             "_create_data_manager",
@@ -603,7 +603,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         super()._create_data_manager()
         # The kinematic data manager leaves the collision geoms and vertices, and the rest boxes of the geoms, as 0-d
         # placeholders; the contact model needs the real ones (see MochiCollisionData), and Genesis' geom kernels read
-        # and write `rigid_info.geoms_init_AABB`. The structs are frozen dataclasses, which `Data` itself fills through
+        # and write `rigid_info.geoms_AABB0`. The structs are frozen dataclasses, which `Data` itself fills through
         # `object.__setattr__`.
         self.geoms_init_AABB = V_VEC(3, dtype=gs.qd_float, shape=(self.n_geoms_, 8))
         collision = MochiCollisionData(
@@ -625,11 +625,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             (self.dyn_state, "geoms", collision.geoms_state),
             (self.dyn_state, "free_verts", collision.free_verts_state),
             (self.dyn_state, "fixed_verts", collision.fixed_verts_state),
-            (self.rigid_info, "geoms_init_AABB", self.geoms_init_AABB),
-            # The kinematic data manager leaves the dynamics of the dofs and the links as 0-d placeholders too; the
-            # solver records the control force each step applied, and the net contact force on each link.
+            (self.rigid_info, "geoms_AABB0", self.geoms_init_AABB),
+            # The kinematic data manager leaves the dynamics of the dofs as 0-d placeholders too; the
+            # solver records the control force each step applied.
             (self.dyn_state.dofs, "qf_applied", V(dtype=gs.qd_float, shape=(self.n_dofs_, self.n_envs_))),
-            (self.dyn_state.links, "contact_force", V_VEC(3, dtype=gs.qd_float, shape=(self.n_links_, self.n_envs_))),
         ):
             object.__setattr__(struct, name, array)
 
@@ -2798,12 +2797,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if ref_frame == link_ref_frame.root_COM:
             tensor = qd_to_torch(self.dyn_state.links.root_COM, envs_idx, links_idx, transpose=True, copy=True)
         elif ref_frame == link_ref_frame.link_COM:
-            i_pos = qd_to_torch(self.dyn_state.links.i_pos, envs_idx, links_idx, transpose=True)
+            i_pos = qd_to_torch(self.dyn_state.links.inertial_pos, envs_idx, links_idx, transpose=True)
             root_COM = qd_to_torch(self.dyn_state.links.root_COM, envs_idx, links_idx, transpose=True)
             tensor = i_pos + root_COM
         else:
             return super().get_links_pos(links_idx, envs_idx, relative=relative)
         return tensor[0] if self.n_envs == 0 else tensor
+
+    def get_links_net_contact_force(self, links_idx=None, envs_idx=None):
+        """Net contact force on each link from the last step, matching ``RigidSolver.get_links_net_contact_force``."""
+        tensor = qd_to_torch(self.mochi_state.links_contact_force, envs_idx, links_idx, transpose=True, copy=True)
+        return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
     def get_links_vel(
         self, links_idx=None, envs_idx=None, *, ref: link_ref_frame = link_ref_frame.link_origin, relative=False
@@ -2814,7 +2818,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return super().get_links_vel(links_idx, envs_idx, relative=relative)
         cd_vel = qd_to_torch(self.dyn_state.links.cd_vel, envs_idx, links_idx, transpose=True, copy=True)
         cd_ang = qd_to_torch(self.dyn_state.links.cd_ang, envs_idx, links_idx, transpose=True)
-        i_pos = qd_to_torch(self.dyn_state.links.i_pos, envs_idx, links_idx, transpose=True)
+        i_pos = qd_to_torch(self.dyn_state.links.inertial_pos, envs_idx, links_idx, transpose=True)
         tensor = cd_vel + cd_ang.cross(i_pos, dim=-1)
         return tensor[0] if self.n_envs == 0 else tensor
 

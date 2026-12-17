@@ -113,7 +113,7 @@ def test_contacts_read_inside_last_step_read_are_not_served_to_guarded_reads(res
 def test_genesis_cache_of_the_contacts_serves_and_keeps_nothing_inside_uncached_contact_reads(resting_boxes):
     """A CUDA graph capturing a contact read served from the cache would replay the contacts of the capture step."""
     env, box = resting_boxes, resting_boxes.entities["box"]
-    caches = [cache for _, _, cache in env.rigid_solver.collider._contacts_caches]
+    caches = [cache for _, cache in env.rigid_solver.collider._contacts_caches]
     assert box.entity.get_contacts() is not None
     kept = [cache.get() for cache in caches]
     assert all(kept), "the read above keeps the contacts it computed"
@@ -156,3 +156,13 @@ def test_a_change_log_without_its_commit_count_is_refused_naming_it():
     solver = SimpleNamespace(changelog=SimpleNamespace(), n_envs=2)
     with pytest.raises(RuntimeError, match=r"no `_n_commits` count.*update StepOutputStaleness"):
         StepOutputStaleness(solver)
+
+
+def test_get_contacts_with_envs_idx_selects_and_masks_stale_envs(resting_boxes):
+    """Genesis 1.6.0 (#4089) supports per-env `get_contacts(envs_idx=...)`; stale envs in the subset report none."""
+    env, box = resting_boxes, resting_boxes.entities["box"]
+    env.reset(envs_idx=_envs(env, 1))
+    subset = box.get_contacts(envs_idx=_envs(env, 1, 2), is_padded=True)
+    assert subset["valid_mask"].shape[0] == 2
+    assert not subset["valid_mask"][0].any()
+    assert subset["valid_mask"][1].any()

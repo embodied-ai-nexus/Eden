@@ -572,10 +572,10 @@ def _link_pair(env: EnvBase, entity: RigidEntity, geom_a: int, geom_b: int) -> t
 def _collision_pairs(env: EnvBase):
     """The scene's collision candidate geom pairs, after Genesis' adjacency and neutral-overlap filters.
 
-    Genesis keeps them only in the private ``Collider._valid_collision_pairs``; it logs, but does not store, the
+    Genesis keeps them only in the private ``Collider._valid_geom_pairs``; it logs, but does not store, the
     pairs it dropped. ``tests/utils/test_asset_audit.py`` pins the attribute.
     """
-    return env.rigid_solver.collider._valid_collision_pairs
+    return env.rigid_solver.collider._valid_geom_pairs
 
 
 def _check_self_contact(env: EnvBase, entity: RigidEntity, build_probe: Callable[[], EnvBase]) -> AuditCheck:

@@ -132,14 +132,15 @@ _DEFAULT_BACKEND = None
 def _require_genesis_api() -> None:
     """Raise, naming the command that fixes it, when the installed genesis-world predates the API Eden is written for.
 
-    genesis-world 1.5.1 is the first release with that API (the entity/link-anchored sensor API, frozen materials and
-    entity descriptions, ``Capsule``/``Ellipsoid`` primitives, and fisheye rasterizer cameras). The check reads the API
-    on disk rather than the version, because a genesis-world commit between two releases calls itself the earlier one.
-    ``genesis/engine/render_context.py`` (1.5.0) and ``genesis/ext/pyrender/shaders/fisheye.vert`` (1.5.1) distinguish
-    1.5.1 from 1.4.x and 1.5.0 without importing Genesis; without this check, the first Eden module to use a 1.5.1 API
-    fails later with a bare ``ImportError`` or ``TypeError``. Run at ``import eden``, which imports no Genesis, so the
-    package is located on disk rather than imported (``find_spec`` of a top-level name imports nothing). A missing
-    Genesis is left to the ``import genesis`` that then fails.
+    genesis-world 1.6.0 is the first release with that API (DiffuseSurface with static/dynamic opacity modes,
+    per-environment ``get_contacts``, unified solver vocabulary, and rigid-solver-owned islands/hibernation). The
+    check reads the API on disk rather than the version, because a genesis-world commit between two releases calls
+    itself the earlier one. ``genesis/engine/render_context.py`` (1.5.0),
+    ``genesis/ext/pyrender/shaders/fisheye.vert`` (1.5.1), and ``genesis/engine/solvers/rigid/abd/island.py`` (1.6.0)
+    distinguish 1.6.0 from earlier releases without importing Genesis; without this check, the first Eden module to
+    use a 1.6.0 API fails later with a bare ``ImportError`` or ``TypeError``. Run at ``import eden``, which imports
+    no Genesis, so the package is located on disk rather than imported (``find_spec`` of a top-level name imports
+    nothing). A missing Genesis is left to the ``import genesis`` that then fails.
     """
     spec = importlib.util.find_spec("genesis")
     if spec is None or not spec.submodule_search_locations:
@@ -156,7 +157,13 @@ def _require_genesis_api() -> None:
     has_fisheye_shader = any(
         os.path.exists(os.path.join(root, "ext", "pyrender", "shaders", "fisheye.vert")) for root in roots
     )
-    if has_render_context and has_fisheye_shader:
+    abd_island = ("island.py", "island.pyc", "island")
+    has_abd_island = any(
+        os.path.exists(os.path.join(root, "engine", "solvers", "rigid", "abd", name))
+        for root in roots
+        for name in abd_island
+    )
+    if has_render_context and has_fisheye_shader and has_abd_island:
         return
     from eden.utils.distribution import GENESIS_SOURCE, installed_version
 
@@ -166,11 +173,17 @@ def _require_genesis_api() -> None:
         else "`pip install --upgrade genesis-world`"
     )
     version = installed_version("genesis-world") or "of unknown version"
-    detail = (
-        "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.5.1)"
-        if not has_render_context
-        else "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1)"
-    )
+    if not has_render_context:
+        detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.6.0)"
+    elif not has_fisheye_shader:
+        detail = (
+            "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1; "
+            "Eden requires genesis-world 1.6.0)"
+        )
+    else:
+        detail = (
+            "the 1.6.0 rigid/collider/surface API (`engine/solvers/rigid/abd/island.py`, added in genesis-world 1.6.0)"
+        )
     raise ImportError(
         f"The Genesis found at {os.pathsep.join(roots)} (genesis-world {version}) predates the Genesis API Eden is "
         f"written for: it lacks {detail}. In a checkout of Eden, run `uv sync`, which installs the Genesis that "

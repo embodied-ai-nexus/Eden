@@ -704,9 +704,9 @@ def test_place_on_to_leaves_the_geom_boxes_of_the_scene_as_it_found_them(batched
     solver = batched_env.rigid_solver
     geoms, collider_info = solver.dyn_state.geoms, solver.collider.collider_info
     rest_boxes = (
-        solver.rigid_info.geoms_init_AABB,
-        collider_info.links_init_aabb_min,
-        collider_info.links_init_aabb_max,
+        solver.rigid_info.geoms_AABB0,
+        collider_info.links_aabb0_min,
+        collider_info.links_aabb0_max,
     )
     rest_before = [qd_to_torch(array, copy=True) for array in rest_boxes]
     before = qd_to_torch(geoms.aabb_min, copy=True), qd_to_torch(geoms.aabb_max, copy=True)

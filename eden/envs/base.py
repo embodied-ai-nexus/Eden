@@ -32,11 +32,13 @@ import numpy as np
 import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
 from genesis.repr_base import RBC
-from genesis.engine.couplers.sap_coupler import SAPErrorCode
-from genesis.engine.solvers.fem_solver import FEMErrorCode
-from genesis.engine.solvers.mpm_solver import MPMErrorCode
-from genesis.engine.solvers.rigid.data import RigidErrorCode
+from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
+from genesis.engine.solvers.base_solver import _or_errno
+from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE
+from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE
 from genesis.typing import Vec2FType
+from genesis.utils.misc import qd_to_torch
 
 import eden as en
 from eden.constants import EventMode
@@ -122,18 +124,18 @@ _R = TypeVar("_R")
 #: an env in a row is a misconfiguration after all (a time step too long for a material, an iteration cap too low), kept
 #: across the env's reset and raised (see ``EnvBase._keep_recurring_errors``). Every other error a solver or coupler
 #: registers is a misconfiguration of the scene, which a reset must not hide: a capacity overflow, an unsupported
-#: collision pair, or a NaN gradient under ``requires_grad`` (``BackwardErrorCode``: a rollout too stiff to
+#: collision pair, or a NaN gradient under ``requires_grad`` (``BACKWARD_ERROR_CODE``: a rollout too stiff to
 #: differentiate, which the message says how to shorten). So is every error of a class missing here: kept across the reset and raised, never hidden.
 #: Each system numbers its errors from the same low bits in its own ``errno``, and a solver's holds two classes (its
-#: own and ``BackwardErrorCode``), so each registered code is sorted by its own class, never by its system's.
+#: own and ``BACKWARD_ERROR_CODE``), so each registered code is sorted by its own class, never by its system's.
 _RECOVERABLE_ERRORS: dict[type, int] = {
-    RigidErrorCode: RigidErrorCode.INVALID_CONTACT_NAN
-    | RigidErrorCode.INVALID_FORCE_NAN
-    | RigidErrorCode.INVALID_ACC_NAN,
+    RIGID_ERROR_CODE: RIGID_ERROR_CODE.INVALID_CONTACT_NAN
+    | RIGID_ERROR_CODE.INVALID_FORCE_NAN
+    | RIGID_ERROR_CODE.INVALID_ACC_NAN,
     MochiErrorCode: MochiErrorCode.MOCHI_DIVERGED,
-    FEMErrorCode: FEMErrorCode.INVALID_VERTEX_NAN,
-    MPMErrorCode: MPMErrorCode.INVALID_VELOCITY_NAN,
-    SAPErrorCode: SAPErrorCode.INVALID_SOLVE,
+    FEM_ERROR_CODE: FEM_ERROR_CODE.INVALID_VERTEX_NAN,
+    MPM_ERROR_CODE: MPM_ERROR_CODE.INVALID_VELOCITY_NAN,
+    SAP_ERROR_CODE: SAP_ERROR_CODE.INVALID_SOLVE,
 }
 
 
@@ -167,8 +169,8 @@ def _misconfiguration_errors(system) -> int:
 
 
 def _latched_errors(solver) -> torch.Tensor:
-    """The error flags ``solver`` latched per env since its last reset (see ``Solver.update_errno``)."""
-    return _solver_errno_attribute(solver, "_errno_latched")
+    """The sticky per-env error flags ``solver`` holds since its last reset (see ``ErrnoMixin.register_errors``)."""
+    return qd_to_torch(_solver_errno_attribute(solver, "_errno"), copy=not gs.use_zerocopy)
 
 
 def _solver_errno_attribute(solver, name: str):
@@ -893,9 +895,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         if not self._has_kept_misconfigurations:
             return
         for solver, _, _, kept in self._kept_misconfigurations():
-            _latched_errors(solver).bitwise_or_(kept)
+            _or_errno(_solver_errno_attribute(solver, "_errno"), kept)
             kept.zero_()
-        sim._has_errno_flags = True  # read on CPU only: the check finds nothing to raise if no flag was kept
         self._has_kept_misconfigurations = False
 
     def _run_sim_steps(self, *, apply_actions: bool) -> None:
