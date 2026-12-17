@@ -451,10 +451,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def _build_config(self):
         super()._build_config()
         # The kinematic kernels run at the level this solver resolves, which may exceed the scene's (see below). Static
-        # configs are immutable, since kernels key their compiled instances on them, so the config is rebuilt.
-        self.rigid_config = type(self.rigid_config)(
-            **{**vars(self.rigid_config), "para_level": self._resolve_para_level()}
-        )
+        # configs are immutable and cached via OwnedCache (Genesis 1.6.0 #4071), so keep the cached instance when the
+        # level already matches and strip private Quadrants attributes (`_qd_nd_paths`) when rebuilding.
+        para_level = self._resolve_para_level()
+        if para_level != self.rigid_config.para_level:
+            fields = {k: v for k, v in vars(self.rigid_config).items() if not k.startswith("_")}
+            self.rigid_config = type(self.rigid_config)(**{**fields, "para_level": para_level})
 
     def _resolve_para_level(self):
         # On a CPU backend initialized with more than one quadrants thread (QD_NUM_THREADS), the solver's item loops
