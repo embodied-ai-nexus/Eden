@@ -13,7 +13,7 @@ from eden.options.learning.rsl_rl.translate import require_rsl_rl_version
 
 require_rsl_rl_version((6, 0, 0), __name__, "PPO use_mixed_precision and torch.compile")
 
-from rsl_rl.algorithms.ppo import PPO as BasePPO
+from rsl_rl.algorithms.ppo import PPO as BasePPO  # noqa: E402
 
 
 class PPO(BasePPO):

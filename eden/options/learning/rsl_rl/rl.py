@@ -191,12 +191,6 @@ class RslRlPpoAlgorithmOptions(ConfigurableOptions):
         Whether to normalize the advantage per mini-batch.
     share_cnn_encoders: bool
         Whether to share CNN encoders between actor and critic.
-    use_mixed_precision: bool
-        Whether to use bfloat16 autocast during PPO updates (rsl-rl-lib >= 6).
-    use_cuda_graph: bool
-        Whether to run PPO ``act()`` and minibatch ``update()`` via Eden's CUDA-graphed,
-        sync-free :class:`~eden.learning.wrappers.rsl_rl.ppo.ppo.PPO` (rsl-rl-lib >= 6).
-        Checkpoints stay layout-identical to stock ``rsl_rl`` PPO.
     rnd_cfg: RslRlRndOptions | None
         The RND configuration.
     symmetry_cfg: RslRlSymmetryOptions | None
@@ -218,7 +212,11 @@ class RslRlPpoAlgorithmOptions(ConfigurableOptions):
     clip_param: float = 0.2
     normalize_advantage_per_mini_batch: bool = False
     share_cnn_encoders: bool = False
+    #: Whether to use bfloat16 autocast during PPO updates (rsl-rl-lib >= 6).
     use_mixed_precision: bool = False
+    #: Whether to run PPO ``act()`` and minibatch ``update()`` via Eden's CUDA-graphed,
+    #: sync-free :class:`~eden.learning.wrappers.rsl_rl.ppo.ppo.PPO` (rsl-rl-lib >= 6).
+    #: Checkpoints stay layout-identical to stock ``rsl_rl`` PPO.
     use_cuda_graph: bool = False
     rnd_cfg: RslRlRndOptions | None = None
     symmetry_cfg: RslRlSymmetryOptions | None = None
