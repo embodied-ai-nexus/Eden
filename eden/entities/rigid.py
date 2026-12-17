@@ -3145,7 +3145,12 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         return self._read_step_output(self._entity.get_links_net_contact_force)
 
     def get_contacts(
-        self, with_entity: Entity | None = None, exclude_self_contact: bool = False, *, is_padded: bool = False
+        self,
+        with_entity: Entity | None = None,
+        exclude_self_contact: bool = False,
+        *,
+        is_padded: bool = False,
+        envs_idx=None,
     ):
         """Return contact information computed during the most recent ``scene.step()``.
 
@@ -3191,6 +3196,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             :meth:`~eden.entities.base.Entity._query_contacts`): a reader that respects ``valid_mask`` (which
             every reader must, the trimmed form masking out other entities' contacts too) gets the same
             contacts. Defaults to False.
+        envs_idx : array-like[int] | None, optional
+            The environments to read, all of them if None. Defaults to None.
 
         Returns
         -------
@@ -3201,9 +3208,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             with_entity = with_entity._entity
         return self._query_contacts(
             lambda padded: self._entity.get_contacts(
-                with_entity=with_entity, exclude_self_contact=exclude_self_contact, is_padded=padded
+                with_entity=with_entity,
+                exclude_self_contact=exclude_self_contact,
+                is_padded=padded,
+                envs_idx=envs_idx,
             ),
             is_padded,
+            envs_idx=envs_idx,
         )
 
     def get_grouped_contacts(
@@ -3338,6 +3349,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Whether ``pos`` is expressed in Genesis's user frame, with the morph pose offset and inertial alignment
             applied to reach the solver/world frame. Defaults to False: ``pos`` is the solver/world-frame position.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_pos", envs_idx)
         self._entity.set_pos(
             pos,
             envs_idx=envs_idx,
@@ -3363,6 +3376,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             If True, ``quat`` is composed with the morph pose offset in Genesis's user frame. If False, ``quat`` is
             written directly in the solver/world frame. Defaults to True.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_quat", envs_idx)
         self._entity.set_quat(
             quat,
             envs_idx=envs_idx,
@@ -3401,6 +3416,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         qpos, envs_idx = _mask_rows(
             qpos, envs_idx, on_device=isinstance(qs_idx_local, range) and self.setters_take_every_row
         )
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_qpos", envs_idx)
         self._entity.set_qpos(
             qpos,
             qs_idx_local,
@@ -3848,6 +3865,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_dofs_vel", envs_idx)
         dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_vel")
         velocity, envs_idx = _mask_rows(
             velocity, envs_idx, on_device=isinstance(dofs_idx_local, range) and self.setters_take_every_row
@@ -3905,6 +3924,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         free or ball joint's DOFs goes through Genesis ``set_dofs_position``. Either way the entity's
         DOF positions read back as ``position``.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_dofs_pos", envs_idx)
         dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_pos")
         qs = self._hinge_qs(dofs_idx_local) if self.setters_take_every_row else None
         if qs is None:
@@ -4020,7 +4041,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         _kernel_broad_phase(
             self.solver.dyn_state,
             self.solver.collider.collider_state,
-            self.solver.constraint_solver.constraint_state,
             self.solver.dyn_info,
             self.solver.rigid_info,
             self.solver.collider.collider_info,
@@ -4069,9 +4089,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         saved = [
             (array, qd_to_torch(array, copy=True))
             for array in (
-                rigid_info.geoms_init_AABB,
-                collider_info.links_init_aabb_min,
-                collider_info.links_init_aabb_max,
+                rigid_info.geoms_AABB0,
+                collider_info.links_aabb0_min,
+                collider_info.links_aabb0_max,
                 geoms_state.aabb_min,
                 geoms_state.aabb_max,
                 self.solver._errno,
@@ -4083,23 +4103,23 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             lower, upper = corners.amin(dim=1) - PLACEMENT_MARGIN, corners.amax(dim=1) + PLACEMENT_MARGIN
             # Corner 0 is the lower one and corner 7 the upper one, which the oriented-box test reads
             is_upper = torch.tensor(list(itertools.product((False, True), repeat=3)), device=corners.device)
-            qd_from_torch(rigid_info.geoms_init_AABB, torch.where(is_upper, upper[:, None], lower[:, None]))
+            qd_from_torch(rigid_info.geoms_AABB0, torch.where(is_upper, upper[:, None], lower[:, None]))
             # A geom box inflated in its own frame reaches up to sqrt(3) margins further in its link's
-            qd_from_torch(collider_info.links_init_aabb_min, links_min - math.sqrt(3.0) * PLACEMENT_MARGIN)
-            qd_from_torch(collider_info.links_init_aabb_max, links_max + math.sqrt(3.0) * PLACEMENT_MARGIN)
+            qd_from_torch(collider_info.links_aabb0_min, links_min - math.sqrt(3.0) * PLACEMENT_MARGIN)
+            qd_from_torch(collider_info.links_aabb0_max, links_max + math.sqrt(3.0) * PLACEMENT_MARGIN)
             if gs.backend == gs.metal:  # a torch write must land before the next kernel reads it (see `qd_from_torch`)
                 torch.mps.synchronize()
             entity._kernel_update_aabbs(
                 self.solver.dyn_state.geoms.pos,
                 self.solver.dyn_state.geoms.quat,
-                self.solver.rigid_info.geoms_init_AABB,
+                self.solver.rigid_info.geoms_AABB0,
                 self.solver.dyn_state.geoms.aabb_min,
                 self.solver.dyn_state.geoms.aabb_max,
             )
             # NOTE: use broad phase to check the occupied space on the support surface
             self._run_broad_phase()
             n_broad_pairs = qd_to_torch(self.solver.collider.collider_state.n_broad_pairs)[envs_idx]
-            capacity = self.solver.collider.collider_state.broad_collision_pairs.shape[0]
+            capacity = self.solver.collider.collider_state.broad_pairs_idx.shape[0]
             if (n_broad_pairs > capacity).any():
                 raise RuntimeError(
                     f"Cannot place '{self.name}' on '{entity.name}': the broad phase found "
@@ -4125,7 +4145,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 tensor,
                 valid_mask,
                 self.solver.collider.collider_state.n_broad_pairs,
-                self.solver.collider.collider_state.broad_collision_pairs,
+                self.solver.collider.collider_state.broad_pairs_idx,
                 self.solver.dyn_info.geoms.link_idx,
                 self.solver.dyn_info.links.entity_idx,
                 self.solver.dyn_info.entities.geom_start,

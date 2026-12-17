@@ -207,7 +207,8 @@ and an undeclared transitive dep is reported as a hard failure rather than a ski
 ### Validate
 
 ```bash
-uv run pytest tests/utils/test_examples_catalog.py   # every runnable example parses + closed vocab
+uv run python -m eden.utils.examples_catalog         # refresh examples/examples_catalog.json after header edits
+uv run pytest tests/utils/test_examples_catalog.py tests/utils/test_examples_catalog_resource.py
 ```
 
 ## Smoke-testing

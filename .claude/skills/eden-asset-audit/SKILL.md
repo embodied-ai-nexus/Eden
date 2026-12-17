@@ -13,8 +13,11 @@ of work.
 ## Order of work
 
 1. Audit the entity as the task builds it: `eden audit --task <task> [--entity <name>]` (the task's variant flags
-   and `--override` work as in `eden smoke`). For an asset no task uses yet, name the file or preset and add
-   `--task <task>` for the physics it will run at: `hold` and `settle` depend on the timestep and integrator.
+   and `--override` work as in `eden smoke`). For a welded composite rig (e.g. `OliWuji`, `ur5e_2f85`), pass
+   `--assembled` (`eden audit <CompositeRig> --assembled`) to check welds, left/right mount chirality, cover meshes,
+   and post-build gains/limits across all parts. For an asset no task uses yet, name the file or preset and add
+   `--task <task>` for the physics it will run at: `hold` and `settle` depend on the timestep and integrator. Pass
+   `--result-json` for machine-readable output.
 2. Fix the failures, then the warnings, one at a time, re-running the audit after each fix. Fix the asset or the
    entity options; never loosen `AuditThresholds` to make a finding go away.
 3. Look at the collision geometry: `eden view <Entity> -c`.

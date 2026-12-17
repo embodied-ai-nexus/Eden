@@ -125,7 +125,8 @@ class CircularBuffer:
         if self._buffer is None:
             raise RuntimeError("Buffer not initialized. Call append() first.")
 
-        return self._buffer.transpose(0, 1).contiguous()  # (batch, max_len, ...)
+        # A singleton batch or window is already contiguous after transpose. Always take a snapshot.
+        return self._buffer.transpose(0, 1).clone(memory_format=torch.contiguous_format)
 
     def reset(self, batch_ids: Sequence[int] | torch.Tensor | None = None) -> None:
         """Zero out values and counters for specified batch rows.

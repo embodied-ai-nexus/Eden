@@ -111,35 +111,24 @@ def test_observation_phase_graph_term_fingerprint_tracks_scale_and_clip():
     assert fp4 != fp3
 
 
-def test_motion_phase_graph_watches_timestamp_data_and_motion_ids():
-    class _RefData:
-        def __init__(self) -> None:
-            self.dofs_pos = torch.zeros(4, 3)
+def test_motion_phase_graph_watches_frame_selection_and_outputs(tmp_path):
+    from tests.support.motion import build_mimic_env, write_library
 
-    class _MotionTerm:
-        def __init__(self) -> None:
-            self._motion_ids = torch.zeros(4, dtype=torch.long)
-
-    class _MotionMgr:
-        def __init__(self) -> None:
-            self._timestamp = torch.zeros(4)
-            self._frame_interval_s = torch.ones(4)
-            self._data = {"robot": _RefData()}
-            self._terms = {"main": _MotionTerm()}
-
-    mm = _MotionMgr()
+    env = build_mimic_env(write_library(tmp_path, [30, 40]))
+    mm = env.motion_manager
     graph = object.__new__(MotionPhaseGraph)
-    graph._motion_manager = mm  # type: ignore[assignment]
-
-    addrs0 = graph._current_input_addrs()
-    names = [name for name, _ in addrs0]
-    assert "motion_manager._timestamp" in names
-    assert "motion_manager._frame_interval_s" in names
-    assert "motion_manager._data['robot'].dofs_pos" in names
-    assert "motion_manager._terms['main']._motion_ids" in names
-
-    mm._data["robot"].dofs_pos = torch.zeros(4, 3)
-    assert graph._current_input_addrs() != addrs0
+    graph._motion_manager = mm
+    term = mm._terms["default"]
+    for owner, field in (
+        (mm, "_timestamp"),
+        (mm, "_frame_interval_s"),
+        (mm._data["robot"], "dofs_pos"),
+        (term, "_assigned_env_motion_selection"),
+        (term, "_motion_buffer_start_time_s"),
+    ):
+        before = graph._current_input_addrs()
+        setattr(owner, field, getattr(owner, field).clone())
+        assert graph._current_input_addrs() != before, field
 
 
 def test_masked_reset_log_filter_drops_zero_reset_entries():

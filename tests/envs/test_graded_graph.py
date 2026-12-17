@@ -9,11 +9,11 @@ validation rests on are exercised here directly.
 from __future__ import annotations
 
 import json
-from collections import OrderedDict
 import pathlib
 import subprocess
 import sys
 import types
+from collections import OrderedDict
 
 import pytest
 import torch
@@ -43,6 +43,7 @@ def _run(*argv: str) -> dict:
     result = subprocess.run(
         [sys.executable, "-m", "tests.support.graded_graph", *argv],
         cwd=repo,
+        check=False,
         capture_output=True,
         text=True,
         timeout=1800,
@@ -289,7 +290,7 @@ def test_reading_the_step_counter_during_a_capture_raises():
         with env.graded_capture_scope():  # a nested scope leaves the outer one open
             pass
         with pytest.raises(BakedHostReadError, match=r"env\.common_step_counter was read.*cuda_graph_options=None"):
-            env.common_step_counter
+            _ = env.common_step_counter
     with pytest.raises(RuntimeError, match="capture failed"), env.graded_capture_scope():
         raise RuntimeError("capture failed")  # a failed capture leaves the env stepping eagerly, counter readable
     env.common_step_counter += 1  # outside a capture it reads and writes as a plain int
@@ -379,3 +380,15 @@ def test_the_walk_reaches_a_tensor_however_deep_it_is_held_and_enters_each_objec
 
     assert list(found) == ["env" + ".next" * 30 + ".buffer"]
     assert len(found["env" + ".next" * 30 + ".buffer"].chain) == 30
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_masked_scene_reset_matches_genesis_for_empty_partial_and_full_masks():
+    assert _run("masked_reset") == {"masks": 3}
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_observation_replay_matches_eager_history_across_episode_resets():
+    assert _run("observation_replay")["replays"] >= 8

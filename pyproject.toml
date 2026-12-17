@@ -49,10 +49,10 @@ classifiers = [
 ]
 dependencies = [
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
-  # .github/workflows/release.yml refuses to publish one. 1.5.1 is genesis-world commit 5797a18f (tag v1.5.1), the
-  # first release with the entity/link-anchored sensor API (#3989), frozen materials and entity descriptions (#3859),
-  # Capsule and Ellipsoid primitive morphs (#4033), and the rasterizer / GJK / elliptic-cone fixes Eden builds on.
-  "genesis-world==1.5.1",
+  # .github/workflows/release.yml refuses to publish one. 1.6.0 is genesis-world commit d944444e (tag v1.6.0),
+  # bringing DiffuseSurface with static/dynamic opacity modes (#4097), per-env get_contacts (#4089), solver
+  # vocabulary unification (#4051), rigid island/hibernation ownership (#4094), and GPU/CPU rigid speedups.
+  "genesis-world==1.6.0",
   "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
@@ -130,7 +130,7 @@ onnx-gpu = [
 # macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence the
 # platform gate.
 #
-# The plugin floor is 0.1.12, the first release that admits genesis-world 1.5 (`~=1.5.0`): it reads
+# The plugin floor is 0.1.13, the first release that admits genesis-world 1.6 (`~=1.6.0`): it reads
 # the solvers' visual data through the render context that 1.5.0 introduced
 # (https://github.com/Genesis-Embodied-AI/genesis-world/pull/3849). It pins `gs-nyx==0.1.12` and builds
 # its scene through `BridgeSceneDesc`, the name gs-nyx 0.1.10 gave `BridgeUpdateDesc`. The Mochi recipes' bridge
@@ -138,11 +138,11 @@ onnx-gpu = [
 # tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase` writes.
 #
 # The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by plugin
-# releases capped below genesis-world 1.5, and 0.1.4 and 0.1.5 also light surfaces from an environment
+# releases capped below genesis-world 1.6, and 0.1.4 and 0.1.5 also light surfaces from an environment
 # map with more energy than the map holds (a matte 0.25-albedo sphere renders brighter than the sky).
 nyx = [
   "gs-nyx>=0.1.12,<0.2; platform_system != 'Darwin'",
-  "gs-nyx-plugin>=0.1.12,<0.2; platform_system != 'Darwin'"
+  "gs-nyx-plugin>=0.1.13,<0.2; platform_system != 'Darwin'"
 ]
 # The rl_games PPO backend (`eden train --runner rl_games`). rsl_rl is a core
 # dependency because it is the default runner; rl_games is opt-in, and

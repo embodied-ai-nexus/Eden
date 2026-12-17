@@ -8,14 +8,15 @@ import torch
 from tensordict import TensorDict
 from torch import nn
 
+import eden as en
 from eden.options.learning.rsl_rl.translate import require_rsl_rl_version
 
 require_rsl_rl_version((6, 0, 0), __name__, "PPO use_mixed_precision and torch.compile")
 
-from rsl_rl.algorithms.ppo import PPO  # noqa: E402
+from rsl_rl.algorithms.ppo import PPO as BasePPO  # noqa: E402
 
 
-class FastPPO(PPO):
+class PPO(BasePPO):
     """CUDA-graphed, sync-free PPO for non-recurrent MLP actor-critic policies on CUDA.
 
     Eliminates the two main sources of PPO host overhead in stock ``rsl_rl``:
@@ -26,22 +27,34 @@ class FastPPO(PPO):
        and the minibatch forward/loss/backward/clip/Adam step into CUDA graphs (using fused,
        capturable Adam).
 
-    Falls back transparently to stock :class:`PPO` on CPU/Metal, or when recurrent models,
-    multi-GPU DDP, RND, or symmetry augmentation are enabled.
+    Checkpoints use the exact stock ``rsl_rl`` PPO layout and replay under stock
+    ``rsl_rl.algorithms.PPO`` without conversion. Falls back transparently to stock
+    :class:`~rsl_rl.algorithms.ppo.PPO` when ``use_cuda_graph=False``, on CPU/Metal, or when
+    recurrent models, multi-GPU DDP, RND, or symmetry augmentation are enabled.
     """
 
     def __init__(self, *args, use_cuda_graph: bool = True, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._device_obj = torch.device(self.device)
-        self._fast_cuda = (
-            use_cuda_graph
-            and self._device_obj.type == "cuda"
-            and not self.is_multi_gpu
-            and self.rnd is None
-            and self.symmetry is None
-            and not self.actor.is_recurrent
-            and not self.critic.is_recurrent
-        )
+        fallback_reasons: list[str] = []
+        if use_cuda_graph:
+            if self._device_obj.type != "cuda":
+                fallback_reasons.append(f"device={self._device_obj.type!r} (CUDA required)")
+            if self.is_multi_gpu:
+                fallback_reasons.append("multi-GPU DDP is enabled")
+            if self.rnd is not None:
+                fallback_reasons.append("RND is enabled")
+            if self.symmetry is not None:
+                fallback_reasons.append("symmetry augmentation is enabled")
+            if self.actor.is_recurrent:
+                fallback_reasons.append("actor is recurrent")
+            if self.critic.is_recurrent:
+                fallback_reasons.append("critic is recurrent")
+            if fallback_reasons:
+                en.logger.info(
+                    f"PPO(use_cuda_graph=True) falling back to eager stock rsl_rl PPO: {', '.join(fallback_reasons)}."
+                )
+        self._fast_cuda = use_cuda_graph and not fallback_reasons
 
         # Graph state (allocated lazily on first call).
         self._act_graph: torch.cuda.CUDAGraph | None = None

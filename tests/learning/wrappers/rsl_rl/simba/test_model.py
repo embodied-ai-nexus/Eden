@@ -64,6 +64,7 @@ def test_update_normalization_moves_the_running_mean():
     assert not torch.allclose(actor.obs_normalizer.mean, before)
 
 
+@pytest.mark.skipif(not hasattr(torch.jit, "script"), reason="torch.jit.script was removed in this PyTorch release")
 def test_jit_export_matches_the_eager_actor():
     obs = group_obs()
     actor, _ = simba_models(obs)

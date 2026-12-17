@@ -1,5 +1,6 @@
 """Models, algorithms and runners for rsl-rl-lib >= 5, selected through their options' ``class_name``.
 
+- :mod:`.ppo` — CUDA-graphed, sync-free PPO (selected automatically via ``RslRlPpoAlgorithmOptions.use_cuda_graph``).
 - :mod:`.simba` — a SimBaV2 actor / critic behind one encoder per observation group.
 - :mod:`.muon_ppo` — PPO whose optimizer is Muon for the 2-D weights and AdamW for the rest.
 - :mod:`.him` — HIMLoco (OpenHomie's ``HIMPPO``): a self-supervised history estimator feeding the
