@@ -125,17 +125,21 @@ def test_genesis_cache_of_the_contacts_serves_and_keeps_nothing_inside_uncached_
             assert [cache.get() for cache in caches] == [{}, {}]
     assert [cache.get() for cache in caches] == kept
 
-    # Pure-PyTorch padded gather inside uncached_contact_reads must match Genesis' kernel-gathered padded read bit for bit
+    # Pure-PyTorch padded gather and link net contact force inside uncached_contact_reads must match Genesis' kernels
     eager_padded = box.entity.get_contacts(is_padded=True)
+    eager_net_force = box.entity.get_links_net_contact_force()
     with uncached_contact_reads():
         capture_padded = box.entity.get_contacts(is_padded=True)
+        capture_net_force = box.entity.get_links_net_contact_force()
     assert set(eager_padded) == set(capture_padded)
     for key in eager_padded:
         torch.testing.assert_close(capture_padded[key], eager_padded[key], rtol=0.0, atol=0.0)
+    torch.testing.assert_close(capture_net_force, eager_net_force, rtol=1e-6, atol=1e-6)
 
     box.set_pos(torch.tensor([[0.0, 0.0, 1.0]], device=env.device), envs_idx=_envs(env, 1))
-    with uncached_contact_reads():  # the guard stays: stale contacts still read as None
+    with uncached_contact_reads():  # the guard stays: stale contacts and net forces still read as None
         assert box.entity.get_contacts() is None
+        assert box.entity.get_links_net_contact_force() is None
 
 
 def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
@@ -145,11 +149,13 @@ def test_last_step_read_restores_genesis_readers_even_when_the_block_raises():
     readers = state_change._ARRAY_READERS
     cache_get = state_change.TrackedCache.get
     get_fields = rigid_collider.Collider._get_contacts_fields
+    get_net_force = rigid_collider.Collider.get_links_net_contact_force
     with pytest.raises(ValueError, match="inside"), last_step_read(), uncached_contact_reads(), last_step_read():
         raise ValueError("inside")
     assert state_change._ARRAY_READERS is readers
     assert state_change.TrackedCache.get is cache_get
     assert rigid_collider.Collider._get_contacts_fields is get_fields
+    assert rigid_collider.Collider.get_links_net_contact_force is get_net_force
 
 
 def test_a_change_log_without_its_commit_count_is_refused_naming_it():

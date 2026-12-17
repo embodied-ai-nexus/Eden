@@ -195,9 +195,8 @@ def _skip_errno_check(blocking: bool = True) -> None:
 def _errno_check_deferred(sim) -> Iterator[None]:
     """Skip the check of the solvers' error flags that ``sim.step()`` opens with (see ``EnvBase._run_sim_steps``).
 
-    The flags stay latched in the solvers until their envs are reset, so the next check that runs raises what is left.
-    On CPU the step clears the simulator's flag that one is pending along with the skipped check, and sets it again
-    from the latched flags once the step is over. The behaviour is pinned by ``tests/envs/test_base.py``.
+    The flags stay sticky in each solver's ``_errno`` until their envs are reset, so the next check that runs raises
+    what is left. The behaviour is pinned by ``tests/envs/test_base.py``.
     """
     sim.check_errno = _skip_errno_check  # an instance attribute, which `Simulator.step` calls instead of the method
     try:
@@ -887,10 +886,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         about to run then raises with the option to change (on CUDA, whose check does not wait for the device, the next
         one).
 
-        Sync-free: the flags join those the solver latched, and Genesis' own check raises them. On CPU that check runs
-        only while the simulator records a flag as pending, which a deferred sim step after the setter cleared the
-        flags left unset, so it is set again here. Skipped when nothing was kept since the last control step, which a
-        step without a reset or a substep callback is.
+        Sync-free: the flags are ORed back into each solver's sticky ``_errno``, and Genesis' own check raises them.
+        Skipped when nothing was kept since the last control step, which a step without a reset or a substep callback
+        is.
         """
         if not self._has_kept_misconfigurations:
             return

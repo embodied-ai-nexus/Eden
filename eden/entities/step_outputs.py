@@ -34,6 +34,7 @@ import genesis as gs
 import torch
 from genesis.engine import state_change
 from genesis.engine.solvers.rigid.collider import collider as rigid_collider
+from genesis.engine.solvers.rigid.collider.data import ColliderState, ContactData
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.utils import misc
 
@@ -47,10 +48,23 @@ require_members(
         state_change: ("_ARRAY_READERS", "TrackedCache"),
         # Rebound inside `last_step_read` too, so that the cache keeps nothing computed from a stale array
         state_change.TrackedCache: ("get",),
-        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1 (#4053) gathers padded contacts via Quadrants
-        # kernels, which launch off torch's CUDA-graph capture stream; during capture we gather in pure PyTorch.
+        # Rebound inside `uncached_contact_reads`: Genesis 1.5.1+ gathers padded contacts and Genesis 1.6.0 (#4089)
+        # computes link net contact forces via Quadrants kernels, which launch off torch's CUDA-graph capture stream;
+        # during capture we compute both in pure PyTorch over the zero-copy contact views.
         rigid_collider: ("Collider", "_CONTACT_POINT_KEYS"),
-        rigid_collider.Collider: ("_get_contacts_fields",),
+        rigid_collider.Collider: ("_get_contacts_fields", "get_links_net_contact_force"),
+        ColliderState: ("n_contacts", "contact_sort_idx", "contact_data"),
+        ContactData: (
+            "link_a_idx",
+            "link_b_idx",
+            "geom_a_idx",
+            "geom_b_idx",
+            "penetration",
+            "pos",
+            "normal",
+            "force",
+            "torque",
+        ),
     },
 )
 
@@ -110,9 +124,11 @@ _lift_lock = threading.Lock()
 _lift_count = 0
 
 
-#: Genesis' own ``TrackedCache.get`` and ``Collider._get_contacts_fields``, while our wrappers stand in for them.
+#: Genesis' own ``TrackedCache.get``, ``Collider._get_contacts_fields`` and ``Collider.get_links_net_contact_force``,
+#: while our wrappers stand in for them.
 _cache_get = None
 _collider_get_contacts_fields = None
+_collider_get_links_net_contact_force = None
 
 
 def _capture_safe_get_contacts_fields(
@@ -185,6 +201,42 @@ def _capture_safe_get_contacts_fields(
     return contact_data, False
 
 
+def _capture_safe_get_links_net_contact_force(collider, envs_idx=None) -> torch.Tensor | None:
+    """``Collider.get_links_net_contact_force`` as :func:`uncached_contact_reads` installs it.
+
+    Genesis 1.6.0 (#4089) computes link net contact forces lazily via ``kernel_get_links_net_contact_force`` (a
+    Quadrants kernel), which launches off PyTorch's CUDA-graph capture stream. Inside :func:`uncached_contact_reads`,
+    sum ``-force`` onto ``link_a_idx`` and ``+force`` onto ``link_b_idx`` in pure PyTorch over zero-copy views so every
+    op is recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    """
+    if getattr(_lifted, "uncached", 0) == 0 or not gs.use_zerocopy:
+        return _collider_get_links_net_contact_force(collider, envs_idx)
+    if collider._links_net_contact_force_cache.get(envs_idx) is None:
+        return None
+
+    cs = collider.collider_state
+    cd = cs.contact_data
+    n_contacts, sort_idx, link_a, link_b, force = [
+        misc.qd_to_torch(array, transpose=True, copy=False)
+        for array in (cs.n_contacts, cs.contact_sort_idx, cd.link_a_idx, cd.link_b_idx, cd.force)
+    ]
+    _, capacity = sort_idx.shape
+    out = torch.zeros((collider._solver.n_envs_, collider._solver.n_links_, 3), dtype=gs.tc_float, device=gs.device)
+    if capacity == 0:
+        return out
+    pad_mask = torch.arange(capacity, device=sort_idx.device)[None, :] >= n_contacts[:, None]
+    gather_idx = torch.where(pad_mask, 0, sort_idx).to(torch.long)
+    gather_vec = gather_idx.unsqueeze(-1).expand(-1, -1, 3)
+    if gs.backend == gs.metal:
+        gather_vec = gather_vec.contiguous()
+    la = torch.where(pad_mask, 0, link_a.gather(1, gather_idx)).to(torch.long).unsqueeze(-1).expand(-1, -1, 3)
+    lb = torch.where(pad_mask, 0, link_b.gather(1, gather_idx)).to(torch.long).unsqueeze(-1).expand(-1, -1, 3)
+    f = force.gather(1, gather_vec).masked_fill(pad_mask.unsqueeze(-1), 0.0)
+    out.scatter_add_(1, la, -f)
+    out.scatter_add_(1, lb, f)
+    return out
+
+
 def _tracked_cache_get(cache, envs_idx=None):
     """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
 
@@ -205,16 +257,18 @@ def _tracked_cache_get(cache, envs_idx=None):
 
 
 def _install_permissive_readers() -> None:
-    global _cache_get, _collider_get_contacts_fields
+    global _cache_get, _collider_get_contacts_fields, _collider_get_links_net_contact_force
     state_change._ARRAY_READERS = _PermissiveReaders(state_change._ARRAY_READERS)
     _cache_get = state_change.TrackedCache.get
     state_change.TrackedCache.get = _tracked_cache_get
     _collider_get_contacts_fields = rigid_collider.Collider._get_contacts_fields
     rigid_collider.Collider._get_contacts_fields = _capture_safe_get_contacts_fields
+    _collider_get_links_net_contact_force = rigid_collider.Collider.get_links_net_contact_force
+    rigid_collider.Collider.get_links_net_contact_force = _capture_safe_get_links_net_contact_force
 
 
 def _restore_readers() -> None:
-    global _cache_get, _collider_get_contacts_fields
+    global _cache_get, _collider_get_contacts_fields, _collider_get_links_net_contact_force
     # Only a registry still the one installed: something else may have rebound it since
     if isinstance(state_change._ARRAY_READERS, _PermissiveReaders):
         state_change._ARRAY_READERS = state_change._ARRAY_READERS.readers
@@ -224,6 +278,9 @@ def _restore_readers() -> None:
     if rigid_collider.Collider._get_contacts_fields is _capture_safe_get_contacts_fields:
         rigid_collider.Collider._get_contacts_fields = _collider_get_contacts_fields
     _collider_get_contacts_fields = None
+    if rigid_collider.Collider.get_links_net_contact_force is _capture_safe_get_links_net_contact_force:
+        rigid_collider.Collider.get_links_net_contact_force = _collider_get_links_net_contact_force
+    _collider_get_links_net_contact_force = None
 
 
 @contextmanager

@@ -2804,9 +2804,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return super().get_links_pos(links_idx, envs_idx, relative=relative)
         return tensor[0] if self.n_envs == 0 else tensor
 
-    def get_links_net_contact_force(self, links_idx=None, envs_idx=None):
+    def get_links_net_contact_force(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         """Net contact force on each link from the last step, matching ``RigidSolver.get_links_net_contact_force``."""
-        tensor = qd_to_torch(self.mochi_state.links_contact_force, envs_idx, links_idx, transpose=True, copy=True)
+        tensor = qd_to_torch(self.mochi_state.links_contact_force, envs_idx, links_idx, transpose=True, copy=copy)
         return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
     def get_links_vel(
