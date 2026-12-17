@@ -561,10 +561,23 @@ class _JointPDControllerBase(ActionTerm):
         # them: it acts per physics step, in `_applied_command`.
         # The target is already absolute (delta + dofs_pos), so state-dependent
         # modifiers (e.g. EnvelopeClip) receive correct absolute joint positions.
-        if self._modifier is not None:
-            target = self._modifier.modify_processed_action(target)
+        target = self._modify_target(target)
         # Write in place so CUDA graphs watching `_processed_action` keep a fixed buffer address.
         self._processed_action.copy_(target)
+
+    def _modify_target(self, target: torch.Tensor) -> torch.Tensor:
+        """Check every modifier result before a buffer write can broadcast it across joints or envs."""
+        if self._modifier is None:
+            return target
+        modified = self._modifier.modify_processed_action(target)
+        expected = (self.num_envs, self._n_dofs)
+        if modified.shape != expected:
+            raise ValueError(
+                f"{term_subject(self)}: {type(self._modifier).__name__}.modify_processed_action returned "
+                f"shape {tuple(modified.shape)}, expected {expected}. Return one target per environment "
+                "and controlled DOF."
+            )
+        return modified
 
     def _applied_command(self) -> torch.Tensor:
         """``processed_action`` as the actuator acts on it during this physics step.
@@ -785,8 +798,7 @@ class VelocityFeedforwardPDController(_JointPDControllerBase):
 
         # Apply the control-step modifiers to the position half (e.g., envelope clip); a delay acts
         # on the whole command per physics step, in `apply_actions`.
-        if self._modifier is not None:
-            joint_pos = self._modifier.modify_processed_action(joint_pos)
+        joint_pos = self._modify_target(joint_pos)
 
         self._processed_action[:, :n_dofs] = joint_pos
         self._processed_action[:, n_dofs:] = joint_vel
