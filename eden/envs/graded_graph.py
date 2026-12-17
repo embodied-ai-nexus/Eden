@@ -583,9 +583,8 @@ class MotionPhaseGraph:
                 if isinstance(val, torch.Tensor):
                     addrs.append((f"motion_manager._data[{entity_name!r}].{field_name}", _address(val)))
         for term_name, term in getattr(mm, "_terms", {}).items():
-            motion_ids = getattr(term, "_motion_ids", None)
-            if isinstance(motion_ids, torch.Tensor):
-                addrs.append((f"motion_manager._terms[{term_name!r}]._motion_ids", _address(motion_ids)))
+            for field in ("_assigned_env_motion_selection", "_motion_buffer_start_time_s"):
+                addrs.append((f"motion_manager._terms[{term_name!r}].{field}", _address(getattr(term, field))))
         return tuple(addrs)
 
     def __call__(self) -> None:
@@ -652,21 +651,25 @@ class MaskedSceneResetFastPath:
         for item in self._rigid_solver.data:
             if not isinstance(item, ArrayItem) or item.kind != DataKind.STATE:
                 continue
-            if item.name not in saved_arrays:
+            # Genesis registers errno outside its field schema, so it has no envs_axis.
+            # clear_errno semantics below zero it alongside the latched flags.
+            if item.name not in saved_arrays or item.array is self._rigid_solver._errno:
                 continue
             live = misc.qd_to_torch(item.array, copy=False)
-            if live is None or not live.is_cuda or live.shape[-1] != self._num_envs:
+            # Vector components follow the environment axis, even when their width equals num_envs.
+            axis = item.envs_axis
+            if live is None or not live.is_cuda or axis is None or live.shape[axis] != self._num_envs:
                 self._supported = False
                 return
             saved = torch.as_tensor(saved_arrays[item.name], dtype=live.dtype, device=live.device)
             if saved.shape != live.shape:
                 self._supported = False
                 return
-            mask_shape = (*([1] * (live.ndim - 1)), self._num_envs)
+            mask_shape = (1,) * axis + (self._num_envs,) + (1,) * (live.ndim - axis - 1)
             self._pairs.append((live, saved.contiguous(), mask_shape))
             self._arrays.append(item.array)
 
-        # Also zero per-env sim step counter, latched errno, and contact/constraint counts.
+        # Also zero per-env sim step counter and latched errno.
         self._zero_1d: list[torch.Tensor] = [self._sim._steps]
         errno = getattr(self._rigid_solver, "_errno", None)
         if errno is not None:
@@ -676,16 +679,6 @@ class MaskedSceneResetFastPath:
         latched = getattr(self._rigid_solver, "_errno_latched", None)
         if isinstance(latched, torch.Tensor) and latched.is_cuda and latched.shape == (self._num_envs,):
             self._zero_1d.append(latched)
-        n_contacts = misc.qd_to_torch(self._rigid_solver.collider.collider_state.n_contacts, copy=False)
-        if n_contacts is None or not n_contacts.is_cuda or n_contacts.shape != (self._num_envs,):
-            self._supported = False
-            return
-        self._zero_1d.append(n_contacts)
-        n_constraints = misc.qd_to_torch(
-            self._rigid_solver.constraint_solver.constraint_state.n_constraints, copy=False
-        )
-        if n_constraints is not None and n_constraints.is_cuda and n_constraints.shape == (self._num_envs,):
-            self._zero_1d.append(n_constraints)
         if not gs.use_zerocopy:
             self._supported = False
 
@@ -711,6 +704,10 @@ class MaskedSceneResetFastPath:
         else:
             self._graph.replay()
         self._rigid_solver.changelog.add(*self._arrays, envs_idx=mask)
+        # Match RigidSolver.set_state. The collider needs the original counts to clear live slots
+        # and link forces. Its Quadrants kernel must run outside torch's graph capture.
+        self._rigid_solver.collider.clear(mask, reset_warm_start=False)
+        self._rigid_solver.constraint_solver.clear(mask)
         self._rigid_solver._restart()
         self._sim._rollout_graph.restart()
         self._sim._is_forward_ready = True
