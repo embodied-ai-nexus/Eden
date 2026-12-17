@@ -126,7 +126,7 @@ class FreeBasePoseController(ActionTerm):
 
         self._raw_action = torch.zeros(self.num_envs, self.action_dim, device=self.device)
         self._prev_action = torch.zeros(self.num_envs, self.action_dim, device=self.device)
-        self._processed_action = torch.zeros(self.num_envs, self._n_dofs, device=self.device)
+        self._processed_action = torch.zeros(self.num_envs, self._n_dofs, dtype=gs.tc_float, device=self.device)
 
     def _per_axis(self, value: float | tuple[float, float, float], name: str) -> torch.Tensor:
         values = (value,) * 3 if isinstance(value, float | int) else tuple(value)

@@ -123,6 +123,8 @@ class DifferentialIKController(ActionTerm):
 
     def build(self) -> None:
         super().build()
+        # Match Genesis' precision (`gs.tc_float`, e.g. float64 under Mochi) so in-place copy_ never truncates.
+        self._processed_action = torch.zeros(self.num_envs, self.num_dofs, dtype=gs.tc_float, device=self.device)
 
         self._ee_link = self.entity.get_link(self.ee_link_name)
         if len(self.ee_local_pos) != 3 or not all(math.isfinite(value) for value in self.ee_local_pos):
