@@ -451,23 +451,18 @@ def test_resume_and_checkpoint_are_mutually_exclusive():
 
 
 def test_export_writes_the_graph_and_its_spec_beside_the_checkpoint(trained_reacher, monkeypatch, restore_run_globals):
-    from eden.learning.export import torchscript_export_supported
-
-    if torchscript_export_supported():
-        fmt, graph_file = "jit", "policy.pt"
-    else:
-        pytest.importorskip("onnxruntime", exc_type=ImportError)
-        fmt, graph_file = "onnx", "policy.onnx"
+    pytest.importorskip("onnx", exc_type=ImportError)
+    pytest.importorskip("onnxruntime", exc_type=ImportError)
     cwd, log_dir, _, _ = trained_reacher
     monkeypatch.chdir(cwd)
     checkpoint = sorted(log_dir.glob("model_*.pt"))[-1]
 
-    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", fmt])
+    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "onnx"])
 
     out = log_dir / "exported" / checkpoint.stem
-    assert sorted(path.name for path in out.iterdir()) == [graph_file, "policy_spec.json"]
+    assert sorted(path.name for path in out.iterdir()) == ["policy.onnx", "policy_spec.json"]
     spec = json.loads((out / "policy_spec.json").read_text())
-    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", [fmt])
+    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", ["onnx"])
     assert spec["actions"]["terms"][0]["dofs_name"] == [f"joint{i}" for i in range(1, 7)]
 
 
@@ -478,7 +473,7 @@ def test_export_refuses_an_unknown_format_before_building_anything(tmp_path, cap
     with pytest.raises(SystemExit):
         tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "onnx,tflite"])
 
-    assert "--format 'onnx,tflite' names ['tflite']; choose from onnx, jit" in capsys.readouterr().err
+    assert "--format 'onnx,tflite' names ['tflite']; choose from onnx" in capsys.readouterr().err
 
 
 def test_export_names_a_missing_onnxruntime_before_building_anything(tmp_path, capsys, monkeypatch):

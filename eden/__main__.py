@@ -127,7 +127,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "export",
-        "Export a trained checkpoint's policy as ONNX / TorchScript plus a policy_spec.json "
+        "Export a trained checkpoint's policy as ONNX plus a policy_spec.json "
         "(observations, actions, control rate) for a runtime outside Eden.",
         handler=export_task,
         forwards_extra=True,

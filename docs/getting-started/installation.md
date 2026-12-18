@@ -102,7 +102,7 @@ The rest of these docs write commands as `eden <command>`.
 
 ## Optional extras
 
-The core install covers building tasks, training with rsl_rl, inference, export to TorchScript and the asset
+The core install covers building tasks, training with rsl_rl, inference and the asset
 cache. Everything else is an extra. Each row gives the packages it adds, read from
 `[project.optional-dependencies]` in `pyproject.toml`.
 

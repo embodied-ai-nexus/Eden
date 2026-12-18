@@ -516,5 +516,5 @@ Two behaviors have cost real debugging time in ports because they look like bugs
 - [Task Configuration](task-config.md): where `runner_options` sits in a task config
 - [Using Eden with Another RL Library](rl-libraries.md): gymnasium, stable-baselines3, skrl, CleanRL
 - [Multi-GPU Training](ddp.md): `torchrun` and SLURM
-- [Exporting a Policy](policy-export.md): ONNX / TorchScript for your own runtime
+- [Exporting a Policy](policy-export.md): ONNX for your own runtime
 - [Deployment](deployment.md): running a checkpoint on a robot, and MuJoCo sim-to-sim

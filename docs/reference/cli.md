@@ -23,7 +23,7 @@ Eden is installed.
 | [`eden terms`](#eden-terms) | List registered terms and the parameters they accept |
 | [`eden train`](#eden-train) | Train a registered task |
 | [`eden inference`](#eden-inference) | Roll out a trained checkpoint, or a published policy, in simulation |
-| [`eden export`](#eden-export) | Export a checkpoint's policy as ONNX / TorchScript plus `policy_spec.json` |
+| [`eden export`](#eden-export) | Export a checkpoint's policy as ONNX plus `policy_spec.json` |
 | [`eden deploy`](#eden-deploy) | Run a policy on hardware, or against a MuJoCo model (`--mujoco`) |
 | [`eden smoke`](#eden-smoke) | Build a task and step it a few times, as a sanity check |
 | [`eden preprocess`](#eden-preprocess) | Build a motion task's dataset cache ahead of training |
@@ -219,9 +219,9 @@ environment. See [Exporting a policy](../guides/policy-export.md).
 
 | Flag | Meaning |
 |---|---|
-| `--format FORMAT` | Comma-separated formats from `onnx` and `jit`. Default: all of them. |
+| `--format FORMAT` | Comma-separated export format(s) from `onnx`. Default: `onnx`. |
 | `--out DIR` | The output directory. Default: `exported/<checkpoint name>/` beside the checkpoint. |
-| `--no_verify` | Skip checking each exported graph against the policy on the environment's observations. The ONNX check needs the `onnx` extra. |
+| `--no_verify` | Skip checking the exported ONNX graph against the policy on the environment's observations (`onnxruntime`). |
 
 ### `eden deploy`
 

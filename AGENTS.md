@@ -91,7 +91,7 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Training runs, checkpoints, custom RL algorithms and where they live (`eden/learning/wrappers/<library>/<algorithm>`, never `examples/`), console log theme | `docs/guides/training-runs.md` |
 | Training with another RL library — `gym.make_vec("Eden/<task>")`, the SB3 / skrl wrappers (one shared `VecEnvMixin`), CleanRL | `docs/guides/rl-libraries.md` |
 | Porting a frozen policy from another stack | `docs/guides/policy-porting.md` |
-| Exporting a trained policy for a runtime outside Eden (`eden export`: ONNX / TorchScript + `policy_spec.json`) | `docs/guides/policy-export.md` |
+| Exporting a trained policy for a runtime outside Eden (`eden export`: ONNX + `policy_spec.json`) | `docs/guides/policy-export.md` |
 | Genesis sensors upstream doesn't ship (`eden/engine/`), and where a non-upstream solver goes instead | `docs/guides/engine-addons.md` |
 | Scripted, demo-like demonstration datasets (`eden datagen`, OCBench port) | `docs/guides/scripted-demos.md` |
 | Multi-GPU training / deployment (hardware and MuJoCo sim-to-sim) | `docs/guides/ddp.md`, `docs/guides/deployment.md` (per-robot setup: `docs/guides/deployment-hardware.md`) |

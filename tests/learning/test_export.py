@@ -1,4 +1,4 @@
-"""Tests for ``eden.learning.export``: the ONNX / TorchScript graph and ``policy_spec.json`` of ``eden export``.
+"""Tests for ``eden.learning.export``: the ONNX graph and ``policy_spec.json`` of ``eden export``.
 
 Built on the ``tests/envs`` pendulum, rewired so every spec field has something to say: a scaled and clipped
 position, a velocity with a term history, and a scaled PD action. One runner trained for two iterations (so the
@@ -28,7 +28,6 @@ from eden.learning.export import (
     check_export_dependencies,
     disable_contract_randomization,
     export_policy,
-    torchscript_export_supported,
 )
 from eden.managers.terms.actions.joint_actions import ImplicitPDController, VelocityFeedforwardPDController
 from eden.managers.terms.events.domain_rand import RandomizeDofsPosOffset, RandomizeStartupDofsPosBias
@@ -41,16 +40,6 @@ from eden.options import (
 from eden.options.learning.rsl_rl import RslRlActorOptions, RslRlActorRNNOptions
 from tests.envs.conftest import PENDULUM_MJCF
 from tests.envs.wrappers.conftest import gym_pendulum_config, rsl_rl_runner_options
-
-_HAS_TORCHSCRIPT = torchscript_export_supported()
-
-
-def _single_format() -> str:
-    """One export format that runs on the installed PyTorch (TorchScript when present, else ONNX)."""
-    if _HAS_TORCHSCRIPT:
-        return "jit"
-    pytest.importorskip("onnxruntime", exc_type=ImportError)
-    return "onnx"
 
 
 def _installed_onnx_module(model: MLPModel) -> torch.nn.Module:
@@ -112,7 +101,8 @@ def _pendulum_runner(pendulum_file, log_dir, **config_kwargs):
 
 @pytest.fixture(scope="module")
 def exported(pendulum_file, tmp_path_factory):
-    """``(env, runner, files, spec, checkpoint)``: a two-iteration pendulum policy exported in both formats."""
+    """``(env, runner, files, spec, checkpoint)``: a two-iteration pendulum policy exported to ONNX."""
+    pytest.importorskip("onnx", exc_type=ImportError)
     pytest.importorskip("onnxruntime", exc_type=ImportError)
     root = tmp_path_factory.mktemp("export")
     env, runner = _pendulum_runner(pendulum_file, root / "run")
@@ -167,16 +157,6 @@ def test_the_onnx_graph_loads_back_through_edens_onnx_module(exported):
     torch.testing.assert_close(module(flat), runner.get_inference_policy(device=env.device)(obs).cpu())
 
 
-@pytest.mark.skipif(not _HAS_TORCHSCRIPT, reason="torch.jit.script was removed in this PyTorch release")
-def test_the_torchscript_module_reproduces_the_policy(exported):
-    env, runner, files, spec, _ = exported
-    obs, flat = _flat_obs(env, spec)
-
-    module = torch.jit.load(files["jit"])
-
-    torch.testing.assert_close(module(flat), runner.get_inference_policy(device=env.device)(obs).cpu())
-
-
 def test_the_spec_lays_out_the_observation_term_by_term(exported):
     _, _, files, spec, _ = exported
 
@@ -196,10 +176,7 @@ def test_the_spec_lays_out_the_observation_term_by_term(exported):
     assert vel["config"]["entity_name"] == "pendulum" and "history_length" not in vel["config"]
     assert spec["model"]["onnx"]["inputs"] == [{"name": "obs", "shape": ["batch", 4]}]
     assert spec["model"]["onnx"]["outputs"] == [{"name": "actions", "shape": ["batch", 1]}]
-    if _HAS_TORCHSCRIPT:
-        assert spec["model"]["jit"] == {"file": "policy.pt"}
-    else:
-        assert "jit" not in spec["model"]
+    assert list(spec["model"]) == ["onnx"]
     assert files["spec"].endswith(POLICY_SPEC_FILENAME)
 
 
@@ -273,18 +250,16 @@ def test_a_recurrent_policy_exports_its_state_as_explicit_inputs_and_outputs(pen
 def test_an_export_hook_that_exports_something_else_is_refused_and_leaves_the_out_dir_as_it_was(
     pendulum_file, tmp_path
 ):
-    fmt = _single_format()
-    graph_name = "policy.pt" if fmt == "jit" else "policy.onnx"
+    pytest.importorskip("onnx", exc_type=ImportError)
+    pytest.importorskip("onnxruntime", exc_type=ImportError)
     actor = RslRlActorOptions(class_name="tests.learning.test_export:DoubledOutputModel", hidden_dims=[8])
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", actor=actor)
     earlier = tmp_path / "out" / POLICY_SPEC_FILENAME
     earlier.parent.mkdir()
     earlier.write_text("an earlier export's spec")
     try:
-        with pytest.raises(RuntimeError, match=rf"exported {fmt} graph \({graph_name}\) does not reproduce the policy"):
-            export_policy(
-                runner, env, str(tmp_path / "out"), formats=(fmt,), task="p", checkpoint=_save(runner, tmp_path)
-            )
+        with pytest.raises(RuntimeError, match=r"exported onnx graph \(policy\.onnx\) does not reproduce the policy"):
+            export_policy(runner, env, str(tmp_path / "out"), task="p", checkpoint=_save(runner, tmp_path))
     finally:
         env.close()
 
@@ -299,6 +274,7 @@ def test_an_actor_written_against_either_as_onnx_signature_exports(pendulum_file
     installed models and a learner's own model may take either form; the export passes ``verbose`` only to a hook
     that declares it. The export's own parity check confirms the graph runs the policy.
     """
+    pytest.importorskip("onnx", exc_type=ImportError)
     pytest.importorskip("onnxruntime", exc_type=ImportError)
     actor = RslRlActorOptions(class_name=f"tests.learning.test_export:{model}", hidden_dims=[8])
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", actor=actor)
@@ -311,20 +287,9 @@ def test_an_actor_written_against_either_as_onnx_signature_exports(pendulum_file
     assert pathlib.Path(files["onnx"]).is_file()
 
 
-@pytest.mark.skipif(not _HAS_TORCHSCRIPT, reason="torch.jit.script was removed in this PyTorch release")
-def test_a_re_export_with_fewer_formats_removes_the_graph_its_spec_does_not_describe(exported, tmp_path):
-    env, runner, _, _, checkpoint = exported
-    out = tmp_path / "out"
-    export_policy(runner, env, str(out), task="p", checkpoint=checkpoint)
-
-    files = export_policy(runner, env, str(out), formats=("jit",), task="p", checkpoint=checkpoint)
-
-    assert sorted(path.name for path in out.iterdir()) == ["policy.pt", POLICY_SPEC_FILENAME]
-    assert list(json.loads(pathlib.Path(files["spec"]).read_text())["model"]) == ["jit"]
-
-
 def test_a_randomized_joint_zero_offset_stays_out_of_the_spec(pendulum_file, tmp_path):
-    fmt = _single_format()
+    pytest.importorskip("onnx", exc_type=ImportError)
+    pytest.importorskip("onnxruntime", exc_type=ImportError)
     jitter = RandomizeDofsPosOffset.configure(
         entity_name="pendulum", action_term_name="hinge", dofs_pos_range=(0.1, 0.2)
     )
@@ -332,9 +297,7 @@ def test_a_randomized_joint_zero_offset_stays_out_of_the_spec(pendulum_file, tmp
     try:
         # The reset has drawn an offset for every env, which the controller applies on top of the nominal one.
         assert (env.unwrapped.action_manager.get_term("hinge").effective_offset >= 0.1).all()
-        files = export_policy(
-            runner, env, str(tmp_path / "out"), formats=(fmt,), task="p", checkpoint=_save(runner, tmp_path)
-        )
+        files = export_policy(runner, env, str(tmp_path / "out"), task="p", checkpoint=_save(runner, tmp_path))
     finally:
         env.close()
 
@@ -343,14 +306,14 @@ def test_a_randomized_joint_zero_offset_stays_out_of_the_spec(pendulum_file, tmp
 
 
 def test_a_startup_default_pose_bias_is_refused_until_the_config_drops_it(pendulum_file, tmp_path):
-    fmt = _single_format()
+    pytest.importorskip("onnx", exc_type=ImportError)
     bias = RandomizeStartupDofsPosBias.configure(entity_name="pendulum", action_terms_name=["hinge"])
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", events={"calibration_drift": bias})
     try:
         with pytest.raises(
             ValueError, match=r"'calibration_drift' \(RandomizeStartupDofsPosBias\).*env 0's random draw"
         ):
-            export_policy(runner, env, str(tmp_path / "out"), formats=(fmt,), task="p", checkpoint="unused.pt")
+            export_policy(runner, env, str(tmp_path / "out"), verify=False, task="p", checkpoint="unused.pt")
     finally:
         env.close()
     assert not (tmp_path / "out").exists()
@@ -367,15 +330,14 @@ def test_a_startup_default_pose_bias_is_refused_until_the_config_drops_it(pendul
 
 
 def test_a_velocity_feedforward_controller_describes_its_velocity_columns(pendulum_file, tmp_path):
-    fmt = _single_format()
+    pytest.importorskip("onnx", exc_type=ImportError)
+    pytest.importorskip("onnxruntime", exc_type=ImportError)
     action = VelocityFeedforwardPDController.configure(
         entity_name="pendulum", dofs_name=["hinge"], scale=0.5, velocity_scale=0.2
     )
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", action=action)
     try:
-        files = export_policy(
-            runner, env, str(tmp_path / "out"), formats=(fmt,), task="p", checkpoint=_save(runner, tmp_path)
-        )
+        files = export_policy(runner, env, str(tmp_path / "out"), task="p", checkpoint=_save(runner, tmp_path))
     finally:
         env.close()
 
@@ -386,40 +348,31 @@ def test_a_velocity_feedforward_controller_describes_its_velocity_columns(pendul
 
 
 def test_a_missing_onnx_dependency_is_named_with_the_way_around_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "onnx", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
 
-    pattern = (
-        r"needs onnxruntime .*eden-world\[onnx\].*--format jit.*--no_verify"
-        if _HAS_TORCHSCRIPT
-        else r"needs onnxruntime .*eden-world\[onnx\].*--no_verify"
-    )
-    with pytest.raises(ImportError, match=pattern):
+    with pytest.raises(ImportError, match=r"needs onnxruntime .*eden-world\[onnx\].*--no_verify"):
         check_export_dependencies(("onnx",), verify=True)
     check_export_dependencies(("onnx",), verify=False)  # only the parity check runs onnxruntime
     monkeypatch.setitem(sys.modules, "onnx", None)
-    if _HAS_TORCHSCRIPT:
-        check_export_dependencies(("jit",), verify=True)  # TorchScript needs neither
-    else:
-        with pytest.raises(RuntimeError, match=r"torch\.jit\.script.*--format onnx"):
-            check_export_dependencies(("jit",), verify=True)
+    with pytest.raises(ImportError, match=r"needs onnx .*eden-world\[onnx\]"):
+        check_export_dependencies(("onnx",), verify=False)
 
 
 def test_a_model_without_export_hooks_is_named_with_what_to_define(exported, tmp_path):
-    fmt = _single_format()
-    hook = f"as_{fmt}"
     env = exported[0]
     model = torch.nn.Linear(4, 1)
     model.obs_groups = ["policy"]
     runner = SimpleNamespace(alg=SimpleNamespace(get_policy=lambda: model))
 
-    with pytest.raises(TypeError, match=rf"torch\.nn\.modules\.linear\.Linear has no `{hook}\(\)`.*RmaActorModel"):
-        export_policy(runner, env, str(tmp_path), formats=(fmt,), task="p", checkpoint="unused.pt")
+    with pytest.raises(TypeError, match=r"torch\.nn\.modules\.linear\.Linear has no `as_onnx\(\)`.*RmaActorModel"):
+        export_policy(runner, env, str(tmp_path), task="p", checkpoint="unused.pt")
 
 
 def test_an_unknown_format_is_refused_before_anything_is_written(exported, tmp_path):
     env, runner = exported[:2]
 
-    with pytest.raises(ValueError, match=r"\['tflite'\] are not supported; choose one or more of \('onnx', 'jit'\)"):
+    with pytest.raises(ValueError, match=r"\['tflite'\] are not supported; choose one or more of \('onnx',\)"):
         export_policy(runner, env, str(tmp_path / "out"), formats=("tflite",), task="p", checkpoint="unused.pt")
     assert not (tmp_path / "out").exists()
 
