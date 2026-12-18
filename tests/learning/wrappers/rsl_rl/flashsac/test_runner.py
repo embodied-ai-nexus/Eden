@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sys
+import builtins
 
 import pytest
 import torch
@@ -12,6 +12,7 @@ from eden.learning.wrappers.rsl_rl.flashsac import (
     RslRlFlashSacCriticOptions,
     RslRlFlashSacRunnerOptions,
 )
+from eden.learning.wrappers.rsl_rl.flashsac import runner as flashsac_runner
 from eden.learning.wrappers.rsl_rl.flashsac.runner import _import_runner
 from eden.tasks import TASK_REGISTRY
 from eden.utils.distribution import pip_install_extra, uv_sync_extra
@@ -250,25 +251,51 @@ def test_inference_runs_a_config_whose_motions_were_mined(mining_library):
 
 def test_a_missing_backend_names_both_install_commands(monkeypatch):
     """rsl-rl-flashsac is not on PyPI, so `pip install 'eden-world[flashsac]'` alone does not bring it."""
-    for module in ("rsl_rl_flashsac", "rsl_rl_flashsac.runners"):  # an earlier test may have imported both
-        monkeypatch.setitem(sys.modules, module, None)
+    _fail_runner_import(monkeypatch, "6.1.0", ModuleNotFoundError(name="rsl_rl_flashsac"))
     with pytest.raises(ImportError) as info:
         _import_runner()
-    assert pip_install_extra("flashsac") in str(info.value)
-    assert uv_sync_extra("flashsac") in str(info.value)
+    message = str(info.value)
+    assert f'{pip_install_extra("flashsac")} "rsl-rl-lib>=5.4.2,<6"' in message
+    assert uv_sync_extra("flashsac") in message
+    assert 'uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6" eden train' in message
 
 
-def test_an_incompatible_rsl_rl_import_error_does_not_claim_flashsac_is_missing(monkeypatch):
-    """When rsl_rl_flashsac is installed against rsl-rl-lib 6.x, its ImportError must not say 'not installed'."""
-    import builtins
-
+def _fail_runner_import(monkeypatch, version, error):
     real_import = builtins.__import__
 
     def fake_import(name, *args, **kwargs):
         if name == "rsl_rl_flashsac.runners":
-            raise ImportError("cannot import name 'check_nan' from 'rsl_rl.utils'")
+            raise error
         return real_import(name, *args, **kwargs)
 
+    monkeypatch.setattr(flashsac_runner, "installed_version", lambda name: version)
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    with pytest.raises(ImportError, match=r"rsl_rl_flashsac is installed.*check_nan.*rsl-rl-lib >= 5\.4\.2, < 6\.0"):
+
+
+@pytest.mark.parametrize("version", ["5.4.1", "6.0.0", "6.1.0"])
+def test_an_incompatible_rsl_rl_import_names_the_installed_version_and_fix(monkeypatch, version):
+    error = ImportError("cannot import name 'check_nan' from 'rsl_rl.utils'")
+    _fail_runner_import(monkeypatch, version, error)
+    with pytest.raises(ImportError, match="rsl_rl_flashsac is installed.*check_nan") as info:
         _import_runner()
+    assert info.value.__cause__ is error
+    assert f"Installed rsl-rl-lib is {version}" in str(info.value)
+    assert 'pip install "rsl-rl-lib>=5.4.2,<6"' in str(info.value)
+
+
+@pytest.mark.parametrize("version", ["5.4.2", "5.5.2", None, "unknown"])
+def test_an_unrelated_import_error_is_preserved_without_version_advice(monkeypatch, version):
+    error = ImportError("cannot import name 'OffPolicyRunner'")
+    _fail_runner_import(monkeypatch, version, error)
+    with pytest.raises(ImportError) as info:
+        _import_runner()
+    assert info.value is error
+
+
+@pytest.mark.parametrize("name", ["rsl_rl_flashsac.runners", "wandb"])
+def test_a_missing_submodule_or_dependency_is_not_a_missing_backend(monkeypatch, name):
+    error = ModuleNotFoundError(name=name)
+    _fail_runner_import(monkeypatch, "6.1.0", error)
+    with pytest.raises(ModuleNotFoundError) as info:
+        _import_runner()
+    assert info.value is error

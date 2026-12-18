@@ -8,13 +8,15 @@ from typing import TYPE_CHECKING
 import functools
 
 import torch
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
 from tensordict import TensorDict
 
 import eden as en
 from eden.envs.wrappers.rsl_rl_env import EDEN_RUNNER_MIXINS, DDPRunnerMixin, RslRlVecEnvWrapper
 from eden.learning.wrappers.rsl_rl.flashsac.options import RslRlFlashSacRunnerOptions
 from eden.utils import distributed as eden_dist
-from eden.utils.distribution import install_hint
+from eden.utils.distribution import installed_version, pip_install_extra, uv_sync_extra
 
 from eden.utils.configs import EdenMimicConfig
 
@@ -23,29 +25,35 @@ if TYPE_CHECKING:
     from eden.utils.configs import EdenConfig
 
 
+# Keep the backend's upper bound local to FlashSAC. A cap in the extra would also constrain uv's shared lock.
+_FLASH_SAC_RSL = ">=5.4.2,<6"
+
+
 def _import_runner():
     try:
         from rsl_rl_flashsac.runners import OffPolicyRunner
     except ModuleNotFoundError as e:
-        if e.name != "rsl_rl_flashsac" and not (e.name or "").startswith("rsl_rl_flashsac."):
+        if e.name != "rsl_rl_flashsac":
             raise
         raise ImportError(
-            "Training with RslRlFlashSacRunnerOptions needs rsl_rl_flashsac, which is not installed. It is not on "
-            f"PyPI, so the `flashsac` extra alone does not bring it: install it with {install_hint('flashsac')} "
-            "(it needs rsl-rl-lib >= 5.4.2, < 6.0)."
+            "Training with RslRlFlashSacRunnerOptions needs rsl_rl_flashsac, which is not installed. "
+            f'Install it with `{pip_install_extra("flashsac")} "rsl-rl-lib{_FLASH_SAC_RSL}"`. '
+            f"In a checkout, run `{uv_sync_extra('flashsac')}`, then start training with "
+            f'`uv run --no-sync --with "rsl-rl-lib{_FLASH_SAC_RSL}" eden train ...`.'
         ) from e
     except ImportError as e:
-        from importlib import metadata
-
+        version = installed_version("rsl-rl-lib")
         try:
-            rsl_ver = metadata.version("rsl-rl-lib")
-        except metadata.PackageNotFoundError:
-            rsl_ver = "unknown"
+            incompatible = version is not None and Version(version) not in SpecifierSet(_FLASH_SAC_RSL)
+        except InvalidVersion:
+            incompatible = False
+        if not incompatible:
+            raise
         raise ImportError(
-            f"rsl_rl_flashsac is installed, but importing rsl_rl_flashsac.runners.OffPolicyRunner failed ({e}). "
-            f"Installed rsl-rl-lib is {rsl_ver}; rsl_rl_flashsac requires rsl-rl-lib >= 5.4.2, < 6.0 "
-            "(rsl-rl-lib 6.x removed rsl_rl.utils.check_nan and changed Logger's interface). "
-            "Fix: run with rsl-rl-lib 5.x, e.g. `uv run --with 'rsl-rl-lib>=5.4.2,<6' ...`."
+            f"rsl_rl_flashsac is installed, but importing OffPolicyRunner failed ({e}). "
+            f"Installed rsl-rl-lib is {version}. This FlashSAC runner requires rsl-rl-lib{_FLASH_SAC_RSL}. "
+            f'Run `pip install "rsl-rl-lib{_FLASH_SAC_RSL}"` or use '
+            f'`uv run --no-sync --with "rsl-rl-lib{_FLASH_SAC_RSL}" eden train ...` in a checkout.'
         ) from e
     return OffPolicyRunner
 

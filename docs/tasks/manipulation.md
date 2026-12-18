@@ -286,7 +286,7 @@ Install what each step needs:
 
     ```bash
     pip install "eden-world[flashdexretarget]"   # the dataset pipeline (eden retarget flashdex)
-    pip install "eden-world[flashsac]" "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"
+    pip install "eden-world[flashsac]" "rsl-rl-lib>=5.4.2,<6" "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"
     ```
 
 === "uv (checkout)"
@@ -294,6 +294,12 @@ Install what each step needs:
     ```bash
     uv sync --inexact --extra flashdexretarget
     uv sync --inexact --extra flashsac --group flashsac-git
+    ```
+
+    For FlashSAC training and inference, prefix each command with `uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6"`.
+
+    ```bash
+    uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6" eden train --task flashdexretarget --motion /data/taco_fdr/xhand/motion.pt --learner flashsac
     ```
 
 !!! warning "A held-out evaluation cannot use `--motion` on the run's checkpoint"

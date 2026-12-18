@@ -395,7 +395,8 @@ The algorithms that ship with Eden (API reference: [eden.learning](../api/learni
 | `SuperMimicRunnerOptions` | `eden.learning.wrappers.rsl_rl.supermimic` | `runner_options` (policy learning through a learned, differentiable world model) | `supermimic` |
 
 FlashSAC's backend is not on PyPI; in a checkout install it with
-`uv sync --inexact --extra flashsac --group flashsac-git`. The ConTrack runner needs its rsl_rl fork, which the
+`uv sync --inexact --extra flashsac --group flashsac-git`. Run FlashSAC commands with
+`uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6" eden ...`. The ConTrack runner needs its rsl_rl fork, which the
 `eden.learning.wrappers.rsl_rl_contrack` module docstring names.
 
 ### What the runner checks and calls
