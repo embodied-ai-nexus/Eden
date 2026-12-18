@@ -621,7 +621,7 @@ class ImplicitPDController(_JointPDControllerBase):
 
     @property
     def needs_substep_apply(self) -> bool:
-        return (
+        return type(self).apply_actions is not ImplicitPDController.apply_actions or (
             self._modifier is not None
             and type(self._modifier).modify_applied_target is not ActionModifier.modify_applied_target
         )
@@ -840,7 +840,7 @@ class ImplicitVelocityController(_JointPDControllerBase):
 
     @property
     def needs_substep_apply(self) -> bool:
-        return (
+        return type(self).apply_actions is not ImplicitVelocityController.apply_actions or (
             self._modifier is not None
             and type(self._modifier).modify_applied_target is not ActionModifier.modify_applied_target
         )
@@ -995,7 +995,7 @@ class NullJointAction(ActionTerm):
 
     @property
     def needs_substep_apply(self) -> bool:
-        return False
+        return type(self).apply_actions is not NullJointAction.apply_actions
 
     def apply_actions(self) -> None:
         # The term's DOFs may be a subset of the entity's, or ordered differently: pass its own index.

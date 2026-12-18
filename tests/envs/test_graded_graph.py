@@ -139,7 +139,10 @@ def test_a_field_changed_on_every_step_refuses_to_re_capture_every_step_naming_i
 def test_a_term_branching_on_the_step_counter_fails_the_capture_naming_its_line():
     """A replay would keep the branch the capture took, whichever step the counter later reaches."""
     result = _run("counter_read")
-    assert "capturing the graded phase failed at tests/support/graded_graph.py:" in result["error"]
+    assert (
+        "capturing the graded phase (metric, termination and reward compute) failed at tests/support/graded_graph.py:"
+        in result["error"]
+    )
     assert "(counter_gated_reward)" in result["error"]
     assert "env.common_step_counter was read" in result["error"]
     assert "cuda_graph_options=None" in result["error"]

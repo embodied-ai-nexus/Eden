@@ -8,8 +8,14 @@ from eden.extensions.retargeting.flashdexretarget import clips as C
 
 
 def test_a_worker_runs_one_blas_thread_and_the_callers_environment_is_left_as_it_was(monkeypatch):
-    # The server the workers fork from keeps the thread counts it started with: the caller's, else 1.
-    expected = {v: os.environ.get(v, "1") for v in C.THREAD_VARS}
+    # If an earlier test in this process already started the forkserver, workers keep the thread counts it started
+    # with; otherwise deleting THREAD_VARS first makes single_threaded_workers() start the forkserver with "1".
+    import multiprocessing.forkserver as forkserver
+
+    already_started = getattr(forkserver._forkserver, "_forkserver_pid", None) is not None
+    expected = (
+        {v: os.environ.get(v, "1") for v in C.THREAD_VARS} if already_started else dict.fromkeys(C.THREAD_VARS, "1")
+    )
     for v in C.THREAD_VARS:
         monkeypatch.delenv(v, raising=False)
     with C.worker_pool(1) as ex:

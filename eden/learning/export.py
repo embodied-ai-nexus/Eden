@@ -47,6 +47,22 @@ if TYPE_CHECKING:
 
 #: The formats ``eden export --format`` accepts, in the order they are written.
 EXPORT_FORMATS = ("onnx", "jit")
+
+
+def torchscript_export_supported() -> bool:
+    """Whether the installed PyTorch release still ships ``torch.jit.script`` and ``torch.jit.load``.
+
+    PyTorch 2.16 removed the TorchScript scripting and loading APIs; callers use this to pick
+    default formats or fail fast before building an environment when ``--format jit`` is requested.
+    """
+    return hasattr(torch.jit, "script") and hasattr(torch.jit, "load")
+
+
+def default_export_formats() -> tuple[str, ...]:
+    """Formats exported when the caller passes no explicit ``formats`` / ``--format``."""
+    return EXPORT_FORMATS if torchscript_export_supported() else ("onnx",)
+
+
 #: The file each format is written to, inside the output directory.
 EXPORT_FILENAMES = {"onnx": "policy.onnx", "jit": "policy.pt"}
 POLICY_SPEC_FILENAME = "policy_spec.json"
@@ -65,7 +81,7 @@ def export_policy(
     env: RslRlVecEnvWrapper,
     out_dir: str,
     *,
-    formats: tuple[str, ...] = EXPORT_FORMATS,
+    formats: tuple[str, ...] | None = None,
     task: str,
     checkpoint: str,
     verify: bool = True,
@@ -96,6 +112,8 @@ def export_policy(
     dict[str, str]
         ``{format: path}`` for every file written, the spec under ``"spec"``.
     """
+    if formats is None:
+        formats = default_export_formats()
     unknown = sorted(set(formats) - set(EXPORT_FORMATS))
     if unknown or not formats:
         raise ValueError(
@@ -142,11 +160,17 @@ def export_policy(
 
 
 def check_export_dependencies(formats: tuple[str, ...], *, verify: bool) -> None:
-    """Raise ``ImportError`` if a package ``formats`` needs is missing: ``onnx`` for the ONNX graph's spec, and
-    ``onnxruntime`` to check it.
+    """Raise if a package or PyTorch feature ``formats`` needs is missing: TorchScript for ``jit``,
+    ``onnx`` for the ONNX graph's spec, and ``onnxruntime`` to check it.
 
-    ``eden export`` calls this before it builds anything, so a missing extra costs no env build.
+    ``eden export`` calls this before it builds anything, so a missing extra or unsupported format costs no env build.
     """
+    if "jit" in formats and not torchscript_export_supported():
+        raise RuntimeError(
+            f"Exporting TorchScript (--format jit) requires torch.jit.script and torch.jit.load, which PyTorch "
+            f"{torch.__version__} removed. Export ONNX instead with --format onnx (formats=('onnx',)), or use a "
+            f"PyTorch release that still ships TorchScript (PyTorch < 2.16)."
+        )
     if "onnx" not in formats:
         return
     missing = []
@@ -156,10 +180,11 @@ def check_export_dependencies(formats: tuple[str, ...], *, verify: bool) -> None
         except (ImportError, OSError) as exc:  # a broken onnxruntime-gpu wheel fails on its CUDA libraries
             missing.append(f"{package} ({' '.join(str(exc).split())})")
     if missing:
+        jit_alt = " Or export TorchScript only with --format jit." if torchscript_export_supported() else ""
         skip = " onnxruntime only runs the parity check, which --no_verify (verify=False) skips." if verify else ""
         raise ImportError(
             f"Exporting the ONNX graph needs {' and '.join(missing)}. Install the extra with {install_hint('onnx')} "
-            f"(for the GPU wheel: {install_hint('onnx-gpu')}). Or export TorchScript only with --format jit.{skip}"
+            f"(for the GPU wheel: {install_hint('onnx-gpu')}).{jit_alt}{skip}"
         )
 
 

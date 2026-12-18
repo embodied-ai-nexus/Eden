@@ -26,11 +26,26 @@ if TYPE_CHECKING:
 def _import_runner():
     try:
         from rsl_rl_flashsac.runners import OffPolicyRunner
-    except ImportError as e:
+    except ModuleNotFoundError as e:
+        if e.name != "rsl_rl_flashsac" and not (e.name or "").startswith("rsl_rl_flashsac."):
+            raise
         raise ImportError(
             "Training with RslRlFlashSacRunnerOptions needs rsl_rl_flashsac, which is not installed. It is not on "
             f"PyPI, so the `flashsac` extra alone does not bring it: install it with {install_hint('flashsac')} "
-            "(it needs rsl-rl-lib >= 5.4)."
+            "(it needs rsl-rl-lib >= 5.4.2, < 6.0)."
+        ) from e
+    except ImportError as e:
+        from importlib import metadata
+
+        try:
+            rsl_ver = metadata.version("rsl-rl-lib")
+        except metadata.PackageNotFoundError:
+            rsl_ver = "unknown"
+        raise ImportError(
+            f"rsl_rl_flashsac is installed, but importing rsl_rl_flashsac.runners.OffPolicyRunner failed ({e}). "
+            f"Installed rsl-rl-lib is {rsl_ver}; rsl_rl_flashsac requires rsl-rl-lib >= 5.4.2, < 6.0 "
+            "(rsl-rl-lib 6.x removed rsl_rl.utils.check_nan and changed Logger's interface). "
+            "Fix: run with rsl-rl-lib 5.x, e.g. `uv run --with 'rsl-rl-lib>=5.4.2,<6' ...`."
         ) from e
     return OffPolicyRunner
 

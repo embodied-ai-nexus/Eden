@@ -814,6 +814,7 @@ def export_task(extra_args: list[str]) -> None:
     from eden.learning.export import (
         EXPORT_FORMATS,
         check_export_dependencies,
+        default_export_formats,
         disable_contract_randomization,
         export_policy,
     )
@@ -824,10 +825,14 @@ def export_task(extra_args: list[str]) -> None:
         "for a runtime outside Eden.",
         argv=extra_args,
     )
+    default_formats = default_export_formats()
     parser.add_argument(
         "--format",
-        default=",".join(EXPORT_FORMATS),
-        help=f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} (default: all of them).",
+        default=",".join(default_formats),
+        help=(
+            f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} "
+            f"(default: {','.join(default_formats)})."
+        ),
     )
     parser.add_argument(
         "--out",
@@ -856,7 +861,7 @@ def export_task(extra_args: list[str]) -> None:
         )
     try:
         check_export_dependencies(formats, verify=not args.no_verify)
-    except ImportError as exc:
+    except (ImportError, RuntimeError) as exc:
         parser.error(str(exc))
     out_dir = args.out or os.path.join(
         os.path.dirname(os.path.abspath(args.checkpoint)),

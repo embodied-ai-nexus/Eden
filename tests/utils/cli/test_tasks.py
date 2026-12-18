@@ -451,16 +451,23 @@ def test_resume_and_checkpoint_are_mutually_exclusive():
 
 
 def test_export_writes_the_graph_and_its_spec_beside_the_checkpoint(trained_reacher, monkeypatch, restore_run_globals):
+    from eden.learning.export import torchscript_export_supported
+
+    if torchscript_export_supported():
+        fmt, graph_file = "jit", "policy.pt"
+    else:
+        pytest.importorskip("onnxruntime", exc_type=ImportError)
+        fmt, graph_file = "onnx", "policy.onnx"
     cwd, log_dir, _, _ = trained_reacher
     monkeypatch.chdir(cwd)
     checkpoint = sorted(log_dir.glob("model_*.pt"))[-1]
 
-    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "jit"])
+    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", fmt])
 
     out = log_dir / "exported" / checkpoint.stem
-    assert sorted(path.name for path in out.iterdir()) == ["policy.pt", "policy_spec.json"]
+    assert sorted(path.name for path in out.iterdir()) == [graph_file, "policy_spec.json"]
     spec = json.loads((out / "policy_spec.json").read_text())
-    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", ["jit"])
+    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", [fmt])
     assert spec["actions"]["terms"][0]["dofs_name"] == [f"joint{i}" for i in range(1, 7)]
 
 
