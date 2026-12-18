@@ -2733,7 +2733,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.n_dofs,
                 "dofs_idx",
                 envs_idx,
-                batched=self._options.batch_dofs_info,
+                is_batched=self._options.batch_dofs_info,
                 skip_allocation=True,
             )
             if self.n_envs == 0 and self._options.batch_dofs_info:

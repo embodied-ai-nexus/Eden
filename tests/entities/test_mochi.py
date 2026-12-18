@@ -109,6 +109,13 @@ def test_mochi_articulated_entity_reads_dof_info():
     assert franka.get_dofs_kp()[0, 0] > 0.0
     for getter in (franka.get_dofs_stiffness, franka.get_dofs_damping, franka.get_dofs_armature):
         assert getter().shape == (2, 9)
+    # Exercise MochiSolver._set_dofs_info -> Solver._sanitize_io_variables(is_batched=...) (Genesis 1.6+).
+    target_armature = torch.full((9,), 0.05)
+    franka.set_dofs_armature(target_armature)
+    torch.testing.assert_close(franka.get_dofs_armature()[0], target_armature, atol=1e-6, rtol=0)
+    target_kp = torch.full((9,), 123.0)
+    franka.set_dofs_kp(target_kp)
+    torch.testing.assert_close(franka.get_dofs_kp()[0], target_kp, atol=1e-5, rtol=0)
     assert franka.default_dofs_force_limits.shape == (1, 9)
     env.scene.step()
     assert franka.get_dofs_pos().shape == (2, 9)
