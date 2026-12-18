@@ -222,6 +222,7 @@ def test_the_spec_records_where_the_graph_came_from(exported):
 
 @pytest.mark.parametrize("rnn_type", ["lstm", "gru"])
 def test_a_recurrent_policy_exports_its_state_as_explicit_inputs_and_outputs(pendulum_file, tmp_path, rnn_type):
+    pytest.importorskip("onnx", exc_type=ImportError)
     pytest.importorskip("onnxruntime", exc_type=ImportError)
     actor = RslRlActorRNNOptions(rnn_type=rnn_type, rnn_hidden_dim=8, hidden_dims=[8])
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", actor=actor)
@@ -254,9 +255,11 @@ def test_an_export_hook_that_exports_something_else_is_refused_and_leaves_the_ou
     pytest.importorskip("onnxruntime", exc_type=ImportError)
     actor = RslRlActorOptions(class_name="tests.learning.test_export:DoubledOutputModel", hidden_dims=[8])
     env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", actor=actor)
-    earlier = tmp_path / "out" / POLICY_SPEC_FILENAME
-    earlier.parent.mkdir()
-    earlier.write_text("an earlier export's spec")
+    out = tmp_path / "out"
+    out.mkdir()
+    earlier = {"policy.onnx": b"previous graph", POLICY_SPEC_FILENAME: b"previous spec"}
+    for name, data in earlier.items():
+        (out / name).write_bytes(data)
     try:
         with pytest.raises(RuntimeError, match=r"exported onnx graph \(policy\.onnx\) does not reproduce the policy"):
             export_policy(runner, env, str(tmp_path / "out"), task="p", checkpoint=_save(runner, tmp_path))
@@ -264,8 +267,7 @@ def test_an_export_hook_that_exports_something_else_is_refused_and_leaves_the_ou
         env.close()
 
     # Neither the failed graph nor its staging directory is left behind, and the earlier export is untouched.
-    assert [path.name for path in (tmp_path / "out").iterdir()] == [POLICY_SPEC_FILENAME]
-    assert earlier.read_text() == "an earlier export's spec"
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == earlier
 
 
 @pytest.mark.parametrize("model", ["VerboseOnnxModel", "PlainOnnxModel"])
@@ -285,6 +287,22 @@ def test_an_actor_written_against_either_as_onnx_signature_exports(pendulum_file
     finally:
         env.close()
     assert pathlib.Path(files["onnx"]).is_file()
+
+
+def test_re_export_replaces_the_graph_and_spec_and_keeps_unrelated_files(exported, tmp_path):
+    env, runner, _, _, checkpoint = exported
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "policy.onnx").write_bytes(b"previous graph")
+    (out / POLICY_SPEC_FILENAME).write_text("previous spec")
+    (out / "notes.txt").write_text("keep me")
+
+    files = export_policy(runner, env, str(out), task="pendulum", checkpoint=checkpoint)
+
+    assert files == {"onnx": str(out / "policy.onnx"), "spec": str(out / POLICY_SPEC_FILENAME)}
+    assert (out / "policy.onnx").read_bytes() != b"previous graph"
+    assert json.loads((out / POLICY_SPEC_FILENAME).read_text())["model"]["onnx"]["file"] == "policy.onnx"
+    assert (out / "notes.txt").read_text() == "keep me"
 
 
 def test_a_randomized_joint_zero_offset_stays_out_of_the_spec(pendulum_file, tmp_path):
@@ -369,11 +387,10 @@ def test_a_model_without_export_hooks_is_named_with_what_to_define(exported, tmp
         export_policy(runner, env, str(tmp_path), task="p", checkpoint="unused.pt")
 
 
-def test_an_unknown_format_is_refused_before_anything_is_written(exported, tmp_path):
-    env, runner = exported[:2]
-
-    with pytest.raises(ValueError, match=r"\['tflite'\] are not supported; choose one or more of \('onnx',\)"):
-        export_policy(runner, env, str(tmp_path / "out"), formats=("tflite",), task="p", checkpoint="unused.pt")
+@pytest.mark.parametrize("fmt", ["jit", "tflite"])
+def test_an_unknown_format_is_refused_before_anything_is_written(tmp_path, fmt):
+    with pytest.raises(ValueError, match=rf"\['{fmt}'\] are not supported; choose one or more of \('onnx',\)"):
+        export_policy(None, None, str(tmp_path / "out"), formats=(fmt,), task="p", checkpoint="unused.pt")
     assert not (tmp_path / "out").exists()
 
 

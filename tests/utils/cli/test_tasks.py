@@ -457,7 +457,7 @@ def test_export_writes_the_graph_and_its_spec_beside_the_checkpoint(trained_reac
     monkeypatch.chdir(cwd)
     checkpoint = sorted(log_dir.glob("model_*.pt"))[-1]
 
-    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "onnx"])
+    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint)])
 
     out = log_dir / "exported" / checkpoint.stem
     assert sorted(path.name for path in out.iterdir()) == ["policy.onnx", "policy_spec.json"]
@@ -466,19 +466,21 @@ def test_export_writes_the_graph_and_its_spec_beside_the_checkpoint(trained_reac
     assert spec["actions"]["terms"][0]["dofs_name"] == [f"joint{i}" for i in range(1, 7)]
 
 
-def test_export_refuses_an_unknown_format_before_building_anything(tmp_path, capsys):
+@pytest.mark.parametrize("fmt", ["jit", "tflite"])
+def test_export_refuses_an_unknown_format_before_building_anything(tmp_path, capsys, fmt):
     checkpoint = tmp_path / "model_0.pt"
     checkpoint.touch()
 
     with pytest.raises(SystemExit):
-        tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "onnx,tflite"])
+        tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", f"onnx,{fmt}"])
 
-    assert "--format 'onnx,tflite' names ['tflite']; choose from onnx" in capsys.readouterr().err
+    assert f"--format 'onnx,{fmt}' names ['{fmt}']; choose from onnx" in capsys.readouterr().err
 
 
 def test_export_names_a_missing_onnxruntime_before_building_anything(tmp_path, capsys, monkeypatch):
     checkpoint = tmp_path / "model_0.pt"
     checkpoint.touch()  # never loaded: the check comes first
+    monkeypatch.setitem(sys.modules, "onnx", object())
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
 
     with pytest.raises(SystemExit):

@@ -77,8 +77,8 @@ def export_policy(
     env:
         The env the runner was built on: the observations the export is checked on, and what the spec describes.
     out_dir:
-        Directory to write into (created if missing). An earlier export there is replaced, and a graph of a format
-        not exported this time is removed with it; on a failure the directory is left as it was.
+        Directory to write into (created if missing). Only ``policy.onnx`` and ``policy_spec.json`` are replaced.
+        If export or verification fails, the previous files are left in place.
     formats:
         Any of :data:`EXPORT_FORMATS`.
     task:
@@ -115,11 +115,8 @@ def export_policy(
     # not land where a deployment could pick it up, nor beside the files of an earlier export.
     staging = tempfile.mkdtemp(prefix=".eden-export-", dir=out_dir)
     try:
-        staged = {}
-        for fmt in EXPORT_FORMATS:
-            if fmt in formats:
-                staged[fmt] = os.path.join(staging, EXPORT_FILENAMES[fmt])
-                _export_onnx(policy, staged[fmt])
+        staged = {"onnx": os.path.join(staging, EXPORT_FILENAMES["onnx"])}
+        _export_onnx(policy, staged["onnx"])
         if verify:
             verify_export(staged, runner.get_inference_policy(device=env.device), env, obs_groups)
         spec = build_policy_spec(env.unwrapped, policy, staged, task=task, checkpoint=checkpoint, runner_env=env)
@@ -132,10 +129,6 @@ def export_policy(
             os.replace(path, files[key])
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-    for fmt in EXPORT_FORMATS:
-        stale = os.path.join(out_dir, EXPORT_FILENAMES[fmt])
-        if fmt not in files and os.path.exists(stale):
-            os.remove(stale)  # an earlier export's graph, which the new spec does not describe
     return files
 
 
