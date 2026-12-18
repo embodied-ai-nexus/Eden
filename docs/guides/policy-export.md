@@ -42,8 +42,7 @@ How the env is built:
 What exports:
 
 - Only **rsl_rl** checkpoints. An rl_games checkpoint is refused; export it with rl_games' own tooling.
-- Only under **rsl-rl-lib 4 or newer**, whose models have export hooks. A 3.x checkpoint loads into a 4.x to 6.x
-  runner, so upgrade rather than export under 3.x.
+- Legacy rsl-rl-lib 3.x MLP checkpoints load automatically into Eden's rsl-rl-lib >= 6.1 runner and export normally.
 
 ## The graph
 
@@ -71,8 +70,7 @@ check on unless you have no `onnxruntime`.
 ### Learners with their own graph
 
 The graph comes from the policy model's own `as_onnx()` hook; rsl-rl-lib's `MLPModel` and `RNNModel`
-define it. (Before rsl-rl-lib 5.5.2 the ONNX hook was `as_onnx(verbose)`; the export passes `verbose=False` only to a
-hook that declares it, so a model written against either form exports.) A learner whose deployed policy is more than
+define it. A learner whose deployed policy is more than
 an MLP over the observation defines `as_onnx()` on its model, returning a module that runs the deployed
 composition on the flat observation, and sets `obs_groups` (the groups it concatenates). For an example see
 `RmaActorModel` in `eden/learning/wrappers/rsl_rl/rma/model.py`, which injects its estimator's prediction. A model

@@ -4152,7 +4152,7 @@ def _check_rsl_rl_algorithm(options) -> None:
     """
     import eden as en
     from eden.envs.wrappers.rsl_rl_env import import_class_path
-    from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version, translate_runner_dict
+    from eden.options.learning.rsl_rl.translate import translate_runner_dict
 
     algorithm = options.algorithm
     translated = translate_runner_dict(options.dict(), algorithm)
@@ -4161,16 +4161,12 @@ def _check_rsl_rl_algorithm(options) -> None:
         alg_cls = import_class_path(name, "runner_options.algorithm.class_name")[1]
         if alg_cls is None:
             raise ValueError(f"runner_options.algorithm.class_name={name!r}: no such attribute.")
-    elif detect_rsl_rl_major_version() >= 5:
+    else:
         from rsl_rl.utils import resolve_callable
 
         alg_cls = resolve_callable(name)
-    else:
-        return  # rsl-rl-lib < 5 resolves its bare names itself, from a differently shaped dict
     if en.distributed.is_distributed() and getattr(alg_cls, "distributed_unsupported", None):
         sys.exit(alg_cls.distributed_unsupported)
-    if detect_rsl_rl_major_version() < 5:
-        return
     from rsl_rl.algorithms import PPO, Distillation
 
     if not (isinstance(alg_cls, type) and issubclass(alg_cls, (PPO, Distillation))):
