@@ -13,12 +13,7 @@ from eden.options.learning.rsl_rl.rl import (
     RslRlOnPolicyRunnerOptions,
     RslRlPpoAlgorithmOptions,
 )
-from eden.options.learning.rsl_rl.translate import (
-    detect_rsl_rl_version,
-    translate_runner_dict,
-    translate_runner_dict_to_v3,
-    translate_runner_dict_to_v4,
-)
+from eden.options.learning.rsl_rl.translate import translate_runner_dict
 
 
 def test_ppo_use_cuda_graph_translation():
@@ -35,7 +30,7 @@ def test_ppo_use_cuda_graph_translation():
     assert default_translated["algorithm"]["class_name"] == "PPO"
     assert "use_cuda_graph" not in default_translated["algorithm"]
 
-    # Opt-in (use_cuda_graph=True): routes to eden.learning.wrappers.rsl_rl.ppo.ppo:PPO on v6+.
+    # Opt-in (use_cuda_graph=True): routes to eden.learning.wrappers.rsl_rl.ppo.ppo:PPO.
     opt = RslRlOnPolicyRunnerOptions(
         actor=RslRlActorOptions(),
         critic=RslRlCriticOptions(),
@@ -52,42 +47,11 @@ def test_ppo_use_cuda_graph_translation():
     assert raw["algorithm"]["use_cuda_graph"] is True
     assert raw["torch_compile_mode"] == "default"
 
-    if detect_rsl_rl_version() >= (6, 0, 0):
-        d6 = translate_runner_dict(raw, algorithm=opt.algorithm)
-        assert d6["torch_compile_mode"] == "default"
-        assert d6["algorithm"]["class_name"] == PPO_CLASS_NAME
-        assert d6["algorithm"]["use_mixed_precision"] is True
-        assert d6["algorithm"]["use_cuda_graph"] is True
-    else:
-        fallback = translate_runner_dict(raw, algorithm=opt.algorithm)
-        assert fallback["algorithm"]["class_name"] == "PPO"
-        assert "use_cuda_graph" not in fallback["algorithm"]
-
-    for legacy in (translate_runner_dict_to_v3(raw), translate_runner_dict_to_v4(raw)):
-        assert "torch_compile_mode" not in legacy
-        assert "use_mixed_precision" not in legacy.get("algorithm", {})
-        assert "use_cuda_graph" not in legacy.get("algorithm", {})
-
-
-@pytest.mark.parametrize(("major", "version_tuple"), [(3, (3, 2, 0)), (4, (4, 0, 0)), (5, (5, 5, 1))])
-def test_ppo_use_cuda_graph_falls_back_on_rsl_rl_below_6(monkeypatch, major: int, version_tuple: tuple[int, ...]):
-    import eden as en
-    import eden.options.learning.rsl_rl.translate as translate_mod
-
-    monkeypatch.setattr(translate_mod, "detect_rsl_rl_major_version", lambda: major)
-    monkeypatch.setattr(translate_mod, "detect_rsl_rl_version", lambda: version_tuple)
-    warnings: list[str] = []
-    monkeypatch.setattr(en.logger, "warning", warnings.append)
-
-    opt = RslRlOnPolicyRunnerOptions(
-        actor=RslRlActorOptions(),
-        critic=RslRlCriticOptions(),
-        algorithm=RslRlPpoAlgorithmOptions(use_cuda_graph=True),
-    )
-    out = translate_runner_dict(opt.dict(), algorithm=opt.algorithm)
-    assert out["algorithm"]["class_name"] == "PPO"
-    assert "use_cuda_graph" not in out["algorithm"]
-    assert any("rsl-rl-lib >= 6.0.0" in msg and "falling back" in msg for msg in warnings)
+    d6 = translate_runner_dict(raw, algorithm=opt.algorithm)
+    assert d6["torch_compile_mode"] == "default"
+    assert d6["algorithm"]["class_name"] == PPO_CLASS_NAME
+    assert d6["algorithm"]["use_mixed_precision"] is True
+    assert d6["algorithm"]["use_cuda_graph"] is True
 
 
 def test_ppo_use_cuda_graph_rejects_custom_algorithm_class():
@@ -139,7 +103,6 @@ def _make_ppo(device: str) -> tuple[object, TensorDict]:
     return alg, obs
 
 
-@pytest.mark.skipif(detect_rsl_rl_version() < (6, 0, 0), reason="CUDA-graphed PPO needs rsl-rl-lib >= 6.0.0")
 def test_ppo_logs_fallback_reason_on_cpu(monkeypatch):
     import eden as en
 
@@ -150,7 +113,6 @@ def test_ppo_logs_fallback_reason_on_cpu(monkeypatch):
     assert any("falling back to eager stock rsl_rl PPO" in msg and "device='cpu'" in msg for msg in infos)
 
 
-@pytest.mark.skipif(detect_rsl_rl_version() < (6, 0, 0), reason="CUDA-graphed PPO needs rsl-rl-lib >= 6.0.0")
 @pytest.mark.parametrize(
     "device",
     ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"))],
