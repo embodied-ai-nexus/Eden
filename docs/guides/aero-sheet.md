@@ -84,6 +84,8 @@ To add native Genesis rigid bodies or robots, see [Shells and Robots in Air](aer
 
 ## Virtual wind tunnel
 
+For an inlet and a pressure outlet, see [Open air boundaries and flow sources](aero-open-flow.md). The following recipe uses periodic flow.
+
 Compare three fixed plates in parallel at 0°, 15° and 35° angle of attack.
 The `aero_wind_tunnel.py` recipe
 runs for 1.2 seconds (600 steps of 2 ms), giving about 24 seconds of

@@ -1,0 +1,106 @@
+"""Boundary flux, linear impulse projection and volume sources."""
+
+import math
+
+import pytest
+import torch
+
+from eden.engine.solvers.aero import AeroOptions, AirSource
+from eden.engine.solvers.aero.air import MACGrid
+from eden.engine.solvers.aero.coupling import Interface, exchange
+
+OPEN = ("open", "open", "wall", "wall", "wall", "wall")
+
+
+def grid(boundaries=OPEN, batch=2, **kw):
+    options = AeroOptions(resolution=(10, 8, 7), spacing=0.02, origin=(-0.1, -0.08, -0.07), boundaries=boundaries, **kw)
+    return MACGrid(options, batch, device="cpu", dtype=torch.float64)
+
+
+@pytest.mark.parametrize("face", range(6))
+def test_uniform_inlet(face):
+    faces = ["wall"] * 6
+    faces[face] = "inlet"
+    faces[face ^ 1] = "open"
+    wind = [0.0] * 3
+    wind[face // 2] = (-1) ** (face % 2) * 1.2
+    g = grid(tuple(faces), inlet_velocity=tuple(wind))
+    u = g.advance(0.022)
+    for i in range(3):
+        assert (g.box.component(u, i) - wind[i]).abs().max() < 1e-11
+    assert g.divergence(u).abs().max() < 1e-11
+
+
+def test_no_wrap_and_impulse_projection():
+    g = grid(("inlet", *OPEN[1:]), inlet_velocity=(1, 0, 0))
+    u = g.velocity
+    v = torch.randn(u.shape, dtype=u.dtype, generator=torch.Generator().manual_seed(1))
+    w = g.project(v)
+    assert g.divergence(w).abs().max() < 1e-10
+    assert abs(((v - w) * w).sum()) < 1e-10
+    assert not w[:, 0, 0].any()
+    torch.testing.assert_close(w, g.project(w))
+    p = u.new_tensor([[[-0.099, 0, 0]]]).expand(2, 1, 3)
+    n = u.new_tensor([0, 1, 0]).expand_as(p)
+    field = torch.zeros_like(u)
+    field[:, 1, -2] = 1
+    assert not Interface(g, p, n).sample(field).any()
+    assert not g.box.transport(field, 0.01)[:, 1, 0].any()
+    with pytest.raises(ValueError, match="inside"):
+        Interface(g, p - 1, n)
+    n = u.new_tensor([1, 0, 0]).expand_as(p)
+    air, _, _, slip = exchange(g, u, p + 0.04, torch.zeros_like(p), n, u.new_zeros(2, 1))
+    assert slip.abs().max() < 1e-10
+    assert g.divergence(air).abs().max() < 1e-10
+    torch.testing.assert_close(air[:, 0, 0], u[:, 0, 0])
+
+
+@pytest.mark.parametrize("kind,sign", [("fan", 0), ("jet", 1), ("suction", -1)])
+def test_actuator_flux_and_partial_reset(kind, sign):
+    s = AirSource(kind=kind, center=(0, 0, 0), radius=0.04, speed=1.6)
+    g = grid(sources=(s,))
+    initial = g.velocity.clone()
+    g.velocity[1, 0, 4] += 5
+    g.velocity.copy_(g.advance(0.01))
+    ref = grid(batch=1, sources=(s,))
+    torch.testing.assert_close(g.velocity[:1], ref.advance(0.01), atol=1e-12, rtol=0)
+    vx = g.box.component(g.velocity, 0)
+    flux = (vx[:, -1] - vx[:, 0]).sum((1, 2)) * g.dx**2
+    assert (flux - sign * math.pi * s.radius**2 * s.speed).abs().max() < 1e-12
+    assert (g.divergence(g.velocity) - g.target_divergence).abs().max() < 1e-10
+    if kind == "fan":
+        assert vx[0, 5, 4, 3] > 0
+    saved = g.velocity[0].clone()
+    g.reset([1])
+    torch.testing.assert_close(g.velocity[1], initial[1])
+    torch.testing.assert_close(g.velocity[0], saved)
+    g.set_sources([])
+    assert g.divergence(g.advance(0.002)).abs().max() < 1e-10
+
+
+def test_moving_and_paired_sources():
+    jet = AirSource(kind="jet", center=(-0.05, 0, 0), radius=0.03, speed=1)
+    sink = AirSource(kind="suction", center=(0.05, 0, 0), radius=0.03, speed=1)
+    g = grid()
+    g.set_sources((jet, sink))
+    d = g.divergence(g.advance(0.001))
+    assert d[:, 2].mean() > 0 and d[:, 7].mean() < 0
+    assert d.mean().abs() < 1e-12
+    g.set_sources([jet.model_copy(update={"center": sink.center})])
+    assert g.divergence(g.advance(0.001))[:, 7].mean() > 1
+    with pytest.raises(ValueError, match="open"):
+        grid(None, sources=(jet,))
+    with pytest.raises(ValueError, match="open"):
+        grid(("wall",) * 6)
+    with pytest.raises(ValueError, match="into"):
+        grid(("inlet", *OPEN[1:]), inlet_velocity=(-1, 0, 0))
+
+
+@pytest.mark.parametrize("case", ["tunnel", "fan", "jet", "suction"])
+def test_open_flow_recording(case):
+    from examples.recipes.physics._open_flow_video import frames
+    from examples.recipes.physics.aero_open_flow import simulate
+
+    data = simulate(case, 2, "cpu")
+    assert data["air"].shape == (2, 2, 64, 32)
+    assert next(frames(data, case)).size == (1920, 1080)

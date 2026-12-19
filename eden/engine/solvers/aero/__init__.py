@@ -1,5 +1,5 @@
 """Incompressible air shared by Mochi shells and native Genesis rigid links."""
 
-from .options import AeroOptions
+from .options import AeroOptions, AirSource
 
-__all__ = ["AeroOptions"]
+__all__ = ["AeroOptions", "AirSource"]

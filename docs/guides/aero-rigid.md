@@ -150,6 +150,6 @@ all samples participate in one pressure and normal-velocity projection. The
 solver writes the resulting generalized velocity once per entity.
 
 This split correction influences the next pose update. The projection does
-not jointly resolve contact, joint limits or closed chains. The air is periodic and incompressible. It treats
+not jointly resolve contact, joint limits or closed chains. The incompressible air defaults to periodic boundaries. See [open boundaries and sources](aero-open-flow.md). It treats
 panels as thin immersed surfaces and does not remove enclosed solid volume.
 These short examples demonstrate feedback. Aerodynamic coefficients remain uncalibrated.

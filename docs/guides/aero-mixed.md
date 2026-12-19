@@ -67,5 +67,5 @@ air states. Scene checkpoints include the grid and both sets of diagnostics.
 Use the default Genesis LegacyCoupler, backward Euler and disabled sleeping
 for Mochi. Mixed mode supports only shells on the Mochi side and native
 rigid dynamics on the Genesis side. There are no cross-solver contact or
-attachment constraints. Keep surfaces separated. The air uses periodic
-boundaries and free slip. This split update is forward-only.
+attachment constraints. Keep surfaces separated. The default air box uses periodic
+boundaries and free slip. For [open boundaries and sources](aero-open-flow.md), set the same options on the shared grid. This split update is forward-only.
