@@ -1,6 +1,10 @@
 """Scene-local MAC grid in SI units."""
 
+from typing import Annotated
+
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
+
+GridAxis = Annotated[int, Field(ge=4)]
 
 
 class AeroOptions(BaseModel):
@@ -11,7 +15,7 @@ class AeroOptions(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
-    resolution: tuple[PositiveInt, PositiveInt, PositiveInt] = (24, 24, 32)
+    resolution: tuple[GridAxis, GridAxis, GridAxis] = (24, 24, 32)
     spacing: PositiveFloat = 0.0125
     origin: tuple[float, float, float] = (-0.15, -0.15, 0.2)
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0)

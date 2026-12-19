@@ -458,12 +458,11 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         if self.sim.scene.is_built or self._air_surfaces:
             raise ValueError("Bind all rigid air surfaces together once before scene.build().")
-        surfaces = tuple(surfaces)
-        if self._options.aero is None or not surfaces:
-            raise ValueError("Set MochiOptions(aero=AeroOptions()) and supply at least one native rigid surface.")
-        if any(link.solver is not self.sim.rigid_solver for link, _, _ in surfaces):
-            raise ValueError("Bind links from this scene's native rigid solver.")
-        self._air_surfaces = surfaces
+        if self._options.aero is None:
+            raise ValueError("Set MochiOptions(aero=AeroOptions()) before calling bind_rigid_air.")
+        from eden.engine.solvers.aero.rigid import validate_rigid_surfaces
+
+        self._air_surfaces = validate_rigid_surfaces(self.sim.scene, surfaces)
 
     def _build_config(self):
         super()._build_config()
@@ -500,6 +499,11 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         if self._air_surfaces and not self._soft_entities:
             raise ValueError("Mixed AERO needs at least one Mochi shell. Use SharedRigidAero for rigid-only scenes.")
+        if self._options.aero is not None and not self.is_active:
+            raise ValueError(
+                "MochiOptions(aero=...) requires at least one Mochi shell. "
+                "Add a Mochi shell entity, or use SharedRigidAero for rigid-only scenes."
+            )
         if self.is_active:
             other_solvers = [
                 solver
@@ -509,10 +513,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self._air_surfaces:
                 from genesis.engine.couplers import LegacyCoupler
 
+                from eden.engine.solvers.aero.rigid import validate_rigid_solver_for_aero
+
                 if self._entities or any(not e.is_shell for e in self._soft_entities):
                     raise ValueError("Mixed AERO requires Mochi shells only. Add rigid bodies through native Genesis.")
                 if not isinstance(self.sim.coupler, LegacyCoupler):
                     raise ValueError("Mixed AERO requires the default Genesis LegacyCoupler.")
+                validate_rigid_solver_for_aero(self.sim.scene, allow_hibernation=False)
                 other_solvers = [solver for solver in other_solvers if solver is not self.sim.rigid_solver]
             if other_solvers:
                 gs.raise_exception(

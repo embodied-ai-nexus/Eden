@@ -1,11 +1,72 @@
 """One incompressible projection across native Genesis rigid bodies and articulated links."""
 
+import numpy as np
 import torch
+from genesis.engine.scene import Scene
+from genesis.engine.sensors.sensor_manager import SensorManager
+from genesis.engine.simulator import Simulator
 from genesis.utils.geom import quat_to_R
 
+from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
 from eden.engine.solvers.aero.coupling import project_interface
 from eden.engine.solvers.aero.options import AeroOptions
+
+# Instance attributes (`Simulator._sensor_manager`, `RigidSolver._options`) are not class members.
+require_members(
+    __name__,
+    {
+        Scene: ("is_built", "sim", "step"),
+        SensorManager: ("step",),
+        Simulator: ("requires_grad",),
+    },
+)
+
+
+def validate_rigid_solver_for_aero(scene, *, allow_hibernation: bool) -> None:
+    """Reject native RigidSolver options that leave link poses stale or suppress wake-ups."""
+    rigid_options = scene.rigid_solver._options
+    if rigid_options.enable_mujoco_compatibility:
+        raise ValueError(
+            "AERO requires RigidOptions(enable_mujoco_compatibility=False): MuJoCo compatibility skips "
+            "post-integration forward kinematics, leaving link poses and Jacobians a substep behind."
+        )
+    if not allow_hibernation and rigid_options.use_hibernation:
+        raise ValueError(
+            "Mixed AERO requires RigidOptions(use_hibernation=False): air impulses run inside Genesis's "
+            "untracked substep hook and cannot wake hibernated rigid bodies."
+        )
+
+
+def validate_rigid_surfaces(scene, surfaces):
+    """Validate and normalize (link, points, normals) bindings against a scene's native rigid solver."""
+    validated = []
+    seen = set()
+    for link, points, normals in surfaces:
+        if link.solver is not scene.rigid_solver or not link.entity.n_dofs:
+            raise ValueError("Choose a moving link from this scene's native Genesis rigid solver.")
+        if link.idx in seen:
+            raise ValueError(f"Link {link.idx} appears twice. Combine its samples in one surface.")
+        seen.add(link.idx)
+        p = (
+            points.detach().to(device="cpu", dtype=torch.float64).numpy()
+            if isinstance(points, torch.Tensor)
+            else np.asarray(points, dtype=np.float64)
+        )
+        n = (
+            normals.detach().to(device="cpu", dtype=torch.float64).numpy()
+            if isinstance(normals, torch.Tensor)
+            else np.asarray(normals, dtype=np.float64)
+        )
+        if p.ndim != 2 or p.shape[1] != 3 or not len(p) or n.shape != p.shape:
+            raise ValueError("Provide matching nonempty (N, 3) points and normals.")
+        length = np.linalg.norm(n, axis=-1, keepdims=True)
+        if not (np.isfinite(p).all() and np.isfinite(length).all() and (length > 0).all()):
+            raise ValueError("Provide finite sample points and nonzero finite normals.")
+        validated.append((link, p, n / length))
+    if not validated:
+        raise ValueError("Register at least one rigid link with sample points and normals.")
+    return tuple(validated)
 
 
 def project_bodies(grid, air, points, normals, blocks, *, shell=None):
@@ -75,16 +136,8 @@ class RigidBoundaries:
         v = grid.velocity
         self.batch = v.shape[0]
         grouped = {}
-        seen = set()
-        for link, points, normals in surfaces:
-            if link.solver is not scene.rigid_solver or not link.entity.n_dofs:
-                raise ValueError("Choose a moving link from this scene's native Genesis rigid solver.")
-            if link.idx in seen:
-                raise ValueError(f"Link {link.idx} appears twice. Combine its samples in one surface.")
-            seen.add(link.idx)
+        for link, points, normals in validate_rigid_surfaces(scene, surfaces):
             grouped.setdefault(link.entity, []).append((link, points, normals))
-        if not grouped:
-            raise ValueError("Register at least one rigid link with sample points and normals.")
         self.sample_slices = {}
         self.groups = {}
         start = 0
@@ -93,12 +146,7 @@ class RigidBoundaries:
             for link, points, normals in surfaces_for_entity:
                 p = torch.as_tensor(points, dtype=v.dtype, device=v.device)
                 n = torch.as_tensor(normals, dtype=v.dtype, device=v.device)
-                if p.ndim != 2 or p.shape[1] != 3 or not len(p) or n.shape != p.shape:
-                    raise ValueError("Provide matching nonempty (N, 3) points and normals.")
-                length = n.norm(dim=-1, keepdim=True)
-                if not (torch.isfinite(p).all() and torch.isfinite(length).all() and (length > 0).all()):
-                    raise ValueError("Provide finite sample points and nonzero finite normals.")
-                self.groups[entity].append((link, p, n / length))
+                self.groups[entity].append((link, p, n))
                 self.sample_slices[link.idx] = slice(start, start + len(p))
                 start += len(p)
         self.impulse = v.new_zeros((self.batch, start, 3))
@@ -139,10 +187,15 @@ class SharedRigidAero(RigidBoundaries):
     """Own one grid and step a native rigid scene. For mixed scenes use Mochi's bind_rigid_air."""
 
     def __init__(self, scene, surfaces, options: AeroOptions):
+        if not scene.is_built:
+            raise ValueError("Build the scene (`scene.build(...)`) before constructing SharedRigidAero.")
         if getattr(getattr(scene, "mochi_solver", None), "aero", None) is not None:
             raise ValueError("Mochi already owns the air grid. Use scene.mochi_solver.bind_rigid_air before build.")
+        if scene.sim.requires_grad:
+            raise ValueError("SharedRigidAero does not support differentiable scenes (`requires_grad=True`).")
         if scene.substeps != 1:
             raise ValueError("RigidAero needs SimOptions(substeps=1). Use a smaller dt for finer coupling.")
+        validate_rigid_solver_for_aero(scene, allow_hibernation=True)
         import genesis as gs
 
         grid = MACGrid(options, max(1, scene.n_envs), device=gs.device, dtype=gs.tc_float)
@@ -183,9 +236,11 @@ class SharedRigidAero(RigidBoundaries):
         air, projected, impulse, slip = project_bodies(
             self.grid, self.grid.advance(self.scene.dt), points, normals, blocks
         )
-        if not torch.isfinite(slip).all() or slip.abs().max() > self.grid.options.tolerance:
+        max_slip = slip.abs().max()
+        if not (torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)):
             raise RuntimeError(
-                f"Rigid AERO slip reached {slip.abs().max().item():.3g} m/s. Increase iterations or space samples farther apart."
+                f"Rigid AERO slip reached {max_slip.item():.3g} m/s. "
+                "Increase iterations or space samples farther apart."
             )
         self.apply(projected, impulse, slip)
         self.grid.velocity.copy_(air)

@@ -91,3 +91,5 @@ def test_options_reject_unsupported_configurations():
         MochiOptions(aero=AeroOptions(), use_sleeping=True)
     with pytest.raises(ValueError):
         AeroOptions(wind=(0, 0, float("inf")))
+    with pytest.raises(ValueError):
+        AeroOptions(resolution=(3, 4, 4))

@@ -12,9 +12,13 @@ from eden.engine.solvers.aero.options import AeroOptions
 
 
 class MACGrid:
-    def __init__(self, options: AeroOptions, batch: int, *, device, dtype):
+    def __init__(
+        self, options: AeroOptions, batch: int, *, device: torch.device | str | None, dtype: torch.dtype
+    ) -> None:
         if min(options.resolution) < 4:
             raise ValueError(f"AERO needs at least four cells per axis, got {options.resolution}")
+        if batch < 1:
+            raise ValueError(f"AERO batch size must be positive, got {batch}")
         self.options = options
         self.dx = options.spacing
         self.cell_mass = options.density * self.dx**3
@@ -28,15 +32,17 @@ class MACGrid:
             (torch.fft.rfftfreq if i == 2 else torch.fft.fftfreq)(n, device=device, dtype=dtype)
             for i, n in enumerate(options.resolution)
         ]
-        laplacian = sum(-4 * torch.sin(math.pi * k) ** 2 for k in torch.meshgrid(*frequencies, indexing="ij"))
+        kx, ky, kz = torch.meshgrid(*frequencies, indexing="ij")
+        laplacian = -4 * (torch.sin(math.pi * kx) ** 2 + torch.sin(math.pi * ky) ** 2 + torch.sin(math.pi * kz) ** 2)
         laplacian[0, 0, 0] = 1
         self.inverse = self.dx**2 / laplacian
         self.inverse[0, 0, 0] = 0
 
-    def divergence(self, velocity):
-        return sum(torch.roll(u, -1, i + 1) - u for i, u in enumerate(velocity.unbind(1))) / self.dx
+    def divergence(self, velocity: torch.Tensor) -> torch.Tensor:
+        ux, uy, uz = velocity.unbind(1)
+        return ((ux.roll(-1, 1) - ux) + (uy.roll(-1, 2) - uy) + (uz.roll(-1, 3) - uz)) / self.dx
 
-    def project(self, velocity):
+    def project(self, velocity: torch.Tensor) -> torch.Tensor:
         """Orthogonal projection onto incompressible velocities, preserving the mean flow."""
         dims = (-3, -2, -1)
         rhs = torch.fft.rfftn(self.divergence(velocity), dim=dims)
@@ -44,7 +50,7 @@ class MACGrid:
         gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
         return velocity - gradient / self.dx
 
-    def advance(self, dt):
+    def advance(self, dt: float) -> torch.Tensor:
         """Conservative donor-cell transport and explicit diffusion with bounded CFL substeps."""
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")

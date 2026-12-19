@@ -8,13 +8,20 @@ Mochi, with the projected velocity feeding the next backward-Euler predictor.
 
 import numpy as np
 import torch
+from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
+from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
 from eden.engine.solvers.aero.coupling import exchange
+from eden.engine.solvers.aero.options import AeroOptions
+
+require_members(__name__, {RigidSolver: ("refresh_forward_kinematics",)})
 
 
 class AeroSolver:
-    def __init__(self, options, shells, batch, *, device, dtype):
+    def __init__(
+        self, options: AeroOptions, shells, batch: int, *, device: torch.device | str | None, dtype: torch.dtype
+    ) -> None:
         if not shells:
             raise ValueError("AERO requires at least one Mochi shell.")
         self.rigid = None
@@ -44,7 +51,7 @@ class AeroSolver:
         self.slip = self.mass.new_zeros((batch, offset))
 
     @torch.no_grad()
-    def step(self, dt, position, velocity, fixed):
+    def step(self, dt: float, position: torch.Tensor, velocity: torch.Tensor, fixed: torch.Tensor) -> torch.Tensor:
         a, b, c = position[:, self.faces].unbind(2)
         area = torch.linalg.cross(b - a, c - a)
         normals = torch.zeros_like(position)
@@ -58,6 +65,8 @@ class AeroSolver:
         predicted = self.grid.advance(dt)
         if self.rigid is None:
             air, projected, impulse, slip = exchange(self.grid, predicted, position, velocity, normals, inv_mass)
+            count = 0
+            velocities = []
         else:
             from eden.engine.solvers.aero.rigid import project_bodies
 
@@ -72,9 +81,10 @@ class AeroSolver:
                 shell=(velocity, inv_mass),
             )
             projected = velocities.pop()
-        if not torch.isfinite(slip).all() or slip.abs().max() > self.grid.options.tolerance:
+        max_slip = slip.abs().max()
+        if not (torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)):
             raise RuntimeError(
-                f"AERO projection residual {slip.abs().max().item():.3g} m/s. Increase iterations or refine the air grid."
+                f"AERO projection residual {max_slip.item():.3g} m/s. Increase iterations or refine the air grid."
             )
         if self.rigid is not None:
             self.rigid.apply(velocities, impulse[:, :count], slip[:, :count])

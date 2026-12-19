@@ -85,3 +85,39 @@ def test_rigid_feedback(tmp_path, case):
         assert not u.any() and not aero.impulse.any()
     finally:
         scene.destroy()
+
+
+def test_rigid_aero_rejects_unbuilt_and_incompatible_scenes():
+    opts = AeroOptions(resolution=(8, 8, 8), spacing=0.05)
+    points = [[0.0, 0.0, 0.0]]
+    normals = [[0.0, 0.0, 1.0]]
+
+    unbuilt = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1), show_viewer=False)
+    try:
+        box = unbuilt.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        with pytest.raises(ValueError, match="scene.build"):
+            RigidAero(unbuilt, box.links[0], points, normals, opts)
+    finally:
+        unbuilt.destroy()
+
+    mujoco_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1),
+        rigid_options=gs.options.RigidOptions(enable_mujoco_compatibility=True),
+        show_viewer=False,
+    )
+    try:
+        box = mujoco_scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        mujoco_scene.build()
+        with pytest.raises(ValueError, match="enable_mujoco_compatibility"):
+            RigidAero(mujoco_scene, box.links[0], points, normals, opts)
+    finally:
+        mujoco_scene.destroy()
+
+    grad_scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, requires_grad=True), show_viewer=False)
+    try:
+        box = grad_scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        grad_scene.build()
+        with pytest.raises(ValueError, match="requires_grad"):
+            RigidAero(grad_scene, box.links[0], points, normals, opts)
+    finally:
+        grad_scene.destroy()
