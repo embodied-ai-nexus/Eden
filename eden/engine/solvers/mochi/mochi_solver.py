@@ -1707,7 +1707,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_layer = np.array(
                 [self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int
             )
-            links_entity = np.array([link._entity_idx_in_solver for link in links], dtype=int)
+            links_entity = np.array([link.entity.idx_local for link in links], dtype=int)
             enabled[: self.n_soft_entities, : self.n_links] = self._layers_pair_enabled[
                 entities_layer[:, None], links_layer[None, :]
             ]
@@ -1738,7 +1738,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Link pair filter: layers, entity pairs, and never a link against itself or another link of its entity."""
         links = self.links
         links_layer = np.array([self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int)
-        links_entity = np.array([link._entity_idx_in_solver for link in links], dtype=int)
+        links_entity = np.array([link.entity.idx_local for link in links], dtype=int)
         enabled = self._layers_pair_enabled[links_layer[:, None], links_layer[None, :]]
         enabled &= self._entities_pair_enabled[links_entity[:, None], links_entity[None, :]]
         enabled &= links_entity[:, None] != links_entity[None, :]
@@ -3044,7 +3044,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Enable or disable contact between two entities (symmetric)."""
         is_soft_a = isinstance(entity_a, MochiSoftEntity)
         is_soft_b = isinstance(entity_b, MochiSoftEntity)
-        i_a, i_b = entity_a._idx_in_solver, entity_b._idx_in_solver
+        i_a, i_b = entity_a.idx_local, entity_b.idx_local
         if is_soft_a and is_soft_b:
             self._soft_entities_pair_enabled[i_a, i_b] = self._soft_entities_pair_enabled[i_b, i_a] = is_enabled
         elif is_soft_a:
