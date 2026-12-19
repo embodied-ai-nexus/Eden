@@ -139,7 +139,9 @@ class MochiEntity(RigidEntity):
     def apply_links_external_wrench(self, *args, **kwargs):
         self._raise_unsupported("apply_links_external_wrench")
 
-    def detect_collision(self, env_idx=0):
+    def detect_collision(
+        self, envs_idx=None, with_entity=None, exclude_self_contact: bool = False, is_padded: bool = False
+    ):
         self._raise_unsupported("detect_collision")
 
     def get_kinetic_energy(self, envs_idx=None):

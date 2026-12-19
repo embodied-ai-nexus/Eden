@@ -600,9 +600,9 @@ def _check_self_contact(env: EnvBase, entity: RigidEntity, build_probe: Callable
     if entity.num_links < 2:
         return AuditCheck("self_contact", "skip", "single link")
     env.reset()
-    live = sorted(
-        {pair for a, b in entity.detect_collision().tolist() if (pair := _link_pair(env, entity, a, b)) is not None}
-    )
+    pairs = entity.detect_collision(envs_idx=[0])[0]
+    valid = (pairs[:, 0] >= 0) & (pairs[:, 1] >= 0)
+    live = sorted({pair for a, b in pairs[valid].tolist() if (pair := _link_pair(env, entity, a, b)) is not None})
     probe = build_probe()
     try:
         if len(probe.rigid_solver.geoms) != len(env.rigid_solver.geoms):

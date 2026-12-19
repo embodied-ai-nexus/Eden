@@ -86,14 +86,7 @@ from eden.engine.sensors import SpatialAudio, SpatialAudioSensor
 assert SensorManager.SENSOR_TYPES_MAP[SpatialAudio] is SpatialAudioSensor  # no Genesis edit
 ```
 
-!!! warning "`scene.read_sensors()` raises `AttributeError` in a scene with an out-of-tree sensor"
-    The `gs.sensors.types.<Name>` tag namespace resolves names out of `genesis.options.sensors`, so it cannot see an
-    Eden-side options class, and `scene.read_sensors()` / `entity.read_sensors()` label their results through it.
-    They therefore raise `AttributeError` in any scene that holds an out-of-tree sensor. Nothing in Eden uses that
-    path: `env.sensors[name].read()` and the `SensorRead` observation term go through `sensor.read()`, which works.
-    `tests/engine/sensors/test_spatial_audio.py` pins the limitation, so a Genesis fix is noticed at the pin bump.
-
-A sensor subclasses `SimpleSensor`, declaring its options, shared-context and metadata classes as type parameters.
+A sensor splits into a per-sensor handle (`SimpleSensor`) and a batched per-type array (`SimpleSensorArray`), declaring its options and array classes as type parameters.
 Genesis reads them off `__orig_bases__`, so the parameterization is the registration:
 
 ```python
