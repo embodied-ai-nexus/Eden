@@ -104,7 +104,7 @@ class TestCoverage:
         assert not unreachable, (
             "term modules no registry's populated_by reaches, so nothing in them is registered:\n  "
             + "\n  ".join(unreachable)
-            + "\nImport each from its package __init__ (and regenerate eden/resources/term_catalog.md), "
+            + "\nImport each from its package __init__ (and regenerate .agents/term_catalog.md), "
             "or delete it."
         )
 
@@ -397,7 +397,7 @@ class TestRegenerate:
         (tmp_path / "pyproject.toml").write_text("")
         (tmp_path / "docs").mkdir()
         monkeypatch.setattr(catalog_module, "REPO_ROOT", tmp_path)
-        monkeypatch.setattr(catalog_module, "CATALOG_PAGE", tmp_path / "eden" / "resources" / "term_catalog.md")
+        monkeypatch.setattr(catalog_module, "CATALOG_PAGE", tmp_path / ".agents" / "term_catalog.md")
         monkeypatch.setattr(catalog_module, "DOCS_CATALOG_PAGE", tmp_path / "docs" / "api" / "terms" / "catalog.md")
         return tmp_path
 

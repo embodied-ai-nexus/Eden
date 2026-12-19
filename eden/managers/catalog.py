@@ -15,8 +15,8 @@ module emits them, for three consumers:
 * two generated pages, both written by ``python -m eden.managers.catalog`` (:func:`main`), checked in,
   and verified current by ``tests/resources/test_term_catalog.py``:
 
-  - ``eden/resources/term_catalog.md`` (:func:`render_index`) ships *inside the package*, because an
-    agent working against an installed Eden has ``eden/`` but not ``docs/``. It lists every
+  - ``.agents/term_catalog.md`` (:func:`render_index`) ships in the wheel at
+    ``eden/resources/term_catalog.md``. It lists every
     term by name, form, defining module and summary, and **no parameters**: an agent reads a page it
     finds whole and keeps it in context for the rest of its session, so this page is sized to be
     read whole. A term's parameters are one ``eden terms --grep <name>`` away.
@@ -50,13 +50,11 @@ from eden.utils.registry import TermRegistry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: The generated index page (:func:`render_index`), shipped *inside the package* — in the
-#: ``eden/resources/`` data directory — so it reaches an installed Eden (``pip install`` carries
-#: ``eden/`` but not ``docs/``). Resolved package-relative (like :data:`REPO_ROOT` above), so it
-#: holds both in a repo checkout and in an installed package; ``pyproject``'s
-#: ``[tool.setuptools.package-data]`` ships it and ``tests/resources/test_term_catalog.py`` guards that. Written
-#: by ``python -m eden.managers.catalog``; a stale copy fails ``tests/resources/test_term_catalog.py``.
-CATALOG_PAGE = Path(__file__).resolve().parents[1] / "resources" / "term_catalog.md"
+#: Source and editable installs use the shared agent index. The build hook places it inside
+#: the installed package, where consumers can still find it at its original path.
+CATALOG_PAGE = REPO_ROOT / ".agents" / "term_catalog.md"
+if not (REPO_ROOT / "pyproject.toml").is_file():
+    CATALOG_PAGE = Path(__file__).resolve().parents[1] / "resources" / "term_catalog.md"
 
 #: The full catalog (:func:`render_markdown`, parameters included) for the docs site. Repo-only: it
 #: is not in the wheel, which carries :data:`CATALOG_PAGE` instead.

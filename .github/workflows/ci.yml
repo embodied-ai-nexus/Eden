@@ -57,10 +57,12 @@ jobs:
       # resolve — much stronger than argparse wiring alone.
       - name: Task registry resolves
         run: uv run eden list
-      - name: Verify agent workflows from the installed wheel
+      - name: Verify the term index and agent workflows from the installed wheel
         run: |
+          uv run python -m eden.managers.catalog --check
           uv build
           uv pip install --no-deps --reinstall dist/*.whl
+          unzip -p dist/*.whl eden/resources/term_catalog.md | cmp .agents/term_catalog.md -
           cp tests/utils/cli/test_skills.py "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE/.venv/bin/eden" skills list --json

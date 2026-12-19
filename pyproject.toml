@@ -373,7 +373,6 @@ convention = "numpy"
 build_py = "eden_build.build_skills.BuildPy"
 
 [tool.setuptools.package-data]
-"eden.resources" = ["*.md"]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
 

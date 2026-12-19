@@ -1,4 +1,5 @@
 include .github/scripts/build_skills.py
+include .agents/term_catalog.md
 include .agents/skills/eden-*/SKILL.md
 include .agents/skills/mjlab-to-eden/SKILL.md
 include .agents/skills/wire-vla/*.md
