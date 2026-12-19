@@ -369,7 +369,7 @@ extend-ignore = ["D100", "D101", "D102", "D103", "D105", "D205", "D400", "D401",
 convention = "numpy"
 
 # Ship the generated, non-code data in eden/resources/ inside the wheel — chiefly the term
-# catalog an agent needs. `pip install` carries eden/ but not docs/ or .claude/, so an agent
+# catalog an agent needs. `pip install` carries eden/ but not docs/ or .agents/, so an agent
 # working against an installed Eden reads the package, not the repo. Scoped to the one
 # data package (not a repo-wide *.md glob) so the intent — and what ships — stays obvious.
 [tool.setuptools.package-data]

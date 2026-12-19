@@ -9,8 +9,8 @@ review a term; the per-kind pages ([actions](actions.md), [observations](observa
 [curricula](curricula.md), [metrics and recorders](metrics-and-recorders.md)) build on it.
 
 !!! tip "Coding agents"
-    In an Eden checkout, the `writing-eden-terms` skill (`.claude/skills/writing-eden-terms/`) turns this page
-    into a checklist to verify a term against. It is repo-only: `pip install` ships `eden/`, not `.claude/`.
+    In an Eden checkout, the `writing-eden-terms` skill (`.agents/skills/writing-eden-terms/`) turns this page
+    into a checklist to verify a term against. It is repo-only: `pip install` ships `eden/`, not `.agents/`.
 
 ## Terms at a glance
 
