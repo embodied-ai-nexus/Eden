@@ -57,7 +57,6 @@ from eden.utils.policy_client import TRANSPORT_REGISTRY, TransportBase, Transpor
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
     from eden.extensions.policies.adapters import ActionAdapter
-    from eden.options.extensions.policies import PolicyOptions
     from eden.options.managers.actions import ActionTermOptions
     from eden.options.managers.observations import ObservationGroupOptions
 
@@ -515,7 +514,7 @@ class ClientMixin(ConfigurableMixin[TClientOptions]):
     # Class-level facts fixed by the subclass: never configure() parameters.
     _non_parameter_names: ClassVar[frozenset[str]] = frozenset({"supports_batch", "action_dim"})
 
-    def __init__(self, env: EnvBase, options: PolicyOptions):
+    def __init__(self, env: EnvBase, options: TClientOptions):
         super().__init__(env, options)  # ty: ignore[too-many-positional-arguments]
         if not self.supports_batch and env.num_envs != 1:
             raise ValueError(
