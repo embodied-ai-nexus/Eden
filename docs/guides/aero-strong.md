@@ -101,3 +101,5 @@ updates. Restore a scene checkpoint before retrying, since the simulator clock
 and other solvers can already have advanced. Try a smaller timestep and check
 the indicated solver's iteration budget. Tight Newton tolerances can be
 unattainable in single precision.
+
+See [Paper flight and landing benchmarks](aero-benchmarks.md) for free-flight and contact measurements.
