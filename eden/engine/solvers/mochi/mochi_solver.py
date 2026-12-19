@@ -17,7 +17,7 @@ import torch
 from genesis.constants import link_ref_frame
 from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
 from genesis.engine.state_change import StateChange, Subscriber, mutates
-from genesis.engine.render_context import ArrayRef, DynamicMesh, ScopedRenderContext, Shape, ShapeRoles
+from genesis.engine.render_context import ArrayRef, DynamicMesh, Shape, ShapeRoles
 from genesis.engine.solvers.kinematic_solver import KinematicScopedRenderContext, KinematicSolver
 from genesis.engine.solvers.rigid.abd.accessor import (
     kernel_control_dofs_force,
@@ -3264,13 +3264,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._is_contacts_recorded = False
 
 
-class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[MochiSolver]):
+class MochiScopedRenderContext(KinematicScopedRenderContext):
     """The visual geoms of the MochiSolver's rigid bodies, posed by their link as a kinematic solver's are, and the
     surfaces of its deformable bodies.
 
     Each render vertex of a deformable surface is written from the simulated vertices by `_update_soft_render`, as the
     surface is read after its vertices moved: a step, or a setter of them.
     """
+
+    owner: MochiSolver
 
     def build(self) -> None:
         super().build()

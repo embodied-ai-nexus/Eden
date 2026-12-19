@@ -219,7 +219,7 @@ class _RmaDepthDistillationRunner(OnPolicyRunner):
     mixins that :class:`RmaDepthDistillationRunner` composes on top wrap them.
     """
 
-    alg: RmaDepthDistillation
+    alg: RmaDepthDistillation  # ty: ignore[incompatible-attribute-override]
 
     #: Read by ``eden train`` before it builds the env: this runner cannot start without a teacher.
     checkpoint_required = (

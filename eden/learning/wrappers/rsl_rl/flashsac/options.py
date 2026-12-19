@@ -178,7 +178,7 @@ class RslRlFlashSacRunnerOptions(RslRlBaseRunnerOptions):
 
     class_name: Literal["OffPolicyRunner"] = "OffPolicyRunner"
     num_steps_per_env: int = 1
-    max_iterations: int | None = 50_000
+    max_iterations: int | None = 50_000  # ty: ignore[incompatible-attribute-override]
     num_env_steps: int | None = None
     save_interval: int = 10_000
     log_interval: int = 20

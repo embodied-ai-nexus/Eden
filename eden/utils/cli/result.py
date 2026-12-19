@@ -13,7 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -125,7 +125,7 @@ def extract_result_json_arg(argv: list[str]) -> str | None:
 
 
 @contextmanager
-def stdout_to_stderr_if(enabled: bool) -> Iterator[None]:
+def stdout_to_stderr_if(enabled: bool) -> Generator[None, None, None]:
     """Redirect Python ``sys.stdout`` writes to ``sys.stderr`` while ``enabled`` is True.
 
     Keeps banners, progress lines, and solver chatter off stdout when a command is emitting a

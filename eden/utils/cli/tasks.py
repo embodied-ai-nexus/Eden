@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing, contextmanager
 from functools import partial
 from typing import Any, Literal, NamedTuple
@@ -3409,7 +3409,7 @@ def _run_deploy(
     gain_ramp_steps: int | None = None,
     base_policy: str = "none",
     base_command: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    extension_policies: list[str] = (),
+    extension_policies: Sequence[str] = (),
     robot_name: str = "G1Dofs29",
     motion_file: str | None = None,
     estimate_lin_vel: bool = False,

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 #: The scene entity ``eden audit --task`` audits when ``--entity`` is not given.
@@ -34,7 +34,7 @@ class AuditArgumentError(ValueError):
 
 
 @contextmanager
-def _argument_errors(*types: type[Exception]) -> Iterator[None]:
+def _argument_errors(*types: type[Exception]) -> Generator[None, None, None]:
     """Re-raise exactly the exceptions ``types`` from the block as :class:`AuditArgumentError`."""
     try:
         yield

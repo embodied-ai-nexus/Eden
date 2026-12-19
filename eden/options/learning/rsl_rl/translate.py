@@ -114,7 +114,7 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
 
     raw_alg = runner_dict.get("algorithm")
     use_cuda_graph = bool(raw_alg.get("use_cuda_graph", False)) if isinstance(raw_alg, dict) else False
-    if use_cuda_graph:
+    if use_cuda_graph and isinstance(raw_alg, dict):
         raw_class = raw_alg.get("class_name", "PPO")
         if raw_class not in ("PPO", _EDEN_PPO_CLASS_NAME):
             raise ValueError(

@@ -26,7 +26,7 @@ equivalent: retire this module once it refuses a step output per env, or offers 
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Generator, MutableMapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -284,7 +284,7 @@ def _restore_readers() -> None:
 
 
 @contextmanager
-def last_step_read() -> Iterator[None]:
+def last_step_read() -> Generator[None, None, None]:
     """Read what the last step computed as it stands, on this thread, Genesis' refusal lifted.
 
     Only the refusal is lifted. Every reader of an array still runs first, so an array Genesis derives from the state
@@ -307,7 +307,7 @@ def last_step_read() -> Iterator[None]:
 
 
 @contextmanager
-def uncached_contact_reads() -> Iterator[None]:
+def uncached_contact_reads() -> Generator[None, None, None]:
     """Read the contacts on this thread without Genesis' cache of them: it serves and keeps nothing in the block.
 
     The capture of a CUDA graph reads in such a block (:meth:`~eden.envs.base.RLEnvBase.graded_capture_scope`). A
@@ -322,7 +322,7 @@ def uncached_contact_reads() -> Iterator[None]:
 
 
 @contextmanager
-def _lifted_block(counter: str) -> Iterator[None]:
+def _lifted_block(counter: str) -> Generator[None, None, None]:
     """Count the current thread into a block (``_lifted.<counter>``), the wrappers installed while any is open."""
     global _lift_count
     with _lift_lock:

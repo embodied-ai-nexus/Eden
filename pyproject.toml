@@ -9,6 +9,8 @@ dev = [
   "ruff",
   "pre-commit",
   "pytest",
+  # Pinned to match astral-sh/ty-pre-commit in .pre-commit-config.yaml.
+  "ty==1.5.0",
   # The reference implementation the body-model tests check eden.datasets.utils.body_model against, and build
   # their synthetic MANO releases with. Eden itself does not import it.
   "smplx>=0.1.28"
@@ -383,6 +385,153 @@ include = [
   "eden",
   "eden.*"
 ]
+
+[tool.ty.analysis]
+# Optional extras, external hardware/retargeting SDKs, and runtime-generated C/protobuf exports.
+allowed-unresolved-imports = [
+  "av.**",
+  "cma.**",
+  "cuacd.**",
+  "curobo.**",
+  "cvxpy.**",
+  "dynamixel_sdk.**",
+  "grasp_gen.**",
+  "graspgenx.**",
+  "gs_nyx.**",
+  "gs_nyx_plugin.**",
+  "gsplat.**",
+  "hmr4d.**",
+  "imgui_bundle.**",
+  "inputs.**",
+  "json_numpy.**",
+  "lerobot.**",
+  "limxsdk.**",
+  "matplotlib.**",
+  "mediapipe.**",
+  "metamotivo.**",
+  "msgpack.**",
+  "msgpack_numpy.**",
+  "nlopt.**",
+  "ompl.**",
+  "onnx.**",
+  "onnxruntime.**",
+  "panda_py.**",
+  "plyfile.**",
+  "proxsuite.**",
+  "pynput.**",
+  "pyvista.**",
+  "rl_games.**",
+  "robot_interface.**",
+  "rsl_rl_contrack.**",
+  "rsl_rl_flashsac.**",
+  "scipy.spatial.cKDTree",
+  "skimage.**",
+  "skrl.**",
+  "soma_retargeter.**",
+  "spnav.**",
+  "stable_baselines3.**",
+  "televuer.**",
+  "tensorboard.compat.proto.summary_pb2.Summary",
+  "threadpoolctl.**",
+  "unitree_sdk2py.**",
+  "viser.**",
+  "warp.**",
+  "websockets.**",
+  "wuji_sdk.**",
+  "wujihandpy.**",
+  "xhand_controller.**",
+  "xrobotoolkit_sdk.**",
+  "zmq.**"
+]
+# mujoco populates its top-level namespace dynamically from C extensions without stubs.
+replace-imports-with-any = [
+  "mujoco.**"
+]
+
+[tool.ty.environment]
+# Pin to Linux + Python 3.12 (Eden's primary platform and CI target) so diagnostics stay
+# identical across macOS, Linux, and Windows.
+python-platform = "linux"
+python-version = "3.12"
+
+[[tool.ty.overrides]]
+# Strict tier: full ty checking enabled on clean packages. Add packages here as their
+# build-time / dynamic-attribute typing debt is cleaned up.
+include = [
+  "eden/options/**",
+  "eden/tasks/supermimic/**"
+]
+
+[tool.ty.overrides.rules]
+incompatible-method-override = "error"
+invalid-argument-type = "error"
+invalid-assignment = "error"
+invalid-attribute-access = "error"
+invalid-explicit-return = "error"
+missing-attribute = "error"
+missing-union-attribute = "error"
+no-matching-overload = "error"
+not-callable = "error"
+not-iterable = "error"
+not-subscriptable = "error"
+unsupported-operator = "error"
+
+[[tool.ty.overrides]]
+# Quadrants (@qd.kernel) and Warp (@wp.kernel) DSLs use call expressions in parameter annotations.
+include = [
+  "eden/engine/sensors/contact_audio.py",
+  "eden/engine/solvers/mochi/**",
+  "eden/entities/support_mixin.py",
+  "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"
+]
+
+[tool.ty.overrides.rules]
+invalid-type-form = "ignore"
+
+[[tool.ty.overrides]]
+# Genesis's @assert_built descriptor (_BuildGuard) looks like a non-method attribute to static overrides.
+include = [
+  "eden/engine/sensors/**",
+  "eden/engine/solvers/mochi/**"
+]
+
+[tool.ty.overrides.rules]
+incompatible-attribute-override = "ignore"
+
+[[tool.ty.overrides]]
+# Mochi's dataclass fields use Genesis's field(kind=...) metadata helper without default values.
+include = ["eden/engine/solvers/mochi/data.py"]
+
+[tool.ty.overrides.rules]
+invalid-dataclass-field-order = "ignore"
+
+[tool.ty.rules]
+# Global tier across all of eden/: all high-signal rules stay at their default "error" severity
+# (unresolved-reference, import-not-found, missing-module-member, invalid-generic-class,
+# invalid-type-arguments, invalid-type-form, invalid-parameter-default, missing-argument,
+# unknown-argument, too-many-positional-arguments, invalid-yield, incompatible-attribute-override,
+# incompatible-property-override, lost-keyword-for-regular-parameter, unused-type-ignore-comment,
+# plus syntax/control-flow/bounds checks).
+#
+# Pydantic ConfigurableOptions and dataset subclasses routinely narrow inherited field types/defaults.
+incompatible-mutable-override = "ignore"
+# Legacy/dynamic Genesis & build-time-None rules relaxed globally until packages join the strict
+# override above.
+incompatible-method-override = "ignore"
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+invalid-attribute-access = "ignore"
+invalid-explicit-return = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
+no-matching-overload = "ignore"
+not-callable = "ignore"
+not-iterable = "ignore"
+not-subscriptable = "ignore"
+unsupported-operator = "ignore"
+
+[tool.ty.src]
+include = ["eden"]
 
 [tool.uv]
 # pymeshlab<2025.7: pinned for compatibility with the [soma-retargeter] extra; newer pymeshlab

@@ -18,10 +18,11 @@ from __future__ import annotations
 import inspect
 import re
 from collections import defaultdict
-from collections.abc import Hashable, Iterator
+from collections.abc import Generator, Hashable
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin
+from typing_extensions import TypeVar
 
 import genesis as gs
 
@@ -124,6 +125,7 @@ _CONTACT_RESOLUTIONS = {
 
 #: The config leaf an env class is parameterized by — ``EnvBase[EdenRLConfig]`` and friends.
 TConfig = TypeVar("TConfig", bound=EdenConfig)
+TRLConfig = TypeVar("TRLConfig", bound=EdenRLConfig, default=EdenRLConfig)
 _R = TypeVar("_R")
 
 
@@ -200,7 +202,7 @@ def _skip_errno_check(blocking: bool = True) -> None:
 
 
 @contextmanager
-def _errno_check_deferred(sim) -> Iterator[None]:
+def _errno_check_deferred(sim) -> Generator[None, None, None]:
     """Skip the check of the solvers' error flags that ``sim.step()`` opens with (see ``EnvBase._run_sim_steps``).
 
     The flags stay sticky in each solver's ``_errno`` until their envs are reset, so the next check that runs raises
@@ -335,16 +337,22 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             if not (isinstance(origin, type) and issubclass(origin, EnvBase)):
                 continue
             args = get_args(base)
-            if not args or isinstance(args[0], TypeVar):
+            if not args:
                 continue
-            if not (isinstance(args[0], type) and issubclass(args[0], EdenConfig)):
+            arg = args[0]
+            if isinstance(arg, TypeVar):
+                default = getattr(arg, "__default__", None)
+                if not isinstance(default, type):
+                    continue
+                arg = default
+            if not (isinstance(arg, type) and issubclass(arg, EdenConfig)):
                 # The TypeVar bound is not enforced at runtime, and an unchecked binding only
                 # surfaces as a missing-`model_fields` AttributeError on the first `config` access.
                 raise TypeError(
-                    f"{cls.__name__} is parameterized as {origin.__name__}[{args[0]!r}], but the type "
+                    f"{cls.__name__} is parameterized as {origin.__name__}[{arg!r}], but the type "
                     f"argument must be an EdenConfig subclass."
                 )
-            cls._CONFIG_CLASS = args[0]
+            cls._CONFIG_CLASS = arg
             cls._check_leaf_is_constructible()
             break
 
@@ -1420,7 +1428,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return cache[key]
 
     @contextmanager
-    def compute_pass(self) -> Iterator[None]:
+    def compute_pass(self) -> Generator[None, None, None]:
         """Open a :meth:`compute_once` pass for the duration of the block, unless one is already open.
 
         A pass opened inside another joins it and leaves it open on exit, so a manager's term loop run inside
@@ -1446,7 +1454,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return self._fixed_shape_queries
 
     @contextmanager
-    def fixed_shape_query_scope(self) -> Iterator[None]:
+    def fixed_shape_query_scope(self) -> Generator[None, None, None]:
         """Make every query in the block take its fixed-shape form (:attr:`fixed_shape_queries`).
 
         The CUDA graph of the graded phase (``EnvOptions.cuda_graph_options``) runs each graded step in one, the
@@ -1909,7 +1917,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             )
 
 
-class RLEnvBase(EnvBase[EdenRLConfig]):
+class RLEnvBase(EnvBase[TRLConfig]):
     """
     Base class for all RL environments.
 
@@ -2033,7 +2041,7 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
             )
 
     @contextmanager
-    def graded_capture_scope(self) -> Iterator[None]:
+    def graded_capture_scope(self) -> Generator[None, None, None]:
         """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase, and read the
         contacts without Genesis' cache of them (:func:`~eden.entities.step_outputs.uncached_contact_reads`).
 
@@ -2396,7 +2404,7 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         )
 
 
-class MimicRLEnvBase(RLEnvBase, EnvBase[EdenMimicConfig]):
+class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
     """Base class for all Mimic RL environments.
 
     The extra ``EnvBase[EdenMimicConfig]`` base is how this leaf re-binds its config: ``RLEnvBase``

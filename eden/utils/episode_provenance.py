@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -225,7 +225,7 @@ class EpisodeProvenanceTracker:
         self._env = None
 
     @contextmanager
-    def reset_scope(self) -> Iterator[None]:
+    def reset_scope(self) -> Generator[None, None, None]:
         """Mark state writes performed inside an initial reset as initialization rather than mid-run overwrites."""
         prev = self._in_reset
         self._in_reset = True

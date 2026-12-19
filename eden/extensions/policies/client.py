@@ -41,8 +41,10 @@ from __future__ import annotations
 
 import collections
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
+from typing_extensions import TypeVar
 
 import numpy as np
 import torch
@@ -415,7 +417,10 @@ class FrameHistory:
 # ---------------------------------------------------------------------------
 
 
-class ClientMixin(ConfigurableMixin[ClientOptions]):
+TClientOptions = TypeVar("TClientOptions", bound=ClientOptions, default=ClientOptions)
+
+
+class ClientMixin(ConfigurableMixin[TClientOptions]):
     """Mixin for policy extensions that delegate inference to a remote policy server.
 
     Concrete subclasses implement :meth:`pack_observations` and :meth:`unpack_actions`
@@ -510,7 +515,7 @@ class ClientMixin(ConfigurableMixin[ClientOptions]):
     _non_parameter_names: ClassVar[frozenset[str]] = frozenset({"supports_batch", "action_dim"})
 
     def __init__(self, env: EnvBase, options: PolicyOptions):
-        super().__init__(env, options)
+        super().__init__(env, options)  # ty: ignore[too-many-positional-arguments]
         if not self.supports_batch and env.num_envs != 1:
             raise ValueError(
                 f"{type(self).__name__} has supports_batch=False and only supports "
@@ -904,7 +909,7 @@ class PolicySetupBase(ABC):
         return self.adapter(raw_action, env=self.policy.env)
 
 
-class SetupClientMixin(ClientMixin):
+class SetupClientMixin(ClientMixin[TClientOptions]):
     """``ClientMixin`` whose serialization contract is delegated to a ``policy_setup``.
 
     Subclasses set ``SETUP_REGISTRY`` (name -> :class:`PolicySetupBase` subclass) and the
@@ -919,7 +924,7 @@ class SetupClientMixin(ClientMixin):
         Image size sent to the server; ``None`` takes the setup's training default.
     """
 
-    SETUP_REGISTRY: ClassVar[dict[str, type[PolicySetupBase]]] = {}
+    SETUP_REGISTRY: ClassVar[Mapping[str, type[PolicySetupBase]]] = {}
     # The setup registry is a table of classes, not a configure() parameter (nor serialisable).
     _non_parameter_names: ClassVar[frozenset[str]] = frozenset({"SETUP_REGISTRY"})
 

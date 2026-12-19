@@ -90,7 +90,7 @@ def _configure_29(allow_tf32: bool):
     precision = "tf32" if allow_tf32 else "ieee"
     torch.set_float32_matmul_precision("high" if allow_tf32 else "highest")
     torch.backends.cudnn.allow_tf32 = allow_tf32
-    torch.backends.cudnn.fp32_precision = precision  # type: ignore
+    torch.backends.cudnn.fp32_precision = precision
 
 
 def _configure_pre29(allow_tf32: bool):

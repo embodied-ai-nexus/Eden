@@ -233,7 +233,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
         return cls.__name__
 
     @property
-    def unwrapped(self) -> RLEnvBase:
+    def unwrapped(self) -> RLEnvBase:  # ty: ignore[incompatible-property-override]
         """Returns the base environment of the wrapper."""
         return self.env.unwrapped
 
@@ -246,7 +246,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
         return self.unwrapped.episode_length_buf
 
     @episode_length_buf.setter
-    def episode_length_buf(self, value: torch.Tensor) -> None:  # type: ignore
+    def episode_length_buf(self, value: torch.Tensor) -> None:
         self.unwrapped.episode_length_buf = value
 
     def seed(self, seed: int) -> int:

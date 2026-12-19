@@ -24,7 +24,7 @@ they have been paid.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import torch
 from genesis.utils.geom import transform_by_quat
@@ -39,6 +39,7 @@ from eden.tasks.reorient.constants import (
 from eden.utils.geom import quat_error_magnitude, quat_mul, random_quat_uniform
 
 if TYPE_CHECKING:
+    from eden.entities.rigid import RigidEntity
     from eden.envs.base import EnvBase
     from eden.options.managers.commands import CommandTermOptions
 
@@ -194,7 +195,7 @@ class InHandReorientCommand(CommandTerm):
         """
         if self._goal_marker_in_palm is None:
             return
-        marker = self.resolve_entity(self.goal_marker_entity_name)
+        marker = cast("RigidEntity", self.resolve_entity(self.goal_marker_entity_name))
         hand = self.resolve_entity(self.hand_entity_name)
         palm_pos_w = hand.get_links_pos(ls_idx_local=self._palm_idx).squeeze(1)
         palm_quat_w = hand.get_links_quat(ls_idx_local=self._palm_idx).squeeze(1)
