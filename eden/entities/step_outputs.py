@@ -134,8 +134,8 @@ _collider_get_links_net_contact_force = None
 def _capture_safe_get_contacts_fields(
     collider,
     keys: tuple[str, ...],
-    envs_idx,
-    envs_idx_t: torch.Tensor,
+    is_partial: bool,
+    envs_idx: torch.Tensor,
     n_contacts_sel: torch.Tensor | None,
     width: int,
     as_tensor: bool,
@@ -145,41 +145,35 @@ def _capture_safe_get_contacts_fields(
 ) -> tuple[dict[str, Any], bool]:
     """``Collider._get_contacts_fields`` as :func:`uncached_contact_reads` installs it.
 
-    Genesis 1.5.1+ gathers padded contacts through Quadrants kernels
-    (``kernel_collider_get_contact_{points,forces}``), which launch on Quadrants' stream rather than
-    PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture, those launches are not recorded
-    into the graph and every replay reads sentinel zeros. Inside :func:`uncached_contact_reads` (the graded phase's
-    capture scope), gather the same live contact prefix in pure PyTorch over the zero-copy views so every op is
-    recorded on torch's stream. Outside the block, delegate straight to Genesis.
+    Genesis gathers contacts through Quadrants kernels (``kernel_collider_get_contact_{points,forces}``), which launch
+    on Quadrants' stream rather than PyTorch's CUDA-graph capture stream: during a ``torch.cuda.CUDAGraph`` capture,
+    those launches are not recorded into the graph and every replay reads sentinel zeros. Inside
+    :func:`uncached_contact_reads` (the graded phase's capture scope), gather the same live contact prefix in pure
+    PyTorch over the zero-copy views so every op is recorded on torch's stream. Outside the block, delegate straight to
+    Genesis.
     """
     if getattr(_lifted, "uncached", 0) == 0 or not (is_padded and gs.use_zerocopy and to_torch and as_tensor):
         return _collider_get_contacts_fields(
-            collider, keys, envs_idx, envs_idx_t, n_contacts_sel, width, as_tensor, to_torch, keep_batch_dim, is_padded
+            collider, keys, is_partial, envs_idx, n_contacts_sel, width, as_tensor, to_torch, keep_batch_dim, is_padded
         )
 
     n_envs = collider._solver.n_envs
-    contact_data_state = collider.collider_state.contact_data
-    if keys is rigid_collider._CONTACT_POINT_KEYS:
-        field_arrays = (
-            contact_data_state.link_a_idx,
-            contact_data_state.link_b_idx,
-            contact_data_state.geom_a_idx,
-            contact_data_state.geom_b_idx,
-            contact_data_state.penetration,
-            contact_data_state.pos,
-            contact_data_state.normal,
-        )
-    elif "torque" in keys:
-        field_arrays = (contact_data_state.force, contact_data_state.torque)
-    else:
-        field_arrays = (contact_data_state.force,)
-
-    arrays = (collider.collider_state.n_contacts, collider.collider_state.contact_sort_idx, *field_arrays)
-    n_contacts, sort_idx_view, *fields = [misc.qd_to_torch(array, transpose=True, copy=False) for array in arrays]
-    if envs_idx is not None:
-        n_contacts = n_contacts[envs_idx_t]
-        sort_idx_view = sort_idx_view[envs_idx_t]
-        fields = [field[envs_idx_t] for field in fields]
+    cd = collider.collider_state.contact_data
+    field_map = {
+        "link_a": cd.link_a_idx,
+        "link_b": cd.link_b_idx,
+        "geom_a": cd.geom_a_idx,
+        "geom_b": cd.geom_b_idx,
+        "penetration": cd.penetration,
+        "position": cd.pos,
+        "normal": cd.normal,
+        "force": cd.force,
+        "torque": cd.torque,
+    }
+    n_contacts_all = misc.qd_to_torch(collider.collider_state.n_contacts, transpose=True, copy=False)
+    sort_idx_all = misc.qd_to_torch(collider.collider_state.contact_sort_idx, transpose=True, copy=False)
+    n_contacts = n_contacts_all[envs_idx] if is_partial else n_contacts_all
+    sort_idx_view = sort_idx_all[envs_idx] if is_partial else sort_idx_all
     _, capacity = sort_idx_view.shape
     pad_mask = torch.arange(capacity, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
     # Unused sort slots may hold arbitrary indices; clamp them to 0 before gathering, then overwrite with sentinels.
@@ -189,7 +183,10 @@ def _capture_safe_get_contacts_fields(
         gather_idx_vec = gather_idx_vec.contiguous()
 
     contact_data: dict[str, Any] = {}
-    for key, data in zip(keys, fields):
+    for key in keys:
+        data = misc.qd_to_torch(field_map[key], transpose=True, copy=False)
+        if is_partial:
+            data = data[envs_idx]
         gidx = gather_idx_vec if data.dim() == 3 else gather_idx_flat
         mask = pad_mask if data.dim() == 2 else pad_mask[..., None]
         gathered = data.gather(dim=1, index=gidx).masked_fill_(mask, -1 if data.dtype == gs.tc_int else 0)
@@ -197,7 +194,7 @@ def _capture_safe_get_contacts_fields(
             gathered = gathered[0]
         contact_data[key] = gathered
     if keys is rigid_collider._CONTACT_POINT_KEYS:
-        contact_data["n_contacts"] = n_contacts
+        contact_data["n_contacts"] = n_contacts if is_partial else n_contacts.clone()
     return contact_data, False
 
 
@@ -237,7 +234,7 @@ def _capture_safe_get_links_net_contact_force(collider, envs_idx=None) -> torch.
     return out
 
 
-def _tracked_cache_get(cache, envs_idx=None):
+def _tracked_cache_get(cache, *args, **kwargs):
     """``TrackedCache.get`` as :func:`last_step_read` and :func:`uncached_contact_reads` install it.
 
     The cache keeps the values a read computes (the contacts, by layout) until its arrays next change, and serves
@@ -248,11 +245,11 @@ def _tracked_cache_get(cache, envs_idx=None):
     are served as they are.
     """
     if getattr(_lifted, "uncached", 0) > 0:
-        return None if _cache_get(cache, envs_idx) is None else {}
+        return None if _cache_get(cache, *args, **kwargs) is None else {}
     if getattr(_lifted, "depth", 0) == 0:
-        return _cache_get(cache, envs_idx)
+        return _cache_get(cache, *args, **kwargs)
     _lifted.passed_stale = False
-    values = _cache_get(cache, envs_idx)
+    values = _cache_get(cache, *args, **kwargs)
     return {} if values is not None and _lifted.passed_stale else values
 
 

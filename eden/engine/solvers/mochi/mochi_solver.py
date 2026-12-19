@@ -41,7 +41,7 @@ from genesis.engine.solvers.rigid.abd.misc import (
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.options.morphs import Morph
-from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
+from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
 from genesis.utils.misc import (
     get_gpu_shared_tile_sizes,
     qd_to_numpy,
@@ -727,7 +727,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             np.array([geom.coup_friction for geom in geoms], dtype=gs.np_float),
             np.array([geom.coup_restitution for geom in geoms], dtype=gs.np_float),
             np.array([geom.is_fixed for geom in geoms], dtype=gs.np_bool),
-            np.zeros(self.n_geoms, dtype=gs.np_bool),
             self.dyn_state,
             self.dyn_info,
             self.rigid_info,
@@ -1725,7 +1724,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 opt_in(SDFInfo)
                 self.sdf_info = SDF(self).sdf_info
             else:
-                self.sdf_info = SDFInfo(sizes=dict(geoms=self.n_geoms, sdf_cells=0, sdf_coarse_cells=0))
+                self.sdf_info = SDFInfo(
+                    sizes=dict(
+                        geoms=self.n_geoms,
+                        sdf_tile_idx=0,
+                        sdf_tiles=0,
+                        sdf_tile_cells=0,
+                        sdf_coarse_cells=0,
+                    )
+                )
 
     def _compute_links_pair_enabled(self):
         """Link pair filter: layers, entity pairs, and never a link against itself or another link of its entity."""
@@ -2431,8 +2438,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if getattr(self, "mochi_config", None) is not None:
             yield from iter_data(self, "mochi_config")
         for name in _STRUCTS:
-            if getattr(self, name, None) is not None:
-                yield from iter_data(self, name)
+            struct = getattr(self, name, None)
+            if struct is not None:
+                is_state_struct = name in ("mochi_state", "soft_state", "island_state", "contact_state", "hit_readback")
+                for item in iter_data(self, name, getattr(type(struct), "kind", None)):
+                    if isinstance(item, ArrayItem) and len(item.array.shape) > 0:
+                        if item.name in ("mochi_state.H_dense", "mochi_info.gravity"):
+                            item = item._replace(envs_axis=0)
+                        elif (
+                            is_state_struct and item.kind != DataKind.CONSTANT and item.array.shape[-1] == self.n_envs_
+                        ):
+                            # Non-negative axis: `array.shape` omits vector/matrix element dims that the torch view appends.
+                            item = item._replace(envs_axis=len(item.array.shape) - 1)
+                    yield item
         # The render maps of the deformable surfaces, and the scratch of the render and of the graph step kernel
         for name in _CONSTANT_ARRAYS:
             if getattr(self, name, None) is not None:

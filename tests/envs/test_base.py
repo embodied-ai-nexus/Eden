@@ -1522,7 +1522,7 @@ def test_sensor_dispatch_per_substep(sensor, every_substep, expected):
         real_step, dispatched = manager.step, []
 
         def recording_step():
-            dispatched.append(bool(manager._sensors_by_type))
+            dispatched.append(bool(manager._arrays))
             real_step()
 
         manager.step = recording_step
@@ -1884,6 +1884,7 @@ def test_every_class_of_error_codes_of_genesis_and_eden_is_sorted_deliberately()
             "INVALID_FORCE_NAN",
             "OVERFLOW_BROAD_PAIRS",
             "OVERFLOW_CONTACTS",
+            "OVERFLOW_PLANNER_EXCLUSIONS",
             "OVERFLOW_RAW_CONTACTS",
             "UNSUPPORTED_COLLISION_PAIR",
         ],
