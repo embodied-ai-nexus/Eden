@@ -207,7 +207,10 @@ def main():
             path.parent.mkdir(exist_ok=True, parents=True)
             np.savez_compressed(path, **data)
     if args.video or args.replay:
-        from _aero_video import render
+        if __package__:
+            from examples.recipes.physics._aero_video import render
+        else:
+            from _aero_video import render
 
         render(path, case)
 

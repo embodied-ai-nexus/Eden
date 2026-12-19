@@ -178,7 +178,10 @@ def main():
     if args.video or args.replay:
         if shutil.which("ffmpeg") is None:
             parser.error("Install FFmpeg with libx264 support or use --record for NPZ only.")
-        from _aero_video import render
+        if __package__:
+            from examples.recipes.physics._aero_video import render
+        else:
+            from _aero_video import render
     if args.replay:
         if args.vis or args.record or args.video:
             parser.error("Use --replay alone with --case and --output-dir.")
