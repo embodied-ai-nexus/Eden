@@ -1275,6 +1275,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/aero_wind_tunnel",
+    "path": "examples/recipes/physics/aero_wind_tunnel.py",
+    "tier": "recipe",
+    "purpose": "Measure lift and drag on three fixed plates in a virtual wind tunnel.",
+    "capabilities": [
+      "solver.aero"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_wind_tunnel.py --video",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/coupler_cloth_on_rigid",
     "path": "examples/recipes/physics/coupler_cloth_on_rigid.py",
     "tier": "recipe",

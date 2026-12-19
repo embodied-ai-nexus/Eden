@@ -1,4 +1,4 @@
-"""Offline rigid-body replay. Each movie frame represents one saved physics sample."""
+"""Offline AERO replay. Each movie frame represents one saved physics sample."""
 
 import subprocess
 from functools import lru_cache
@@ -269,9 +269,92 @@ def frame(case, data, i):
     return image
 
 
+def tracer_paths(data):
+    """Advect markers in the midspan plane of each symmetric experiment."""
+    from scipy.ndimage import map_coordinates
+
+    air = data["air"]
+    steps, batch, _, nx, nz = air.shape
+    paths = np.empty((steps, batch, 18, 24, 2))
+    x, z = np.meshgrid(np.arange(24) * nx / 24, np.linspace(6, nz - 7, 18))
+    paths[0, ..., 0] = x + (np.arange(len(z))[:, None] * 1.7) % 4
+    paths[0, ..., 1] = z
+    for i, dt in enumerate(np.diff(data["time"])):
+        for j in range(batch):
+            xy = paths[i, j]
+            field = (air[i, j] + air[i + 1, j]) * 0.5
+            v = [map_coordinates(c, xy.transpose(2, 0, 1), order=1, mode="grid-wrap") for c in field]
+            paths[i + 1, j] = (xy + np.stack(v, axis=-1) * dt / data["dx"]) % [nx, nz]
+    return paths
+
+
+def tunnel_frame(data, paths, i):
+    image = Image.new("RGB", (1920, 1080), NAVY)
+    draw = ImageDraw.Draw(image)
+    gold = "#ffb765"
+
+    def label(x, y, value, size=26, color=WHITE):
+        draw.text((x, y), value, font=font(size), fill=color, anchor="lm")
+
+    label(68, 44, "EDEN    /    AERO      /      WIND TUNNEL", 22, MINT)
+    label(68, 105, "How angle of attack changes plate loads", 51)
+    label(1390, 56, f"Target   {data['speed']:.1f} m/s", 28)
+    label(1670, 56, f"{data['time'][i] * 1000:.0f} ms", 28)
+    label(1390, 110, "Flow from left to right", 25, GREY)
+    label(68, 171, "Midspan air speed    /    m/s", 23, GREY)
+    palette = np.array([[12, 25, 49], [26, 57, 105], [14, 103, 137], [18, 183, 173], [255, 218, 126]])
+    lut = np.stack([np.interp(np.linspace(0, 4, 256), range(5), p) for p in palette.T], 1).astype(np.uint8)
+    limit = 1.6 * data["speed"]
+    label(418, 171, "0", 22)
+    image.paste(Image.fromarray(lut[None]).resize((320, 12)), (450, 165))
+    label(785, 171, f"{limit:g}", 22)
+    label(1280, 171, "Lift   (+z)", 26, MINT)
+    label(1575, 171, "Drag   (+x)", 26, gold)
+    forces = data["force"] * 1000
+    scale = max(1, np.abs(forces).max())
+    for j, angle in enumerate(data["angles"]):
+        y = 205 + 270 * j
+        u = data["air"][i, j]
+        nx, nz = u.shape[1:]
+        speed = np.linalg.norm(u, axis=0).T[::-1]
+        field = Image.fromarray(lut[np.clip(speed * 255 / limit, 0, 255).astype(np.uint8)])
+        field = field.resize((nx * 12, nz * 12), Image.Resampling.BILINEAR)
+        d = ImageDraw.Draw(field)
+        trail = paths[max(0, i - 4) : i + 1, j].reshape(-1, 2) * [12, -12] + [6, nz * 12 - 6]
+        for line in trail.reshape(-1, 18 * 24, 2).transpose(1, 0, 2):
+            if np.ptp(line, axis=0).max() < 90:
+                d.line(list(map(tuple, line)), fill="#86cce5", width=2)
+            x, z = line[-1]
+            d.ellipse((x - 2, z - 2, x + 2, z + 2), fill=WHITE)
+        a = np.deg2rad(angle)
+        half = 6 * data["chord"] / data["dx"] * np.array([np.cos(a), np.sin(a)])
+        ends = np.array([nx, nz]) * 6 + np.stack([-half, half])
+        for color, width in [(NAVY, 16), ("#ffd38b", 9)]:
+            d.line(list(map(tuple, ends)), fill=color, width=width)
+        mid = nz * 6
+        image.paste(field.crop((0, mid - 122, nx * 12, mid + 122)), (68, y))
+        draw.rounded_rectangle((84, y + 15, 186, y + 75), 10, fill=NAVY)
+        label(105, y + 45, f"{angle}°", 36)
+        for k, x, color in [(2, 1280, MINT), (0, 1575, gold)]:
+            label(x, y + 45, f"{forces[i, j, k]:.1f} mN", 38, color)
+        for level in (0, 0.5, 1):
+            h = y + 219 - 120 * level
+            draw.line((1280, h, 1850, h), fill=RULE, width=2)
+        for k, color in [(2, MINT), (0, gold)]:
+            values = forces[: i + 1, j, k]
+            points = [(1280 + 570 * t / (len(forces) - 1), y + 219 - 120 * f / scale) for t, f in enumerate(values)]
+            draw.line(points, fill=color, width=4)
+            x, h = points[-1]
+            draw.ellipse((x - 5, h - 5, x + 5, h + 5), fill=color)
+    label(68, 1038, "Fixed plates    /    Periodic air    /    Free slip    /    20x slow motion", 23, GREY)
+    label(1280, 1038, f"History     0 to {data['time'][-1] * 1000:.0f} ms     /     0 to {scale:.1f} mN", 22, GREY)
+    return image
+
+
 def render(path, case):
     with np.load(path) as archive:
         data = dict(archive)
+    paths = tracer_paths(data) if case == "wind_tunnel" else None
     command = [
         "ffmpeg",
         "-v",
@@ -301,6 +384,7 @@ def render(path, case):
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
         for i in range(len(data["time"])):
-            process.stdin.write(frame(case, data, i).tobytes())
+            image = tunnel_frame(data, paths, i) if paths is not None else frame(case, data, i)
+            process.stdin.write(image.tobytes())
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)

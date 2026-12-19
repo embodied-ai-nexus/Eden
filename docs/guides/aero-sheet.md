@@ -81,3 +81,28 @@ establish agreement with physical paper or STRING. For native rigid bodies, use 
 separate [rigid coupling](aero-rigid.md).
 
 To add native Genesis rigid bodies or robots, see [Shells and Robots in Air](aero-mixed.md).
+
+## Virtual wind tunnel
+
+Compare three fixed plates in parallel at 0°, 15° and 35° angle of attack.
+The `aero_wind_tunnel.py` recipe
+runs for 400 ms. The movie shows the midspan air speed, tracers advected in
+that plane and the instantaneous plate loads. The terminal reports mean
+forces over the last 50 steps (100 ms by default).
+
+```bash
+uv run python examples/recipes/physics/aero_wind_tunnel.py --speed 2 --video
+```
+
+Add `--cpu` to use the CPU. For headless runs, use `--record` and then
+`--replay` with the same `-o` directory. The NPZ contains the time, angles,
+grid spacing, chord, target speed, mean velocities, midspan flow, force
+vectors in newtons, normal slip and divergence. MP4 rendering uses FFmpeg.
+
+Each 20 × 15 cm plate sits in its own periodic box. The driver ramps up
+over 80 ms, then maintains the requested mean flow along +x before each
+projection. The plate removes momentum from the air. AERO sums the normal
+impulses on the plate and divides by the timestep to obtain drag (+x)
+and lift (+z). At zero incidence, the free-slip model predicts zero drag.
+The periodic domain has no tunnel walls or open inlet and outlet. Use
+these loads for comparisons within this model.
