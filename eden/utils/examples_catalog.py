@@ -130,6 +130,7 @@ EXCLUDE = frozenset(
         "examples/projects/mimic/beyondmimic/config.py",
         "examples/projects/sysid/xhand1/sim_twin_config.py",
         "examples/recipes/physics/_aero_video.py",
+        "examples/recipes/physics/_tunnel_models.py",
         "examples/recipes/mochi/_mochi_common.py",
         "examples/recipes/mochi/_finray.py",
         "examples/recipes/mochi/_nyx.py",

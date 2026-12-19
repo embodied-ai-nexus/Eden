@@ -106,3 +106,32 @@ impulses on the plate and divides by the timestep to obtain drag (+x)
 and lift (+z). At zero incidence, the free-slip model predicts zero drag.
 The periodic domain has no tunnel walls or open inlet and outlet. Use
 these loads for comparisons within this model.
+
+### Three-dimensional test models
+
+Replace the plates with a fixed car, aircraft or cow. Each model is built
+procedurally. No asset download is needed.
+
+```bash
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model car --video
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model plane --video
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model cow --video
+```
+
+AERO samples the exterior of the combined mesh at roughly one grid spacing
+(10 mm). Mirrored samples keep the boundary symmetric across the center plane.
+Every four steps the experiment releases 99 passive tracers upstream. Their
+positions advance using the three staggered velocity components. Each line
+joins tracers released from the same point at different times. The camera
+moves around the fixed model. The two charts scale independently.
+
+Use the same `--model` when replaying a recording. The NPZ includes the
+triangles, colors, boundary points and normals, and tracer positions. At
+frame `i`, the first `i // 4 + 1` tracer groups are active. Keep the run short
+enough that tracers stay in the viewing box. Long recordings store a growing
+history of tracer groups.
+
+These are simplified scale models with free-slip surface constraints.
+The grid still contains air inside them. There is no road or moving ground
+under the car. The models differ in frontal area, so compare the measured
+loads without interpreting them as drag coefficients.

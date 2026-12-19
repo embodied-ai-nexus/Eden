@@ -4,6 +4,7 @@ import subprocess
 from functools import lru_cache
 
 import numpy as np
+from numba import njit
 from PIL import Image, ImageDraw, ImageFont
 from scipy.spatial.transform import Rotation
 
@@ -351,6 +352,108 @@ def tunnel_frame(data, paths, i):
     return image
 
 
+@njit
+def draw_tunnel_mesh(pixels, triangles, colors, smoke):
+    """Depth test the opaque model and translucent streaklines against the same camera."""
+    h, w = pixels.shape[:2]
+    depth = np.full((h, w), -np.inf)
+    for t, face in enumerate(triangles):
+        (x, y, z), (ax, ay, az), (bx, by, bz) = face
+        det = (ax - x) * (by - y) - (bx - x) * (ay - y)
+        if abs(det) < 1e-8:
+            continue
+        for v in range(max(0, int(min(y, ay, by))), min(h, int(max(y, ay, by)) + 1)):
+            for u in range(max(0, int(min(x, ax, bx))), min(w, int(max(x, ax, bx)) + 1)):
+                a = ((u - x) * (by - y) - (v - y) * (bx - x)) / det
+                b = ((v - y) * (ax - x) - (u - x) * (ay - y)) / det
+                if a >= 0 and b >= 0 and a + b <= 1:
+                    distance = z + a * (az - z) + b * (bz - z)
+                    if distance > depth[v, u]:
+                        depth[v, u] = distance
+                        pixels[v, u] = colors[t]
+    # Connect markers emitted by the same nozzle at successive release times.
+    for j in range(smoke.shape[1]):
+        for k in range(len(smoke) - 1):
+            x, y, z = smoke[k, j]
+            dx, dy, dz = smoke[k + 1, j] - smoke[k, j]
+            length = max(1, int(np.hypot(dx, dy)))
+            for s in range(length):
+                f = s / length
+                u, v = int(x + f * dx), int(y + f * dy)
+                if not (0 <= u < w and 1 <= v < h - 1):
+                    continue
+                for row in range(v - 1, v + 2):
+                    if z + f * dz < depth[row, u]:
+                        continue
+                    alpha = 0.76 if j % 11 == 5 or j // 11 == 4 else 0.32
+                    if depth[row, u] > -np.inf:
+                        alpha *= 0.35
+                    alpha *= (1 if row == v else 0.38) * (1 if s > 2 else 1.3)
+                    for c, value in enumerate((104, 236, 255)):
+                        pixels[row, u, c] += alpha * (value - pixels[row, u, c])
+
+
+def model_frame(data, i):
+    image = Image.new("RGB", (1920, 1080), NAVY)
+    draw = ImageDraw.Draw(image)
+    gold = "#ffb765"
+    progress = i / (len(data["time"]) - 1)
+
+    def label(x, y, value, size=26, color=WHITE):
+        draw.text((x, y), value, font=font(size), fill=color, anchor="lm")
+
+    model = str(data["model"])
+    title = {"car": "Sports car", "plane": "Swept-wing aircraft", "cow": "Holstein cow"}[model]
+    label(70, 46, "EDEN    /    AERO    /    VIRTUAL WIND TUNNEL", 23, MINT)
+    label(68, 113, title, 61)
+    label(1180, 50, "Target speed", 23, GREY)
+    label(1180, 108, f"{data['speed']:.1f} m/s", 40)
+    label(1430, 50, "Surface samples", 23, GREY)
+    label(1430, 108, str(len(data["points"])), 40)
+    label(1700, 50, "Time", 23, GREY)
+    label(1700, 108, f"{1000 * data['time'][i]:.0f} ms", 40)
+
+    yaw = np.deg2rad(48 - 34 * progress)
+    pitch = np.deg2rad((35 if model == "plane" else 18) + 7 * np.sin(progress * np.pi))
+    right = np.array([np.cos(yaw), -np.sin(yaw), 0])
+    eye = np.array([-np.sin(yaw) * np.cos(pitch), -np.cos(yaw) * np.cos(pitch), np.sin(pitch)])
+    camera = np.stack((right, np.cross(right, eye), eye), axis=1) * (1650 if model == "plane" else 1920)
+    offset = [960, 310, 0]
+    triangles = data["triangles"]
+    a, b, c = triangles.transpose(1, 0, 2)
+    normal = np.cross(b - a, c - a)
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True).clip(1e-14)
+    light = np.array([-0.45, -0.42, 0.78])
+    halfway = (light + eye) / np.linalg.norm(light + eye)
+    diffuse = 0.48 + 0.62 * np.maximum(0, normal @ light)
+    shine = 52 * np.maximum(0, normal @ halfway) ** 28
+    colors = np.clip(data["colors"] * diffuse[:, None] + shine[:, None], 0, 255).astype(np.uint8)
+    view = Image.new("RGB", (1920, 630), "#102236")
+    floor = ImageDraw.Draw(view)
+    for t in np.arange(-0.8, 0.81, 0.05):
+        for ends in ([[t, -1, -0.17], [t, 1, -0.17]], [[-1, t, -0.17], [1, t, -0.17]]):
+            floor.line(list(map(tuple, (ends @ camera + offset)[:, :2])), fill="#1a3248")
+    pixels = np.array(view)
+    smoke = data["tracers"][i, : i // 4 + 1] @ camera + offset
+    draw_tunnel_mesh(pixels, triangles @ camera + offset, colors, smoke)
+    image.paste(Image.fromarray(pixels), (0, 170))
+    forces = data["force"][:, 0] * 1000
+    for k, x, name, color in [(0, 68, "Drag   /   +x", gold), (2, 650, "Lift   /   +z", MINT)]:
+        label(x, 854, name, 25, color)
+        label(x + 230, 854, f"{forces[i, k]:+.2f} mN", 34)
+        scale = max(0.1, np.abs(forces[:, k]).max())
+        draw.line((x, 978, x + 506, 978), fill=RULE, width=2)
+        points = [(x + 506 * t / (len(forces) - 1), 978 - 72 * f / scale) for t, f in enumerate(forces[: i + 1, k])]
+        draw.line(points, fill=color, width=4)
+        u, v = points[-1]
+        draw.ellipse((u - 5, v - 5, u + 5, v + 5), fill=color)
+    label(1260, 860, "3D flow tracers", 30, MINT)
+    label(1260, 915, "Air flows from left to right", 25, GREY)
+    label(1260, 962, "Fixed model   /   Free slip   /   Periodic grid", 24, GREY)
+    label(1260, 1009, "20x slow motion", 24, GREY)
+    return image
+
+
 def render(path, case):
     with np.load(path) as archive:
         data = dict(archive)
@@ -384,7 +487,12 @@ def render(path, case):
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
         for i in range(len(data["time"])):
-            image = tunnel_frame(data, paths, i) if paths is not None else frame(case, data, i)
+            if "tracers" in data:
+                image = model_frame(data, i)
+            elif paths is not None:
+                image = tunnel_frame(data, paths, i)
+            else:
+                image = frame(case, data, i)
             process.stdin.write(image.tobytes())
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)

@@ -1,6 +1,7 @@
 """Fixed-plate reaction forces on independent periodic grids."""
 
 import numpy as np
+import pytest
 
 from examples.recipes.physics.aero_wind_tunnel import DT, simulate
 
@@ -28,3 +29,23 @@ def test_tunnel_replay():
     displacement = np.trapezoid(data["mean_velocity"][:, 0, 0], data["time"]) / data["dx"]
     np.testing.assert_allclose(paths[-1, 0, ..., 0] - paths[0, 0, ..., 0], displacement, atol=1e-8)
     assert tunnel_frame(data, paths, 2).size == (1920, 1080)
+
+
+@pytest.mark.parametrize("model", ["car", "plane", "cow"])
+def test_model_reaction_and_tracers(model):
+    from examples.recipes.physics._aero_video import model_frame
+    from examples.recipes.physics.aero_wind_tunnel import simulate_model
+
+    data = simulate_model("cpu", 5, 2.0, model)
+    np.testing.assert_allclose(np.linalg.norm(data["normals"], axis=1), 1)
+    assert data["force"][-1, 0, 0] > 0
+    assert data["slip"].max() < 1e-6
+    assert data["divergence"].max() < 1e-10
+    # Uniform driving supplies only x momentum. Check all three reaction components.
+    target = np.zeros_like(data["mean_velocity"])
+    target[:, 0, 0] = 1 - np.cos(np.pi * np.arange(6) / 40)
+    mass = 1.2 * 0.96 * 0.56 * 0.4
+    np.testing.assert_allclose(data["force"] * DT, mass * (target - data["mean_velocity"]), atol=1e-11)
+    paths = data["tracers"]
+    assert (paths[-1, 0, :, 0] > paths[-1, 1, :, 0]).all()
+    assert model_frame(data, 5).size == (1920, 1080)
