@@ -51,14 +51,41 @@ class GenesisPlanner(MotionPlannerBase):
     def __init__(self, env: EnvBase, options: PlannerOptions) -> None:
         super().__init__(env, options)
 
-        if not hasattr(self.entity, "plan_path"):
+        import genesis as gs
+
+        if not hasattr(self.entity, "plan_path") or not hasattr(self.entity, "_entity"):
             raise TypeError(
                 f"GenesisPlanner requires a rigid entity with `plan_path()`, but entity {self.entity_name!r} "
                 f"is a {type(self.entity).__name__}. Set PlannerOptions.entity_name to a RigidEntity."
             )
-        if self.max_retry < 0:
-            raise ValueError(f"max_retry must be >= 0, got {self.max_retry!r}.")
-        if not math.isfinite(self.safety_margin) or self.safety_margin < 0.0:
+        gs_entity = self.entity._entity
+        if not hasattr(gs_entity._solver, "planner"):
+            raise TypeError(
+                f"GenesisPlanner requires an entity owned by Genesis's RigidSolver, but entity "
+                f"{self.entity_name!r} belongs to {type(gs_entity._solver).__name__} (which has no motion planner)."
+            )
+        if gs_entity.n_qs == 0:
+            raise ValueError(
+                f"GenesisPlanner requires an articulated entity with >= 1 DOF, but entity {self.entity_name!r} has 0 DOFs."
+            )
+        unsupported_joints = [
+            f"{j.name} ({j.type.name})"
+            for j in gs_entity.joints
+            if j.type in (gs.JOINT_TYPE.FREE, gs.JOINT_TYPE.SPHERICAL)
+        ]
+        if unsupported_joints:
+            raise ValueError(
+                f"GenesisPlanner supports only 1-DOF (revolute/prismatic) fixed-base robots, but entity "
+                f"{self.entity_name!r} has unsupported joint(s): {unsupported_joints}."
+            )
+        if isinstance(self.max_retry, bool) or not isinstance(self.max_retry, int) or self.max_retry < 0:
+            raise ValueError(f"max_retry must be an integer >= 0, got {self.max_retry!r}.")
+        if (
+            isinstance(self.safety_margin, bool)
+            or not isinstance(self.safety_margin, (int, float))
+            or not math.isfinite(self.safety_margin)
+            or self.safety_margin < 0.0
+        ):
             raise ValueError(f"safety_margin must be a finite non-negative number, got {self.safety_margin!r}.")
         if self.ee_link_name:
             # Fail fast on typos in the configured default link name.
@@ -85,15 +112,16 @@ class GenesisPlanner(MotionPlannerBase):
         """Plan a collision-free, time-parametrized path to a joint-space or Cartesian goal.
 
         Pass **either** ``qpos_goal`` **or** a Cartesian goal (``goal_pos`` and/or ``goal_quat``
-        in the world frame, wxyz quaternions). Planning runs on scratch buffers and leaves the
-        scene state unchanged.
+        in the world frame, wxyz quaternions). ``qpos_goal``, ``qpos_start``, and the returned
+        trajectory use the entity's configured DOF column order (matching ``get_qpos()`` /
+        ``set_qpos()``). Planning runs on scratch buffers and leaves the scene state unchanged.
 
         Parameters
         ----------
         qpos_goal : array-like | None, optional
-            Joint-space goal of shape ``(n_qs,)`` or ``(B, n_qs)``.
+            Joint-space goal of shape ``(n_cols,)`` or ``(B, n_cols)``.
         qpos_start : array-like | None, optional
-            Start configuration of shape ``(n_qs,)`` or ``(B, n_qs)``. Defaults to the entity's
+            Start configuration of shape ``(n_cols,)`` or ``(B, n_cols)``. Defaults to the entity's
             current ``qpos``.
         goal_pos : array-like | None, optional
             World-frame target position for ``goal_link_name``, shape ``(3,)`` or ``(B, 3)``.
@@ -103,8 +131,8 @@ class GenesisPlanner(MotionPlannerBase):
         goal_link_name : str | None, optional
             Target link name for a Cartesian goal. Defaults to ``PlannerOptions.ee_link_name``.
         num_waypoints : int | None, optional
-            Fixed output waypoint count. ``None`` (default) spaces waypoints at the scene ``dt``
-            (padded with a terminal hold to a shared batch length).
+            Fixed output waypoint count (``>= 2``). ``None`` (default) spaces waypoints at the
+            scene ``dt`` (padded with a terminal hold to a shared batch length).
         max_retry : int | None, optional
             Maximum extra planning attempts for unsolved environments. Defaults to
             ``self.max_retry``.
@@ -114,6 +142,8 @@ class GenesisPlanner(MotionPlannerBase):
             Skip collision checking and return a retimed straight-line interpolation.
         envs_idx : int | array-like | None, optional
             Environments to plan for. ``None`` (default) plans all environments in parallel.
+            Passing a scalar ``int`` (e.g. ``envs_idx=0``) still returns a batched trajectory with
+            ``B = 1``.
         with_entity_name : str | None, optional
             Name of a non-articulated scene entity rigidly carried by ``ee_link_name`` during
             planning (excluded from obstacles and auto-grasp detection).
@@ -129,7 +159,7 @@ class GenesisPlanner(MotionPlannerBase):
         -------
         PlannerPath
             Time-parametrized trajectory with ``qpos``, ``dofs_vel``, ``dofs_acc`` of shape
-            ``(num_waypoints, B, n_qs)``, per-environment step spacing ``dt`` of shape ``(B,)``,
+            ``(num_waypoints, B, n_cols)``, per-environment step spacing ``dt`` of shape ``(B,)``,
             and certification mask ``is_valid`` of shape ``(B,)``.
         """
         has_qpos_goal = qpos_goal is not None
@@ -138,17 +168,34 @@ class GenesisPlanner(MotionPlannerBase):
             raise ValueError(
                 "Pass exactly one of `qpos_goal` or a Cartesian goal (`goal_pos` and/or `goal_quat`), not both or neither."
             )
+        if goal_link_name is not None and not has_cartesian_goal:
+            raise ValueError(
+                f"`goal_link_name={goal_link_name!r}` is only valid with a Cartesian goal (`goal_pos` and/or "
+                "`goal_quat`), not `qpos_goal`."
+            )
+        if ee_link_name is not None and with_entity_name is None:
+            raise ValueError(
+                f"`ee_link_name={ee_link_name!r}` specifies the link carrying `with_entity_name`; pass "
+                "`with_entity_name=...` alongside it, or use `goal_link_name=...` for a Cartesian target link."
+            )
 
         retry = self.max_retry if max_retry is None else max_retry
-        if retry < 0:
-            raise ValueError(f"max_retry must be >= 0, got {retry!r}.")
+        if isinstance(retry, bool) or not isinstance(retry, int) or retry < 0:
+            raise ValueError(f"max_retry must be an integer >= 0, got {retry!r}.")
 
         margin = self.safety_margin if safety_margin is None else safety_margin
-        if not math.isfinite(margin) or margin < 0.0:
+        if (
+            isinstance(margin, bool)
+            or not isinstance(margin, (int, float))
+            or not math.isfinite(margin)
+            or margin < 0.0
+        ):
             raise ValueError(f"safety_margin must be a finite non-negative number, got {margin!r}.")
 
-        if num_waypoints is not None and num_waypoints <= 0:
-            raise ValueError(f"num_waypoints must be a positive integer or None, got {num_waypoints!r}.")
+        if num_waypoints is not None and (
+            isinstance(num_waypoints, bool) or not isinstance(num_waypoints, int) or num_waypoints < 2
+        ):
+            raise ValueError(f"num_waypoints must be an integer >= 2 or None, got {num_waypoints!r}.")
 
         resolved_goal_link = None
         if has_cartesian_goal:
@@ -168,6 +215,20 @@ class GenesisPlanner(MotionPlannerBase):
                 with_entity_name,
                 hint="`with_entity_name` names the carried entity; pass one of those.",
             )
+            if with_entity is self.entity:
+                raise ValueError(
+                    f"`with_entity_name={with_entity_name!r}` cannot be the planning robot itself ({self.entity_name!r})."
+                )
+            gs_with = getattr(with_entity, "_entity", None)
+            if gs_with is None or not hasattr(gs_with, "links"):
+                raise TypeError(
+                    f"`with_entity_name={with_entity_name!r}` must be a rigid entity, got {type(with_entity).__name__}."
+                )
+            if len(gs_with.links) != 1:
+                raise ValueError(
+                    f"`with_entity_name={with_entity_name!r}` must be a single-link non-articulated entity, "
+                    f"but it has {len(gs_with.links)} links."
+                )
             attach_link_name = ee_link_name or self.ee_link_name
             if not attach_link_name:
                 raise ValueError(

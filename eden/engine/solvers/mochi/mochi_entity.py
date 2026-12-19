@@ -144,6 +144,9 @@ class MochiEntity(RigidEntity):
     ):
         self._raise_unsupported("detect_collision")
 
+    def plan_path(self, *args, **kwargs):
+        self._raise_unsupported("plan_path")
+
     def get_kinetic_energy(self, envs_idx=None):
         self._raise_unsupported("get_kinetic_energy")
 

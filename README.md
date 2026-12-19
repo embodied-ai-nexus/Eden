@@ -81,7 +81,7 @@ Sim-to-sim, sim-to-real and export:
 ```bash
 eden deploy --task <task> --checkpoint model.pt --mujoco    # sim-to-sim check
 eden deploy --task <task> --checkpoint model.pt             # real hardware
-eden export --task <task> --checkpoint model.pt             # ONNX / TorchScript + policy_spec.json
+eden export --task <task> --checkpoint model.pt             # ONNX + policy_spec.json
 ```
 
 ### A task is one config

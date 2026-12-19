@@ -487,9 +487,9 @@ def test_a_run_name_is_sanitized_into_the_middle_and_the_id_stays_last(frozen_no
 
 
 def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predates_eden(monkeypatch, tmp_path):
-    """genesis-world 1.4.7 and 1.5.0 both lack APIs Eden 1.5.1 is written for, and a commit between releases still calls
-    itself the earlier one: the API files on disk tell them apart. Checked at `import eden`, ahead of the first module
-    to use a 1.5.1 API, without importing Genesis.
+    """genesis-world 1.4.7, 1.5.0, 1.5.1, and 1.6.0 lack APIs Eden 1.7.0 is written for, and a commit between releases
+    still calls itself the earlier one: the API files on disk tell them apart. Checked at `import eden`, ahead of the
+    first module to use a 1.7.0 API, without importing Genesis.
     """
     import importlib.machinery
     import importlib.util

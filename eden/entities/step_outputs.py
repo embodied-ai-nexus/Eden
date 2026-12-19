@@ -194,7 +194,7 @@ def _capture_safe_get_contacts_fields(
             gathered = gathered[0]
         contact_data[key] = gathered
     if keys is rigid_collider._CONTACT_POINT_KEYS:
-        contact_data["n_contacts"] = n_contacts
+        contact_data["n_contacts"] = n_contacts if is_partial else n_contacts.clone()
     return contact_data, False
 
 
