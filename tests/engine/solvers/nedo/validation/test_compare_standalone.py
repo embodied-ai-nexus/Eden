@@ -1,0 +1,79 @@
+import numpy as np
+import pytest
+
+from tests.engine.solvers.nedo.validation.compare_standalone import compare
+
+
+def test_standalone_comparison(tmp_path):
+    a, b = tmp_path / "a.npz", tmp_path / "b.npz"
+    points = np.vstack((np.eye(3), np.zeros(3)))
+    shared = {"saved_steps": [0, 2], "times": [0, 0.01], "body_positions": np.empty((2, 0, 3))}
+    np.savez(a, **shared, positions=[points, points])
+    np.savez(b, **shared, positions=[points, points + [0.003, 0.004, 0]])
+    result = compare(a, b)
+    assert "body_positions" not in result
+    assert result["positions"]["final_rms_mm"] == pytest.approx(5)
+    assert result["positions"]["final_aligned_rms_mm"] < 1e-9
+    assert result["positions"]["peak_step"] == 2
+    np.savez(b, **shared, positions=[points, -points])
+    assert compare(a, b)["positions"]["final_aligned_rms_mm"] > 1
+    np.savez(b, **shared, positions=[points, points * np.nan])
+    with pytest.raises(ValueError, match="Non-finite"):
+        compare(a, b)
+    np.savez(b, **(shared | {"times": [0, 0.02]}), positions=[points, points])
+    with pytest.raises(ValueError, match="times"):
+        compare(a, b)
+    shared["saved_steps"] = [0, 3]
+    np.savez(b, **shared, positions=[points, points])
+    with pytest.raises(ValueError, match="steps"):
+        compare(a, b)
+
+
+def test_validate_checks_all_diagnostic_intervals(tmp_path):
+    from tests.engine.solvers.nedo.validation.run_standalone import validate
+
+    plan = {"physics": {"dt": 0.1}, "save_stride": 2, "check_stride": 3}
+    (tmp_path / "result.json").write_text('{"steps": 5, "status": "complete"}')
+    np.savez(
+        tmp_path / "rollout.npz",
+        saved_steps=[0, 2, 4, 5],
+        times=[0, 0.2, 0.4, 0.5],
+        positions=np.zeros((4, 3, 3)),
+        faces=[[0, 1, 2]],
+        body_positions=np.empty((4, 0, 3)),
+        body_faces=np.empty((0, 3), dtype=int),
+    )
+    path = tmp_path / "metrics.jsonl"
+    path.write_text('{"step": 3}\n{"step": 5}\n')
+    assert validate(tmp_path, plan, 5)["steps"] == 5
+    path.write_text('{"step": 5}\n')
+    with pytest.raises(ValueError, match="diagnostics"):
+        validate(tmp_path, plan, 5)
+    path.write_text('{"step": 3, "ee_dropped_last_query": 1}\n{"step": 5}\n')
+    with pytest.raises(ValueError, match="overflow"):
+        validate(tmp_path, plan, 5)
+
+
+def test_iteration_trace_checks_shapes_and_vector_rms():
+    from tests.engine.solvers.nedo.validation.trace_standalone import differences
+
+    x = np.zeros((2, 3), dtype=np.float32)
+    assert differences(x, x + [0.003, 0.004, 0.0]) == pytest.approx(0.005)
+    for invalid in (x.ravel(), x + np.nan, x + np.inf):
+        with pytest.raises(ValueError, match="trace tensors"):
+            differences(x, invalid)
+
+
+def test_benchmark_uses_matching_diagnostic_boundaries(tmp_path):
+    from tests.engine.solvers.nedo.validation.benchmark_standalone import throughput
+
+    (tmp_path / "result.json").write_text('{"steps": 180, "total_steps": 180, "status": "complete"}')
+    path = tmp_path / "metrics.jsonl"
+    path.write_text('{"step":60,"seconds":11}\n{"step":120,"seconds":13}\n{"step":180,"seconds":14}\n')
+    assert throughput(tmp_path, 60, 120) == 30
+    assert throughput(tmp_path, 120, None) == 60
+    with pytest.raises(ValueError, match="diagnostics"):
+        throughput(tmp_path, 90, 180)
+    path.write_text('{"step":60,"seconds":11}\n{"step":180,"seconds":14,"ee_dropped_last_query":1}\n')
+    with pytest.raises(ValueError, match="Dropped contacts"):
+        throughput(tmp_path, 60, None)
