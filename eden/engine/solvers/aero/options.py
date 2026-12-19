@@ -62,6 +62,9 @@ class AeroOptions(BaseModel):
     wind: Vector = (0.0, 0.0, 0.0)
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
+    coupling: Literal["split", "strong"] = "split"
+    coupling_iterations: PositiveInt = 32
+    coupling_tolerance: PositiveFloat = 1e-4
     iterations: PositiveInt = 24
     tolerance: PositiveFloat = 1e-6
     max_subcycles: PositiveInt = 32
