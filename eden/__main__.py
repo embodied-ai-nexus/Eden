@@ -50,6 +50,7 @@ from eden.utils.cli.retarget import (
     _run_otretarget,
     _run_soma,
 )
+from eden.utils.cli.skills import _configure_skills_list, _configure_skills_show, _run_skills_list, _run_skills_show
 from eden.utils.cli.tasks import (
     deploy_task,
     export_task,
@@ -90,6 +91,14 @@ COMMANDS: tuple[Command, ...] = (
         "(e.g. 'eden terms --kind reward', 'eden terms --json')",
         handler=_run_terms,
         configure=_configure_terms,
+    ),
+    Command(
+        "skills",
+        "Browse the agent workflows shipped with Eden",
+        subcommands=(
+            Command("list", "List Eden workflows", handler=_run_skills_list, configure=_configure_skills_list),
+            Command("show", "Read a workflow", handler=_run_skills_show, configure=_configure_skills_show),
+        ),
     ),
     Command(
         "examples",

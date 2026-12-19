@@ -4,6 +4,7 @@ An agent skill that guides you through integrating a new server-backed policy (V
 
 ## Quick Start
 
+For an installed Eden, run `eden skills show wire-vla` and generate the client in your own package.
 In an Eden checkout, ask your agent to read `.agents/skills/wire-vla/SKILL.md` and provide the policy name
 and repository path. For agents that register the skill as a slash command, use the following syntax.
 
@@ -46,7 +47,7 @@ Every client policy is `ClientMixin` (`eden/extensions/policies/client.py`) + a 
 |-----------|---------------|---------|
 | `http_json` | HTTP, JSON body | octo |
 | `http_json_numpy` | HTTP, json_numpy body | molmoact2 |
-| `http_multipart` | HTTP multipart upload | none shipped (see `tests/utils/policy_client/test_transport.py`) |
+| `http_multipart` | HTTP multipart upload | `HttpMultipartTransport` |
 | `openpi_websocket` | WebSocket, OpenPI msgpack | pi (OpenPI pi0), cosmos3 |
 | `galaxea_websocket` | WebSocket, str-keyed msgpack | galaxeavla |
 | `zmq_msgpack` | ZMQ REQ/REP, msgpack_numpy / npy blobs | gr00t |
@@ -74,7 +75,8 @@ If none of these match your policy, the skill guides you through writing a custo
 
 ## Generated Files
 
-For a policy named `<policy_name>`, the skill creates:
+External projects use `my_project/policies/<policy_name>/`. For built-in clients in an Eden checkout
+the layout is:
 
 ```
 eden/extensions/policies/<policy_name>/

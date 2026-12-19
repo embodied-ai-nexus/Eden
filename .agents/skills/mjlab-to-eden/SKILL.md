@@ -654,6 +654,10 @@ When converting any mjlab task to Eden, verify each of these:
 
 ## 16. File Organization Template
 
+For an external project, use `my_project/tasks/<task_name>/` in place of the Eden checkout paths below.
+Declare the `eden.tasks` entry point for `my_project.tasks` as described in `docs/guides/task-config.md`,
+install your project and verify discovery with `eden list`. Only edit `eden/tasks/` in a source checkout.
+
 For a new Eden task converted from mjlab:
 
 ```

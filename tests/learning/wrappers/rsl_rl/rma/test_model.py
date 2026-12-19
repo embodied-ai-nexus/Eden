@@ -6,13 +6,8 @@ import pytest
 import torch
 from tensordict import TensorDict
 
-from eden.learning.wrappers.rsl_rl import MIN_RSL_RL_VERSION
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_version, translate_runner_dict
+from eden.options.learning.rsl_rl.translate import translate_runner_dict
 from eden.tasks import TASK_REGISTRY
-
-pytestmark = pytest.mark.skipif(
-    detect_rsl_rl_version() < MIN_RSL_RL_VERSION, reason="RmaActorModel needs rsl-rl-lib >= 5.5.1"
-)
 
 NUM_ENVS = 5
 NUM_ACTIONS = 12

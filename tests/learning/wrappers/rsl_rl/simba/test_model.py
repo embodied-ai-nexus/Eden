@@ -7,14 +7,11 @@ import copy
 import pytest
 import torch
 
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version
 from tests.support.simba import GROUP_DIMS, NUM_ACTIONS, OBS_GROUPS, group_obs, runner_dict, simba_models
-
-pytestmark = pytest.mark.skipif(detect_rsl_rl_major_version() < 5, reason="SimBaModel needs rsl-rl-lib >= 5")
 
 
 def test_the_option_class_name_resolves_to_the_model():
-    from tests.support.rsl_rl import resolve_class
+    from rsl_rl.utils import resolve_class
 
     from eden.learning.wrappers.rsl_rl.simba.model import SIMBA_MODEL_CLASS_NAME, SimBaModel
 

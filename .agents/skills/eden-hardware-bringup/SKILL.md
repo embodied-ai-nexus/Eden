@@ -23,10 +23,13 @@ the section's update steps before connecting. ONNX policies (the G1's Holosoma s
 
 ## 2. Check the state mapping
 
-Run the robot's recipe under `examples/recipes/deployment/` (`real_g1_states.py`, `real_oli_states.py`,
-`real_franka_states.py`, `real_xhand.py`, `real_wuji_hand2.py`). It mirrors the real robot in sim and prints every
-observed quantity side by side, flagging mismatches: joint order, sign, offset, IMU frame. Resolve every flag
-before a policy runs. The G1 and Franka recipes need the `LD_PRELOAD` their headers show.
+For G1, Oli or Franka, use the matching read-only recipe under `examples/recipes/deployment/`:
+`real_g1_states.py`, `real_oli_states.py` or `real_franka_states.py`. Check joint order, sign, offset and
+IMU frame where applicable. Resolve mismatches before deployment. See the G1 and Franka headers for preload settings.
+
+**Physical motion.** `real_xhand.py` drives the fingers through a sinusoidal sweep. `real_wuji_hand2.py` opens
+and closes the hand. Never run either as a state check. Neither script supports a `--mujoco` rehearsal.
+If no read-only recipe exists, stop and ask the operator for a verified way to read state.
 
 ## 3. Rehearse in MuJoCo
 
@@ -34,8 +37,12 @@ Run the exact deploy command with `--mujoco` (and `--menagerie` where mapped) an
 
 ## 4. First hardware run
 
+Before each motion command, including a retry, describe the motion and wait for explicit confirmation
+that an operator is present, the workspace is clear and the e-stop is within reach. Never bypass a prompt.
+Check whether the backend supports gain scaling before using this example.
+
 ```bash
-eden deploy --task <task> --checkpoint <ckpt> --deploy_kp_kd_scale 0.8 --debug_record
+eden deploy --task <task> --checkpoint <ckpt> --deploy_kp_kd_scale 0.2 --debug_record
 ```
 
 - The robot boots in STOP. INIT (`i`, Enter) ramps to the start pose over `--init_steps`; START (`s`) hands over to
