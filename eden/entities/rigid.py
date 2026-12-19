@@ -3322,9 +3322,72 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             b_global=b_global,
         )
 
-    def detect_collision(self, env_idx=0):
-        """Detect collision for the entity. This only supports a single environment."""
-        return self._entity.detect_collision(env_idx=env_idx)
+    def detect_collision(
+        self,
+        envs_idx=None,
+        with_entity=None,
+        exclude_self_contact: bool = False,
+        is_padded: bool = False,
+    ) -> torch.Tensor:
+        """Detect collisions involving this entity and return colliding ``(geom_a, geom_b)`` pairs.
+
+        Returns a tensor of shape ``(n_envs, n_contacts, 2)`` (with ``-1`` in invalid/unused slots).
+        """
+        gs_other = getattr(with_entity, "_entity", with_entity)
+        return self._entity.detect_collision(
+            envs_idx=envs_idx,
+            with_entity=gs_other,
+            exclude_self_contact=exclude_self_contact,
+            is_padded=is_padded,
+        )
+
+    def plan_path(
+        self,
+        qpos_goal=None,
+        qpos_start=None,
+        num_waypoints: int | None = None,
+        max_retry: int = 4,
+        safety_margin: float = 0.0,
+        ignore_collision: bool = False,
+        envs_idx=None,
+        *,
+        goal_link=None,
+        goal_pos=None,
+        goal_quat=None,
+        ee_link_name: str | None = None,
+        with_entity=None,
+        attach_held_entities: bool = True,
+        seed: int | None = None,
+    ):
+        """Plan a collision-free, time-parametrized path using Genesis's batched motion planner.
+
+        Accepts either a joint-space goal (``qpos_goal``) or a Cartesian goal (``goal_link`` as a link name or
+        ``RigidLink``, with ``goal_pos`` and/or ``goal_quat`` in world frame, wxyz). Leaves scene state untouched.
+
+        Returns
+        -------
+        path : genesis.engine.solvers.rigid.planner.PlannerPath
+            Planned trajectory carrying ``qpos``, ``dofs_vel``, ``dofs_acc`` of shape ``(N, B, n_qs)``, per-env
+            spacing ``dt``, and certification mask ``is_valid``.
+        """
+        gs_goal_link = self.get_link(goal_link) if isinstance(goal_link, str) else goal_link
+        gs_with_entity = getattr(with_entity, "_entity", with_entity)
+        return self._entity.plan_path(
+            qpos_goal=qpos_goal,
+            qpos_start=qpos_start,
+            num_waypoints=num_waypoints,
+            max_retry=max_retry,
+            safety_margin=safety_margin,
+            ignore_collision=ignore_collision,
+            envs_idx=envs_idx,
+            goal_link=gs_goal_link,
+            goal_pos=goal_pos,
+            goal_quat=goal_quat,
+            ee_link_name=ee_link_name,
+            with_entity=gs_with_entity,
+            attach_held_entities=attach_held_entities,
+            seed=seed,
+        )
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------ setters --------------------------------------

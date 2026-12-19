@@ -1,11 +1,11 @@
-"""Collision-free arm motion planning with the cuRobo planner on a Franka.
+"""Batched collision-free arm motion planning with Genesis's GPU-first planner on a Franka.
 
 ---
 tier: recipe
-capabilities: [planning.curobo, robot.franka]
+capabilities: [planning.genesis, robot.franka]
 hardware: cpu
-optional_deps: [curobo]
-run: uv run python examples/recipes/planning/path_planning_curobo.py -v
+optional_deps: []
+run: uv run python examples/recipes/planning/path_planning_genesis.py -v
 ---
 """
 
@@ -14,19 +14,16 @@ from argparse import ArgumentParser
 import eden as en
 import genesis as gs
 import torch
-from curobo.util_file import get_robot_configs_path, join_path
 
-from eden.options.entities import EntityOptions, PlaneOptions
-from eden.envs.base import EnvBase
-from eden.options import EnvOptions, SceneOptions, EventManagerOptions
-from eden.options.managers.actions import ActionManagerOptions
-from eden.managers.terms.actions.joint_actions import ImplicitPDController
-from eden.terms import EventTerm
-from eden.extensions.motion_planning.curobo import CuroboPlanner
-from eden.options.extensions.motion_planning import PlannerOptions
-
-from eden.managers.terms.events.placement import place_constant_xy, place_uniform
 from eden.constants import EventMode, ReferenceSource
+from eden.envs.base import EnvBase
+from eden.extensions.motion_planning.genesis import GenesisPlanner
+from eden.managers.terms.actions.joint_actions import ImplicitPDController
+from eden.managers.terms.events.placement import place_constant_xy, place_uniform
+from eden.options import ActionManagerOptions, EnvOptions, EventManagerOptions, SceneOptions
+from eden.options.entities import EntityOptions, PlaneOptions
+from eden.options.extensions.motion_planning import PlannerOptions
+from eden.terms import EventTerm
 
 
 def main():
@@ -94,44 +91,28 @@ def main():
     )
 
     env.build()
-
     env.reset()
 
     plate = env.entities["plate"]
-
-    planner = CuroboPlanner(
+    planner = GenesisPlanner(
         env,
         PlannerOptions(
             entity_name="robot",
-            # cuRobo's own Franka config; it resolves its URDF from cuRobo's bundled assets.
-            robot_config_file=join_path(get_robot_configs_path(), "franka.yml"),
             ee_link_name="hand",
-            collision_entities_name=["table", "plate"],
+            safety_margin=0.01,
         ),
     )
 
-    for i in range(10):
-        target_pos = plate.get_pos()
-        target_pos[:, 2] += 0.2
+    down_quat = torch.tensor([[0.0, 1.0, 0.0, 0.0]], device=env.device).repeat(env.num_envs, 1)
 
-        waypoints = planner.plan_motion(
-            ee_goal_pos=target_pos,
-            ee_goal_quat=torch.tensor([[0, 1, 0, 0]] * env.num_envs).to(env.device),
-        )
+    for _ in range(10):
+        target_pos = plate.get_pos().clone()
+        target_pos[:, 2] += 0.20
 
-        # NOTE: waypoints is a list of [num_waypoints, num_dofs] x env.num_envs
-        max_num_waypoints = max(len(waypoints[i]) for i in range(env.num_envs))
-
-        action = torch.zeros((env.num_envs, 7), device=env.device)
-
-        for t in range(max_num_waypoints):
-            for i in range(env.num_envs):
-                if t < len(waypoints[i]):
-                    action[i] = waypoints[i][t]
-                else:
-                    action[i] = 0.0
-
-            env.step(action)
+        path = planner.plan_motion(goal_pos=target_pos, goal_quat=down_quat)
+        # path.qpos: (num_waypoints, num_envs, n_qs); path.is_valid: (num_envs,)
+        for t in range(path.qpos.shape[0]):
+            env.step(path.qpos[t, :, :7])
 
         env.reset()
 

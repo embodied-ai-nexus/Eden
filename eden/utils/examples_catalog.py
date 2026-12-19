@@ -86,8 +86,6 @@ OPTIONAL_DEPS = {
     # gs_madrona is a genesis-world dependency on Linux x86-64 (no wheels elsewhere), so a
     # normal Eden install already has it; missing means an unsupported platform.
     "madrona": OptionalDep("gs_madrona", "pip install gs-madrona (Linux x86-64 only)"),
-    "curobo": OptionalDep("curobo", "pip install --no-build-isolation git+https://github.com/NVlabs/curobo.git"),
-    "ompl": OptionalDep("ompl", "pip install ompl"),
     # eden-grasp-gen ships the `grasp_gen` module (there is no `graspgen` module to probe).
     "graspgen": OptionalDep("grasp_gen", f"{install_hint('graspgen')}, then `grasp_gen download`"),
     # eden-graspgenx ships the `graspgenx` module.
