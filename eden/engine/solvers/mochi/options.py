@@ -195,14 +195,14 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         Whether to batch joint info. Defaults to False.
     batch_dofs_info : bool, optional
         Whether to batch DOF info. Defaults to False.
-    aero : AeroOptions, optional
-        Couple shells to incompressible air. Requires backward Euler and awake bodies.
     IK_max_targets : int, optional
         Maximum number of simultaneous target links of an inverse-kinematics solve (the scratch buffers are quadratic
         in it and allocated at the first solve). Defaults to 6.
     """
 
     aero: AeroOptions | None = None
+    """Couple shells to incompressible air. Requires backward Euler and disabled sleeping."""
+
     IK_max_targets: PositiveInt = 6
     integrator: Literal["backward_euler", "bdf2"] = "backward_euler"
     use_newton_euler_inertia: StrictBool = False
