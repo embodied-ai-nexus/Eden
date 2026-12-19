@@ -33,14 +33,14 @@ from eden.managers.termination_manager import TERMINATION_TERM_REGISTRY, Termina
 from eden.managers.terms.utils import resolve_link_idx, resolve_metric_term
 from eden.tasks.whiteboard import common
 from eden.tasks.whiteboard.grading import BoardGrid, InkLayer, StrokeGuide, TableJudge, TextJudge
-
-if TYPE_CHECKING:
-    from eden.entities.rigid import RigidEntity
 from eden.tasks.whiteboard.strokes import DRAWINGS
 from eden.utils.buffers.circular_buffer import latest_ring_slots
 from eden.utils.geom import transform_by_quat
 from eden.utils.misc import sanitize_envs_idx
 from eden.utils.string import term_subject
+
+if TYPE_CHECKING:
+    from eden.entities.rigid import RigidEntity
 
 DrawingName = Literal["hello", "welcome", "table"]
 

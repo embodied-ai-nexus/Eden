@@ -69,6 +69,13 @@ def test_mochi_rigid_and_soft_entities_build_and_step():
     assert rope.is_rod and rope.n_vertices == 8
     assert box.get_pos().shape == (2, 3)
 
+    # Mochi contact friction is shared across envs: scalar floats and 1-element tensors work; per-env tensors fail loud.
+    box.set_friction(0.4)
+    box.set_friction(torch.tensor(0.5))
+    box.set_friction(torch.tensor([0.6]))
+    with pytest.raises(ValueError, match="shared across all environments"):
+        box.set_friction(torch.tensor([0.4, 0.6]))
+
     # A pinned vertex set is a Dirichlet condition: those rows must not move while the body falls.
     top = np.flatnonzero(blob.init_positions[:, 2] > blob.init_positions[:, 2].max() - 1e-3)
     assert len(top) > 0

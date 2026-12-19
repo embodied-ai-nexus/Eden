@@ -150,8 +150,8 @@ def _enrich_extra_forbidden(cls: type[Options], exc: ValidationError) -> Validat
         elif len(e["loc"]) > 1:
             # Nested: reuse the message pydantic already rendered (the nested class's own enriched
             # text, or its native "Extra inputs are not permitted") — attributing it to cls here
-            # would name the wrong class. Safe as a template whatever the keys hold: a
-            # PydanticCustomError given no context leaves ``{...}`` in its message as written.
+            # would name the wrong class. Passing it via ``{"msg": ...}`` keeps literal ``{...}``
+            # in the nested text unexpanded instead of re-formatting it as a template.
             nested = PydanticCustomError("extra_forbidden", "{msg}", {"msg": e["msg"]})
             line_errors.append(InitErrorDetails(type=nested, loc=e["loc"], input=e.get("input")))
     return ValidationError.from_exception_data(cls.__name__, line_errors)

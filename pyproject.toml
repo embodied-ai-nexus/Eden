@@ -98,7 +98,11 @@ dependencies = [
   # Imported at `import eden` time (eden/utils/torch.py, and the soma-retargeter
   # version preflight); declared so a resolution change cannot drop the
   # transitive copy we would otherwise be relying on.
-  "packaging"
+  "packaging",
+  # PEP 696 TypeVar(..., default=...) on Python 3.12 (eden/envs/base.py,
+  # eden/extensions/policies/{base,client}.py); declared explicitly rather than
+  # relying on pydantic/torch pulling it in transitively.
+  "typing-extensions>=4.4"
 ]
 
 [project.optional-dependencies]

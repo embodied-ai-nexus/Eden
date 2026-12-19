@@ -2407,9 +2407,9 @@ class RLEnvBase(EnvBase[TRLConfig]):
 class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
     """Base class for all Mimic RL environments.
 
-    The extra ``EnvBase[EdenMimicConfig]`` base is how this leaf re-binds its config: ``RLEnvBase``
-    is itself instantiable so it binds ``EdenRLConfig`` outright rather than staying generic, which
-    leaves it unsubscriptable — a plain ``MimicRLEnvBase(RLEnvBase)`` would inherit that binding.
+    Subscripting :class:`RLEnvBase` with :class:`~eden.options.config.EdenMimicConfig` re-binds
+    ``_CONFIG_CLASS`` for this leaf (``RLEnvBase`` itself defaults its type parameter to
+    ``EdenRLConfig`` so it remains directly instantiable).
     """
 
     def __init__(

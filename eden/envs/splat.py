@@ -263,8 +263,9 @@ class SplatRLEnvBase(_SplatEnvMixin, RLEnvBase[EdenSplatRLConfig]):
     """RL environment with a gsplat splat background (splat scene + full RL surface).
 
     The RL counterpart of :class:`SplatEnvBase`, sharing its splat plumbing via
-    :class:`_SplatEnvMixin`; the extra ``EnvBase[EdenSplatRLConfig]`` base re-binds the config leaf,
-    the same way :class:`~eden.envs.base.MimicRLEnvBase` does.
+    :class:`_SplatEnvMixin`; subscripting :class:`~eden.envs.base.RLEnvBase` with
+    :class:`~eden.options.config.EdenSplatRLConfig` re-binds the config leaf, the same way
+    :class:`~eden.envs.base.MimicRLEnvBase` does.
     """
 
     def __init__(

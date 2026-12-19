@@ -265,7 +265,8 @@ class ManagerTermOptions(DynamicConfigurableOptions):
             return
         extras = self.__pydantic_extra__
         if extras is None:
-            return
+            extras = {}
+            object.__setattr__(self, "__pydantic_extra__", extras)
         clashing = sorted(key for key in params if key in extras or key in type(self).model_fields)
         if clashing:
             self._raise_invalid(

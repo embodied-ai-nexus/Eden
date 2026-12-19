@@ -50,7 +50,7 @@ creates the virtual environment and installs Eden into it in editable mode:
 ```bash
 git clone https://github.com/embodied-ai-nexus/Eden.git
 cd Eden
-uv sync                              # the core, plus the dev tools (ruff, pre-commit, pytest)
+uv sync                              # the core, plus the dev tools (ruff, ty, pre-commit, pytest)
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 ```
 

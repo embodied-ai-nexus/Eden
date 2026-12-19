@@ -1,7 +1,7 @@
 """Server-backed policies: ``ClientMixin`` and the per-embodiment setup machinery.
 
 The counterpart of :mod:`eden.extensions.policies.onnx` (local actors): a client policy is
-``class FooPolicy(ClientMixin, PolicyBase, ConfigurableMixin[RemotePolicyOptions])`` whose
+``class FooPolicy(ClientMixin[RemotePolicyOptions], PolicyBase[RemotePolicyOptions])`` whose
 inference happens on a server. The layer is policy-family neutral (VLA, world action model,
 remote RL controller, ...) and owns three things:
 
@@ -435,8 +435,9 @@ class ClientMixin(ConfigurableMixin[TClientOptions]):
 
     1. ``ClientMixin`` must appear **before** ``PolicyBase`` so that its concrete
        :meth:`step` takes precedence over the abstract one.
-    2. The subclass must re-parameterize ``ConfigurableMixin`` with the merged options
-       type ``RemotePolicyOptions``; otherwise ``__init_subclass__`` inherits
+    2. Both bases must be parameterized with the merged options type
+       ``RemotePolicyOptions`` (``class FooPolicy(ClientMixin[RemotePolicyOptions],
+       PolicyBase[RemotePolicyOptions]):``); otherwise ``__init_subclass__`` inherits
        ``_options_class_`` from whichever parent is first in MRO and :meth:`configure`
        rejects the other parent's fields.
 

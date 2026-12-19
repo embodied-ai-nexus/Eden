@@ -1270,7 +1270,7 @@ class TerrainOptions(BaseEntityOptions):
         """
         if self.uv_scale is None:
             return None
-        if isinstance(self.uv_scale, (int, float)):
+        if isinstance(self.uv_scale, (int, float, np.floating, np.integer)):
             return float(self.uv_scale), float(self.uv_scale)
         return float(self.uv_scale[0]), float(self.uv_scale[1])
 
@@ -1903,8 +1903,9 @@ class SceneOptions(DynamicConfigurableOptions):
     attachments_dict: dict[str, AttachmentSpec] = {}
 
     if TYPE_CHECKING:
-
-        def __init__(self, **entities: Any) -> None: ...
+        # Unpacking ``dict[str, EntityOptions]`` (``SceneOptions(**scene_kwargs)``) cannot match a
+        # named ``attachments_dict`` kwarg in Python typing, so accept both in ``**entities``.
+        def __init__(self, **entities: BaseEntityOptions | EntityOptionsLike | dict[str, AttachmentSpec]) -> None: ...
 
     def model_post_init(self, context):
         super().model_post_init(context)

@@ -64,7 +64,7 @@ uv sync --all-extras --all-groups # the groups add the extras' git-only packages
 source .venv/bin/activate         # Windows: .venv\Scripts\activate
 ```
 
-`uv sync` alone installs the core plus the dev tools (ruff, pre-commit, pytest).
+`uv sync` alone installs the core plus the dev tools (ruff, ty, pre-commit, pytest).
 
 ## Quick start
 

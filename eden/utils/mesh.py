@@ -40,8 +40,8 @@ class SupportData:
 @dataclass
 class ExtendedSupportData:
     polygon: shapely.geometry.Polygon
-    clearance: float = math.inf
     transform: torch.Tensor | None = None
+    clearance: float = math.inf
     normal: torch.Tensor | None = None
     valid_mask: torch.Tensor | None = None
     sample_points: torch.Tensor | None = None  # [n_points, 2]

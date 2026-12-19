@@ -674,6 +674,10 @@ def test_a_plain_subclass_inherits_its_parents_config_leaf():
     class _UserEnv(RLEnvBase):
         pass
 
+    assert EnvBase._CONFIG_CLASS is EdenConfig
+    assert RLEnvBase._CONFIG_CLASS is EdenRLConfig
+    assert MimicRLEnvBase._CONFIG_CLASS is EdenMimicConfig
+    assert _UserEnv._CONFIG_CLASS is EdenRLConfig
     assert env_class_for_config(_UserEnv._CONFIG_CLASS()) is RLEnvBase
 
 
