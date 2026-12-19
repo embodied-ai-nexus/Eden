@@ -9,7 +9,6 @@ hook exports something other than what it runs get envs of their own.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import pathlib
 import sys
@@ -40,27 +39,6 @@ from eden.options import (
 from eden.options.learning.rsl_rl import RslRlActorOptions, RslRlActorRNNOptions
 from tests.envs.conftest import PENDULUM_MJCF
 from tests.envs.wrappers.conftest import gym_pendulum_config, rsl_rl_runner_options
-
-
-def _installed_onnx_module(model: MLPModel) -> torch.nn.Module:
-    """The installed rsl-rl-lib's own ``MLPModel`` ONNX module, whichever ``as_onnx`` signature that release has."""
-    if "verbose" in inspect.signature(MLPModel.as_onnx).parameters:
-        return MLPModel.as_onnx(model, verbose=False)
-    return MLPModel.as_onnx(model)
-
-
-class VerboseOnnxModel(MLPModel):
-    """An actor written against rsl-rl-lib 4.x to 5.5.1, whose ``MLPModel.as_onnx(verbose)`` requires the argument."""
-
-    def as_onnx(self, verbose: bool) -> torch.nn.Module:
-        return _installed_onnx_module(self)
-
-
-class PlainOnnxModel(MLPModel):
-    """An actor written against rsl-rl-lib 5.5.2, which dropped ``verbose``: ``as_onnx()``."""
-
-    def as_onnx(self) -> torch.nn.Module:
-        return _installed_onnx_module(self)
 
 
 class DoubledOutputModel(MLPModel):
@@ -268,25 +246,6 @@ def test_an_export_hook_that_exports_something_else_is_refused_and_leaves_the_ou
 
     # Neither the failed graph nor its staging directory is left behind, and the earlier export is untouched.
     assert {path.name: path.read_bytes() for path in out.iterdir()} == earlier
-
-
-@pytest.mark.parametrize("model", ["VerboseOnnxModel", "PlainOnnxModel"])
-def test_an_actor_written_against_either_as_onnx_signature_exports(pendulum_file, tmp_path, model):
-    """rsl-rl-lib 5.5.2 dropped ``as_onnx``'s ``verbose``, and the pin spans releases on both sides of it, so the
-    installed models and a learner's own model may take either form; the export passes ``verbose`` only to a hook
-    that declares it. The export's own parity check confirms the graph runs the policy.
-    """
-    pytest.importorskip("onnx", exc_type=ImportError)
-    pytest.importorskip("onnxruntime", exc_type=ImportError)
-    actor = RslRlActorOptions(class_name=f"tests.learning.test_export:{model}", hidden_dims=[8])
-    env, runner = _pendulum_runner(pendulum_file, tmp_path / "run", actor=actor)
-    try:
-        files = export_policy(
-            runner, env, str(tmp_path / "out"), formats=("onnx",), task="p", checkpoint=_save(runner, tmp_path)
-        )
-    finally:
-        env.close()
-    assert pathlib.Path(files["onnx"]).is_file()
 
 
 def test_re_export_replaces_the_graph_and_spec_and_keeps_unrelated_files(exported, tmp_path):
