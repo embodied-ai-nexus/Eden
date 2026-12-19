@@ -1,12 +1,33 @@
-"""Small, self-contained wind tunnel models. Dimensions here are millimetres."""
+"""Wind tunnel models from procedural solids and the installed Genesis assets."""
+
+from importlib.resources import files
 
 import numpy as np
 import trimesh
 from scipy.spatial import cKDTree
 
+# Textured OBJ, longest dimension in metres. The Genesis assets are y-up.
+GENESIS_MESHES = {
+    "airplane": ("Airplane/airplane.obj", 0.43),
+    "dragon": ("dragon/dragon.obj", 0.32),
+    "duck": ("duck/duck.obj", 0.265),
+}
+
+
+def genesis_mesh(model):
+    """Center each OBJ at its bounding box midpoint and face it into the wind."""
+    filename, size = GENESIS_MESHES[model]
+    path = files("genesis").joinpath("assets", "meshes", filename)
+    mesh = trimesh.load_mesh(str(path), process=False)
+    x, y, z = (mesh.vertices - mesh.bounds.mean(0)).T
+    # Dragon faces -x in the source. The duck and airplane face +z.
+    axes = (x, -z, y) if model == "dragon" else (-z, -x, y)
+    mesh.vertices = np.column_stack(axes) * (size / mesh.extents.max())
+    return mesh
+
 
 def model_parts(model):
-    """Return coloured solids with the nose toward -x, symmetric about y=0."""
+    """Return procedural solids authored in millimetres, symmetric about y=0."""
     parts = []
 
     def add(mesh, color):
@@ -89,13 +110,13 @@ def model_parts(model):
     return parts
 
 
-def surface_samples(parts, dx):
-    """Sample the exterior union, avoiding redundant constraints within a grid cell."""
-    surface = trimesh.boolean.union(parts, engine="manifold")
+def surface_samples(surface, dx, *, symmetric):
+    """Thin surface samples to avoid redundant constraints within a grid cell."""
     points, faces = trimesh.sample.sample_surface(surface, 20000, seed=0)
-    positive = points[:, 1] >= dx / 2
-    points = points[positive]
-    normals = surface.face_normals[faces[positive]]
+    normals = surface.face_normals[faces]
+    if symmetric:
+        positive = points[:, 1] >= dx / 2
+        points, normals = points[positive], normals[positive]
     tree = cKDTree(points)
     selected = []
     blocked = np.zeros(len(points), dtype=bool)
@@ -104,7 +125,30 @@ def surface_samples(parts, dx):
             selected.append(i)
             blocked[tree.query_ball_point(point, dx)] = True
 
+    if not symmetric:
+        return points[selected], normals[selected]
+
     def mirror(a):
         return np.concatenate([a[selected], a[selected] * [1, -1, 1]])
 
     return mirror(points), mirror(normals)
+
+
+def tunnel_model(model, dx):
+    """Use the same geometry for airflow and replay, preserving the OBJ texture coordinates."""
+    if model in GENESIS_MESHES:
+        mesh = genesis_mesh(model)
+        points, normals = surface_samples(mesh, dx, symmetric=False)
+        visual = {
+            "triangles": mesh.triangles,
+            "uv": mesh.visual.uv[mesh.faces],
+            "texture": np.asarray(mesh.visual.material.image.convert("RGB")),
+        }
+    else:
+        parts = model_parts(model)
+        points, normals = surface_samples(trimesh.boolean.union(parts, engine="manifold"), dx, symmetric=True)
+        visual = {
+            "triangles": np.concatenate([p.triangles for p in parts]),
+            "colors": np.concatenate([p.visual.face_colors[:, :3] for p in parts]),
+        }
+    return points, normals, visual

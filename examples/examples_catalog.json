@@ -1278,7 +1278,7 @@
     "key": "recipes/physics/aero_wind_tunnel",
     "path": "examples/recipes/physics/aero_wind_tunnel.py",
     "tier": "recipe",
-    "purpose": "Measure lift and drag on plates, a car, a plane or a cow in a virtual wind tunnel.",
+    "purpose": "Measure lift and drag on plates and 3D models in a virtual wind tunnel.",
     "capabilities": [
       "solver.aero"
     ],

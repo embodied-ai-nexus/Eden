@@ -352,8 +352,8 @@ def tunnel_frame(data, paths, i):
     return image
 
 
-@njit
-def draw_tunnel_mesh(pixels, triangles, colors, smoke):
+@njit(boundscheck=True)
+def draw_tunnel_mesh(pixels, triangles, colors, smoke, uv, texture, diffuse, shine):
     """Depth test the opaque model and translucent streaklines against the same camera."""
     h, w = pixels.shape[:2]
     depth = np.full((h, w), -np.inf)
@@ -370,7 +370,18 @@ def draw_tunnel_mesh(pixels, triangles, colors, smoke):
                     distance = z + a * (az - z) + b * (bz - z)
                     if distance > depth[v, u]:
                         depth[v, u] = distance
-                        pixels[v, u] = colors[t]
+                        if len(uv):
+                            # Orthographic camera: screen-space barycentric weights
+                            # interpolate OBJ texture coordinates directly.
+                            fx = (1 - a - b) * uv[t, 0, 0] + a * uv[t, 1, 0] + b * uv[t, 2, 0]
+                            fy = (1 - a - b) * uv[t, 0, 1] + a * uv[t, 1, 1] + b * uv[t, 2, 1]
+                            col = round(fx * (texture.shape[1] - 1))
+                            row = round((1 - fy) * (texture.shape[0] - 1))
+                            for channel in range(3):
+                                value = texture[row, col, channel] * diffuse[t] + shine[t]
+                                pixels[v, u, channel] = min(255, value)
+                        else:
+                            pixels[v, u] = colors[t]
     # Connect markers emitted by the same nozzle at successive release times.
     for j in range(smoke.shape[1]):
         for k in range(len(smoke) - 1):
@@ -403,7 +414,14 @@ def model_frame(data, i):
         draw.text((x, y), value, font=font(size), fill=color, anchor="lm")
 
     model = str(data["model"])
-    title = {"car": "Sports car", "plane": "Swept-wing aircraft", "cow": "Holstein cow"}[model]
+    title = {
+        "car": "Sports car",
+        "plane": "Swept-wing aircraft",
+        "cow": "Holstein cow",
+        "airplane": "Genesis airplane",
+        "dragon": "Genesis dragon",
+        "duck": "Genesis duck",
+    }[model]
     label(70, 46, "EDEN    /    AERO    /    VIRTUAL WIND TUNNEL", 23, MINT)
     label(68, 113, title, 61)
     label(1180, 50, "Target speed", 23, GREY)
@@ -414,10 +432,12 @@ def model_frame(data, i):
     label(1700, 108, f"{1000 * data['time'][i]:.0f} ms", 40)
 
     yaw = np.deg2rad(48 - 34 * progress)
-    pitch = np.deg2rad((35 if model == "plane" else 18) + 7 * np.sin(progress * np.pi))
+    aircraft = model in ("plane", "airplane")
+    pitch = np.deg2rad((35 if aircraft else 18) + 7 * np.sin(progress * np.pi))
     right = np.array([np.cos(yaw), -np.sin(yaw), 0])
     eye = np.array([-np.sin(yaw) * np.cos(pitch), -np.cos(yaw) * np.cos(pitch), np.sin(pitch)])
-    camera = np.stack((right, np.cross(right, eye), eye), axis=1) * (1650 if model == "plane" else 1920)
+    scale = 1650 if aircraft or model in ("duck", "dragon") else 1920
+    camera = np.stack((right, np.cross(right, eye), eye), axis=1) * scale
     offset = [960, 310, 0]
     triangles = data["triangles"]
     a, b, c = triangles.transpose(1, 0, 2)
@@ -427,7 +447,11 @@ def model_frame(data, i):
     halfway = (light + eye) / np.linalg.norm(light + eye)
     diffuse = 0.48 + 0.62 * np.maximum(0, normal @ light)
     shine = 52 * np.maximum(0, normal @ halfway) ** 28
-    colors = np.clip(data["colors"] * diffuse[:, None] + shine[:, None], 0, 255).astype(np.uint8)
+    uv = data.get("uv", np.empty((0, 3, 2)))
+    texture = data.get("texture", np.empty((0, 0, 3), dtype=np.uint8))
+    colors = np.empty((0, 3), dtype=np.uint8)
+    if not len(uv):
+        colors = np.clip(data["colors"] * diffuse[:, None] + shine[:, None], 0, 255).astype(np.uint8)
     view = Image.new("RGB", (1920, 630), "#102236")
     floor = ImageDraw.Draw(view)
     for t in np.arange(-0.8, 0.81, 0.05):
@@ -435,7 +459,7 @@ def model_frame(data, i):
             floor.line(list(map(tuple, (ends @ camera + offset)[:, :2])), fill="#1a3248")
     pixels = np.array(view)
     smoke = data["tracers"][i, : i // 4 + 1] @ camera + offset
-    draw_tunnel_mesh(pixels, triangles @ camera + offset, colors, smoke)
+    draw_tunnel_mesh(pixels, triangles @ camera + offset, colors, smoke, uv, texture, diffuse, shine)
     image.paste(Image.fromarray(pixels), (0, 170))
     forces = data["force"][:, 0] * 1000
     for k, x, name, color in [(0, 68, "Drag   /   +x", gold), (2, 650, "Lift   /   +z", MINT)]:

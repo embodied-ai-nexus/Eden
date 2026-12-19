@@ -1,4 +1,4 @@
-"""Measure lift and drag on plates, a car, a plane or a cow in a virtual wind tunnel.
+"""Measure lift and drag on plates and 3D models in a virtual wind tunnel.
 
 ---
 tier: recipe
@@ -8,7 +8,8 @@ optional_deps: []
 run: uv run python examples/recipes/physics/aero_wind_tunnel.py --video
 ---
 
-Choose --model car, plane or cow for a 3D experiment. Use --cpu for CPU simulation or --record and --replay on separate machines.
+Choose --model airplane, dragon or duck for textured Genesis assets.
+Use --cpu for CPU simulation or --record and --replay on separate machines.
 Each angle has its own periodic grid. A uniform body force drives the mean
 flow before each projection. The free-slip panels have no skin friction.
 """
@@ -69,14 +70,13 @@ def advance_tracers(grid, markers):
 @torch.no_grad()
 def simulate_model(device, steps, speed, model):
     if __package__:
-        from examples.recipes.physics._tunnel_models import model_parts, surface_samples
+        from examples.recipes.physics._tunnel_models import tunnel_model
     else:
-        from _tunnel_models import model_parts, surface_samples
+        from _tunnel_models import tunnel_model
 
     options = AeroOptions(resolution=(96, 56, 40), spacing=0.01, origin=(-0.48, -0.28, -0.2), iterations=150)
     grid = MACGrid(options, 1, device=device, dtype=torch.float64)
-    parts = model_parts(model)
-    points, normals = surface_samples(parts, grid.dx)
+    points, normals, visual = tunnel_model(model, grid.dx)
     samples = grid.velocity.new_tensor(points)[None]
     # Seed a curtain of virtual smoke in front of the model.
     yz = torch.cartesian_prod(torch.linspace(-0.18, 0.18, 9), torch.linspace(-0.135, 0.135, 11)).to(grid.velocity)
@@ -86,8 +86,7 @@ def simulate_model(device, steps, speed, model):
         model=model,
         points=points,
         normals=normals,
-        triangles=np.concatenate([p.triangles for p in parts]),
-        colors=np.concatenate([p.visual.face_colors[:, :3] for p in parts]),
+        **visual,
         **history,
     )
 
@@ -140,7 +139,12 @@ def run(grid, points, normals, steps, speed, seeds=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=("plates", "car", "plane", "cow"), default="plates", help="Test article")
+    parser.add_argument(
+        "--model",
+        choices=("plates", "car", "plane", "cow", "airplane", "dragon", "duck"),
+        default="plates",
+        help="Test article",
+    )
     parser.add_argument("-c", "--cpu", action="store_true", help="Simulate on CPU instead of CUDA")
     parser.add_argument("--speed", type=float, default=2.0, help="Target mean air speed in m/s")
     parser.add_argument("-s", "--steps", type=int, default=200, help="Number of 2 ms steps")

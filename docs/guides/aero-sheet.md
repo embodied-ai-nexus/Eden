@@ -109,8 +109,19 @@ these loads for comparisons within this model.
 
 ### Three-dimensional test models
 
-Replace the plates with a fixed car, aircraft or cow. Each model is built
-procedurally. No asset download is needed.
+Use the textured OBJ models shipped with Genesis. These options load
+`Airplane/airplane.obj`, `dragon/dragon.obj` and `duck/duck.obj` under
+`genesis/assets/meshes`. The recipe centers each bounding box, turns the
+model into the wind and scales its longest dimension to 430, 320 or
+265 mm respectively. The airplane's propeller stays fixed.
+
+```bash
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model airplane --video
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model dragon --video
+uv run python examples/recipes/physics/aero_wind_tunnel.py --model duck --video
+```
+
+The procedural car, swept-wing plane and cow remain available.
 
 ```bash
 uv run python examples/recipes/physics/aero_wind_tunnel.py --model car --video
@@ -118,15 +129,17 @@ uv run python examples/recipes/physics/aero_wind_tunnel.py --model plane --video
 uv run python examples/recipes/physics/aero_wind_tunnel.py --model cow --video
 ```
 
-AERO samples the exterior of the combined mesh at roughly one grid spacing
-(10 mm). Mirrored samples keep the boundary symmetric across the center plane.
+AERO samples triangles at roughly one grid spacing (10 mm). The procedural
+models use mirrored samples on the union of their solids. The Genesis models
+use the full OBJ surface so asymmetric details are preserved. Thin features
+and gaps below the grid spacing may be under-resolved.
 Every four steps the experiment releases 99 passive tracers upstream. Their
 positions advance using the three staggered velocity components. Each line
 joins tracers released from the same point at different times. The camera
 moves around the fixed model. The two charts scale independently.
 
 Use the same `--model` when replaying a recording. The NPZ includes the
-triangles, colors, boundary points and normals, and tracer positions. At
+triangles, face colors or UV coordinates and texture, boundary samples and tracer positions. At
 frame `i`, the first `i // 4 + 1` tracer groups are active. Keep the run short
 enough that tracers stay in the viewing box. Long recordings store a growing
 history of tracer groups.
