@@ -4,7 +4,8 @@ An agent skill that guides you through integrating a new server-backed policy (V
 
 ## Quick Start
 
-From the Eden repository, invoke the skill with:
+In an Eden checkout, ask your agent to read `.agents/skills/wire-vla/SKILL.md` and provide the policy name
+and repository path. For agents that register the skill as a slash command, use the following syntax.
 
 ```bash
 /wire-vla <policy-name> [<repo-path>]
