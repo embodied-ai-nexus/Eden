@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import types
+from importlib.metadata import PackageNotFoundError, version
 
 import pytest
+from packaging.version import Version
 
 from eden.options.learning.rsl_rl import translate
 from eden.options.learning.rsl_rl.translate import (
@@ -79,19 +81,45 @@ def test_translation_runs_the_algorithms_optional_adapt_runner_dict_hook():
     assert len(seen) == 1 and seen[0][1] == detect_rsl_rl_major_version()
 
 
-@pytest.mark.parametrize("old_version", [(3, 3, 0), (4, 0, 1), (5, 5, 2), (6, 0, 0)])
-def test_translation_refuses_rsl_rl_below_minimum_with_upgrade_fix(monkeypatch, old_version):
-    monkeypatch.setattr(translate, "detect_rsl_rl_version", lambda: old_version)
-    assert detect_rsl_rl_major_version() == old_version[0]
+@pytest.fixture
+def installed_version(monkeypatch):
+    def set_version(value):
+        def metadata_version(name):
+            assert name == "rsl-rl-lib"
+            if value is None:
+                raise PackageNotFoundError(name)
+            return value
+
+        monkeypatch.setattr(translate, "version", metadata_version)
+        translate._installed_version.cache_clear()
+
+    yield set_version
+    translate._installed_version.cache_clear()
+
+
+@pytest.mark.parametrize("old_version", ["3.3.0", "4.0.1", "5.5.2", "6.0.0", "6.1.0rc1", "6.1.dev0"])
+def test_translation_refuses_rsl_rl_below_minimum_with_upgrade_fix(installed_version, old_version):
+    installed_version(old_version)
+    assert detect_rsl_rl_major_version() == Version(old_version).major
     with pytest.raises(
         ValueError,
         match=r"Eden requires rsl-rl-lib >= 6\.1\. Fix: `uv pip install 'rsl-rl-lib>=6\.1'`\.",
-    ):
+    ) as exc:
         translate_runner_dict(_runner_dict())
+    assert old_version in str(exc.value)
+    with pytest.raises(ImportError):
+        require_rsl_rl_version(MIN_RSL_RL_VERSION, "my.module", "foo")
 
 
-def test_translation_names_missing_metadata_when_version_is_unknown(monkeypatch):
-    monkeypatch.setattr(translate, "detect_rsl_rl_version", lambda: (0,))
+@pytest.mark.parametrize("supported", ["6.1", "6.1.0", "6.1.0+local", "6.1.post1"])
+def test_translation_accepts_the_minimum_release_and_its_builds(installed_version, supported):
+    installed_version(supported)
+    translate_runner_dict(_runner_dict())
+    require_rsl_rl_version((6, 1, 0), "my.module", "foo")
+
+
+def test_translation_names_missing_metadata_when_version_is_unknown(installed_version):
+    installed_version(None)
     with pytest.raises(
         ValueError,
         match=r"package metadata missing.*Eden requires rsl-rl-lib >= 6\.1",
@@ -99,8 +127,8 @@ def test_translation_names_missing_metadata_when_version_is_unknown(monkeypatch)
         translate_runner_dict(_runner_dict())
 
 
-def test_a_module_needing_a_newer_rsl_rl_names_the_upgrade_not_a_missing_name(monkeypatch):
-    monkeypatch.setattr(translate, "detect_rsl_rl_version", lambda: (6, 0, 0))
+def test_a_module_needing_a_newer_rsl_rl_names_the_upgrade_not_a_missing_name(installed_version):
+    installed_version("6.0.0")
     with pytest.raises(
         ImportError,
         match=r"^my\.module needs rsl-rl-lib >= 6\.1 \(foo\); the installed version is 6\.0\.0\. "
@@ -111,9 +139,7 @@ def test_a_module_needing_a_newer_rsl_rl_names_the_upgrade_not_a_missing_name(mo
 
 
 def test_the_installed_rsl_rl_version_is_a_comparable_release_tuple():
-    from importlib.metadata import version
-
     release = detect_rsl_rl_version()
     assert release >= MIN_RSL_RL_VERSION
     assert release[0] == detect_rsl_rl_major_version()
-    assert ".".join(map(str, release)) == version("rsl-rl-lib").split("+")[0]
+    assert release == Version(version("rsl-rl-lib")).release

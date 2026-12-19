@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import copy
 import functools
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any
+
+from packaging.version import InvalidVersion, Version
 
 _EDEN_PPO_CLASS_NAME = "eden.learning.wrappers.rsl_rl.ppo.ppo:PPO"
 
@@ -34,19 +37,21 @@ def detect_rsl_rl_major_version() -> int:
 
 
 @functools.lru_cache(maxsize=1)
+def _installed_version() -> Version | None:
+    """Keep prerelease and development suffixes for minimum-version checks."""
+    try:
+        return Version(version("rsl-rl-lib"))
+    except (PackageNotFoundError, InvalidVersion):
+        return None
+
+
 def detect_rsl_rl_version() -> tuple[int, ...]:
     """Return the installed ``rsl-rl-lib`` release as a tuple (e.g. ``(6, 1, 0)``).
 
     Falls back to ``(0,)`` if the package metadata is unavailable.
     """
-    try:
-        from importlib.metadata import version
-
-        from packaging.version import Version
-
-        return Version(version("rsl-rl-lib")).release
-    except Exception:
-        return (0,)
+    installed = _installed_version()
+    return installed.release if installed is not None else (0,)
 
 
 def require_rsl_rl_version(minimum: tuple[int, ...], module: str, needs: str) -> None:
@@ -61,12 +66,12 @@ def require_rsl_rl_version(minimum: tuple[int, ...], module: str, needs: str) ->
     needs : str
         What it uses that older releases lack, for the message.
     """
-    installed = detect_rsl_rl_version()
-    if installed < minimum:
-        wanted = ".".join(map(str, minimum))
+    installed = _installed_version()
+    wanted = ".".join(map(str, minimum))
+    if installed is None or installed < Version(wanted):
         raise ImportError(
             f"{module} needs rsl-rl-lib >= {wanted} ({needs}); the installed version is "
-            f"{'.'.join(map(str, installed))}. Upgrade with `uv pip install 'rsl-rl-lib>={wanted}'`."
+            f"{installed if installed is not None else 'unknown'}. Upgrade with `uv pip install 'rsl-rl-lib>={wanted}'`."
         )
 
 
@@ -91,13 +96,13 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
     dict
         A runner dict ready for ``rsl-rl-lib >= 6.1``.
     """
-    installed = detect_rsl_rl_version()
-    if installed < MIN_RSL_RL_VERSION:
-        wanted = ".".join(map(str, MIN_RSL_RL_VERSION))
-        if installed == (0,):
+    installed = _installed_version()
+    wanted = ".".join(map(str, MIN_RSL_RL_VERSION))
+    if installed is None or installed < Version(wanted):
+        if installed is None:
             found = "Could not determine the installed rsl-rl-lib version (package metadata missing)"
         else:
-            found = f"Detected rsl-rl-lib {'.'.join(map(str, installed))}, which Eden does not support"
+            found = f"Detected rsl-rl-lib {installed}, which Eden does not support"
         raise ValueError(
             f"{found}: Eden requires rsl-rl-lib >= {wanted}. Fix: `uv pip install 'rsl-rl-lib>={wanted}'`."
         )
@@ -121,4 +126,4 @@ def translate_runner_dict(runner_dict: dict, algorithm: Any = None) -> dict:
             alg.pop("use_cuda_graph", None)
 
     adapt = getattr(algorithm, "adapt_runner_dict", None)  # an optional hook, not a required field
-    return adapt(out, installed[0]) if adapt is not None else out
+    return adapt(out, installed.major) if adapt is not None else out
