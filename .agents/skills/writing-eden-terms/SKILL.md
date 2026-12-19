@@ -71,8 +71,8 @@ The built-in terms are written to that guide; match them rather than inventing a
    `(num_envs,)` float; termination `(num_envs,)` bool; metric `(num_envs,)` float), quaternions
    wxyz, and the index space matches the API you called.
 10. **It runs — and isn't secretly slow.** Build the task, take a few `env.step()`s, confirm finite
-    outputs, and run any test that covers the term (`uv run pytest tests/test_X.py` — one file at a
-    time). For a term doing nontrivial tensor math, also profile it: `eden smoke --task <name>
+    outputs, and run the owning project's tests. In an external project, import the module that registers
+    your terms from the task config before using them. For a term doing nontrivial tensor math, also profile it: `eden smoke --task <name>
     --profile` ranks per-term wall cost and writes `<log_dir>/term_cost.json`. A
     correct-but-expensive term (usually the item-3 anti-patterns — per-call `torch.tensor`
     constants, host syncs) is invisible otherwise; the profiler surfaces it before it costs a

@@ -20,7 +20,8 @@ of work.
 2. Fix the failures, then the warnings, one at a time, re-running the audit after each fix. Fix the asset or the
    entity options; never loosen `AuditThresholds` to make a finding go away.
 3. Look at the collision geometry: `eden view <Entity> -c`.
-4. For a preset, pin what you fixed in `tests/options/robots/test_<module>.py` (or the object family's test).
+4. Add a regression test in the project that owns the preset. For built-in presets in an Eden checkout
+   only, use `tests/options/robots/test_<module>.py` or the object family's test.
 5. Report which checks still warn and why that is acceptable, quoting the audit line.
 
 ## Checklist before calling an asset done

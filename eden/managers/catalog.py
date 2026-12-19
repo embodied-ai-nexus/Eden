@@ -50,11 +50,16 @@ from eden.utils.registry import TermRegistry
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-#: Source and editable installs use the shared agent index. The build hook places it inside
-#: the installed package, where consumers can still find it at its original path.
-CATALOG_PAGE = REPO_ROOT / ".agents" / "term_catalog.md"
-if not (REPO_ROOT / "pyproject.toml").is_file():
-    CATALOG_PAGE = Path(__file__).resolve().parents[1] / "resources" / "term_catalog.md"
+
+def _catalog_page(root: Path) -> Path:
+    """Prefer the packaged index even when installed into another project's directory."""
+    packaged = root / "eden/resources/term_catalog.md"
+    if packaged.is_file():
+        return packaged
+    return root / ".agents/term_catalog.md"
+
+
+CATALOG_PAGE = _catalog_page(REPO_ROOT)
 
 #: The full catalog (:func:`render_markdown`, parameters included) for the docs site. Repo-only: it
 #: is not in the wheel, which carries :data:`CATALOG_PAGE` instead.
@@ -648,6 +653,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # REPO_ROOT is `parents[2]` of this file, which in an installed eden is the site-packages parent: the
     # write below would `mkdir -p` a `docs/` there and succeed silently.
+    if CATALOG_PAGE != REPO_ROOT / ".agents/term_catalog.md":
+        print("Installed Eden already includes its term index. Regenerate it in an Eden checkout.", file=sys.stderr)
+        return 2
     if not ((REPO_ROOT / "pyproject.toml").is_file() and (REPO_ROOT / "docs").is_dir()):
         print(
             f"python -m eden.managers.catalog regenerates pages checked into an Eden repo checkout, but the eden "

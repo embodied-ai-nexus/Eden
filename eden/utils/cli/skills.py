@@ -51,9 +51,10 @@ def _run_skills_show(args) -> None:
         print(f"Unknown Eden skill {args.name!r}. Choose from {', '.join(skills)}.", file=sys.stderr)
         raise SystemExit(2)
     content = skills[args.name].read_text(encoding="utf-8")
+    if _ROOT == _BUNDLE:
+        print("Installed Eden: work in your own project. Treat packaged files as read-only references.")
+        print("Skip Eden checkout-only steps and use your project's tests.\n")
     print(content, end="")
     print(f"\nResolve .agents/, docs/ and examples/ under {_ROOT} and eden/ under {_PACKAGE.parent}.")
-    if _ROOT == _BUNDLE:
-        print("Treat installed files as references. Make changes in your own project or an Eden checkout.")
     if ".agents/rules/hardware-safety.md" in content:
         print((_ROOT / ".agents/rules/hardware-safety.md").read_text(encoding="utf-8"))

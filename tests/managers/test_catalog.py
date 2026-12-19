@@ -401,6 +401,21 @@ class TestRegenerate:
         monkeypatch.setattr(catalog_module, "DOCS_CATALOG_PAGE", tmp_path / "docs" / "api" / "terms" / "catalog.md")
         return tmp_path
 
+    def test_wheel_installed_into_another_project_uses_packaged_index(self, checkout, monkeypatch):
+        packaged = checkout / "eden/resources/term_catalog.md"
+        packaged.parent.mkdir(parents=True)
+        packaged.write_text("installed")
+        local = checkout / ".agents/term_catalog.md"
+        local.parent.mkdir()
+        local.write_text("unrelated")
+        page = catalog_module._catalog_page(checkout)
+        assert page == packaged
+        monkeypatch.setattr(catalog_module, "CATALOG_PAGE", page)
+        assert catalog_module.main([]) == 2
+        assert packaged.read_text() == "installed"
+        assert local.read_text() == "unrelated"
+        assert not catalog_module.DOCS_CATALOG_PAGE.exists()
+
     def test_the_checked_in_pages_pass_check(self):
         assert catalog_module.main(["--check"]) == 0
 

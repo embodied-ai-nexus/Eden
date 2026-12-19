@@ -50,6 +50,31 @@ def test_show_includes_hardware_rule(name, monkeypatch, capsys):
     assert "Approval for one command does not extend to the next." in output
 
 
+def test_hand_demos_are_separate_from_read_only_checks(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["eden", "skills", "show", "eden-hardware-bringup"])
+    main()
+    output = capsys.readouterr().out
+    checks, motion = output.split("**Physical motion.**")
+    assert "real_g1_states.py" in checks
+    for demo in ("real_xhand.py", "real_wuji_hand2.py"):
+        assert demo not in checks and demo in motion
+    assert "Never run either as a state check" in motion
+    assert motion.index("wait for explicit confirmation") < motion.index("eden deploy --task")
+
+
+@pytest.mark.parametrize(
+    ("name", "project_step"),
+    [("wire-vla", "my_project/policies/"), ("eden-rl-task", "eden.tasks"), ("mjlab-to-eden", "my_project/tasks/")],
+)
+def test_project_workflows_have_external_targets(name, project_step, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["eden", "skills", "show", name])
+    main()
+    output = capsys.readouterr().out
+    assert project_step in output
+    if "tests/" in output:
+        assert output.index("Eden checkout only") < output.index("tests/")
+
+
 def test_show_rejects_paths(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["eden", "skills", "show", "../code-review"])
     with pytest.raises(SystemExit) as error:

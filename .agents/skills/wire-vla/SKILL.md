@@ -19,7 +19,13 @@ Follow the workflow below **in order**. Do not skip steps. Fill in the fact shee
 
 1. Extract `policy_name` as the first argument (convert to snake_case if needed).
 2. Extract `repo_path` as the second argument if provided, otherwise ask the user for the path.
-3. Set the target directory to: `eden/extensions/policies/<policy_name>/`
+3. Choose the target package before generating files. Never edit an installed copy of Eden.
+   - **Project package:** use `my_project/policies/<policy_name>/` in the user's importable package.
+     In all templates replace `eden.extensions.policies.<policy_name>` with
+     `my_project.policies.<policy_name>`. Keep imports of Eden's base classes and adapters unchanged.
+     Import the new policy module in your task config before registry lookup. Eden's built-in CLI
+     sweep does not discover external policy packages.
+   - **Eden checkout only:** for a built-in client, use `eden/extensions/policies/<policy_name>/`.
 4. Confirm the paths with the user before proceeding.
 
 ---
@@ -173,7 +179,7 @@ Every generated policy is `class <Name>Policy(ClientMixin, PolicyBase, Configura
 | WebSocket, OpenPI msgpack (`openpi_client` server) | `"openpi_websocket"` | default | `api_key`, `ws_ping_timeout` knobs; `response_action_key="actions"` for pi0 servers |
 | WebSocket, GalaxeaVLA-style (str-keyed records, `__reset__`) | `"galaxea_websocket"` | default | `chunk_mode="server"` |
 | ZMQ REQ/REP `{"endpoint","data"}` (Isaac-GR00T family) | `"zmq_msgpack"` | `msgpack_numpy` (default) or `msgpack_npy_blob` (RLDX-1) | reply is `[action_dict, info]`; concatenate keys in `decode_response()` |
-| anything else | add a `TransportBase` subclass to `eden/utils/policy_client/transport.py` + a test in `tests/utils/policy_client/test_transport.py` | | do not embed it in the policy |
+| anything else | register a `TransportBase` subclass in your own package and import it before use. Test it locally | | do not embed it in the policy |
 
 Set the chunk rules from the fact sheet: `chunk_mode` (`client` / `server` / `single`),
 `pred_action_horizon`, `exec_horizon`, `short_chunk` (`error` if the server's horizon is fixed, `accept` otherwise),
@@ -255,7 +261,7 @@ Reference: see `pi/setups.py` for the `_make_image_groups()` helper pattern.
 
 ## Step 5: Generate Files
 
-Generate files in **this exact order** in the target directory `eden/extensions/policies/<policy_name>/`.
+Generate files in **this exact order** in the target directory selected in step 1.
 
 ### 5.1 Generate `custom_terms/__init__.py`
 
@@ -500,7 +506,14 @@ __all__ = ["<PolicyName>Policy"]
 - [ ] Images via `eden.utils.image` (`to_uint8_hwc`, `prepare_image_padded`, `prepare_image_resized`); no local float-to-255 heuristics
 - [ ] Geometry via `eden.utils.geom` / `genesis.utils.geom`, never re-implemented
 - [ ] Absolute imports; heavy types under `TYPE_CHECKING`; custom terms decorated with their registry
-- [ ] `__init__.py` re-exports the policy class (the CLI sweep needs it)
+- [ ] `__init__.py` re-exports the policy class (import the package explicitly for external clients)
+**Project package:** write a local test using a fixed observation and a simulated server reply.
+Compare the encoded request and decoded actions against expected values, including shapes, gripper
+direction and chunk order. Confirm the registered policy resolves after importing your package.
+Run the project's tests. No Eden test fixtures are required.
+
+**Eden checkout only:** when contributing a built-in policy, also verify the following.
+
 - [ ] A golden case in `tests/extensions/policies/<name>/test_policy.py` (a fake server from `tests/support/policy_servers.py`, fixed obs -> payload + actions, via `record_golden` / `assert_matches_golden` in `tests/extensions/policies/conftest.py`), recorded under `tests/data/policy_client_goldens/` with `EDEN_REGEN_GOLDENS=1`
 - [ ] `uv run pytest tests/extensions/policies/<name>/test_policy.py` and `uv run pytest tests/extensions/policies/test_client.py` pass
 
@@ -528,7 +541,7 @@ Summarize what you have created:
    - [ ] If multi-setup, test each setup independently
 
 4. **Next steps:**
-   - Import the policy: `from eden.extensions.policies.<policy_name>.policy import <PolicyName>Policy`
+   - Import the policy from the package selected in step 1.
    - Wire into an environment config (see examples in `eden/tasks/`)
    - Test with a single environment before scaling
 
@@ -578,7 +591,7 @@ policy knobs — declare them.
 |------|-----------|
 | HTTP + `json_numpy` | `eden/extensions/policies/molmoact2/policy.py` |
 | HTTP, one action per call, multi-key reply | `eden/extensions/policies/octo/policy.py` |
-| HTTP multipart (no shipped client) | `HttpMultipartTransport` in `eden/utils/policy_client/transport.py`, `tests/utils/policy_client/test_transport.py` |
+| HTTP multipart (no shipped client) | `HttpMultipartTransport` in `eden/utils/policy_client/transport.py` |
 | WebSocket, single embodiment (world action model) | `eden/extensions/policies/cosmos3/policy.py` |
 | WebSocket + setups | `eden/extensions/policies/pi/policy.py`, `pi/setups.py` |
 | ZMQ + setups, per-key concat | `eden/extensions/policies/gr00t/policy.py`, `gr00t/setups.py` |
@@ -586,7 +599,7 @@ policy knobs — declare them.
 | Transports / serializers | `eden/utils/policy_client/{transport,serializer}.py` |
 | Mixin / setups / scheduler | `eden/extensions/policies/client.py` |
 | Adapters | `eden/extensions/policies/adapters.py` |
-| Golden behaviour pins | `tests/extensions/policies/conftest.py` (harness), `tests/data/policy_client_goldens/*.json` |
+| Golden behaviour pins (Eden checkout only) | `tests/extensions/policies/conftest.py` (harness), `tests/data/policy_client_goldens/*.json` |
 
 ---
 

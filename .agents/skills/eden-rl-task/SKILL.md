@@ -32,8 +32,12 @@ The guides are the contract. Read the ones a step names before doing the step; t
   `docs/guides/{observations,rewards-and-terminations,commands,events,curricula,actions}.md`.
 - A robot without a preset: `docs/guides/robots.md`, "Adding a robot", then `eden audit <Robot>` (see the
   `eden-asset-audit` skill) before any training.
-- Register with `@TASK_REGISTRY.register(tags=...)` and add a row to `docs/tasks/index.md`;
-  `tests/tasks/test_init.py` checks both.
+- Register with `@TASK_REGISTRY.register(tags=...)`.
+  - **Project package:** put the config in your own package. Declare its `eden.tasks` entry point
+    following "Tasks in your own package" in `docs/guides/task-config.md`. Install the project into
+    the same environment as Eden and verify the task and its source with `eden list`.
+  - **Eden checkout only:** for a new built-in task, add a row to `docs/tasks/index.md` and run
+    `tests/tasks/test_init.py`.
 
 ## 2. Check it before training
 
