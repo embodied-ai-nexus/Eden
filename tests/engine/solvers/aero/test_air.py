@@ -1,0 +1,93 @@
+"""Discrete pressure, transport and immersed-interface invariants."""
+
+import genesis as gs
+import pytest
+import torch
+
+from eden.engine.solvers.aero import AeroOptions
+from eden.engine.solvers.aero.air import MACGrid
+from eden.engine.solvers.aero.coupling import Interface, exchange
+from eden.engine.solvers.mochi.options import MochiOptions
+
+
+def make_grid(**kwargs):
+    return MACGrid(AeroOptions(resolution=(8, 9, 10), spacing=0.02, **kwargs), 2, device="cpu", dtype=torch.float64)
+
+
+def test_projection_removes_pressure_and_preserves_mean():
+    grid = make_grid()
+    u = torch.randn(grid.velocity.shape, generator=torch.Generator().manual_seed(0), dtype=torch.float64)
+    v = grid.project(u)
+    assert grid.divergence(v).abs().max() < 1e-11
+    torch.testing.assert_close(grid.project(v), v)
+    torch.testing.assert_close(v.mean((2, 3, 4)), u.mean((2, 3, 4)))
+    assert abs(((u - v) * v).sum()) < 1e-10
+    assert v.norm() < u.norm()
+
+
+def test_periodic_transport_and_cfl():
+    grid = make_grid(wind=(1, 0, 0), viscosity=0)
+    grid.velocity[0, 1, 1, :, :] = 1.0
+    v = grid.advance(0.005)
+    torch.testing.assert_close(v[0, 1, 1], torch.full_like(v[0, 1, 1], 0.75))
+    torch.testing.assert_close(v[0, 1, 2], torch.full_like(v[0, 1, 2], 0.25))
+    torch.testing.assert_close(v.sum((2, 3, 4)), grid.velocity.sum((2, 3, 4)))
+    torch.testing.assert_close(v[1], grid.velocity[1])
+    with pytest.raises(RuntimeError, match="CFL"):
+        grid.advance(10.0)
+
+
+def test_transport_independent_of_other_environments():
+    grid = make_grid(viscosity=0)
+    grid.velocity[:, 0] = torch.tensor([1.0, 10.0])[:, None, None, None]
+    grid.velocity[:, 1, ::2] = 0.5
+    batched = grid.advance(0.01)
+    for initial, result in zip(grid.velocity, batched):
+        single = MACGrid(grid.options, 1, device="cpu", dtype=torch.float64)
+        single.velocity[0].copy_(initial)
+        torch.testing.assert_close(result, single.advance(0.01)[0], atol=1e-13, rtol=0)
+    torch.testing.assert_close(batched[0, 1], torch.full_like(batched[0, 1], 0.25))
+
+
+def test_viscosity_decays_shear():
+    grid = make_grid(viscosity=0.01)
+    u = grid.velocity
+    u[:, 0, :, ::2, :] = 1
+    v = grid.advance(0.01)
+    assert v.norm() < u.norm()
+    torch.testing.assert_close(v.sum((2, 3, 4)), u.sum((2, 3, 4)))
+
+
+def test_exchange_adjoint_momentum_and_no_penetration():
+    grid = make_grid(tolerance=1e-10)
+    u = grid.velocity
+    points = u.new_tensor([[[-0.15, -0.15, 0.2], [-0.127, -0.151, 0.219]]]).expand(2, -1, -1)
+    normals = u.new_tensor([[[0, 0, 1], [0, 0.6, 0.8]]]).expand_as(points)
+    mapping = Interface(grid, points, normals)
+    impulse = u.new_tensor([[1, 2], [3, 4]])
+    field = torch.randn(u.shape, dtype=u.dtype, generator=torch.Generator().manual_seed(0))
+    torch.testing.assert_close((mapping.sample(field) * impulse).sum(), (mapping.spread(impulse) * field).sum())
+    translated = Interface(grid, points + points.new_tensor([0.16, 0.18, 0.20]), normals)
+    torch.testing.assert_close(translated.sample(field), mapping.sample(field))
+    v = torch.zeros_like(points)
+    v[0, :, 2] = -1
+    mass = u.new_tensor([[1e-4, 2e-4], [3e-4, 4e-4]])
+    air, w, force, slip = exchange(grid, u, points, v, normals, 1 / mass)
+    assert slip.abs().max() < 1e-10
+    assert grid.divergence(air).abs().max() < 1e-10
+    assert 0 < air[0].norm() and air[1].norm() == 0
+    torch.testing.assert_close((w - v) * mass[..., None], force)
+    torch.testing.assert_close(grid.cell_mass * air.sum((2, 3, 4)), -force.sum(1), atol=1e-14, rtol=1e-11)
+    assert (
+        grid.cell_mass * air.square().sum() + (w.square() * mass[..., None]).sum()
+        < (v.square() * mass[..., None]).sum()
+    )
+
+
+def test_options_reject_unsupported_configurations():
+    with pytest.raises(gs.GenesisException, match="backward_euler"):
+        MochiOptions(aero=AeroOptions(), integrator="bdf2")
+    with pytest.raises(gs.GenesisException, match="use_sleeping"):
+        MochiOptions(aero=AeroOptions(), use_sleeping=True)
+    with pytest.raises(ValueError):
+        AeroOptions(wind=(0, 0, float("inf")))

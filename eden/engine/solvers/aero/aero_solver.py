@@ -1,0 +1,88 @@
+"""Two-way air projection after each Mochi elastic/contact predictor.
+
+An independent immersed-boundary implementation inspired by STRING AERO. The periodic
+uniform MAC grid and split impulse solve replace Cirrus and consensus ADMM. The air is
+free-slip at shells and explicitly sampled native rigid links. Shell positions advance in
+Mochi, with the projected velocity feeding the next backward-Euler predictor.
+"""
+
+import numpy as np
+import torch
+
+from eden.engine.solvers.aero.air import MACGrid
+from eden.engine.solvers.aero.coupling import exchange
+
+
+class AeroSolver:
+    def __init__(self, options, shells, batch, *, device, dtype):
+        if not shells:
+            raise ValueError("AERO requires at least one Mochi shell.")
+        self.rigid = None
+        self.shells = shells
+        self.grid = MACGrid(options, batch, device=device, dtype=dtype)
+        triangles = []
+        masses = []
+        offset = 0
+        for shell in shells:
+            if shell.attachments:
+                raise ValueError("AERO does not support rigid attachments. Use set_vertices_fixed for pins.")
+            vertices = shell.init_positions
+            faces = shell.elems
+            a, b, c = vertices[faces].transpose(1, 0, 2)
+            areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+            mass = np.zeros(len(vertices))
+            for corner in faces.T:
+                np.add.at(mass, corner, areas * shell.material.areal_density / 3)
+            if not np.all(mass > 0):
+                raise ValueError("AERO needs nondegenerate shells with positive vertex masses.")
+            masses.append(mass)
+            triangles.append(faces + offset)
+            offset += len(vertices)
+        self.faces = torch.as_tensor(np.concatenate(triangles), device=device, dtype=torch.long)
+        self.mass = torch.as_tensor(np.concatenate(masses), device=device, dtype=dtype)
+        self.impulse = self.mass.new_zeros((batch, offset, 3))
+        self.slip = self.mass.new_zeros((batch, offset))
+
+    @torch.no_grad()
+    def step(self, dt, position, velocity, fixed):
+        a, b, c = position[:, self.faces].unbind(2)
+        area = torch.linalg.cross(b - a, c - a)
+        normals = torch.zeros_like(position)
+        for idx in self.faces.T:
+            normals.index_add_(1, idx, area)
+        length = normals.norm(dim=-1, keepdim=True)
+        if not (length > 0).all():
+            raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
+        inv_mass = (~fixed).to(velocity.dtype) / self.mass
+        normals = normals / length
+        predicted = self.grid.advance(dt)
+        if self.rigid is None:
+            air, projected, impulse, slip = exchange(self.grid, predicted, position, velocity, normals, inv_mass)
+        else:
+            from eden.engine.solvers.aero.rigid import project_bodies
+
+            points, directions, blocks = self.rigid.gather()
+            count = points.size(1)
+            air, velocities, impulse, slip = project_bodies(
+                self.grid,
+                predicted,
+                torch.cat((points, position), dim=1),
+                torch.cat((directions, normals), dim=1),
+                blocks,
+                shell=(velocity, inv_mass),
+            )
+            projected = velocities.pop()
+        if not torch.isfinite(slip).all() or slip.abs().max() > self.grid.options.tolerance:
+            raise RuntimeError(
+                f"AERO projection residual {slip.abs().max().item():.3g} m/s. Increase iterations or refine the air grid."
+            )
+        if self.rigid is not None:
+            self.rigid.apply(velocities, impulse[:, :count], slip[:, :count])
+            # Genesis commits derived arrays after this hook. Rebuild the link
+            # velocities now so sensors and the next substep see the correction.
+            self.rigid.scene.rigid_solver.refresh_forward_kinematics(None)
+            impulse, slip = impulse[:, count:], slip[:, count:]
+        self.grid.velocity.copy_(air)
+        self.impulse.copy_(impulse)
+        self.slip.copy_(slip)
+        return projected

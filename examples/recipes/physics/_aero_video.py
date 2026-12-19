@@ -1,0 +1,306 @@
+"""Offline rigid-body replay. Each movie frame represents one saved physics sample."""
+
+import subprocess
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from scipy.spatial.transform import Rotation
+
+# Title, caption, height of view center, pixels per meter (body and air), air speed limit.
+VIEWS = {
+    "launch": (
+        "A shell pushes air into a plate",
+        "The flexible sheet starts at 0.52 m/s. The free plate starts at rest.",
+        0,
+        1890,
+        1100,
+        0.2,
+    ),
+    "flag": (
+        "A robot bends a pinned sheet",
+        "Two powered joints move the air beneath a sheet fixed along its left edge.",
+        0,
+        1790,
+        1100,
+        1.1,
+    ),
+    "stack": (
+        "One air grid, three bodies",
+        "The robot, flexible sheet and free plate exchange momentum through the same air.",
+        -0.015,
+        1380,
+        1100,
+        1.1,
+    ),
+    "plates": (
+        "Two free plates",
+        "The lower plate starts at 0.85 m/s. Air sets the upper plate in motion.",
+        0,
+        1950,
+        1100,
+        0.25,
+    ),
+    "paddle": (
+        "A robot moves a free plate",
+        "A two-joint arm sweeps through still air beneath an unpowered plate.",
+        0,
+        2000,
+        1100,
+        1.1,
+    ),
+    "arms": (
+        "Two articulated arms",
+        "The lower arm is driven at 4 Hz. The upper arm responds against joint springs.",
+        0,
+        2000,
+        1100,
+        1.1,
+    ),
+    "plate": ("Falling plate", "Gravity pulls a 0.9 g plate down through initially still air.", 0.09, 1950, 1350, 0.7),
+    "card": ("Tumbling card", "The card starts at 85 rad/s. Air alters both its spin and its path.", 0, 1070, 880, 4.0),
+    "turbine": (
+        "Wind turbine",
+        "A 2.5 m/s initial wind spins three pitched blades on a passive hinge.",
+        0,
+        1450,
+        1280,
+        3.2,
+    ),
+    "piston": (
+        "Driven piston",
+        "A 5 Hz drive moves the piston against air resistance along a vertical slide.",
+        0,
+        1600,
+        1350,
+        2.5,
+    ),
+}
+NAVY, RULE, MINT, WHITE, GREY = "#091421", "#233a50", "#5be4c4", "#f2f6ff", "#afc3d8"
+
+
+@lru_cache
+def font(size):
+    return ImageFont.load_default(size=size)
+
+
+def frame(case, data, i):
+    title, caption, height, zoom, scale, limit = VIEWS[case]
+    image = Image.new("RGB", (1920, 1080), NAVY)
+    draw = ImageDraw.Draw(image)
+
+    def text(x, y, value, size=26, color=WHITE, right=False):
+        draw.text((x, y), value, font=font(size), fill=color, anchor="rm" if right else "lm")
+
+    def line(points, color=RULE, width=2):
+        draw.line([tuple(p) for p in points], fill=color, width=width, joint="curve")
+
+    mixed = "vertices" in data
+    header = "EDEN    /    AERO     +     GENESIS RIGID"
+    text(80, 57, header + ("     +     MOCHI" if mixed else ""), 24, MINT)
+    text(80, 133, title, 60)
+    text(80, 201, caption, 29, GREY)
+    text(1840, 133, f"{data['time'][i] * 1000:.0f} ms", 49, WHITE, True)
+    line([(80, 250), (1840, 250)])
+    shared = mixed or case in ("plates", "paddle", "arms")
+    driver_count = 1 if case == "plates" else 2
+    if mixed:
+        driver_count = 0 if case == "launch" else 2
+        text(80, 302, "Mochi shell", 30, MINT)
+        if driver_count:
+            text(320, 302, "Robot", 30, "#ffbe71")
+        if case != "flag":
+            text(510, 302, "Free plate", 30, "#89c5ff")
+    elif shared:
+        text(80, 302, "Driver", 30, "#ffbe71")
+        text(235, 302, "Receiver", 30, "#89c5ff")
+    else:
+        text(80, 302, "Rigid body", 32)
+    text(1040, 302, "Air velocity", 32)
+    text(1840, 302, "Vertical slice at y = 0", 24, GREY, True)
+    pos = data["position"][i]
+    rotation = Rotation.from_quat(data["quat"][i], scalar_first=True).as_matrix()
+    panels = data["corners"] @ rotation.swapaxes(-1, -2) + pos[..., None, :]
+    rotor = case == "turbine"
+    # Orthographic camera. The rotor turns about x, the card about y.
+    view = Rotation.from_euler("xz", [70, -73 if rotor else 24], degrees=True).inv().as_matrix()
+    if mixed:
+        view = Rotation.from_euler("xz", [82 if case == "flag" else 75, 15], degrees=True).inv().as_matrix()
+    elif shared:
+        view = Rotation.from_euler("xz", [82, 18], degrees=True).inv().as_matrix()
+    center = np.array([-0.035 if case == "card" else 0, 0, height])
+
+    def screen(p):
+        return (np.asarray(p) - center) @ view[:2].T * [zoom * 1.5, -zoom * 1.5] + [495, 634]
+
+    # The faint grid is a reference plane, never a collider.
+    for k in range(-5, 6) if not mixed else ():
+        for axis in (0, 1):
+            grid = np.array([[k, -5, 0], [k, 5, 0]]) * (0.012 if rotor else 0.016)
+            if axis:
+                grid = grid[:, [1, 0, 2]]
+            line(screen(grid + center + [0, 0, -0.1 / (zoom / 1450)]), "#1c3247")
+    if case == "piston":
+        line(screen([[0, 0, -0.11], pos]), "#577997", 25)
+        line(screen([[0, 0, -0.11], pos]), "#afc8dd", 9)
+    if mixed:
+        vertices = data["vertices"][i]
+        faces = data["faces"]
+        screen_vertices = screen(vertices)
+        for tri in faces[np.argsort(vertices[faces].mean(1) @ view[2])]:
+            projected = screen_vertices[tri]
+            draw.polygon([tuple(v) for v in projected], fill=MINT, outline="#247a75", width=2)
+        for pin in data["pins"]:
+            draw.circle(tuple(screen_vertices[pin]), 7, fill="#ff6767", outline=WHITE)
+    if rotor:
+        for panel in panels:
+            line(screen([pos, panel.mean(0)]), "#86a1b8", 13)
+    elif shared:
+        for j, origin in enumerate(pos):
+            if case == "arms" or (case in ("paddle", "stack", "flag") and j < 2):
+                # The near side of each hinge lies along the world y axis.
+                line(screen([origin - [0, 0.066, 0], origin + [0, 0.066, 0]]), "#8296ad", 12)
+    elif i and case != "piston":
+        line(screen(data["position"][: i + 1]), MINT, 3)
+    for index in np.argsort(panels.mean(1) @ view[2]):
+        panel = panels[index]
+        projected = screen(panel)
+        front = np.cross(panel[1] - panel[0], panel[2] - panel[0]) @ view[2] > 0
+        tint = "#ffbd70" if front else "#89c5ff"
+        if rotor and index != 0:
+            tint = "#ffdfac"
+        if shared:
+            front = index < driver_count
+            tint = "#ffbe71" if front else "#89c5ff"
+        draw.polygon([tuple(p) for p in projected], fill=tint)
+        line(projected[[0, 1, 2, 3, 0]], "#fff0ce", 3)
+        for fraction in (0.1, 0.14):
+            line(
+                (1 - fraction) * projected[[0, 1]] + fraction * projected[[3, 2]], "#b97243" if front else "#336597", 4
+            )
+    if case in ("arms", "paddle", "stack", "flag"):
+        for origin in pos[: 4 if case == "arms" else 2]:
+            point = tuple(screen(origin - [0, 0.066, 0]))
+            draw.circle(point, 13, fill=RULE, outline=GREY, width=3)
+            draw.circle(point, 4, fill=WHITE)
+    if rotor:
+        draw.circle((495, 634), 33, fill="#89a2b9", outline=WHITE, width=3)
+        draw.circle((495, 634), 15, fill=RULE)
+
+    # Cell centers in the x-z plane. Use the same physical scale along both axes.
+    vx, vz = data["air"][i, [0, 2]]
+    speed = np.hypot(vx, vz)
+    palette = np.array([[14, 31, 54], [22, 77, 117], [19, 147, 162], [85, 219, 179], [255, 233, 145]])
+    colors = np.stack([np.interp(np.linspace(0, 4, 256), range(5), ch) for ch in palette.T], 1).astype("uint8")
+    pixels = colors[np.clip(speed.T[::-1] * 255 / limit, 0, 255).astype(int)]
+    dx = data["dx"]
+    nx, nz = speed.shape
+    pitch = scale * 1.5 * dx
+    width, h = round(nx * pitch), round(nz * pitch)
+    left, top = 1440 - width // 2, round(634 + (height - data["origin"][2] - nz * dx) * scale * 1.5)
+    field = Image.fromarray(pixels).resize((width, h), Image.Resampling.BILINEAR)
+    image.paste(field.crop((0, 347 - top, width, 921 - top)), (left, 347))
+    for j in range(1, nx, 2):
+        for k in range(1, nz, 2):
+            start = np.array([left + (j + 0.5) * pitch, top + (nz - k - 0.5) * pitch])
+            mag = speed[j, k] / limit
+            if mag < 0.015 or not 367 <= start[1] <= 901:
+                continue
+            direction = np.array([vx[j, k], -vz[j, k]]) / speed[j, k]
+            tip = start + direction * (4 + 14 * min(mag, 1))
+            wing = np.array([-direction[1], direction[0]]) * 4
+            line([2 * start - tip, tip], "#ddfaff")
+            line([tip - 6 * direction + wing, tip, tip - 6 * direction - wing], "#ddfaff")
+    # Intersect the actual moving rectangles with the slice, including pitched blades.
+    for index, panel in enumerate(panels):
+        hits = []
+        for a, b in zip(panel, np.roll(panel, 1, axis=0)):
+            if (a[1] < 0) != (b[1] < 0):
+                x, _, z = a + (b - a) * a[1] / (a[1] - b[1])
+                hits.append([1440 + x * scale * 1.5, 634 + (height - z) * scale * 1.5])
+        if len(hits) == 2:
+            line(hits, NAVY, 13)
+            line(hits, "#89c5ff" if shared and index >= driver_count else "#ffbe71", 6)
+    if mixed:
+        # Intersect each deformed triangle with y=0. The material center row
+        # can move out of the slice even when its reference position was y=0.
+        segments = []
+        for tri in vertices[faces]:
+            hits = []
+            for a, b in zip(tri, np.roll(tri, 1, axis=0)):
+                if (a[1] < 0) != (b[1] < 0):
+                    x, _, z = a + (b - a) * a[1] / (a[1] - b[1])
+                    hits.append([1440 + x * scale * 1.5, 634 + (height - z) * scale * 1.5])
+            if len(hits) == 2:
+                segments.append(hits)
+        for color, weight in [(NAVY, 12), (MINT, 6)]:
+            for segment in segments:
+                line(segment, color, weight)
+    text(1040, 963, "0", 24, GREY)
+    image.paste(Image.fromarray(colors[None]).resize((610, 13)), (1080, 956))
+    text(1840, 963, f"{limit:g} m/s", 24, GREY, True)
+    velocity = data["velocity"][i]
+    if mixed:
+        delta = vertices[:, 2] - data["vertices"][0, :, 2]
+        if case == "flag":
+            edge = data["vertices"][0, :, 0] > 0.079
+            metric = f"Free edge    {delta[edge].mean() * 1000:+.1f} mm"
+        else:
+            rise = pos[-1, 2] - data["position"][0, -1, 2]
+            metric = f"Mean shell height change   {delta.mean() * 1000:+.1f} mm       Plate   {rise * 1000:+.1f} mm"
+    elif shared:
+        location = "tip" if case == "arms" else "center"
+        z = panels[-1, 1:3, 2].mean() if case == "arms" else pos[-1, 2]
+        change = z - data["position"][0, -1, 2]
+        metric = f"Receiver {location}     {change * 1000:+.1f} mm vertically"
+    elif rotor:
+        metric = f"Rotor speed     {velocity[0] * 30 / np.pi:.1f} rpm"
+    elif case == "card":
+        metric = f"Angular velocity     {velocity[4]:+.1f} rad/s"
+    elif case == "plate":
+        metric = f"Descent     {(data['position'][0, 2] - pos[2]) * 1000:.1f} mm"
+    else:
+        metric = f"Piston position     {pos[2] * 1000:+.1f} mm"
+    text(80, 963, metric, 29)
+    line([(80, 1003), (1840, 1003)])
+    line([(80, 1003), (80 + 1760 * i / (len(data["time"]) - 1), 1003)], MINT, 4)
+    text(80, 1040, "2 ms per frame     /     20x slow motion", 22, GREY)
+    text(1840, 1040, "Color shows in-plane speed", 22, GREY, True)
+    return image
+
+
+def render(path, case):
+    with np.load(path) as archive:
+        data = dict(archive)
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        "1920x1080",
+        "-r",
+        "25",
+        "-i",
+        "-",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "4",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(path.with_suffix(".mp4")),
+    ]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
+        for i in range(len(data["time"])):
+            process.stdin.write(frame(case, data, i).tobytes())
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)

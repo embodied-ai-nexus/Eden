@@ -1235,6 +1235,46 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/aero_rigid",
+    "path": "examples/recipes/physics/aero_rigid.py",
+    "tier": "recipe",
+    "purpose": "Couple a free plate, tumbling card, wind turbine or driven piston to a 3D air grid.",
+    "capabilities": [
+      "solver.aero",
+      "solver.rigid"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_rigid.py --case plate",
+    "optional_deps": []
+  },
+  {
+    "key": "recipes/physics/aero_shared",
+    "path": "examples/recipes/physics/aero_shared.py",
+    "tier": "recipe",
+    "purpose": "Couple Mochi shells, free plates and articulated arms on one air grid.",
+    "capabilities": [
+      "solver.aero",
+      "solver.rigid",
+      "solver.mochi"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_shared.py --case arms",
+    "optional_deps": []
+  },
+  {
+    "key": "recipes/physics/aero_sheet",
+    "path": "examples/recipes/physics/aero_sheet.py",
+    "tier": "recipe",
+    "purpose": "Drop a sheet in still air or lift a pinned sheet in a gust using Mochi and a 3D MAC grid.",
+    "capabilities": [
+      "solver.aero",
+      "solver.mochi"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_sheet.py --record",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/coupler_cloth_on_rigid",
     "path": "examples/recipes/physics/coupler_cloth_on_rigid.py",
     "tier": "recipe",

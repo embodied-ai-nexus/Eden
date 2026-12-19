@@ -167,6 +167,9 @@ nav:
           - Robots: guides/robots.md
           - Scenes, Objects and Terrains: guides/scenes-and-terrains.md
           - Physics and Solvers: guides/physics.md
+          - Mochi Shells in Air: guides/aero-sheet.md
+          - Rigid Bodies in Air: guides/aero-rigid.md
+          - Shells and Robots in Air: guides/aero-mixed.md
           - Sensors and Rendering: guides/sensors-and-rendering.md
           - Engine Add-ons: guides/engine-addons.md
       - Motion and Data:

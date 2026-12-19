@@ -15,9 +15,8 @@ import numpy as np
 import quadrants as qd
 import torch
 from genesis.constants import link_ref_frame
-from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
-from genesis.engine.state_change import StateChange, Subscriber, mutates
 from genesis.engine.render_context import ArrayRef, DynamicMesh, Shape, ShapeRoles
+from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
 from genesis.engine.solvers.kinematic_solver import KinematicScopedRenderContext, KinematicSolver
 from genesis.engine.solvers.rigid.abd.accessor import (
     kernel_control_dofs_force,
@@ -39,9 +38,10 @@ from genesis.engine.solvers.rigid.abd.misc import (
     kernel_init_vert_fields,
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.state_change import StateChange, Subscriber, mutates
 from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.options.morphs import Morph
-from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
+from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
 from genesis.utils.misc import (
     get_gpu_shared_tile_sizes,
     qd_to_numpy,
@@ -336,6 +336,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def __init__(self, sim: "Simulator", options: MochiOptions) -> None:
         super().__init__(sim, options)
         self._options: MochiOptions = options
+        self.aero = None
+        self._air_surfaces = ()
         # The collision structure of the entities added so far, which `add_entity` keeps up to date as the RigidSolver
         # does its own: the KinematicSolver tracks the links, joints and visual geoms alone.
         self._geoms: list[RigidGeom] = gs.List()
@@ -448,6 +450,21 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Number of rigid-deformable vertex attachments registered on the deformable entities."""
         return sum(len(att["verts_idx"]) for entity in self._soft_entities for att in entity.attachments)
 
+    def bind_rigid_air(self, surfaces):
+        """Opt in to air-only interaction with native rigid links before scene.build().
+
+        Register all (link, local points, local normals) triples in one call. No
+        direct contact or attachment constraints exist between the two solvers.
+        """
+        if self.sim.scene.is_built or self._air_surfaces:
+            raise ValueError("Bind all rigid air surfaces together once before scene.build().")
+        surfaces = tuple(surfaces)
+        if self._options.aero is None or not surfaces:
+            raise ValueError("Set MochiOptions(aero=AeroOptions()) and supply at least one native rigid surface.")
+        if any(link.solver is not self.sim.rigid_solver for link, _, _ in surfaces):
+            raise ValueError("Bind links from this scene's native rigid solver.")
+        self._air_surfaces = surfaces
+
     def _build_config(self):
         super()._build_config()
         # The kinematic kernels run at the level this solver resolves, which may exceed the scene's (see below). Static
@@ -481,12 +498,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if desc.inertia is None:
                     desc.inertia = np.zeros((3, 3), dtype=gs.np_float)
 
+        if self._air_surfaces and not self._soft_entities:
+            raise ValueError("Mixed AERO needs at least one Mochi shell. Use SharedRigidAero for rigid-only scenes.")
         if self.is_active:
             other_solvers = [
                 solver
                 for solver in self.sim.solvers
                 if solver is not self and solver.is_active and type(solver) is not KinematicSolver
             ]
+            if self._air_surfaces:
+                from genesis.engine.couplers import LegacyCoupler
+
+                if self._entities or any(not e.is_shell for e in self._soft_entities):
+                    raise ValueError("Mixed AERO requires Mochi shells only. Add rigid bodies through native Genesis.")
+                if not isinstance(self.sim.coupler, LegacyCoupler):
+                    raise ValueError("Mixed AERO requires the default Genesis LegacyCoupler.")
+                other_solvers = [solver for solver in other_solvers if solver is not self.sim.rigid_solver]
             if other_solvers:
                 gs.raise_exception(
                     "MochiSolver cannot run alongside other physics solvers: "
@@ -556,6 +583,20 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             },
         )
         self._init_soft()
+        if self._options.aero is not None:
+            from eden.engine.solvers.aero.aero_solver import AeroSolver
+
+            self.aero = AeroSolver(
+                self._options.aero,
+                [e for e in self._soft_entities if e.is_shell],
+                self.n_envs_,
+                device=gs.device,
+                dtype=gs.tc_float,
+            )
+            if self._air_surfaces:
+                from eden.engine.solvers.aero.rigid import RigidBoundaries
+
+                self.aero.rigid = RigidBoundaries(self.sim.scene, self._air_surfaces, self.aero.grid)
         self._step_kernel = self._resolve_step_kernel()
         # loop counters of the graph step kernel (the same physical arrays every launch)
         self._newton_counter = qd.ndarray(qd.i32, shape=())
@@ -2381,7 +2422,27 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.mochi_info, self.mochi_state, self.island_state, self.rigid_config, True, self._errno
             )
 
+    def _project_air(self):
+        shells = self.aero.shells
+
+        def gather(field):
+            batch = qd_to_torch(field, transpose=True, copy=True)
+            return torch.cat([batch[:, e.v_start : e.v_end] for e in shells], dim=1)
+
+        velocity = self.aero.step(
+            self.substep_dt,
+            gather(self.soft_state.verts_pos),
+            gather(self.soft_state.verts_vel),
+            gather(self.soft_state.verts_is_fixed).bool(),
+        )
+        for e, v in zip(shells, velocity.split([s.n_vertices for s in shells], dim=1)):
+            kernel_soft_set_vertices_velocities(
+                self._envs_idx, e.v_start, v.contiguous(), self.soft_state, self.rigid_config
+            )
+
     def substep_post_coupling(self):
+        if self.aero is not None:
+            self._project_air()
         if self.is_active and self.n_dofs > 0:
             kernel_record_dofs_control_force(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
@@ -2428,6 +2489,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         skipped.
         """
         yield from super().data
+        if getattr(self, "aero", None) is not None:
+            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
+            if self.aero.rigid is not None:
+                yield ArrayItem(
+                    "aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse.movedim(0, -1), envs_axis=-1
+                )
+                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip.movedim(0, -1), envs_axis=-1)
         if getattr(self, "mochi_config", None) is not None:
             yield from iter_data(self, "mochi_config")
         for name in _STRUCTS:

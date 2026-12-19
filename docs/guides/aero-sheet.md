@@ -1,0 +1,83 @@
+# Couple a Mochi shell to air
+
+![Pinned sheet lifting beside the air velocity field](../assets/aero/gust.webp)
+
+Run a free drop into still air and a pinned sheet in an upward gust. Each run simulates
+200 ms in 100 steps. The recipe defaults to CUDA and double precision. Add `--cpu` to
+any recipe command to run locally.
+
+```bash
+uv run python examples/recipes/physics/aero_sheet.py --case gust --vis
+uv run python examples/recipes/physics/aero_sheet.py --case drop --record
+uv run python examples/recipes/physics/aero_sheet.py --case gust --record
+uv run pytest -q tests/engine/solvers/aero
+```
+
+Use `--vis` on a machine with a display to orbit the 3D sheet in the Genesis viewer.
+Use `--record` on a headless machine to write an animated WebP and an NPZ file under
+`renders/aero/`. Combine both flags to save the run while watching. Override the
+directory with `--output-dir`.
+
+The animation plays at 30× slow motion. The left panel tracks the shell with red
+dots at fixed vertices. The right panel shows the central row of the sheet in orange
+and the surrounding air in the x-z plane. Arrows show flow direction and color
+shows in-plane speed. The color scale is fixed within each run and differs between cases.
+
+Both cases use a 10 cm square sheet with 81 vertices, 128 triangles and an areal
+density of 80 g/m². The free sheet starts at 0.50 m. The gust case starts at 0.40 m
+with the negative x edge fixed and an initial air velocity of (0.65, 0, 1.2) m/s.
+The wind evolves with the flow. Changing the support and starting height makes these
+different demonstrations, so their difference does not isolate the effect of wind.
+
+The recipe prints mean vertex height, peak absolute normal velocity mismatch and
+peak absolute grid divergence. With `--record`, `renders/aero/{drop,gust}.npz`
+contains the initial state and every step. Use `time` (s), `vertices` (m), triangle
+indices `faces` and fixed indices `pins` for the shell. The `air` array holds the
+cell-centered x, y and z velocities in m/s averaged across the two layers adjacent
+to y = 0. Its axes are time, component, x and z. Cell centers lie at
+`origin + (index + 0.5) * dx`.
+
+## Enable air in another scene
+
+```python
+from eden.engine.solvers.aero import AeroOptions
+from eden.engine.solvers.mochi import MochiOptions
+
+mochi_options = MochiOptions(aero=AeroOptions(iterations=48))
+```
+
+Pass these options to `EnvOptions` or `create_mochi_scene`. Add a Mochi shell before
+building the scene. With the default `aero=None`, Mochi allocates no air grid.
+Use backward Euler with sleeping disabled. Use `set_vertices_fixed` for pins.
+Rigid attachments are unsupported. Each environment has its own grid shared by
+all its shells. Scene checkpoints include the air velocity, shell impulses and
+normal velocity mismatch, including for partial resets.
+
+## Numerical method and limits
+
+At every physics substep, Mochi predicts shell motion with its implicit elasticity
+and contact solve. AERO transports face velocities on a periodic staggered grid
+with conservative upwind fluxes, explicit viscosity and CFL substeps. A discrete
+FFT pressure projection removes divergence while preserving mean velocity.
+
+A preconditioned conjugate gradient solve matches normal velocity at each shell
+vertex. Trilinear interpolation and its transpose exchange equal and opposite
+impulses between air and free vertices. Pins transfer their reaction to the support.
+Tangential flow is unconstrained. The corrected shell velocity enters the next
+Mochi predictor. Positions already advanced in this substep are unchanged.
+
+Inspect `scene.mochi_solver.aero.grid.velocity` (environment, component, x, y, z),
+`aero.impulse` (N·s per vertex) and `aero.slip` (m/s per vertex). If the normal
+residual exceeds `tolerance`, increase `iterations` or refine the grid. Keep grid
+spacing close to the vertex spacing to resolve nearby constraints.
+
+This Eden implementation takes inspiration from
+[STRING AERO](https://github.com/ExcitedButter/String/tree/ed8d6f8c0fc610da7dc59f6700e1335e4e1eefd9/String_World/AERO).
+It uses a uniform periodic grid and split velocity projection. STRING uses adaptive
+air discretization and consensus ADMM. The default box measures 30 × 30 × 40 cm
+with 12.5 mm cells. Flow wraps across boundaries, so increase the domain to study
+sensitivity to periodic images. The examples exercise two-way coupling and do not
+establish agreement with physical paper or STRING. For native rigid bodies, use the
+separate [rigid coupling](aero-rigid.md).
+
+To add native Genesis rigid bodies or robots, see [Shells and Robots in Air](aero-mixed.md).
