@@ -57,6 +57,14 @@ jobs:
       # resolve — much stronger than argparse wiring alone.
       - name: Task registry resolves
         run: uv run eden list
+      - name: Verify agent workflows from the installed wheel
+        run: |
+          uv build
+          uv pip install --no-deps --reinstall dist/*.whl
+          cp tests/utils/cli/test_skills.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/eden" skills list --json
+          "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -q test_skills.py
   docs:
     name: Docs (mkdocs build)
     runs-on: ubuntu-latest

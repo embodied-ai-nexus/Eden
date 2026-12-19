@@ -20,6 +20,7 @@ Eden is installed.
 |---|---|
 | [`eden doctor`](#eden-doctor) | Read-only preflight check for Python/Eden/Genesis versions, renderer extras, GPU visibility and cached task assets |
 | [`eden list`](#eden-list) | List every registered task, or those carrying a tag, with its source, tags and task mods |
+| [`eden skills`](#eden-skills) | Discover and read the agent workflows included with this version of Eden |
 | [`eden terms`](#eden-terms) | List registered terms and the parameters they accept |
 | [`eden train`](#eden-train) | Train a registered task |
 | [`eden inference`](#eden-inference) | Roll out a trained checkpoint, or a published policy, in simulation |
@@ -79,6 +80,23 @@ load that config instead of rebuilding the task from its current defaults. `--co
 config already decides it.
 
 ## Tasks
+
+### `eden skills`
+
+```bash
+eden skills list
+eden skills list --json
+eden skills show eden-rl-task
+```
+
+Run these commands in the environment where you installed `eden-world`. They read local files and
+do not run the workflows. No checkout or network connection is required.
+
+Agents such as Astra can read `skills` from the JSON object, select an entry by `name` and `description`,
+then run `eden skills show NAME` for instructions and applicable hardware precautions. Each entry also
+has an absolute `path` to its original Markdown. Resolve references beginning with `.agents/`, `docs/`
+or `examples/` against `root`. The `package` field points to the `eden/` directory itself. Treat installed
+files as read-only. Use a checkout to contribute changes to Eden.
 
 ### `eden doctor`
 
