@@ -270,16 +270,53 @@ def frame(case, data, i):
     return image
 
 
+@njit(boundscheck=True)
+def _optical_depth(points, depth):
+    """Splat visible markers onto a half-resolution optical depth buffer."""
+    h, w = depth.shape
+    density = np.zeros((h // 2, w // 2), dtype=np.float32)
+    for x, y, z in points:
+        if not (0 <= x < w - 2 and 0 <= y < h - 2) or z < depth[int(y), int(x)]:
+            continue
+        u, v = int(x / 2), int(y / 2)
+        a, b = x / 2 - u, y / 2 - v
+        density[v, u] += (1 - a) * (1 - b)
+        density[v, u + 1] += a * (1 - b)
+        density[v + 1, u] += (1 - a) * b
+        density[v + 1, u + 1] += a * b
+    return density
+
+
+def smoke_layer(pixels, points, depth, strength):
+    """Combine a fine core and diffuse halo, saturating as optical depth increases."""
+    import cv2
+
+    density = _optical_depth(points, depth)
+    fine = cv2.GaussianBlur(density, (0, 0), 2.1)
+    soft = cv2.GaussianBlur(density, (0, 0), 4.5)
+    halo = cv2.GaussianBlur(density, (0, 0), 12)
+    tau = cv2.resize(strength * (0.32 * fine + 0.46 * soft + 0.22 * halo), depth.shape[::-1])
+    alpha = 1 - np.exp(-tau)
+    alpha[np.isfinite(depth)] *= 0.48
+    for k, color in enumerate((205, 235, 248)):
+        pixels[..., k] = pixels[..., k] * (1 - alpha) + color * alpha
+
+
 def tracer_paths(data):
     """Advect markers in the midspan plane of each symmetric experiment."""
     from scipy.ndimage import map_coordinates
 
     air = data["air"]
     steps, batch, _, nx, nz = air.shape
-    paths = np.empty((steps, batch, 18, 24, 2))
-    x, z = np.meshgrid(np.arange(24) * nx / 24, np.linspace(6, nz - 7, 18))
-    paths[0, ..., 0] = x + (np.arange(len(z))[:, None] * 1.7) % 4
-    paths[0, ..., 1] = z
+    # Seed the full periodic section in seven thin bands. The recorded
+    # velocity slices carry these markers without modifying the simulation.
+    rng = np.random.default_rng(31)
+    x = rng.uniform(-0.5, nx - 0.5, (7, 3200))
+    z = np.linspace(6.5, nz - 7.5, 7)[:, None] + rng.normal(0, 0.37, x.shape)
+    for row, height in zip(x, z):
+        height += np.interp(row, np.arange(nx), rng.normal(0, 0.17, nx), period=nx)
+    paths = np.empty((steps, batch, *x.shape, 2), dtype=np.float32)
+    paths[0] = np.stack((x, z), axis=-1)
     for i, dt in enumerate(np.diff(data["time"])):
         for j in range(batch):
             xy = paths[i, j]
@@ -320,13 +357,11 @@ def tunnel_frame(data, paths, i):
         speed = np.linalg.norm(u, axis=0).T[::-1]
         field = Image.fromarray(lut[np.clip(speed * 255 / limit, 0, 255).astype(np.uint8)])
         field = field.resize((nx * 12, nz * 12), Image.Resampling.BILINEAR)
+        pixels = np.array(field)
+        xy = paths[i, j].reshape(-1, 2) * [12, -12] + [6, nz * 12 - 6]
+        smoke_layer(pixels, np.column_stack((xy, np.zeros(len(xy)))), np.full(pixels.shape[:2], -np.inf), 1.35)
+        field = Image.fromarray(pixels)
         d = ImageDraw.Draw(field)
-        trail = paths[max(0, i - 4) : i + 1, j].reshape(-1, 2) * [12, -12] + [6, nz * 12 - 6]
-        for line in trail.reshape(-1, 18 * 24, 2).transpose(1, 0, 2):
-            if np.ptp(line, axis=0).max() < 90:
-                d.line(list(map(tuple, line)), fill="#86cce5", width=2)
-            x, z = line[-1]
-            d.ellipse((x - 2, z - 2, x + 2, z + 2), fill=WHITE)
         a = np.deg2rad(angle)
         half = 6 * data["chord"] / data["dx"] * np.array([np.cos(a), np.sin(a)])
         ends = np.array([nx, nz]) * 6 + np.stack([-half, half])
@@ -353,8 +388,8 @@ def tunnel_frame(data, paths, i):
 
 
 @njit(boundscheck=True)
-def draw_tunnel_mesh(pixels, triangles, colors, smoke, uv, texture, diffuse, shine):
-    """Depth test the opaque model and translucent streaklines against the same camera."""
+def draw_tunnel_mesh(pixels, triangles, colors, uv, texture, diffuse, shine):
+    """Return the opaque depth buffer for smoke occlusion."""
     h, w = pixels.shape[:2]
     depth = np.full((h, w), -np.inf)
     for t, face in enumerate(triangles):
@@ -382,26 +417,7 @@ def draw_tunnel_mesh(pixels, triangles, colors, smoke, uv, texture, diffuse, shi
                                 pixels[v, u, channel] = min(255, value)
                         else:
                             pixels[v, u] = colors[t]
-    # Connect markers emitted by the same nozzle at successive release times.
-    for j in range(smoke.shape[1]):
-        for k in range(len(smoke) - 1):
-            x, y, z = smoke[k, j]
-            dx, dy, dz = smoke[k + 1, j] - smoke[k, j]
-            length = max(1, int(np.hypot(dx, dy)))
-            for s in range(length):
-                f = s / length
-                u, v = int(x + f * dx), int(y + f * dy)
-                if not (0 <= u < w and 1 <= v < h - 1):
-                    continue
-                for row in range(v - 1, v + 2):
-                    if z + f * dz < depth[row, u]:
-                        continue
-                    alpha = 0.76 if j % 11 == 5 or j // 11 == 4 else 0.32
-                    if depth[row, u] > -np.inf:
-                        alpha *= 0.35
-                    alpha *= (1 if row == v else 0.38) * (1 if s > 2 else 1.3)
-                    for c, value in enumerate((104, 236, 255)):
-                        pixels[row, u, c] += alpha * (value - pixels[row, u, c])
+    return depth
 
 
 def model_frame(data, i):
@@ -458,8 +474,18 @@ def model_frame(data, i):
         for ends in ([[t, -1, -0.17], [t, 1, -0.17]], [[-1, t, -0.17], [1, t, -0.17]]):
             floor.line(list(map(tuple, (ends @ camera + offset)[:, :2])), fill="#1a3248")
     pixels = np.array(view)
-    smoke = data["tracers"][i, : i // 4 + 1] @ camera + offset
-    draw_tunnel_mesh(pixels, triangles @ camera + offset, colors, smoke, uv, texture, diffuse, shine)
+    depth = draw_tunnel_mesh(pixels, triangles @ camera + offset, colors, uv, texture, diffuse, shine)
+    if "smoke" in data:
+        markers = data["smoke"][i].astype(np.float32)
+        markers = markers[markers[:, 0] > -0.46]
+        strength = 1.85
+    else:
+        # Older recordings contain sparse streaklines. Fill in their segments.
+        groups = data["tracers"][i, : i // 4 + 1]
+        weights = np.linspace(0, 1, 12, endpoint=False)[:, None, None, None]
+        markers = (groups[:-1] + weights * np.diff(groups, axis=0)).reshape(-1, 3)
+        strength = 1.8
+    smoke_layer(pixels, markers @ camera + offset, depth, strength)
     image.paste(Image.fromarray(pixels), (0, 170))
     forces = data["force"][:, 0] * 1000
     for k, x, name, color in [(0, 68, "Drag   /   +x", gold), (2, 650, "Lift   /   +z", MINT)]:
@@ -471,7 +497,7 @@ def model_frame(data, i):
         draw.line(points, fill=color, width=4)
         u, v = points[-1]
         draw.ellipse((u - 5, v - 5, u + 5, v + 5), fill=color)
-    label(1260, 860, "3D flow tracers", 30, MINT)
+    label(1260, 860, "Smoke visualization", 30, MINT)
     label(1260, 915, "Air flows from left to right", 25, GREY)
     label(1260, 962, "Fixed model   /   Free slip   /   Periodic grid", 24, GREY)
     label(1260, 1009, "20x slow motion", 24, GREY)
@@ -511,7 +537,7 @@ def render(path, case):
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
         for i in range(len(data["time"])):
-            if "tracers" in data:
+            if "smoke" in data or "tracers" in data:
                 image = model_frame(data, i)
             elif paths is not None:
                 image = tunnel_frame(data, paths, i)

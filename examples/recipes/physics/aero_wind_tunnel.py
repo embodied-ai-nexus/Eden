@@ -50,7 +50,26 @@ def simulate(device, steps, speed, angles=(0, 15, 35)):
     return dict(angles=np.array(angles), chord=CHORD, **history)
 
 
-def advance_tracers(grid, markers):
+def smoke_seeds():
+    """Seed seven ribbons in a feed region upstream of the model, in metres."""
+    rng = np.random.default_rng(31)
+    # Vary the width and center along the feed, so the same coherent wisps
+    # travel through the tunnel over time. No noise is added to the air.
+    x = rng.uniform(-1.25, -0.21, (7, 8192))
+    y, z = rng.normal(size=(2, *x.shape))
+    for j, row in enumerate(x):
+
+        def variation(spacing, row=row):
+            knots = np.arange(-1.3, -0.15, spacing)
+            return np.interp(row, knots, rng.normal(size=len(knots)))
+
+        width = 0.004 * np.exp(0.36 * variation(0.023))
+        y[j] = 3.5 * width * y[j] + 0.009 * variation(0.042)
+        z[j] = (j - 3) * 0.035 + width * z[j] + 0.003 * variation(0.03) + 0.001 * variation(0.007)
+    return np.stack((x, y, z), axis=-1).reshape(-1, 3)
+
+
+def advance_tracers(grid, markers, target, seeds):
     """Interpolate each staggered velocity component at the 3D tracer positions."""
     u = grid.velocity
     size = u.new_tensor(grid.options.resolution)
@@ -64,7 +83,12 @@ def advance_tracers(grid, markers):
         .reshape(3, -1)
         .T
     )
-    return markers + DT * velocity
+    # Material still in the upstream feed moves at the prescribed speed.
+    upstream = markers[:, :1] < grid.options.origin[0]
+    velocity = torch.where(upstream, u.new_tensor([target, 0, 0]), velocity)
+    moved = markers + DT * velocity
+    # Recycle spent particles into the feed for longer recordings.
+    return torch.where(moved[:, :1] >= -grid.options.origin[0], seeds - u.new_tensor([0.27, 0, 0]), moved)
 
 
 @torch.no_grad()
@@ -78,9 +102,7 @@ def simulate_model(device, steps, speed, model):
     grid = MACGrid(options, 1, device=device, dtype=torch.float64)
     points, normals, visual = tunnel_model(model, grid.dx)
     samples = grid.velocity.new_tensor(points)[None]
-    # Seed a curtain of virtual smoke in front of the model.
-    yz = torch.cartesian_prod(torch.linspace(-0.18, 0.18, 9), torch.linspace(-0.135, 0.135, 11)).to(grid.velocity)
-    seeds = torch.cat((torch.full_like(yz[:, :1], -0.36), yz), 1)
+    seeds = grid.velocity.new_tensor(smoke_seeds())
     history = run(grid, samples, grid.velocity.new_tensor(normals)[None], steps, speed, seeds)
     return dict(
         model=model,
@@ -112,10 +134,8 @@ def run(grid, points, normals, steps, speed, seeds=None):
             impulse, slip = fixed, inverse_mass
         if seeds is not None:
             if i:
-                markers = advance_tracers(grid, markers)
-                if i % 4 == 0:
-                    markers = torch.cat((markers, seeds))
-            trails.append(markers.reshape(-1, len(seeds), 3).float())
+                markers = advance_tracers(grid, markers, target, seeds)
+            trails.append(markers.half())
         # Average the staggered x and z faces to cell centers, then interpolate to y=0.
         mid = u.shape[3] // 2
         section = u[:, :, :, mid - 1 : mid + 1].mean(3)
@@ -127,8 +147,7 @@ def run(grid, points, normals, steps, speed, seeds=None):
     fields = ("air", "force", "mean_velocity", "slip", "divergence")
     history = {name: torch.stack(values).cpu().numpy() for name, values in zip(fields, zip(*frames))}
     if trails:
-        # Store only tracer positions released at four-step intervals.
-        history["tracers"] = torch.nn.utils.rnn.pad_sequence(trails, batch_first=True).cpu().numpy()
+        history["smoke"] = torch.stack(trails).cpu().numpy()
     return dict(
         time=np.arange(steps + 1) * DT,
         speed=speed,

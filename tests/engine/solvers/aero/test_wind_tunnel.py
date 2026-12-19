@@ -27,7 +27,9 @@ def test_tunnel_replay():
     paths = tracer_paths(data)
     # Tracers on the zero-incidence grid follow the uniform ramp in +x.
     displacement = np.trapezoid(data["mean_velocity"][:, 0, 0], data["time"]) / data["dx"]
-    np.testing.assert_allclose(paths[-1, 0, ..., 0] - paths[0, 0, ..., 0], displacement, atol=1e-8)
+    nx = data["air"].shape[-2]
+    error = paths[-1, 0, ..., 0] - paths[0, 0, ..., 0] - displacement
+    np.testing.assert_allclose((error + nx / 2) % nx - nx / 2, 0, atol=1e-5)
     assert tunnel_frame(data, paths, 2).size == (1920, 1080)
 
 
@@ -46,8 +48,9 @@ def test_model_reaction_and_tracers(model):
     target[:, 0, 0] = 1 - np.cos(np.pi * np.arange(6) / 40)
     mass = 1.2 * 0.96 * 0.56 * 0.4
     np.testing.assert_allclose(data["force"] * DT, mass * (target - data["mean_velocity"]), atol=1e-11)
-    paths = data["tracers"]
-    assert (paths[-1, 0, :, 0] > paths[-1, 1, :, 0]).all()
+    smoke = data["smoke"]
+    assert np.isfinite(smoke).all()
+    assert np.mean(smoke[-1, :, 0] > smoke[0, :, 0]) > 0.1
     assert model_frame(data, 5).size == (1920, 1080)
 
 
@@ -65,3 +68,25 @@ def test_genesis_mesh_and_texture(model, extent):
     assert (high - low).max() == pytest.approx(extent)
     assert np.all((low - 1e-12 <= points) & (points <= high + 1e-12))
     assert points.shape == normals.shape
+
+
+def test_smoke_visibility():
+    from examples.recipes.physics._aero_video import smoke_layer
+
+    pixels = np.zeros((128, 128, 3), dtype=np.uint8)
+    depth = np.zeros((128, 128))
+    smoke_layer(pixels, np.array([[64.0, 64.0, -1.0]]), depth, 2)
+    assert not pixels.any()
+    smoke_layer(pixels, np.tile([64.0, 64.0, 1.0], (64, 1)), depth, 2)
+    assert 0 < pixels[64, 75, 2] < pixels[64, 64, 2] < 255
+
+
+def test_legacy_streakline_replay():
+    from examples.recipes.physics._aero_video import model_frame
+    from examples.recipes.physics.aero_wind_tunnel import simulate_model
+
+    data = simulate_model("cpu", 4, 2.0, "car")
+    del data["smoke"]
+    data["tracers"] = np.zeros((5, 2, 99, 3))
+    data["tracers"][4, :, :, 0] = np.array([[-0.32], [-0.36]])
+    assert model_frame(data, 4).size == (1920, 1080)

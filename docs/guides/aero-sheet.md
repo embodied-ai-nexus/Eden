@@ -86,8 +86,8 @@ To add native Genesis rigid bodies or robots, see [Shells and Robots in Air](aer
 
 Compare three fixed plates in parallel at 0°, 15° and 35° angle of attack.
 The `aero_wind_tunnel.py` recipe
-runs for 400 ms. The movie shows the midspan air speed, tracers advected in
-that plane and the instantaneous plate loads. The terminal reports mean
+runs for 400 ms. The movie shows the midspan air speed, smoke bands carried by
+the recorded velocity in that plane and the instantaneous plate loads. The terminal reports mean
 forces over the last 50 steps (100 ms by default).
 
 ```bash
@@ -133,16 +133,19 @@ AERO samples triangles at roughly one grid spacing (10 mm). The procedural
 models use mirrored samples on the union of their solids. The Genesis models
 use the full OBJ surface so asymmetric details are preserved. Thin features
 and gaps below the grid spacing may be under-resolved.
-Every four steps the experiment releases 99 passive tracers upstream. Their
-positions advance using the three staggered velocity components. Each line
-joins tracers released from the same point at different times. The camera
-moves around the fixed model. The two charts scale independently.
 
-Use the same `--model` when replaying a recording. The NPZ includes the
-triangles, face colors or UV coordinates and texture, boundary samples and tracer positions. At
-frame `i`, the first `i // 4 + 1` tracer groups are active. Keep the run short
-enough that tracers stay in the viewing box. Long recordings store a growing
-history of tracer groups.
+Seven smoke streams make the airflow visible. The upstream feed contains
+57,344 passive particles. Inside the box they follow the three staggered
+velocity components. The renderer hides particles behind the model and
+combines the visible particles into translucent wisps. Smoke has no effect
+on lift or drag. The camera moves around the fixed model and the force
+charts scale independently.
+
+Use the same `--model` when replaying a recording. The NPZ contains the
+triangles, face colors or UV coordinates and texture, boundary samples and
+half-precision `smoke` positions. Budget about 66 MiB for 201 frames of
+uncompressed particle positions. Older recordings with sparse `tracers`
+still play back, with less detail than a fresh run.
 
 These are simplified scale models with free-slip surface constraints.
 The grid still contains air inside them. There is no road or moving ground
