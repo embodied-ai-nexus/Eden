@@ -1,7 +1,5 @@
 """Immersed free-slip boundaries. Interpolation and impulse spreading are exact transposes."""
 
-import itertools
-
 import torch
 
 
@@ -9,15 +7,12 @@ class Interface:
     def __init__(self, grid, points, normals):
         options = grid.options
         self.shape = grid.velocity.shape
-        origin = points.new_tensor(options.origin)
-        offsets = 0.5 * (1 - torch.eye(3, device=points.device, dtype=points.dtype))
-        coord = ((points - origin) / grid.dx)[:, :, None, :] - offsets
-        base = coord.floor()
+        coord = ((points - grid._origin) / grid.dx)[:, :, None, :] - grid._offsets
+        base = torch.nan_to_num(coord.floor(), nan=0.0, posinf=0.0, neginf=0.0)
         frac = (coord - base).unsqueeze(-2)
-        corners = points.new_tensor(list(itertools.product((0, 1), repeat=3)), dtype=torch.long)
-        weights = torch.where(corners.bool(), frac, 1 - frac).prod(-1)
+        weights = torch.where(grid._corners_bool, frac, 1 - frac).prod(-1)
         self.weights = (weights * normals.unsqueeze(-1)).transpose(1, 2)
-        ijk = (base.long().unsqueeze(-2) + corners) % corners.new_tensor(options.resolution)
+        ijk = (base.long().unsqueeze(-2) + grid._corners) % grid._resolution
         _, ny, nz = options.resolution
         i, j, k = ijk.unbind(-1)
         self.idx = ((i * ny + j) * nz + k).transpose(1, 2).flatten(2)
@@ -62,9 +57,10 @@ def project_interface(grid, air, points, normals, normal_speed, mobility_diagona
     p = z
     rz = (r * z).sum(-1, keepdim=True)
     tol = grid.options.tolerance
+    check_interval = grid.options.check_interval
     for iteration in range(grid.options.iterations):
         active = r.abs().amax(1, keepdim=True) > tol
-        if iteration % 4 == 0 and not active.any():
+        if check_interval and iteration % check_interval == 0 and not active.any():
             break
         ap = mobility(p) + mapping.sample(fluid(p))
         denom = (p * ap).sum(-1, keepdim=True)

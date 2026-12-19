@@ -4,6 +4,7 @@ Each component sits on the low face of its cell. Divergence and gradient are neg
 adjoints. The pressure Poisson solve uses the eigenvalues of their discrete product.
 """
 
+import itertools
 import math
 
 import torch
@@ -22,12 +23,13 @@ class MACGrid:
         self.options = options
         self.dx = options.spacing
         self.cell_mass = options.density * self.dx**3
-        self.velocity = (
-            torch.tensor(options.wind, device=device, dtype=dtype)
-            .view(1, 3, 1, 1, 1)
-            .expand(batch, 3, *options.resolution)
-            .contiguous()
-        )
+        self._origin = torch.tensor(options.origin, device=device, dtype=dtype)
+        self._wind = torch.tensor(options.wind, device=device, dtype=dtype).view(3, 1, 1, 1)
+        self._offsets = 0.5 * (1 - torch.eye(3, device=device, dtype=dtype))
+        self._corners = torch.tensor(list(itertools.product((0, 1), repeat=3)), device=device, dtype=torch.long)
+        self._corners_bool = self._corners.bool()
+        self._resolution = torch.tensor(options.resolution, device=device, dtype=torch.long)
+        self.velocity = self._wind.unsqueeze(0).expand(batch, 3, *options.resolution).contiguous()
         frequencies = [
             (torch.fft.rfftfreq if i == 2 else torch.fft.fftfreq)(n, device=device, dtype=dtype)
             for i, n in enumerate(options.resolution)
@@ -50,8 +52,13 @@ class MACGrid:
         gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
         return velocity - gradient / self.dx
 
-    def advance(self, dt: float) -> torch.Tensor:
-        """Conservative donor-cell transport and explicit diffusion with bounded CFL substeps."""
+    def _advance(self, dt: float) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
+        """Advance velocity and return ``(u, finite, cfl_ok)``.
+
+        When ``max_subcycles == 1``, no host sync is performed and ``(finite, cfl_ok)`` are device
+        boolean scalars for the caller to fuse into its end-of-step check. When ``max_subcycles > 1``,
+        a single status read per subcycle exits early once all environments finish.
+        """
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = self.velocity
@@ -59,11 +66,11 @@ class MACGrid:
         # Each environment owns its CFL clock. Completed rows must also skip
         # subsequent projections so their roundoff is independent of the batch.
         remaining = u.new_full((u.shape[0],), dt)
-        for _ in range(self.options.max_subcycles):
+        max_subcycles = self.options.max_subcycles
+        for subcycle in range(max_subcycles):
             rate = (u.abs().amax(dim=(-3, -2, -1)).sum(1) + 6 * nu / self.dx) / self.dx
-            if not torch.isfinite(rate).all():
-                raise FloatingPointError("Nonfinite AERO velocity")
-            h = torch.minimum(remaining, 0.85 / rate.clamp_min(1e-12))
+            finite = torch.isfinite(rate).all()
+            h = torch.where(finite, torch.minimum(remaining, 0.85 / rate.clamp_min(1e-12)), 0)
             delta = torch.zeros_like(u)
             for j in range(3):
                 # Flux through the high j-face of each component's staggered control volume.
@@ -74,7 +81,26 @@ class MACGrid:
                 delta += torch.roll(flux, 1, j + 2) - flux
             step = h[:, None, None, None, None]
             u = torch.where(step > 0, self.project(u + (step / self.dx) * delta), u)
-            remaining -= h
-            if not (remaining > 0).any():
-                return u
-        raise RuntimeError("AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles.")
+            remaining = remaining - h
+            more = (remaining > 0).any()
+            if subcycle + 1 < max_subcycles:
+                # One host read per subcycle: 0 = done & finite, 1 = continue, >=2 = nonfinite.
+                status = int((more.to(torch.int8) | ((~finite).to(torch.int8) << 1)).item())
+                if status & 2:
+                    raise FloatingPointError("Nonfinite AERO velocity")
+                if status == 0:
+                    return u, None, None
+        return u, finite, ~more
+
+    def advance(self, dt: float) -> torch.Tensor:
+        """Conservative donor-cell transport and explicit diffusion with bounded CFL substeps."""
+        u, finite, cfl_ok = self._advance(dt)
+        if finite is not None and cfl_ok is not None:
+            status = int(((~cfl_ok).to(torch.int8) | ((~finite).to(torch.int8) << 1)).item())
+            if status & 2:
+                raise FloatingPointError("Nonfinite AERO velocity")
+            if status & 1:
+                raise RuntimeError(
+                    "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
+                )
+        return u

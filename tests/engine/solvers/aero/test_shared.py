@@ -74,6 +74,10 @@ def test_shared_feedback(case, tmp_path):
         torch.testing.assert_close(shuffled.grid.velocity, shared.grid.velocity, atol=5e-5, rtol=1e-4)
         shuffled.reset([1])
         torch.testing.assert_close(shuffled.grid.velocity[0], shared.grid.velocity[0], atol=5e-5, rtol=1e-4)
+        shuffled.reset(-1)
+        assert not shuffled.grid.velocity[1].any()
+        with pytest.raises(gs.GenesisException, match="envs_idx"):
+            shuffled.reset(5)
     finally:
         scene.destroy()
 
@@ -100,5 +104,9 @@ def test_two_robots_and_two_free_bodies(tmp_path):
         for entity in [robots[1], *plates]:
             assert entity.get_dofs_velocity().abs().max() > 1e-5
         assert shared.slip.abs().max() <= shared.grid.options.tolerance
+        with pytest.raises(gs.GenesisException, match="envs_idx"):
+            shared.reset([0])
+        shared.reset()
+        assert not shared.grid.velocity.any()
     finally:
         scene.destroy()

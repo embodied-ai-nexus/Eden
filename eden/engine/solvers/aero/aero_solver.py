@@ -58,11 +58,10 @@ class AeroSolver:
         for idx in self.faces.T:
             normals.index_add_(1, idx, area)
         length = normals.norm(dim=-1, keepdim=True)
-        if not (length > 0).all():
-            raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
+        normals_ok = (length > 0).all()
         inv_mass = (~fixed).to(velocity.dtype) / self.mass
-        normals = normals / length
-        predicted = self.grid.advance(dt)
+        normals = torch.where(length > 0, normals / length.clamp_min(torch.finfo(velocity.dtype).tiny), 0)
+        predicted, finite, cfl_ok = self.grid._advance(dt)
         if self.rigid is None:
             air, projected, impulse, slip = exchange(self.grid, predicted, position, velocity, normals, inv_mass)
             count = 0
@@ -82,7 +81,18 @@ class AeroSolver:
             )
             projected = velocities.pop()
         max_slip = slip.abs().max()
-        if not (torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)):
+        ok = normals_ok & torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)
+        if finite is not None and cfl_ok is not None:
+            ok = ok & finite & cfl_ok
+        if not ok:
+            if not normals_ok:
+                raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
+            if finite is not None and not finite:
+                raise FloatingPointError("Nonfinite AERO velocity")
+            if cfl_ok is not None and not cfl_ok:
+                raise RuntimeError(
+                    "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
+                )
             raise RuntimeError(
                 f"AERO projection residual {max_slip.item():.3g} m/s. Increase iterations or refine the air grid."
             )

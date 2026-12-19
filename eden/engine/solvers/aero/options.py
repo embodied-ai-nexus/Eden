@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt
 
 GridAxis = Annotated[int, Field(ge=4)]
 
@@ -24,3 +24,7 @@ class AeroOptions(BaseModel):
     iterations: PositiveInt = 24
     tolerance: PositiveFloat = 1e-6
     max_subcycles: PositiveInt = 32
+    check_interval: NonNegativeInt = Field(
+        default=4,
+        description="PCG iterations between early-exit convergence checks; 0 runs all iterations without host syncs.",
+    )

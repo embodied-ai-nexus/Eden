@@ -18,7 +18,7 @@ require_members(
     {
         Scene: ("is_built", "sim", "step"),
         SensorManager: ("step",),
-        Simulator: ("requires_grad",),
+        Simulator: ("requires_grad", "sanitize_envs_idx"),
     },
 )
 
@@ -202,9 +202,8 @@ class SharedRigidAero(RigidBoundaries):
         super().__init__(scene, surfaces, grid)
 
     def reset(self, envs_idx=None):
-        idx = slice(None) if envs_idx is None else envs_idx
-        u = self.grid.velocity
-        u[idx] = u.new_tensor(self.grid.options.wind).view(3, 1, 1, 1)
+        idx = slice(None) if envs_idx is None else self.scene.sim.sanitize_envs_idx(envs_idx)
+        self.grid.velocity[idx] = self.grid._wind
         self.impulse[idx] = 0
         self.slip[idx] = 0
 
@@ -233,11 +232,19 @@ class SharedRigidAero(RigidBoundaries):
 
     def _project_air(self):
         points, normals, blocks = self.gather()
-        air, projected, impulse, slip = project_bodies(
-            self.grid, self.grid.advance(self.scene.dt), points, normals, blocks
-        )
+        predicted, finite, cfl_ok = self.grid._advance(self.scene.dt)
+        air, projected, impulse, slip = project_bodies(self.grid, predicted, points, normals, blocks)
         max_slip = slip.abs().max()
-        if not (torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)):
+        ok = torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)
+        if finite is not None and cfl_ok is not None:
+            ok = ok & finite & cfl_ok
+        if not ok:
+            if finite is not None and not finite:
+                raise FloatingPointError("Nonfinite AERO velocity")
+            if cfl_ok is not None and not cfl_ok:
+                raise RuntimeError(
+                    "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
+                )
             raise RuntimeError(
                 f"Rigid AERO slip reached {max_slip.item():.3g} m/s. "
                 "Increase iterations or space samples farther apart."
