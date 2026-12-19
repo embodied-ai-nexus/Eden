@@ -374,14 +374,17 @@ extend-ignore = ["D100", "D101", "D102", "D103", "D105", "D205", "D400", "D401",
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
-# Ship the generated, non-code data in eden/resources/ inside the wheel — chiefly the term
-# catalog an agent needs. `pip install` carries eden/ but not docs/ or .agents/, so an agent
-# working against an installed Eden reads the package, not the repo. Scoped to the one
-# data package (not a repo-wide *.md glob) so the intent — and what ships — stays obvious.
+# MANIFEST.in selects checkout files for the sdist. Copy the same workflow resources into wheels.
+[tool.setuptools.cmdclass]
+build_py = "eden_build.build_skills.BuildPy"
+
 [tool.setuptools.package-data]
-"eden.resources" = ["*.md"]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
+
+# Give the build hook an importable name without shipping .github as a package.
+[tool.setuptools.package-dir]
+eden_build = ".github/scripts"
 
 [tool.setuptools.packages.find]
 where = ["."]

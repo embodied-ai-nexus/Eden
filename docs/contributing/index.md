@@ -80,7 +80,7 @@ Some checked-in files are generated, and a test fails when one drifts from the c
 re-parameterize a term, regenerate the term catalog:
 
 ```bash
-uv run python -m eden.managers.catalog          # rewrites docs/api/terms/catalog.md and eden/resources/term_catalog.md
+uv run python -m eden.managers.catalog          # rewrites docs/api/terms/catalog.md and .agents/term_catalog.md
 uv run python -m eden.managers.catalog --check  # exits 1 if either page is stale
 ```
 
