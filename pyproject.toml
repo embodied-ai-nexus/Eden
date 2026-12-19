@@ -55,9 +55,7 @@ dependencies = [
   # first release with the batched GPU-first motion planner (#3109, #4146), batched torch `detect_collision` (#4136),
   # redesigned sensor handle/array architecture (#3478), and overhauled non-convex rigid collision (#4075, #4126).
   "genesis-world==1.7.0",
-  # <2.16: PyTorch 2.16 removed `torch.jit.script` and `torch.jit.load`, which `eden.utils.geom` and the frozen
-  # TorchScript policies (`amo`, `gmt`) call.
-  "torch>=2.9.2,<2.16",
+  "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
   # <0.29: rsl-rl-lib 4.0.0 to 5.3.0, which the rsl-rl-lib>=3.0 pin admits, pass wandb.Settings(start_method=...),

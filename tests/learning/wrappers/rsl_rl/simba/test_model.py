@@ -64,14 +64,14 @@ def test_update_normalization_moves_the_running_mean():
     assert not torch.allclose(actor.obs_normalizer.mean, before)
 
 
-@pytest.mark.skipif(not hasattr(torch.jit, "script"), reason="torch.jit.script was removed in this PyTorch release")
-def test_jit_export_matches_the_eager_actor():
+def test_onnx_export_module_matches_the_eager_actor():
     obs = group_obs()
     actor, _ = simba_models(obs)
     actor.eval()
-    scripted = torch.jit.script(actor.as_jit())
+    exported = actor.as_onnx().eval()
     flat = torch.cat([obs[g] for g in OBS_GROUPS["actor"]], dim=-1)
-    torch.testing.assert_close(scripted(flat), actor(obs))
+    with torch.no_grad():
+        torch.testing.assert_close(exported(flat), actor(obs))
 
 
 @pytest.mark.slow

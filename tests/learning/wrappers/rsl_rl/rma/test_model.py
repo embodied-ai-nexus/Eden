@@ -100,10 +100,9 @@ def test_observation_normalization_is_refused():
         _actor(obs, obs_normalization=True)
 
 
-@pytest.mark.skipif(not hasattr(torch.jit, "script"), reason="torch.jit.script was removed in this PyTorch release")
-def test_the_jit_export_scripts_and_matches_the_deployed_forward():
+def test_the_onnx_export_module_matches_the_deployed_forward():
     obs = _obs()
     actor = _actor(obs).eval()
-    scripted = torch.jit.script(actor.as_jit())
+    exported = actor.as_onnx().eval()
     with torch.no_grad():
-        torch.testing.assert_close(scripted(obs["policy"]), actor(obs))
+        torch.testing.assert_close(exported(obs["policy"]), actor(obs))
