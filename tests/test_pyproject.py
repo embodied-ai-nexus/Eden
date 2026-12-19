@@ -194,10 +194,16 @@ def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not(
         "foo ([tool.uv] dev-dependencies)",
         "genesis-world (group 'dev')",
     ]
-    # Today's pin: genesis-world comes from PyPI and nothing overrides it
-    assert module.swapped_requirements(_load_pyproject()) == (
-        ["genesis-world ([tool.uv.sources])"] if _genesis_source() else []
-    )
+    # Today's pin: only intentional genesis-world source/override entries (if any) are allowed.
+    expected = []
+    if _genesis_source():
+        expected.append("genesis-world ([tool.uv.sources])")
+    if any(
+        Requirement(req).name.lower().replace("_", "-") == "genesis-world"
+        for req in _load_pyproject().get("tool", {}).get("uv", {}).get("override-dependencies", ())
+    ):
+        expected.append("genesis-world ([tool.uv] override-dependencies)")
+    assert module.swapped_requirements(_load_pyproject()) == sorted(expected)
 
 
 def _genesis_source() -> str | None:

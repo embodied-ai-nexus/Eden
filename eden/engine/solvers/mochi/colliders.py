@@ -10,10 +10,16 @@ import genesis as gs
 import genesis.utils.geom as gu
 import quadrants as qd
 from genesis.engine.solvers.rigid.data import GeomsInfo
-from genesis.utils.sdf import SDFInfo, func_is_outside_sdf_grid, func_true_sdf
+from genesis.utils.sdf import (
+    SDFInfo,
+    _func_sdf_local,
+    func_is_outside_sdf_grid,
+    func_sdf_val_local,
+    func_true_sdf,
+    func_true_sdf_and_grad,
+)
 
 from eden.engine.solvers.mochi.data import COLLIDER_TYPE, MochiGeomsInfo
-from eden.engine.solvers.mochi.sdf import sdf_func_true_sdf_and_grad
 
 # Bound of the gradient norm of a trilinear interpolant of a signed distance field: each partial derivative is an
 # interpolant of unit-bounded finite differences, so the gradient norm is at most sqrt(3). The extrapolation of
@@ -77,18 +83,21 @@ def query_collider(
                     grad[k] = -grad[k]
     else:
         if qd.static(mochi_config.has_grid_colliders):
-            pos_sdf = gu.qd_transform_by_T(pos_geom, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
-            pos_grid_max = sdf_info.geoms_info.sdf_res[i_g] - 1
-            pos_grid = qd.min(qd.max(pos_sdf, 0.0), pos_grid_max)
-            sd, grad = sdf_func_true_sdf_and_grad(i_g, pos_grid, sdf_info)
-            if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
-                # The SDF frame is a scaled translation of the mesh frame.
-                offset = (pos_sdf - pos_grid) * sdf_info.geoms_info.sdf_cell_size[i_g]
-                offset_norm = offset.norm()
-                sd += offset_norm
-                for k in qd.static(range(3)):
-                    if (pos_sdf[k] < 0.0 or pos_sdf[k] > pos_grid_max[k]) and offset_norm > 0.0:
-                        grad[k] = offset[k] / offset_norm
+            if (sdf_info.geoms_info.sdf_res[i_g] > 0).all():
+                pos_sdf = gu.qd_transform_by_T(pos_geom, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
+                pos_grid_max = sdf_info.geoms_info.sdf_res[i_g] - 1
+                pos_grid = qd.min(qd.max(pos_sdf, 0.0), pos_grid_max)
+                sd, grad = func_true_sdf_and_grad(i_g, pos_grid, sdf_info)
+                if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+                    # The SDF frame is a scaled translation of the mesh frame.
+                    offset = (pos_sdf - pos_grid) * sdf_info.geoms_info.sdf_cell_size[i_g]
+                    offset_norm = offset.norm()
+                    sd += offset_norm
+                    for k in qd.static(range(3)):
+                        if (pos_sdf[k] < 0.0 or pos_sdf[k] > pos_grid_max[k]) and offset_norm > 0.0:
+                            grad[k] = offset[k] / offset_norm
+            else:
+                sd, grad = _func_sdf_local(i_g, pos_geom, geoms_info, sdf_info, gs.EPS, need_grad=True)
         else:
             is_valid = False
 
@@ -115,12 +124,15 @@ def query_collider_lower_bound(
     lower = -gs.qd_float(1e30)
     if mochi_geoms_info.collider_type[i_g] == COLLIDER_TYPE.GRID:
         if qd.static(mochi_config.has_grid_colliders):
-            pos_sdf = gu.qd_transform_by_T(center_geom, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
-            if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
-                pos_grid = qd.min(qd.max(pos_sdf, 0.0), sdf_info.geoms_info.sdf_res[i_g] - 1)
-                lower = ((pos_sdf - pos_grid) * sdf_info.geoms_info.sdf_cell_size[i_g]).norm() - radius
+            if (sdf_info.geoms_info.sdf_res[i_g] > 0).all():
+                pos_sdf = gu.qd_transform_by_T(center_geom, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
+                if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+                    pos_grid = qd.min(qd.max(pos_sdf, 0.0), sdf_info.geoms_info.sdf_res[i_g] - 1)
+                    lower = ((pos_sdf - pos_grid) * sdf_info.geoms_info.sdf_cell_size[i_g]).norm() - radius
+                else:
+                    lower = func_true_sdf(i_g, pos_sdf, sdf_info) - GRID_LIPSCHITZ * radius
             else:
-                lower = func_true_sdf(i_g, pos_sdf, sdf_info) - GRID_LIPSCHITZ * radius
+                lower = func_sdf_val_local(i_g, center_geom, geoms_info, sdf_info) - radius
         else:
             lower = gs.qd_float(1e30)
     else:
