@@ -17,8 +17,17 @@ class Interface:
         corners = points.new_tensor(list(itertools.product((0, 1), repeat=3)), dtype=torch.long)
         weights = torch.where(corners.bool(), frac, 1 - frac).prod(-1)
         self.weights = (weights * normals.unsqueeze(-1)).transpose(1, 2)
-        ijk = (base.long().unsqueeze(-2) + corners) % corners.new_tensor(options.resolution)
-        _, ny, nz = options.resolution
+        ijk = base.long().unsqueeze(-2) + corners
+        size = corners.new_tensor(options.resolution)
+        if grid.box is None:
+            ijk = ijk % size
+        else:
+            local = (points - origin) / grid.dx
+            if ((local < 0) | (local > size)).any():
+                raise ValueError("AERO boundary samples must stay inside the bounded air grid.")
+            last = size - 1 + torch.eye(3, device=points.device, dtype=torch.long)
+            ijk = torch.minimum(ijk.clamp_min(0), last[:, None, :])
+        _, ny, nz = self.shape[-3:]
         i, j, k = ijk.unbind(-1)
         self.idx = ((i * ny + j) * nz + k).transpose(1, 2).flatten(2)
 

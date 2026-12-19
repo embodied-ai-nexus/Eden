@@ -150,8 +150,7 @@ class SharedRigidAero(RigidBoundaries):
 
     def reset(self, envs_idx=None):
         idx = slice(None) if envs_idx is None else envs_idx
-        u = self.grid.velocity
-        u[idx] = u.new_tensor(self.grid.options.wind).view(3, 1, 1, 1)
+        self.grid.reset(idx)
         self.impulse[idx] = 0
         self.slip[idx] = 0
 

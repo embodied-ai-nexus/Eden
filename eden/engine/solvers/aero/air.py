@@ -1,4 +1,4 @@
-"""Periodic staggered-grid incompressible flow, batched over independent environments.
+"""Staggered-grid incompressible flow, batched over independent environments.
 
 Each component sits on the low face of its cell. Divergence and gradient are negative
 adjoints. The pressure Poisson solve uses the eigenvalues of their discrete product.
@@ -8,7 +8,9 @@ import math
 
 import torch
 
+from eden.engine.solvers.aero.boundaries import OpenBox
 from eden.engine.solvers.aero.options import AeroOptions
+from eden.engine.solvers.aero.sources import source_fields
 
 
 class MACGrid:
@@ -18,12 +20,18 @@ class MACGrid:
         self.options = options
         self.dx = options.spacing
         self.cell_mass = options.density * self.dx**3
+        shape = tuple(n + int(options.boundaries is not None) for n in options.resolution)
         self.velocity = (
             torch.tensor(options.wind, device=device, dtype=dtype)
             .view(1, 3, 1, 1, 1)
-            .expand(batch, 3, *options.resolution)
+            .expand(batch, 3, *shape)
             .contiguous()
         )
+        self.box = OpenBox(options, self.velocity) if options.boundaries is not None else None
+        self.set_sources(options.sources)
+        if self.box is not None:
+            self.velocity = self.box.project(self.velocity, self.target_divergence)
+            return
         frequencies = [
             (torch.fft.rfftfreq if i == 2 else torch.fft.fftfreq)(n, device=device, dtype=dtype)
             for i, n in enumerate(options.resolution)
@@ -33,11 +41,31 @@ class MACGrid:
         self.inverse = self.dx**2 / laplacian
         self.inverse[0, 0, 0] = 0
 
+    def set_sources(self, sources):
+        """Replace actuators for subsequent advances, including moving nozzles."""
+        sources = tuple(sources)
+        if sources:
+            self.rate, self.drive, self.target_divergence = source_fields(self.options, sources, self.velocity)
+        else:
+            self.rate = self.drive = None
+            self.target_divergence = 0.0
+        self.sources = sources
+
+    def reset(self, idx):
+        wind = self.velocity.new_tensor(self.options.wind).view(1, 3, 1, 1, 1)
+        if self.box is not None:
+            wind = self.box.project(wind, self.target_divergence)
+        self.velocity[idx] = wind
+
     def divergence(self, velocity):
+        if self.box is not None:
+            return self.box.divergence(velocity)
         return sum(torch.roll(u, -1, i + 1) - u for i, u in enumerate(velocity.unbind(1))) / self.dx
 
     def project(self, velocity):
-        """Orthogonal projection onto incompressible velocities, preserving the mean flow."""
+        """Linear projection of impulses. Prescribed velocities have zero increment."""
+        if self.box is not None:
+            return self.box.project(velocity)
         dims = (-3, -2, -1)
         rhs = torch.fft.rfftn(self.divergence(velocity), dim=dims)
         potential = torch.fft.irfftn(rhs * self.inverse, s=self.options.resolution, dim=dims)
@@ -58,17 +86,25 @@ class MACGrid:
             if not torch.isfinite(rate).all():
                 raise FloatingPointError("Nonfinite AERO velocity")
             h = torch.minimum(remaining, 0.85 / rate.clamp_min(1e-12))
-            delta = torch.zeros_like(u)
-            for j in range(3):
-                # Flux through the high j-face of each component's staggered control volume.
-                forward = torch.roll(u, -1, j + 2)
-                speed = forward[:, j]
-                advector = 0.5 * (speed[:, None] + torch.stack([torch.roll(speed, 1, i + 1) for i in range(3)], 1))
-                flux = advector * torch.where(advector >= 0, u, forward) - (nu / self.dx) * (forward - u)
-                delta += torch.roll(flux, 1, j + 2) - flux
+            delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
             step = h[:, None, None, None, None]
-            u = torch.where(step > 0, self.project(u + (step / self.dx) * delta), u)
+            trial = u + (step / self.dx) * delta
+            if self.rate is not None:
+                trial = (trial + step * self.drive) / (1 + step * self.rate)
+            projected = self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
+            u = torch.where(step > 0, projected, u)
             remaining -= h
             if not (remaining > 0).any():
                 return u
         raise RuntimeError("AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles.")
+
+    def _periodic_transport(self, u, nu):
+        delta = torch.zeros_like(u)
+        for j in range(3):
+            # Flux through the high j-face of each component's staggered control volume.
+            forward = torch.roll(u, -1, j + 2)
+            speed = forward[:, j]
+            advector = 0.5 * (speed[:, None] + torch.stack([torch.roll(speed, 1, i + 1) for i in range(3)], 1))
+            flux = advector * torch.where(advector >= 0, u, forward) - (nu / self.dx) * (forward - u)
+            delta += torch.roll(flux, 1, j + 2) - flux
+        return delta

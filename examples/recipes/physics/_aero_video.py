@@ -506,6 +506,21 @@ def render(path, case):
     with np.load(path) as archive:
         data = dict(archive)
     paths = tracer_paths(data) if case == "wind_tunnel" else None
+
+    def frames():
+        for i in range(len(data["time"])):
+            if "smoke" in data or "tracers" in data:
+                image = model_frame(data, i)
+            elif paths is not None:
+                image = tunnel_frame(data, paths, i)
+            else:
+                image = frame(case, data, i)
+            yield image
+
+    encode(path, frames())
+
+
+def encode(path, frames):
     command = [
         "ffmpeg",
         "-v",
@@ -534,13 +549,7 @@ def render(path, case):
         str(path.with_suffix(".mp4")),
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as process:
-        for i in range(len(data["time"])):
-            if "smoke" in data or "tracers" in data:
-                image = model_frame(data, i)
-            elif paths is not None:
-                image = tunnel_frame(data, paths, i)
-            else:
-                image = frame(case, data, i)
+        for image in frames:
             process.stdin.write(image.tobytes())
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)

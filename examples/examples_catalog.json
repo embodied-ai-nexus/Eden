@@ -1235,6 +1235,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/aero_open_flow",
+    "path": "examples/recipes/physics/aero_open_flow.py",
+    "tier": "recipe",
+    "purpose": "Visualize an open tunnel, a fan, a sweeping jet and suction with passive smoke.",
+    "capabilities": [
+      "solver.aero"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_open_flow.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/aero_rigid",
     "path": "examples/recipes/physics/aero_rigid.py",
     "tier": "recipe",

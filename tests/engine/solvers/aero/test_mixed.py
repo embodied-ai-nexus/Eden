@@ -108,3 +108,30 @@ def test_robot_shell_and_plate(tmp_path):
         assert max(aero.slip.abs().max(), aero.rigid.slip.abs().max()) <= aero.grid.options.tolerance
     finally:
         scene.destroy()
+
+
+def test_open_inlet_drives_both_solids(tmp_path):
+    options = settings(tolerance=1e-5).model_copy(
+        update={"boundaries": ("wall", "wall", "wall", "wall", "inlet", "open"), "inlet_velocity": (0, 0, 0.4)}
+    )
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(aero=options),
+        show_viewer=False,
+    )
+    try:
+        sheet = add_sheet(scene, "launch")
+        (plate,), _, _ = build("launch", scene, tmp_path, batch=2)
+        aero = scene.mochi_solver.aero
+        initial = aero.grid.velocity.clone()
+        scene.step()
+        assert (sheet.get_vertices_velocity()[..., 2].mean(1) > 0).all()
+        assert (plate.get_vel()[:, 2] > 0).all()
+        assert max(aero.slip.abs().max(), aero.rigid.slip.abs().max()) < options.tolerance
+        torch.testing.assert_close(aero.grid.velocity[:, 2, :, :, 0], initial[:, 2, :, :, 0])
+        after = aero.grid.velocity.clone()
+        scene.reset(envs_idx=[0])
+        torch.testing.assert_close(aero.grid.velocity[0], initial[0])
+        torch.testing.assert_close(aero.grid.velocity[1], after[1])
+    finally:
+        scene.destroy()
