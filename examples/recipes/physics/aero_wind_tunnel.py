@@ -31,6 +31,7 @@ from eden.engine.solvers.aero.coupling import exchange
 DT = 0.002
 CHORD = 0.2
 SPAN = 0.15
+FEED_LENGTH = 1.04
 
 
 @torch.no_grad()
@@ -55,7 +56,7 @@ def smoke_seeds():
     rng = np.random.default_rng(31)
     # Vary the width and center along the feed, so the same coherent wisps
     # travel through the tunnel over time. No noise is added to the air.
-    x = rng.uniform(-1.25, -0.21, (7, 8192))
+    x = rng.uniform(-0.21 - FEED_LENGTH, -0.21, (7, 8192))
     y, z = rng.normal(size=(2, *x.shape))
     for j, row in enumerate(x):
 
@@ -69,7 +70,7 @@ def smoke_seeds():
     return np.stack((x, y, z), axis=-1).reshape(-1, 3)
 
 
-def advance_tracers(grid, markers, target, seeds):
+def advance_tracers(grid, markers, target, seeds, travel):
     """Interpolate each staggered velocity component at the 3D tracer positions."""
     u = grid.velocity
     size = u.new_tensor(grid.options.resolution)
@@ -83,12 +84,15 @@ def advance_tracers(grid, markers, target, seeds):
         .reshape(3, -1)
         .T
     )
-    # Material still in the upstream feed moves at the prescribed speed.
-    upstream = markers[:, :1] < grid.options.origin[0]
-    velocity = torch.where(upstream, u.new_tensor([target, 0, 0]), velocity)
+    # Schedule each particle by distance through the feed. Waiting for slow
+    # particles in the wake to exit would leave gaps at the inlet.
+    inlet = grid.options.origin[0]
+    phase = (seeds[:, :1] + travel - inlet) % FEED_LENGTH
+    emitted = torch.cat((inlet + phase, seeds[:, 1:]), dim=1)
     moved = markers + DT * velocity
-    # Recycle spent particles into the feed for longer recordings.
-    return torch.where(moved[:, :1] >= -grid.options.origin[0], seeds - u.new_tensor([0.27, 0, 0]), moved)
+    active = (markers[:, :1] >= inlet) & (moved[:, :1] < -inlet)
+    parked = seeds.new_tensor([inlet - 0.1, 0, 0])
+    return torch.where(phase < target * DT, emitted, torch.where(active, moved, parked))
 
 
 @torch.no_grad()
@@ -115,6 +119,7 @@ def simulate_model(device, steps, speed, model):
 
 def run(grid, points, normals, steps, speed, seeds=None):
     u = grid.velocity
+    travel = 0.0
     markers = seeds
     trails = []
     fixed = torch.zeros_like(points)
@@ -134,7 +139,8 @@ def run(grid, points, normals, steps, speed, seeds=None):
             impulse, slip = fixed, inverse_mass
         if seeds is not None:
             if i:
-                markers = advance_tracers(grid, markers, target, seeds)
+                travel += DT * target
+                markers = advance_tracers(grid, markers, target, seeds, travel)
             trails.append(markers.half())
         # Average the staggered x and z faces to cell centers, then interpolate to y=0.
         mid = u.shape[3] // 2
@@ -160,13 +166,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--model",
-        choices=("plates", "car", "plane", "cow", "airplane", "dragon", "duck"),
+        choices=("plates", "plane", "airplane", "dragon", "duck"),
         default="plates",
         help="Test article",
     )
     parser.add_argument("-c", "--cpu", action="store_true", help="Simulate on CPU instead of CUDA")
     parser.add_argument("--speed", type=float, default=2.0, help="Target mean air speed in m/s")
-    parser.add_argument("-s", "--steps", type=int, default=200, help="Number of 2 ms steps")
+    parser.add_argument("-s", "--steps", type=int, default=600, help="Number of 2 ms steps")
     parser.add_argument("-o", "--output-dir", type=Path, default=Path("renders/aero"), help="Recording directory")
     parser.add_argument("-r", "--record", action="store_true", help="Save flow and force histories")
     parser.add_argument("--video", action="store_true", help="Save the recording and render MP4")

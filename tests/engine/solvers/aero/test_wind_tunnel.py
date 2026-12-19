@@ -33,7 +33,7 @@ def test_tunnel_replay():
     assert tunnel_frame(data, paths, 2).size == (1920, 1080)
 
 
-@pytest.mark.parametrize("model", ["car", "plane", "cow", "airplane", "dragon", "duck"])
+@pytest.mark.parametrize("model", ["plane", "airplane", "dragon", "duck"])
 def test_model_reaction_and_tracers(model):
     from examples.recipes.physics._aero_video import model_frame
     from examples.recipes.physics.aero_wind_tunnel import simulate_model
@@ -85,8 +85,26 @@ def test_legacy_streakline_replay():
     from examples.recipes.physics._aero_video import model_frame
     from examples.recipes.physics.aero_wind_tunnel import simulate_model
 
-    data = simulate_model("cpu", 4, 2.0, "car")
+    data = simulate_model("cpu", 4, 2.0, "plane")
     del data["smoke"]
     data["tracers"] = np.zeros((5, 2, 99, 3))
     data["tracers"][4, :, :, 0] = np.array([[-0.32], [-0.36]])
     assert model_frame(data, 4).size == (1920, 1080)
+
+
+def test_smoke_feed_repeats_even_with_stalled_particles():
+    import torch
+
+    from eden.engine.solvers.aero import AeroOptions
+    from eden.engine.solvers.aero.air import MACGrid
+    from examples.recipes.physics.aero_wind_tunnel import FEED_LENGTH, advance_tracers
+
+    options = AeroOptions(resolution=(8, 8, 8), spacing=0.12, origin=(-0.48, -0.48, -0.48))
+    grid = MACGrid(options, 1, device="cpu", dtype=torch.float64)
+    seeds = grid.velocity.new_tensor([[-0.482, 0.01, 0.02], [-0.490, 0, 0]])
+    stalled = torch.zeros_like(seeds)
+    for cycle in range(3):
+        travel = cycle * FEED_LENGTH + 2 * DT
+        markers = advance_tracers(grid, stalled, 2.0, seeds, travel)
+        torch.testing.assert_close(markers[0], seeds.new_tensor([-0.478, 0.01, 0.02]))
+        torch.testing.assert_close(markers[1], stalled[1])

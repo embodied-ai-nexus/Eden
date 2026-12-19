@@ -86,7 +86,8 @@ To add native Genesis rigid bodies or robots, see [Shells and Robots in Air](aer
 
 Compare three fixed plates in parallel at 0°, 15° and 35° angle of attack.
 The `aero_wind_tunnel.py` recipe
-runs for 400 ms. The movie shows the midspan air speed, smoke bands carried by
+runs for 1.2 seconds (600 steps of 2 ms), giving about 24 seconds of
+video at 20x slow motion. Use `--steps` to adjust the duration. The movie shows the midspan air speed, smoke bands carried by
 the recorded velocity in that plane and the instantaneous plate loads. The terminal reports mean
 forces over the last 50 steps (100 ms by default).
 
@@ -121,21 +122,20 @@ uv run python examples/recipes/physics/aero_wind_tunnel.py --model dragon --vide
 uv run python examples/recipes/physics/aero_wind_tunnel.py --model duck --video
 ```
 
-The procedural car, swept-wing plane and cow remain available.
+Use `plane` for the procedural swept-wing model.
 
 ```bash
-uv run python examples/recipes/physics/aero_wind_tunnel.py --model car --video
 uv run python examples/recipes/physics/aero_wind_tunnel.py --model plane --video
-uv run python examples/recipes/physics/aero_wind_tunnel.py --model cow --video
 ```
 
 AERO samples triangles at roughly one grid spacing (10 mm). The procedural
-models use mirrored samples on the union of their solids. The Genesis models
+plane uses mirrored samples on the union of its solids. The Genesis models
 use the full OBJ surface so asymmetric details are preserved. Thin features
 and gaps below the grid spacing may be under-resolved.
 
 Seven smoke streams make the airflow visible. The upstream feed contains
-57,344 passive particles. Inside the box they follow the three staggered
+57,344 passive particles. Fresh smoke enters at intervals set by the
+distance the feed travels, even if particles linger in the wake. Inside the box they follow the three staggered
 velocity components. The renderer hides particles behind the model and
 combines the visible particles into translucent wisps. Smoke has no effect
 on lift or drag. The camera moves around the fixed model and the force
@@ -143,11 +143,10 @@ charts scale independently.
 
 Use the same `--model` when replaying a recording. The NPZ contains the
 triangles, face colors or UV coordinates and texture, boundary samples and
-half-precision `smoke` positions. Budget about 66 MiB for 201 frames of
+half-precision `smoke` positions. Budget about 197 MiB for 601 frames of
 uncompressed particle positions. Older recordings with sparse `tracers`
 still play back, with less detail than a fresh run.
 
 These are simplified scale models with free-slip surface constraints.
-The grid still contains air inside them. There is no road or moving ground
-under the car. The models differ in frontal area, so compare the measured
+The grid still contains air inside them. The models differ in frontal area, so compare the measured
 loads without interpreting them as drag coefficients.

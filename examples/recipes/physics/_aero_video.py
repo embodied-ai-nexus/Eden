@@ -431,13 +431,11 @@ def model_frame(data, i):
 
     model = str(data["model"])
     title = {
-        "car": "Sports car",
         "plane": "Swept-wing aircraft",
-        "cow": "Holstein cow",
         "airplane": "Genesis airplane",
         "dragon": "Genesis dragon",
         "duck": "Genesis duck",
-    }[model]
+    }.get(model, model.title())
     label(70, 46, "EDEN    /    AERO    /    VIRTUAL WIND TUNNEL", 23, MINT)
     label(68, 113, title, 61)
     label(1180, 50, "Target speed", 23, GREY)

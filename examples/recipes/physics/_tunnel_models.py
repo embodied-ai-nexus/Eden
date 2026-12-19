@@ -51,22 +51,8 @@ def model_parts(model):
             vertices.extend(np.column_stack((np.full(len(t), x), yz)))
         add(trimesh.convex.convex_hull(np.array(vertices)), color)
 
-    dark, glass, ivory, orange = "#202738", "#265776", "#f3f1dd", "#ff8141"
-    if model == "car":
-        red = "#f34b3f"
-        hull([(-174, 47, -29, -6), (-135, 68, -34, 7), (85, 68, -34, 12), (168, 61, -29, 8)], red)
-        hull([(-87, 57, 1, 5), (-22, 48, 1, 47), (68, 47, 1, 46), (129, 55, 1, 7)], glass)
-        hull([(-26, 42, 43, 46), (0, 46, 42, 51), (68, 41, 43, 47)], red)
-        oval((-172, 0, -21), (4, 32, 7), dark)
-        for side in (-1, 1):
-            oval((-166, side * 42, -7), (11, 13, 5), ivory)
-            oval((166, side * 42, 0), (4, 15, 5), "#860d19")
-            for x in (-108, 105):
-                for radius, y, color in [(32, 63, dark), (20, 74, "#b9c9da"), (9, 76, dark)]:
-                    wheel = trimesh.creation.cylinder(radius=radius, height=22 if radius == 32 else 4, sections=32)
-                    wheel.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
-                    add(wheel.apply_translation((x, y * side, -28)), color)
-    elif model == "plane":
+    glass, ivory, orange = "#265776", "#f3f1dd", "#ff8141"
+    if model == "plane":
         hull([(-185, 4, -1, 7), (-143, 23, -20, 24), (15, 24, -23, 24), (182, 5, 5, 16)], ivory)
         oval((-82, 0, 20), (52, 19, 19), glass)
         for side in (-1, 1):
@@ -85,26 +71,6 @@ def model_parts(model):
                         )
                 add(trimesh.convex.convex_hull(np.array(vertices)), color)
         hull([(90, 4, 9, 12), (157, 4, 10, 77), (181, 3, 11, 77)], orange)
-    elif model == "cow":
-        oval((24, 0, 12), (116, 53, 66), ivory)
-        oval((-66, 0, 37), (56, 44, 54), ivory)
-        oval((-121, 0, 47), (50, 41, 49), ivory)
-        oval((-158, 0, 26), (31, 42, 25), "#f2a09b")
-        oval((54, 0, -42), (37, 24, 22), "#f2a09b")
-        for side in (-1, 1):
-            oval((-183, side * 16, 32), (6, 7, 5), dark)
-            oval((-142, side * 35, 62), (9, 7, 9), dark)
-            oval((-104, side * 48, 76), (17, 26, 10), dark)
-            oval((-115, side * 23, 94), (8, 8, 18), "#f1cc88")
-            for x in (-51, 99):
-                oval((x, side * 28, -53), (16, 15, 61), ivory)
-                oval((x - 3, side * 28, -105), (18, 16, 12), dark)
-        oval((137, 0, -1), (8, 7, 57), ivory)
-        oval((140, 0, -57), (10, 9, 18), dark)
-        for part in parts[:3]:
-            x, y, z = part.triangles_center.T * 1000
-            spots = np.sin(x / 21 + np.cos(z / 13)) + np.cos(z / 22 + y**2 / 900)
-            part.visual.face_colors[spots > 0.28] = trimesh.visual.color.hex_to_rgba(dark)
     else:
         raise ValueError(f"Unknown tunnel model {model}")
     return parts
