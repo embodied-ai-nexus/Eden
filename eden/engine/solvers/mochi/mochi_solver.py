@@ -161,7 +161,10 @@ from eden.engine.solvers.mochi.soft import (
     kernel_rod_step_start,
     kernel_rod_store_ls_ref,
     kernel_rod_update_conv_weights,
+    kernel_shell_air_load,
     kernel_shell_assemble,
+    kernel_shell_converged,
+    kernel_shell_restart,
     kernel_shell_stage_start,
     kernel_soft_apply_increment,
     kernel_soft_assemble_elements,
@@ -337,6 +340,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         super().__init__(sim, options)
         self._options: MochiOptions = options
         self.aero = None
+        self._air_load = None
         self._air_surfaces = ()
         # The collision structure of the entities added so far, which `add_entity` keeps up to date as the RigidSolver
         # does its own: the KinematicSolver tracks the links, joints and visual geoms alone.
@@ -586,6 +590,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._options.aero is not None:
             from eden.engine.solvers.aero.aero_solver import AeroSolver
 
+            if self._options.aero.coupling == "strong":
+                if self.n_dofs or any(not e.is_shell for e in self._soft_entities):
+                    raise ValueError(
+                        "Strong AERO requires Mochi shells and fixed colliders. Bind moving links through native Genesis."
+                    )
+                if self._options.step_kernel not in ("auto", "pipeline"):
+                    raise ValueError("Strong AERO requires the pipeline step kernel.")
             self.aero = AeroSolver(
                 self._options.aero,
                 [e for e in self._soft_entities if e.is_shell],
@@ -1853,6 +1864,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         GPUs without device-side graph conditionals it replays its loop bodies from the host and runs at the
         pipeline's speed, while compiling as one module several times slower than the pipeline's kernels.
         """
+        if self.aero is not None and self.aero.strong:
+            return "pipeline"
         step_kernel = self._options.step_kernel
         if step_kernel != "auto":
             return step_kernel
@@ -2026,7 +2039,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.mochi_config.use_sleeping,
         )
         self._select_linear_arms()
+        if self.aero is not None and self.aero.strong:
+            # Native link predictors are available in the post-coupling hook.
+            return
         self._newton_solve()
+        self._finish_stage()
+
+    def _finish_stage(self):
         kernel_post_stage(
             self.dyn_state,
             self.dyn_info,
@@ -2255,6 +2274,16 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     assem_dres,
                     skip_ls_done,
                 )
+                if self._air_load is not None:
+                    kernel_shell_air_load(
+                        self._air_load,
+                        self.mochi_state,
+                        self.soft_info,
+                        self.soft_state,
+                        assem_obj,
+                        assem_res,
+                        skip_ls_done,
+                    )
             if self.n_rod_elems > 0:
                 kernel_rod_assemble(
                     self.mochi_info,
@@ -2422,6 +2451,34 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.mochi_info, self.mochi_state, self.island_state, self.rigid_config, True, self._errno
             )
 
+    def _solve_strong_air(self):
+        state = self.soft_state
+        fixed = qd_to_torch(state.verts_is_fixed, transpose=True, copy=True).bool()
+
+        def solve_shell(load, active):
+            self._air_load = load.contiguous()
+            kernel_reset_newton(self.mochi_state, self.rigid_config)
+            kernel_shell_restart(active.int(), self.mochi_state, state, False)
+            self._newton_solve()
+            if not kernel_shell_converged(self.mochi_state):
+                raise RuntimeError(
+                    "Mochi Newton solve failed during strong AERO coupling. Check Newton tolerances, precision and timestep."
+                )
+            kernel_soft_post_stage(self.mochi_state, self.soft_info, state, self.rigid_config)
+            return (
+                qd_to_torch(state.verts_pos, transpose=True, copy=True),
+                qd_to_torch(state.verts_vel, transpose=True, copy=True),
+            )
+
+        try:
+            self.aero.solve_strong(self.substep_dt, fixed, solve_shell)
+        except Exception:
+            kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, True)
+            raise
+        finally:
+            self._air_load = None
+        self._finish_stage()
+
     def _project_air(self):
         shells = self.aero.shells
 
@@ -2442,7 +2499,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def substep_post_coupling(self):
         if self.aero is not None:
-            self._project_air()
+            if self.aero.strong:
+                self._solve_strong_air()
+            else:
+                self._project_air()
         if self.is_active and self.n_dofs > 0:
             kernel_record_dofs_control_force(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
@@ -2493,6 +2553,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
             yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
             yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
+            if self.aero.strong:
+                yield ArrayItem("aero.sweeps", DataKind.STATE, self.aero.sweeps, envs_axis=0)
+                yield ArrayItem("aero.residual", DataKind.STATE, self.aero.residual, envs_axis=0)
             if self.aero.rigid is not None:
                 yield ArrayItem(
                     "aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse.movedim(0, -1), envs_axis=-1

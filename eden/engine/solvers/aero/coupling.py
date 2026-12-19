@@ -70,7 +70,8 @@ def project_interface(grid, air, points, normals, normal_speed, mobility_diagona
     z = r / diagonal
     p = z
     rz = (r * z).sum(-1, keepdim=True)
-    tol = grid.options.tolerance
+    # Re-evaluating the true slip from projected velocities adds roundoff.
+    tol = grid.options.tolerance * (0.5 if grid.options.coupling == "strong" else 1.0)
     for iteration in range(grid.options.iterations):
         active = r.abs().amax(1, keepdim=True) > tol
         if iteration % 4 == 0 and not active.any():

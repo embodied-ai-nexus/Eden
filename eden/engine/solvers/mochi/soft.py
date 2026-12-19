@@ -4093,3 +4093,58 @@ def kernel_pc_hash_build(
         rigid_config,
         skip_ls_done,
     )
+
+
+@qd.kernel
+def kernel_shell_air_load(
+    impulse: qd.types.ndarray(),
+    mochi_state: MochiState,
+    soft_info: MochiSoftInfo,
+    soft_state: MochiSoftState,
+    assem_obj: qd.template(),
+    assem_res: qd.template(),
+    skip_ls_done: qd.i32,
+):
+    """External work of a constant trial force, including line-search evaluations."""
+    for i_b, i_v in qd.ndrange(impulse.shape[0], impulse.shape[1]):
+        if func_is_env_active(i_b, mochi_state, skip_ls_done) and not soft_state.verts_is_fixed[i_v, i_b]:
+            force = (
+                qd.Vector([impulse[i_b, i_v, k] for k in qd.static(range(3))], dt=gs.qd_float)
+                / mochi_state.dt_stage[i_b]
+            )
+            if qd.static(assem_res):
+                func_add_soft_vec(mochi_state.res, i_v, i_b, -force, soft_info)
+            if qd.static(assem_obj):
+                dx = soft_state.verts_pos[i_v, i_b] - soft_state.verts_pos_stage_start[i_v, i_b]
+                qd.atomic_add(mochi_state.obj[i_b], -force.dot(dx))
+
+
+@qd.kernel
+def kernel_shell_restart(
+    active: qd.types.ndarray(),
+    mochi_state: MochiState,
+    soft_state: MochiSoftState,
+    rollback: qd.i32,
+):
+    """Restart Newton from the original stage without advancing history or moving pins twice."""
+    for i_b in range(active.shape[0]):
+        if not active[i_b]:
+            mochi_state.is_active[i_b] = False
+            mochi_state.status[i_b] = SOLVE_STATUS.CONVERGED
+    for i_v, i_b in qd.ndrange(soft_state.verts_pos.shape[0], active.shape[0]):
+        if active[i_b]:
+            x = soft_state.verts_pos_stage_start[i_v, i_b]
+            if not rollback and soft_state.verts_is_fixed[i_v, i_b]:
+                x = soft_state.verts_target[i_v, i_b]
+            soft_state.verts_pos[i_v, i_b] = x
+            soft_state.verts_vel[i_v, i_b] = soft_state.verts_vel_stage_start[i_v, i_b]
+
+
+@qd.kernel
+def kernel_shell_converged(mochi_state: MochiState) -> qd.i32:
+    # The derived status array is published only after the substep commits.
+    failed = 0
+    for i_b in range(mochi_state.status.shape[0]):
+        if mochi_state.status[i_b] != SOLVE_STATUS.CONVERGED:
+            failed += 1
+    return failed == 0
