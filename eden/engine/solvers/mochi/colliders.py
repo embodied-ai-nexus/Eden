@@ -8,6 +8,7 @@
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.sdf as gs_sdf
 import quadrants as qd
 from genesis.engine.solvers.rigid.data import GeomsInfo
 from genesis.utils.sdf import (
@@ -19,12 +20,26 @@ from genesis.utils.sdf import (
     func_true_sdf_and_grad,
 )
 
+from eden.engine._surface import require_members
 from eden.engine.solvers.mochi.data import COLLIDER_TYPE, MochiGeomsInfo
 
-# Bound of the gradient norm of a trilinear interpolant of a signed distance field: each partial derivative is an
-# interpolant of unit-bounded finite differences, so the gradient norm is at most sqrt(3). The extrapolation of
-# query_collider outside the grid keeps it: every clamped axis trades its interpolant partial for a component of one
-# unit vector.
+require_members(
+    __name__,
+    {
+        gs_sdf: (
+            "SDFInfo",
+            "_func_sdf_local",
+            "func_is_outside_sdf_grid",
+            "func_sdf_val_local",
+            "func_true_sdf",
+            "func_true_sdf_and_grad",
+        ),
+    },
+)
+
+# Conservative upper bound on the SDF grid gradient norm (coarse trilinear fallback has unit-bounded finite differences,
+# so norm <= sqrt(3); narrow-band quadratic B-spline tiles stay near 1). Extrapolation outside the grid preserves this:
+# every clamped axis trades its grid partial for a component of one unit vector.
 GRID_LIPSCHITZ = 1.7320508075688772
 
 
@@ -40,11 +55,11 @@ def query_collider(
     """Signed distance of a point (geom frame) to the collider geom and the gradient of the distance field.
 
     Returns whether the collider has a field to query, the signed distance and its gradient in the geom frame.
-    Analytic colliders return a unit gradient. Inside its grid, a grid collider returns the trilinear interpolant and
-    its exact gradient, whose norm is close to but not exactly one. Outside, it returns the upper bound of the distance
-    given by the value at the closest grid point plus the distance to it, so that contacts beyond the grid padding
-    (small geoms, wide penalty bands) keep a field continuous across the grid boundary. The gradient then points away
-    from the grid along the clamped axes.
+    Analytic colliders return a unit gradient. Inside its grid, a grid collider evaluates Genesis's sparse narrow-band
+    quadratic B-spline SDF (or coarse trilinear fallback) and its analytic gradient; geoms without a built grid fall
+    back to Genesis's local analytic SDF. Outside the grid, it returns the upper bound given by the value at the closest
+    grid point plus the distance to it, so that contacts beyond the grid padding (small geoms, wide penalty bands) keep
+    a field continuous across the grid boundary. The gradient then points away from the grid along the clamped axes.
     """
     is_valid = True
     sd = gs.qd_float(0.0)

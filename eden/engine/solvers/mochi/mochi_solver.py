@@ -2442,14 +2442,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if struct is not None:
                 is_state_struct = name in ("mochi_state", "soft_state", "island_state", "contact_state", "hit_readback")
                 for item in iter_data(self, name, getattr(type(struct), "kind", None)):
-                    if (
-                        is_state_struct
-                        and isinstance(item, ArrayItem)
-                        and len(item.array.shape) > 0
-                        and item.array.shape[-1] == self.n_envs_
-                    ):
-                        # Non-negative axis: `array.shape` omits vector/matrix element dims that the torch view appends.
-                        item = item._replace(envs_axis=len(item.array.shape) - 1)
+                    if isinstance(item, ArrayItem) and len(item.array.shape) > 0:
+                        if item.name in ("mochi_state.H_dense", "mochi_info.gravity"):
+                            item = item._replace(envs_axis=0)
+                        elif (
+                            is_state_struct and item.kind != DataKind.CONSTANT and item.array.shape[-1] == self.n_envs_
+                        ):
+                            # Non-negative axis: `array.shape` omits vector/matrix element dims that the torch view appends.
+                            item = item._replace(envs_axis=len(item.array.shape) - 1)
                     yield item
         # The render maps of the deformable surfaces, and the scratch of the render and of the graph step kernel
         for name in _CONSTANT_ARRAYS:

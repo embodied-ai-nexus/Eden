@@ -13,7 +13,7 @@ Genesis change; see :mod:`eden.engine.sensors.audio`.
 Deviations from upstream: ``enable_occlusion`` is dropped (upstream declares it and never reads it);
 ``attenuation`` is a ``Literal`` rather than a free ``str`` whose typos fell back to ``inverse``; the sample
 history lives on the context, not the microphone; and the link attachment goes through Genesis'
-``KinematicSensorMixin``, so ``pos_offset`` is link-local and ``set_pos_offset`` works as on any other sensor.
+``LinkPoseSensorMixin`` / ``KinematicSensorArrayMixin``, so ``pos_offset`` is link-local and ``set_pos_offset`` works as on any other sensor.
 
 Limitation: free-field propagation only — no occlusion, no reflections, no room response. A microphone behind a
 wall hears the source as if the wall were not there.
