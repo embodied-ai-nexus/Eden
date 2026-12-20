@@ -4096,6 +4096,48 @@ def kernel_pc_hash_build(
 
 
 @qd.kernel
+def kernel_shell_expand_bounds_air(
+    impulse: qd.types.ndarray(),
+    mochi_info: MochiInfo,
+    soft_info: MochiSoftInfo,
+    soft_state: MochiSoftState,
+    rigid_config: qd.template(),
+):
+    """Expand shell conservative bounds for the current trial air impulse, trial positions, and pin targets."""
+    dt = mochi_info.dt[None]
+    margin = mochi_info.broadphase_margin[None]
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_b, i_v in qd.ndrange(impulse.shape[0], impulse.shape[1]):
+        i_e = soft_info.verts_entity_idx[i_v]
+        if soft_state.verts_is_fixed[i_v, i_b]:
+            target = soft_state.verts_target[i_v, i_b]
+            for k in qd.static(range(3)):
+                qd.atomic_min(soft_state.entities_step_aabb_min[i_e, i_b][k], target[k] - margin)
+                qd.atomic_max(soft_state.entities_step_aabb_max[i_e, i_b][k], target[k] + margin)
+            continue
+        mass = soft_info.verts_mass[i_v]
+        if mass <= 0.0:
+            continue
+        imp = qd.Vector([impulse[i_b, i_v, k] for k in qd.static(range(3))], dt=gs.qd_float)
+        speed = soft_state.verts_vel_stage_start[i_v, i_b].norm() + imp.norm() / mass
+        speed = CONSERVATIVE_SPEED_SCALE * speed + CONSERVATIVE_MAX_ACCEL * dt
+        if soft_info.entities_has_gravity[i_e]:
+            speed += mochi_info.gravity[i_b].norm() * dt
+        pad = margin + speed * dt
+        pos_start = soft_state.verts_pos_stage_start[i_v, i_b]
+        pos_trial = soft_state.verts_pos[i_v, i_b]
+        for k in qd.static(range(3)):
+            qd.atomic_min(
+                soft_state.entities_step_aabb_min[i_e, i_b][k],
+                qd.min(pos_start[k] - pad, pos_trial[k] - margin),
+            )
+            qd.atomic_max(
+                soft_state.entities_step_aabb_max[i_e, i_b][k],
+                qd.max(pos_start[k] + pad, pos_trial[k] + margin),
+            )
+
+
+@qd.kernel
 def kernel_shell_air_load(
     impulse: qd.types.ndarray(),
     mochi_state: MochiState,

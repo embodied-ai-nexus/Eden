@@ -163,6 +163,7 @@ from eden.engine.solvers.mochi.soft import (
     kernel_rod_update_conv_weights,
     kernel_shell_air_load,
     kernel_shell_assemble,
+    kernel_shell_expand_bounds_air,
     kernel_shell_failure_flags,
     kernel_shell_restart,
     kernel_shell_stage_start,
@@ -2483,6 +2484,24 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         def solve_shell(load, active):
             self._air_load = load.contiguous()
             kernel_reset_newton(self.mochi_state, self.rigid_config)
+            if self.n_geoms > 0:
+                kernel_soft_conservative_bounds(
+                    self.mochi_state, self.mochi_info, self.soft_info, state, self.rigid_config
+                )
+                kernel_shell_expand_bounds_air(
+                    self._air_load, self.mochi_info, self.soft_info, state, self.rigid_config
+                )
+                kernel_soft_broadphase(
+                    self.dyn_state,
+                    self.dyn_info,
+                    self.mochi_info,
+                    self.mochi_state,
+                    self.contact_state,
+                    self.soft_info,
+                    state,
+                    self.rigid_config,
+                    self._errno,
+                )
             kernel_shell_restart(active.int(), self.mochi_state, state, self.rigid_config, False)
             self._newton_solve()
             failure = kernel_shell_failure_flags(self.mochi_state, self.rigid_config)

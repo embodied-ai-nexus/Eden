@@ -400,6 +400,56 @@ def test_strong_moving_pins_and_newton_failure_rollback():
         failing.destroy()
 
 
+def test_strong_refreshes_broadphase_for_air_driven_box_contact():
+    # Unforced combined reach for a fixed Box is 2 * margin + 400 * dt^2 + penalty_threshold
+    # = 2 * 0.0005 + 0.0016 + 0.001 = 3.6 mm < gap (4.2 mm). Only per-sweep broadphase refresh
+    # discovers the box contact on step 0 when the upward gust drives the sheet into it.
+    gap = 0.0042
+    options = AeroOptions(
+        coupling="strong",
+        coupling_iterations=48,
+        coupling_tolerance=5e-4,
+        resolution=(12, 12, 12),
+        spacing=0.025,
+        origin=(-0.15, -0.15, -0.15),
+        iterations=64,
+        tolerance=1e-5,
+    )
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0, 0, 0)),
+        mochi_options=MochiOptions(
+            aero=options,
+            broadphase_margin=0.0005,
+            n_newton_iterations=24,
+            newton_abs_tol=0.06,
+            linear_tolerance_strategy="constant",
+        ),
+        show_viewer=False,
+    )
+    scene.add_entity(
+        gs.morphs.Box(size=(0.20, 0.20, 0.04), pos=(0.0, 0.0, gap + 0.02), fixed=True),
+        material=Rigid(penalty_coefficient=1e6),
+    )
+    sheet = scene.add_entity(
+        gs.morphs.Mesh(file=grid_sheet_file((0.1, 0.1), (4, 4)), pos=(0.0, 0.0, 0.0)),
+        material=Shell(E=1e5, rho=80, thickness=0.001, penalty_coefficient=1e6, collider_type="none", mass_damping=1.0),
+    )
+    try:
+        scene.build(n_envs=1)
+        aero = scene.mochi_solver.aero
+        aero.grid.velocity[:, 2] = 3.0
+        initial = sheet.get_vertices_position().clone()
+        scene.step()
+        assert int(scene.mochi_solver.soft_state.n_pairs.to_numpy()[0]) == 1
+        assert sheet.get_vertices_contact_force()[0, :, 2].sum() < 0
+        assert aero.residual.item() <= options.coupling_tolerance
+        torch.testing.assert_close(
+            (sheet.get_vertices_position() - initial) / DT, sheet.get_vertices_velocity(), atol=1e-5, rtol=1e-4
+        )
+    finally:
+        scene.destroy()
+
+
 def test_comparison_frame_uses_saved_trajectories():
     from examples.recipes.physics._strong_video import frame
 
