@@ -78,12 +78,14 @@ def test_actuator_flux_and_partial_reset(kind, sign):
     assert g.divergence(g.advance(0.002)).abs().max() < 1e-10
 
 
-def test_moving_and_paired_sources():
+@pytest.mark.parametrize("transport", ["donor", "muscl"])
+def test_moving_and_paired_sources(transport):
     jet = AirSource(kind="jet", center=(-0.05, 0, 0), radius=0.03, speed=1)
     sink = AirSource(kind="suction", center=(0.05, 0, 0), radius=0.03, speed=1)
-    g = grid()
+    g = grid(transport=transport)
     g.set_sources((jet, sink))
     d = g.divergence(g.advance(0.001))
+    torch.testing.assert_close(d, g.target_divergence.expand_as(d), rtol=0, atol=1e-10)
     assert d[:, 2].mean() > 0 and d[:, 7].mean() < 0
     assert d.mean().abs() < 1e-12
     g.set_sources([jet.model_copy(update={"center": sink.center})])

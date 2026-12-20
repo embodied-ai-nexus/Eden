@@ -90,18 +90,22 @@ class MACGrid:
             step = h[:, None, None, None, None]
             projected = self._stage(u, step, nu)
             if high_order:
-                projected = 0.5 * (u + self._stage(projected, step, nu))
+                projected = self._stage(projected, step, nu, initial=u)
             u = torch.where(step > 0, projected, u)
             remaining -= h
             if not (remaining > 0).any():
                 return u
         raise RuntimeError("AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles.")
 
-    def _stage(self, u, step, nu):
+    def _stage(self, u, step, nu, initial=None):
         delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
         trial = u + (step / self.dx) * delta
         if self.rate is not None:
             trial = (trial + step * self.drive) / (1 + step * self.rate)
+        if initial is not None:
+            # Project the combination. Moving a jet can change the prescribed
+            # divergence between steps, so the old velocity may violate it.
+            trial = 0.5 * (initial + trial)
         return self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
 
     def _periodic_transport(self, u, nu):
