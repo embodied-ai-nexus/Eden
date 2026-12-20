@@ -25,14 +25,14 @@ def scene_for(options):
     )
 
 
-def sheet_scene(budget=32, depth=0, layered=False, sampling="vertex"):
+def sheet_scene(budget=32, depth=0, layered=False, sampling="vertex", flow=False):
     scene = scene_for(
         AeroOptions(
             coupling="strong",
             coupling_iterations=budget,
             anderson_depth=depth,
             shell_sampling=sampling,
-            transport="particles" if sampling == "centroid" else "donor",
+            transport="flowmap" if flow else "particles" if sampling == "centroid" else "donor",
             resolution=(12, 12, 12),
             spacing=0.025,
             origin=(-0.15, -0.15, -0.15),
@@ -57,9 +57,12 @@ def sheet_scene(budget=32, depth=0, layered=False, sampling="vertex"):
     return scene, sheet
 
 
-@pytest.mark.parametrize(("depth", "sampling"), [(0, "vertex"), (8, "vertex"), (8, "centroid")])
-def test_strong_checkpoint_and_pins(depth, sampling):
-    scene, sheet = sheet_scene(depth=depth, sampling=sampling)
+@pytest.mark.parametrize(
+    ("depth", "sampling", "flow"),
+    [(0, "vertex", False), (8, "vertex", False), (8, "centroid", False), (8, "centroid", True)],
+)
+def test_strong_checkpoint_and_pins(depth, sampling, flow):
+    scene, sheet = sheet_scene(depth=depth, sampling=sampling, flow=flow)
     try:
         aero = scene.mochi_solver.aero
         u = aero.grid.velocity
@@ -82,11 +85,16 @@ def test_strong_checkpoint_and_pins(depth, sampling):
         torch.testing.assert_close(aero.slip, measured, rtol=1e-5, atol=2e-7)
         assert measured.abs().max() <= aero.grid.options.coupling_tolerance
         saved = scene.get_state()
+        if flow:
+            history = [t.clone() for t in aero.grid.maps.state]
         prior = [t.clone() for t in (aero.sweeps, aero.residual, aero.impulse, u)]
         scene.step()
         expected = sheet.get_vertices_position().clone()
         u[1].fill_(0.12)
         scene.reset(state=saved, envs_idx=[0])
+        if flow:
+            for current, prior_map in zip(aero.grid.maps.state, history):
+                torch.testing.assert_close(current[0], prior_map[0])
         for t, ref in zip((aero.sweeps, aero.residual, aero.impulse, u), prior):
             torch.testing.assert_close(t[0], ref[0])
         assert (u[1] == 0.12).all()

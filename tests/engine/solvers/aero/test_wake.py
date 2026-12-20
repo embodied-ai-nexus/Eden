@@ -31,7 +31,7 @@ def vortex_error(method, device="cpu", steps=32):
 
     grid.velocity.copy_(exact(0))
     for _ in range(steps):
-        grid.velocity = grid.advance(1 / 128)
+        grid.commit(grid.advance(1 / 128))
     reference = exact(steps / 128)
     wake = reference - reference.mean((2, 3, 4), keepdim=True)
     u = grid.velocity
@@ -153,3 +153,9 @@ def test_particle_vortex_after_four_periods():
     error, energy = vortex_error("particles", steps=512)
     assert error < 0.06
     assert 0.98 < energy < 1.01
+
+
+def test_flowmap_vortex():
+    error, energy = vortex_error("flowmap")
+    assert error < 0.012
+    assert 0.995 < energy < 1.005

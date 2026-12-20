@@ -40,8 +40,14 @@ class AeroOptions(BaseModel):
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0)
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
-    transport: Literal["donor", "muscl", "particles"] = "donor"
-    """Donor-cell Euler, projected MUSCL RK2, or remeshed momentum particles."""
+    transport: Literal["donor", "muscl", "particles", "flowmap"] = "donor"
+    """Donor-cell Euler, MUSCL RK2, remeshed particles or persistent forward flow maps."""
+    map_steps: int = Field(default=3, ge=2, le=4)
+    """Rebase the map after this many CFL steps to stay inside the periodic halo."""
+    octree_depth: int = Field(default=0, ge=0, le=6)
+    """Maximum dyadic subdivision depth for adaptive finite-volume pressure. Zero disables it."""
+    octree_threshold: PositiveFloat = 0.03
+    """Refine where the local velocity range exceeds this value in m/s."""
     shell_sampling: Literal["vertex", "centroid"] = "vertex"
     """Enforce free slip at shell vertices or at each triangle centroid."""
     interface_kernel: Literal["linear", "peskin3"] = "linear"

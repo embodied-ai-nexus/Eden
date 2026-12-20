@@ -181,14 +181,14 @@ class SharedRigidAero(RigidBoundaries):
     def _project_air(self):
         points, normals, blocks = self.gather()
         air, projected, impulse, slip = project_bodies(
-            self.grid, self.grid.advance(self.scene.dt), points, normals, blocks
+            self.grid, self.grid.advance(self.scene.dt, (points,)), points, normals, blocks
         )
         if not torch.isfinite(slip).all() or slip.abs().max() > self.grid.options.tolerance:
             raise RuntimeError(
                 f"Rigid AERO slip reached {slip.abs().max().item():.3g} m/s. Increase iterations or space samples farther apart."
             )
         self.apply(projected, impulse, slip)
-        self.grid.velocity.copy_(air)
+        self.grid.commit(air)
 
 
 class RigidAero(SharedRigidAero):

@@ -93,8 +93,10 @@ class MovingPatch:
         # stationary, then remove the interpolation divergence.
         _copy_overlap(fine, fine.velocity, incoming, 2 * shift, interior=True)
         fine.velocity.copy_(fine.project(incoming))
-        coarse.velocity = outer
+        coarse.commit(outer)
         if not shift.any():
             return
         for level in (fine, coarse):
+            if level.maps is not None:
+                level.maps.shift(shift if level is coarse else 2 * shift)
             level.options = level.options.model_copy(update={"origin": tuple(level.options.origin + shift * coarse.dx)})

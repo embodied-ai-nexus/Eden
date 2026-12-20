@@ -138,6 +138,8 @@ def follow(grid, center):
             dst = dst.narrow(axis, max(-int(delta), 0), length)
         dst.copy_(src)
     grid.velocity.copy_(grid.box.project(moved))
+    if grid.maps is not None:
+        grid.maps.shift(shift)
     grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
 
 
@@ -150,6 +152,7 @@ def simulate(
     adaptive=False,
     fine_landing=False,
     sampling="vertex",
+    octree_depth=0,
 ):
     data = run(
         case,
@@ -159,12 +162,15 @@ def simulate(
         adaptive,
         fine_landing=fine_landing,
         sampling=sampling,
+        octree_depth=octree_depth,
         fine=card_steps == 103 and case in ("card", "flutter"),
     )
     if case in ("card", "flutter"):
         # A separate short solve resolves the first ten coupled steps without
         # changing dt mid-flight or interpolating the much coarser movie.
-        probe = run(case, samples, card_kernel, transport, adaptive, release=True, sampling=sampling)
+        probe = run(
+            case, samples, card_kernel, transport, adaptive, release=True, sampling=sampling, octree_depth=octree_depth
+        )
         _, v = trajectory(probe)
         data.update(
             release_time=probe["time"],
@@ -176,7 +182,17 @@ def simulate(
 
 
 def run(
-    case, samples, card_kernel, transport, adaptive, *, release=False, fine=False, fine_landing=False, sampling="vertex"
+    case,
+    samples,
+    card_kernel,
+    transport,
+    adaptive,
+    *,
+    release=False,
+    fine=False,
+    fine_landing=False,
+    sampling="vertex",
+    octree_depth=0,
 ):
     import genesis as gs
 
@@ -198,14 +214,16 @@ def run(
         spacing=h,
         transport=transport,
         shell_sampling=sampling,
+        octree_depth=octree_depth,
         max_subcycles=128 if transport != "donor" else 32,
         interface_kernel=card_kernel if card else ("peskin3" if case == "plane" else "linear"),
         origin=origin,
         anderson_depth=0 if card else 8,
         coupling="strong",
-        iterations=120,
+        # Adaptive pressure can require more interface iterations near contact.
+        iterations=320 if octree_depth and case == "landing" else 120,
         tolerance=1e-7,
-        coupling_iterations=180,
+        coupling_iterations=480 if octree_depth and case == "landing" else 180,
         coupling_tolerance=1e-5 if release or fine else 0.002,
         boundaries=("open",) * 4 + ("wall" if case == "landing" else "open", "open"),
     )
@@ -258,12 +276,15 @@ def run(
             aero = scene.mochi_solver.aero
             patch = MovingPatch(aero.grid) if adaptive and case != "landing" else None
             sweeps = []
+            leaf_counts = []
             residuals = []
             intervals = samples if fine else 2 * samples
             for i in range(11 if release else intervals + 1):
                 if i:
                     for _ in range(subdivisions):
                         scene.step()
+                        if aero.grid.tree is not None:
+                            leaf_counts.append(aero.grid.tree.counts[0])
                         if card and not release:
                             vx = sheet.get_vertices_velocity()[0, :, 0]
                             drift.append(float((vx * aero.mass).sum() / aero.mass.sum()))
@@ -289,6 +310,7 @@ def run(
                 density=sheet.shell_density,
                 sweeps=np.array(sweeps),
                 residuals=np.array(residuals),
+                **({"octree_leaves": np.array(leaf_counts)} if leaf_counts else {}),
                 **{k: np.asarray(v) for k, v in zip(("time", "vertices", "velocity", "contact"), zip(*records))},
             )
         finally:
@@ -355,6 +377,8 @@ def measure(case, data):
     if not all(np.isfinite(a).all() for a in (t, x, center, v)):
         raise ValueError("Non-finite trajectory")
     result = dict(case=case, duration_s=float(t[-1]), drop_m=float(center[0, 2] - center[-1, 2]))
+    if "octree_leaves" in data:
+        result["mean_octree_leaves"] = float(np.mean(data["octree_leaves"]))
     if "sweeps" in data:
         result.update(max_sweeps=int(data["sweeps"].max()), max_residual_m_s=float(data["residuals"].max()))
     if case == "plane":
@@ -401,6 +425,7 @@ def measure(case, data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--octree-depth", type=int, default=0, help="Maximum octree subdivision depth (0 disables)")
     parser.add_argument("--case", choices=(*CASES, "all"), default="card", help="Benchmark to run")
     parser.add_argument(
         "--adaptive",
@@ -414,7 +439,10 @@ def main():
         "--sampling", choices=("vertex", "centroid"), default="vertex", help="Air contact locations on the sheet"
     )
     parser.add_argument(
-        "--transport", choices=("donor", "muscl", "particles"), default="donor", help="Air momentum transport"
+        "--transport",
+        choices=("donor", "muscl", "particles", "flowmap"),
+        default="donor",
+        help="Air momentum transport",
     )
     parser.add_argument(
         "--card-steps",
@@ -458,6 +486,7 @@ def main():
                 args.adaptive,
                 args.fine_landing,
                 args.sampling,
+                args.octree_depth,
             )
         report = json.dumps(measure(case, data), indent=2, allow_nan=False)
         print(report)

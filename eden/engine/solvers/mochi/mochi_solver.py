@@ -2472,7 +2472,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
 
         try:
-            self.aero.solve_strong(self.substep_dt, fixed, solve_shell)
+            surfaces = ()
+            if self.aero.grid.tree is not None:
+                surfaces = (qd_to_torch(state.verts_pos, transpose=True, copy=True),)
+            self.aero.solve_strong(self.substep_dt, fixed, solve_shell, surfaces)
         except Exception:
             kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, True)
             raise
@@ -2552,6 +2555,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         yield from super().data
         if getattr(self, "aero", None) is not None:
             yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
+            if self.aero.grid.maps is not None:
+                for name, field in zip(("displacement", "reference", "deposit", "age"), self.aero.grid.maps.state):
+                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field.movedim(0, -1), envs_axis=-1)
             yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
             yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
             if self.aero.strong:

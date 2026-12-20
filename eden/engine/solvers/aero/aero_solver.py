@@ -118,15 +118,16 @@ class AeroSolver:
             # velocities now so sensors and the next substep see the correction.
             self.rigid.scene.rigid_solver.refresh_forward_kinematics(None)
             impulse, slip = impulse[:, count:], slip[:, count:]
-        self.grid.velocity.copy_(air)
+        self.grid.commit(air)
         self.impulse.copy_(impulse)
         self.slip.copy_(slip)
 
     @torch.no_grad()
     def step(self, dt, position, velocity, fixed):
         inv_mass = (~fixed).to(velocity.dtype) / self.mass
-        predicted = self.grid.advance(dt)
         rigid = self.rigid.gather() if self.rigid is not None else None
+        surfaces = (position,) if rigid is None else (position, rigid[0])
+        predicted = self.grid.advance(dt, surfaces)
         air, projected, impulse, slip, velocities = self._project(
             predicted, position, velocity, self._normals(position), inv_mass, rigid
         )
@@ -134,7 +135,7 @@ class AeroSolver:
         return projected
 
     @torch.no_grad()
-    def solve_strong(self, dt, fixed, solve_shell):
+    def solve_strong(self, dt, fixed, solve_shell, surfaces=()):
         """Partitioned implicit solve with per-environment Aitken or Anderson mixing.
 
         At trial load L, Mochi returns v(L). Approximate its response to the
@@ -143,8 +144,8 @@ class AeroSolver:
         The Newton solve itself always uses Mochi's consistent mass.
         """
         options = self.grid.options
-        predicted = self.grid.advance(dt)
         rigid = self.rigid.gather() if self.rigid is not None else None
+        predicted = self.grid.advance(dt, surfaces if rigid is None else (*surfaces, rigid[0]))
         mobility = (~fixed).to(predicted.dtype) / self.mass
         weight = mobility.unsqueeze(-1)
         load = self.impulse.clone()

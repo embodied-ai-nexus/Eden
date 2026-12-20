@@ -9,8 +9,9 @@ import math
 import torch
 
 from eden.engine.solvers.aero.boundaries import OpenBox, limited_slope
+from eden.engine.solvers.aero.octree import Octree
 from eden.engine.solvers.aero.options import AeroOptions
-from eden.engine.solvers.aero.particles import FaceParticles
+from eden.engine.solvers.aero.particles import FaceParticles, FlowMaps
 from eden.engine.solvers.aero.sources import source_fields
 
 
@@ -30,6 +31,10 @@ class MACGrid:
         )
         self.box = OpenBox(options, self.velocity) if options.boundaries is not None else None
         self.particles = FaceParticles(self) if options.transport == "particles" else None
+        self.maps = FlowMaps(self) if options.transport == "flowmap" else None
+        if self.maps is not None:
+            self.particles = self.maps
+        self.tree = Octree(self) if options.octree_depth else None
         self.set_sources(options.sources)
         if self.box is not None:
             self.velocity = self.box.project(self.velocity, self.target_divergence)
@@ -46,6 +51,8 @@ class MACGrid:
     def set_sources(self, sources):
         """Replace actuators for subsequent advances, including moving nozzles."""
         sources = tuple(sources)
+        if sources and self.tree is not None:
+            raise ValueError("Octree projection does not support sources.")
         if sources:
             self.rate, self.drive, self.target_divergence = source_fields(self.options, sources, self.velocity)
         else:
@@ -54,6 +61,8 @@ class MACGrid:
         self.sources = sources
 
     def reset(self, idx):
+        if self.maps is not None:
+            self.maps.reset(idx)
         wind = self.velocity.new_tensor(self.options.wind).view(1, 3, 1, 1, 1)
         if self.box is not None:
             wind = self.box.project(wind, self.target_divergence)
@@ -74,11 +83,22 @@ class MACGrid:
         gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
         return velocity - gradient / self.dx
 
-    def advance(self, dt):
+    def commit(self, velocity):
+        self.velocity.copy_(velocity)
+        if self.maps is not None:
+            for dst, src in zip(self.maps.state, self.maps.pending):
+                dst.copy_(src)
+            self.maps.pending = None
+
+    def advance(self, dt, surfaces=()):
         """Momentum transport and explicit diffusion with bounded CFL substeps."""
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = self.velocity
+        if self.tree is not None:
+            self.tree.protect(self.options.origin, surfaces)
+        if self.maps is not None:
+            self.maps.pending = self.maps.state
         nu = self.options.viscosity
         # Each environment owns its CFL clock. Completed rows must also skip
         # subsequent projections so their roundoff is independent of the batch.
@@ -113,6 +133,8 @@ class MACGrid:
             # Project the combination. Moving a jet can change the prescribed
             # divergence between steps, so the old velocity may violate it.
             trial = 0.5 * (initial + trial)
+        if self.tree is not None:
+            trial = self.tree.project(trial)
         return self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
 
     def _periodic_transport(self, u, nu):
