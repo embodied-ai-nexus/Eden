@@ -118,8 +118,9 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         through normal damping; the explicit form is cheaper and smoother. Defaults to False.
     boundary_element_type : str, optional
         Quadrature rule placing contact sample points on the collision triangles: "P1Q1" (centroid), "P1Q3" (3 points
-        per triangle, degree 2), "P1Q6" (6 points, degree 4). More points resolve contact patches better at a
-        proportional cost. Defaults to "P1Q3".
+        per triangle, degree 2), "P1Q6" (6 points, degree 4), or "vertex" (the three corners, degree 1).
+        Use the vertex rule for thin sheets contacting planes. It can miss contacts in triangle interiors.
+        More points improve patch resolution at a proportional cost. Defaults to "P1Q3".
     equality_stiffness : float, optional
         Stiffness of the penalty enforcing the equality constraints of the articulations (connect, weld and joint
         couplings; loop closures): the constraint violation is penalized by `0.5 * k * |c|^2`. Defaults to 1e6.
@@ -228,7 +229,7 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     friction_with_collider_normal: StrictBool = True
     fade_friction: StrictBool = True
     implicit_normal_force_for_dissipation: StrictBool = False
-    boundary_element_type: Literal["P1Q1", "P1Q3", "P1Q6"] = "P1Q3"
+    boundary_element_type: Literal["P1Q1", "P1Q3", "P1Q6", "vertex"] = "P1Q3"
     equality_stiffness: PositiveFloat = 1e6
     equality_damping: NonNegativeFloat = 0.0
     max_contact_pairs_per_env: PositiveInt | None = None

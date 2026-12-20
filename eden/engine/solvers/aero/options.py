@@ -41,6 +41,9 @@ class AeroOptions(BaseModel):
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
     coupling: Literal["split", "strong"] = "split"
+    anderson_depth: int = Field(
+        default=0, ge=0, le=16, description="Strong coupling load history. Zero selects Aitken relaxation."
+    )
     coupling_iterations: PositiveInt = 32
     coupling_tolerance: PositiveFloat = 1e-4
     iterations: PositiveInt = 24
@@ -53,6 +56,8 @@ class AeroOptions(BaseModel):
 
     @model_validator(mode="after")
     def check_boundaries(self):
+        if self.anderson_depth and self.coupling != "strong":
+            raise ValueError("Anderson mixing requires strong coupling.")
         if self.boundaries is None:
             if any(self.inlet_velocity) or any(s.kind != "fan" for s in self.sources):
                 raise ValueError("Inlets, jets and suction require an open face.")

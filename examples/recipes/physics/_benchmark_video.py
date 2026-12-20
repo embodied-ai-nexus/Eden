@@ -41,6 +41,7 @@ def frames(case, data):
         result = f"Glide ratio   {value:.3f}" if value is not None else "Flight incomplete"
     elif case == "landing":
         label, signal, unit = "Minimum gap", x[:, :, 2].min(1) * 1000, "mm"
+        subtitle += f"   /   Minimum gap {signal.min():+.3f} mm"
         value = stats["first_contact_s"]
         reference = f"V6a   First pair   {string['first_contact_s']} s"
         result = f"First contact   {value:.4f} s" if value is not None else "No contact recorded"
@@ -70,6 +71,19 @@ def frames(case, data):
             draw.line(list(map(tuple, p)), fill=color, width=width, joint="curve")
 
         text(72, 60, "EDEN    /    MOCHI + AERO       " + number, 25, CYAN)
+        if "sweeps" in data:
+            text(680, 60, "STRONG COUPLING", 25, CYAN)
+            if i:
+                end = i * len(data["sweeps"]) // (len(t) - 1)
+                text(
+                    1190,
+                    930,
+                    f"Step {end}    /    {data['sweeps'][end - 1]} sweeps    /    Residual {1000 * data['residuals'][end - 1]:.2f} mm/s",
+                    24,
+                    MUTED,
+                )
+        if case == "landing" and data["contact"][i]:
+            text(915, 60, "CONTACT", 25, GOLD)
         text(72, 132, title, 60)
         text(74, 202, subtitle, 30, MUTED)
         text(925, 135, f"{t[i]:.4f} s", 38, GOLD)
@@ -109,6 +123,10 @@ def frames(case, data):
         draw.ellipse((u - 9, v - 9, u + 9, v + 9), fill=GOLD)
         text(1250, 615, f"{label}    {signal[i]:+.2f} {unit}", 31)
         line([(1270, 830), (1780, 830)], MUTED)
+        if "extended" in stats:
+            boundary = 1270 + 510 * 0.5 / t[-1]
+            line([(boundary, 674), (boundary, 829)], MUTED)
+            text(boundary - 24, 855, "0.5 s", 21, MUTED)
         line(graph[: i + 1], GOLD, 4)
         text(1250, 855, "0 s", 21, MUTED)
         text(1720, 855, f"{t[-1]:.2f} s", 21, MUTED)

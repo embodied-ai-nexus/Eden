@@ -34,6 +34,8 @@ from eden.engine.solvers.mochi.newton import func_is_env_active
 # Barycentric coordinates and reference weights (integrating to 1/2, the reference triangle area) of the triangle
 # quadrature rules placing the contact samples: centroid, degree-2 and degree-4 (Dunavant) rules.
 TRIANGLE_QUADRATURES = {
+    # Degree-one vertex quadrature catches corners that interior samples miss against planes.
+    "vertex": (np.eye(3), np.full(3, 1 / 6)),
     "P1Q1": (np.array([[1 / 3, 1 / 3, 1 / 3]]), np.array([0.5])),
     "P1Q3": (
         np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]]),

@@ -25,11 +25,12 @@ def scene_for(options):
     )
 
 
-def sheet_scene(budget=32):
+def sheet_scene(budget=32, depth=0):
     scene = scene_for(
         AeroOptions(
             coupling="strong",
             coupling_iterations=budget,
+            anderson_depth=depth,
             resolution=(12, 12, 12),
             spacing=0.025,
             origin=(-0.15, -0.15, -0.15),
@@ -45,8 +46,9 @@ def sheet_scene(budget=32):
     return scene, sheet
 
 
-def test_strong_checkpoint_and_pins():
-    scene, sheet = sheet_scene()
+@pytest.mark.parametrize("depth", [0, 8])
+def test_strong_checkpoint_and_pins(depth):
+    scene, sheet = sheet_scene(depth=depth)
     try:
         aero = scene.mochi_solver.aero
         u = aero.grid.velocity
@@ -169,3 +171,26 @@ def test_comparison_frame_uses_saved_trajectories():
         data[mode + "_air"] = np.ones((1, 2, 24, 28))
         data[mode + "_stats"] = np.zeros((1, 5))
     assert frame(data, "gust", 0).size == (1920, 1080)
+
+
+def test_anderson_requires_strong_coupling():
+    with pytest.raises(ValueError, match="requires strong coupling"):
+        AeroOptions(anderson_depth=3)
+
+
+def test_anderson_mixing_does_not_cross_environments():
+    from collections import deque
+
+    from eden.engine.solvers.aero.aero_solver import _mix_load
+
+    history = deque(maxlen=3)
+    isolated = deque(maxlen=3)
+    load = torch.zeros((2, 2, 3), dtype=torch.float64)
+    for _ in range(6):
+        # Identical residuals test regularization. One environment has converged.
+        delta = torch.full_like(load, 1e-5)
+        delta[1] = 0
+        single = _mix_load(isolated, load[:1], delta[:1])
+        load = _mix_load(history, load, delta)
+        torch.testing.assert_close(load[:1], single)
+        assert not load[1].any()

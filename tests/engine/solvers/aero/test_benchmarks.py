@@ -81,3 +81,52 @@ def test_longer_flight_preserves_string_window():
     stats = measure("flutter", data)
     assert stats["regime"] == "transient"
     assert stats["extended"]["regime"] == "tumble"
+
+
+def test_follow_preserves_world_samples_without_wrapping():
+    import torch
+
+    from eden.engine.solvers.aero import AeroOptions
+    from eden.engine.solvers.aero.air import MACGrid
+    from examples.recipes.physics.aero_benchmarks import follow
+
+    air = AeroOptions(origin=(0, 0, 0), resolution=(8, 8, 8), spacing=0.01, boundaries=("open",) * 6)
+    grid = MACGrid(air, 1, device="cpu", dtype=torch.float64)
+    # A closed circulation through four cells is already divergence free.
+    grid.velocity[0, 0, 4, 3, 4] = 1
+    grid.velocity[0, 0, 4, 4, 4] = -1
+    grid.velocity[0, 1, 4, 4, 4] = 1
+    grid.velocity[0, 1, 3, 4, 4] = -1
+    assert not grid.divergence(grid.velocity).any()
+    start = grid.velocity.clone()
+    follow(grid, np.array([0.05, 0.02, 0.06]))
+    np.testing.assert_allclose(grid.options.origin, [0.01, -0.02, 0.02])
+    torch.testing.assert_close(grid.velocity, torch.roll(start, (-1, 2, -2), dims=(2, 3, 4)))
+    follow(grid, np.array([0.12, 0.02, 0.06]))
+    assert not grid.velocity.any()
+
+
+def test_folded_wings_have_mirrored_non_degenerate_panels():
+    mesh, _ = paper("plane")
+    assert mesh.is_winding_consistent
+    assert mesh.area_faces.min() > 0
+    # Every wing triangle must have a reflected partner across the keel.
+    centers = mesh.triangles_center
+    reflected = centers * [1, -1, 1]
+    assert np.linalg.norm(centers[:, None] - reflected, axis=2).min(axis=1).max() < 1e-10
+
+
+def test_vertex_contact_rule_detects_a_crossing_corner():
+    from eden.engine.solvers.mochi.contact import TRIANGLE_QUADRATURES
+    from eden.engine.solvers.mochi.soft import build_soft_samples
+
+    xyz = np.array([[0.0, 0.0, -0.0002], [1.0, 0.0, 0.001], [0.0, 1.0, 0.001]])
+    face = np.array([[0, 1, 2]])
+    indices, bary, weight = build_soft_samples(xyz, face, *TRIANGLE_QUADRATURES["vertex"])
+    points = (xyz[indices] * bary[..., None]).sum(1)
+    np.testing.assert_allclose(points, xyz)
+    assert points[:, 2].min() < 0
+    area = np.linalg.norm(np.cross(xyz[1] - xyz[0], xyz[2] - xyz[0])) / 2
+    np.testing.assert_allclose(weight, np.full(3, area / 3))
+    interior, _ = TRIANGLE_QUADRATURES["P1Q3"]
+    assert (interior @ xyz[:, 2]).min() > 0

@@ -102,4 +102,14 @@ and other solvers can already have advanced. Try a smaller timestep and check
 the indicated solver's iteration budget. Tight Newton tolerances can be
 unattainable in single precision.
 
+## Accelerating the interface solve
+
+For stiff shells or closely spaced folds, set `anderson_depth=8` in
+`AeroOptions(coupling="strong", ...)`. Each environment mixes its own recent
+load predictions by minimizing the residual of their affine combination.
+The history starts empty at every substep. Convergence still requires a
+fresh shell solve and air projection at the proposed load. Depth zero
+keeps the default Aitken relaxation. Larger histories cost extra storage
+and a small dense solve per iteration.
+
 See [Paper flight and landing benchmarks](aero-benchmarks.md) for free-flight and contact measurements.

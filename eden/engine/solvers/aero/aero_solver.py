@@ -5,11 +5,32 @@ MAC grid imposes free slip on shells and sampled native links. Split mode correc
 velocities after the predictor. Strong mode iterates on the same backward Euler stage.
 """
 
+from collections import deque
+
 import numpy as np
 import torch
 
 from eden.engine.solvers.aero.air import MACGrid
 from eden.engine.solvers.aero.coupling import exchange
+
+
+def _mix_load(history, load, delta):
+    """Damped Anderson mixing of interface impulses, independently per environment."""
+    trial = load + 0.7 * delta
+    if history:
+        # Minimize the norm of the affine combination of residuals relative
+        # to the current iterate. Regularize nearly dependent histories.
+        diffs = torch.stack([(d - delta).flatten(1) for d, _ in history], dim=1)
+        gram = diffs @ diffs.mT
+        scale = gram.diagonal(dim1=1, dim2=2).amax(1).clamp_min(torch.finfo(load.dtype).eps ** 2)
+        gram.diagonal(dim1=1, dim2=2).add_(1e-5 * scale[:, None])
+        coeff = torch.linalg.solve(gram, diffs @ delta.flatten(1).unsqueeze(2))
+        past = torch.stack([(t - trial).flatten(1) for _, t in history], dim=1)
+        mixed = trial - (past.mT @ coeff).view_as(trial)
+    else:
+        mixed = trial
+    history.append((delta, trial))
+    return mixed
 
 
 class AeroSolver:
@@ -105,7 +126,7 @@ class AeroSolver:
 
     @torch.no_grad()
     def solve_strong(self, dt, fixed, solve_shell):
-        """Partitioned implicit solve with per-environment Aitken relaxation.
+        """Partitioned implicit solve with per-environment Aitken or Anderson mixing.
 
         At trial load L, Mochi returns v(L). Approximate its response to the
         next load J by v(L) + W (J - L). This gives the same interface system
@@ -120,6 +141,7 @@ class AeroSolver:
         load = self.impulse.clone()
         sweeps = torch.zeros_like(self.sweeps)
         omega = torch.full_like(self.residual, 0.7)
+        history = deque(maxlen=options.anderson_depth)
         previous = None
         n = load.size(1)
         for k in range(options.coupling_iterations):
@@ -143,6 +165,10 @@ class AeroSolver:
                 self.sweeps.copy_(sweeps)
                 self.residual.copy_(error)
                 return
+            if options.anderson_depth:
+                mixed = _mix_load(history, load, delta)
+                load = torch.where((sweeps == 0)[:, None, None], mixed, load)
+                continue
             if previous is not None:
                 change = delta - previous
                 denom = change.square().sum((1, 2))
