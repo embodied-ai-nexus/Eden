@@ -36,7 +36,7 @@ def _mix_load(
         gram = diffs @ diffs.mT
         scale = gram.diagonal(dim1=1, dim2=2).amax(1).clamp_min(torch.finfo(load.dtype).eps ** 2)
         gram.diagonal(dim1=1, dim2=2).add_(1e-5 * scale[:, None])
-        coeff = torch.linalg.solve(gram, diffs @ delta.flatten(1).unsqueeze(2))
+        coeff, _ = torch.linalg.solve_ex(gram, diffs @ delta.flatten(1).unsqueeze(2))
         past = torch.stack([(t - trial).flatten(1) for _, t in history], dim=1)
         mixed = trial - (past.mT @ coeff).view_as(trial)
     else:

@@ -95,6 +95,24 @@ def test_exchange_adjoint_momentum_and_no_penetration(kernel):
     )
 
 
+def test_peskin3_bounded_near_wall_adjoint_and_no_penetration():
+    grid = make_grid(tolerance=1e-10, interface_kernel="peskin3", boundaries=("open",) * 6)
+    # Place one sample within half a cell of the lower boundary so the 3-point stencil clamps.
+    points = grid.velocity.new_tensor([[[-0.148, -0.148, 0.202], [-0.07, -0.06, 0.30]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[0.0, 0.0, 1.0], [0.0, 0.6, 0.8]]]).expand_as(points)
+    mapping = Interface(grid, points, normals)
+    impulse = grid.velocity.new_tensor([[1.0, 2.0], [3.0, 4.0]])
+    field = torch.randn(grid.velocity.shape, dtype=grid.velocity.dtype, generator=torch.Generator().manual_seed(1))
+    torch.testing.assert_close((mapping.sample(field) * impulse).sum(), (mapping.spread(impulse) * field).sum())
+    v = torch.zeros_like(points)
+    v[0, :, 2] = -0.5
+    mass = grid.velocity.new_tensor([[1e-4, 2e-4], [3e-4, 4e-4]])
+    air, w, force, slip = exchange(grid, grid.velocity, points, v, normals, 1 / mass)
+    assert slip.abs().max() < 1e-10
+    assert grid.divergence(air).abs().max() < 1e-10
+    torch.testing.assert_close((w - v) * mass[..., None], force)
+
+
 def test_options_reject_unsupported_configurations():
     with pytest.raises(gs.GenesisException, match="backward_euler"):
         MochiOptions(aero=AeroOptions(), integrator="bdf2")
@@ -129,6 +147,7 @@ def test_fixed_iteration_and_single_subcycle_parity():
         grid_fixed.advance(0.001)
 
 
+@pytest.mark.parametrize("kernel", ["linear", "peskin3"])
 @pytest.mark.parametrize(
     "boundaries,inlet",
     [
@@ -136,11 +155,12 @@ def test_fixed_iteration_and_single_subcycle_parity():
         (("inlet", "open", "wall", "wall", "wall", "wall"), (1.0, 0.0, 0.0)),
     ],
 )
-def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, boundaries, inlet):
+def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, kernel, boundaries, inlet):
     opts = AeroOptions(
         resolution=(8, 8, 8),
         spacing=0.02,
         origin=(-0.15, -0.15, 0.2),
+        interface_kernel=kernel,
         boundaries=boundaries,
         inlet_velocity=inlet,
         max_subcycles=1,

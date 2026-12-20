@@ -6,9 +6,10 @@ adjoints. The pressure Poisson solve uses the eigenvalues of their discrete prod
 
 import itertools
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
+import numpy as np
 import torch
 
 from eden.engine.solvers.aero.boundaries import OpenBox
@@ -64,6 +65,60 @@ class MACGrid:
             self.rate = self.drive = None
             self.target_divergence = 0.0
         self.sources = sources_tuple
+
+    def recenter(self, center: Sequence[float] | np.ndarray | torch.Tensor) -> None:
+        """Recenter a source-free, still-air open box in whole cells without periodic wrap.
+
+        Copies overlapping MAC faces in world coordinates, fills newly uncovered cells
+        with zero velocity, and reprojects the truncated field to restore incompressibility.
+        """
+        opt = self.options
+        if self.box is None or opt.boundaries is None:
+            raise ValueError(
+                "MACGrid.recenter requires bounded all-'open' boundaries, got `boundaries=None` (periodic grid)."
+            )
+        if any(face != "open" for face in opt.boundaries):
+            raise ValueError(f"MACGrid.recenter requires all-'open' boundaries, got `boundaries={opt.boundaries}`.")
+        if self.sources:
+            raise ValueError(
+                "MACGrid.recenter requires a source-free grid; clear active sources with `set_sources(())` first."
+            )
+        if any(opt.wind):
+            raise ValueError(f"MACGrid.recenter requires zero background wind, got `wind={opt.wind}`.")
+        coords = (
+            center.detach().cpu().numpy().astype(float)
+            if isinstance(center, torch.Tensor)
+            else np.asarray(center, dtype=float)
+        )
+        if coords.shape != (3,) or not np.isfinite(coords).all():
+            raise ValueError(
+                f"MACGrid.recenter expected 3 finite world coordinates, got shape={coords.shape}, value={center!r}."
+            )
+        shift = np.rint((coords - opt.origin) / self.dx - np.array(opt.resolution) / 2).astype(int)
+        if np.any(np.abs(shift) >= opt.resolution):
+            raise ValueError(
+                f"Air windows do not overlap for center={tuple(float(v) for v in coords)} "
+                f"(cell shift={tuple(int(s) for s in shift)}, resolution={opt.resolution})."
+            )
+        if not shift.any():
+            return
+        moved = torch.zeros_like(self.velocity)
+        for j in range(3):
+            src = self.box.component(self.velocity, j)
+            dst = self.box.component(moved, j)
+            for axis, delta in enumerate(shift, 1):
+                length = src.size(axis) - abs(int(delta))
+                src = src.narrow(axis, max(int(delta), 0), length)
+                dst = dst.narrow(axis, max(-int(delta), 0), length)
+            dst.copy_(src)
+        self.velocity.copy_(self.box.project(moved))
+        new_origin: tuple[float, float, float] = (
+            float(opt.origin[0] + int(shift[0]) * self.dx),
+            float(opt.origin[1] + int(shift[1]) * self.dx),
+            float(opt.origin[2] + int(shift[2]) * self.dx),
+        )
+        self.options = opt.model_copy(update={"origin": new_origin})
+        self._origin.copy_(torch.tensor(new_origin, device=self._origin.device, dtype=self._origin.dtype))
 
     def reset(self, idx: Any) -> None:
         if self.box is not None:

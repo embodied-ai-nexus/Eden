@@ -85,7 +85,10 @@ class AeroOptions(BaseModel):
     @model_validator(mode="after")
     def check_boundaries(self):
         if self.anderson_depth and self.coupling != "strong":
-            raise ValueError("Anderson mixing requires strong coupling.")
+            raise ValueError(
+                f"Anderson mixing (`anderson_depth={self.anderson_depth}`) requires strong coupling "
+                f"(`coupling='strong'`, got {self.coupling!r})."
+            )
         if self.boundaries is None:
             if any(self.inlet_velocity):
                 raise ValueError(
