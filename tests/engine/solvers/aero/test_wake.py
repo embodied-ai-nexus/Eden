@@ -133,3 +133,17 @@ def test_refinement_guards():
     patch = MovingPatch(grid)
     with pytest.raises(ValueError, match="overlap"):
         patch.sync((2.0, 0.0, 0.0), 0.001)
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_open_backflow_cannot_reinject_wake(sign):
+    grid = open_grid()
+    u = grid.velocity
+    grid.box.component(u, 0).fill_(float(sign))
+    # Uniform stream pointing into one open side and out of the opposite
+    # side. Only outflow carries the interior momentum. No viscous forcing.
+    delta = grid.box.component(grid.box.transport(u, 0.0), 0)
+    expected = torch.zeros_like(delta)
+    expected[:, 0 if sign > 0 else -1] = -sign
+    torch.testing.assert_close(delta, expected)
+    assert float((u[:, 0, :, :-1, :-1] * delta).sum()) < 0

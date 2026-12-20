@@ -169,6 +169,8 @@ Both Runge–Kutta stages project the velocity. The advective and diffusive
 CFL limit falls from 0.85 to 0.45. Each environment advances on its own
 clock. The recipe allows 128 subcycles for this more expensive option.
 Near the box boundary, the end cells revert to piecewise constant states.
+Open faces use interior momentum on outflow and quiescent exterior momentum
+on backflow. Prescribed inlets still supply their configured velocity.
 
 The `--adaptive` option tracks the shell with a fine patch inside an open
 coarse grid. The original fine spacing and cell count stay fixed. Coarse

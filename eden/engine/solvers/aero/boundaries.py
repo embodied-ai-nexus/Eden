@@ -97,8 +97,14 @@ class OpenBox:
                     slope = limited_slope(diff.narrow(dim, 0, v.size(dim)), diff.narrow(dim, 1, v.size(dim))) * 0.5
                     edge = torch.zeros_like(edges[0])
                     slope = torch.cat((edge, slope.narrow(dim, 1, v.size(dim) - 2), edge), dim)
-                    left = left + torch.cat((edge, slope), dim)
-                    right = right - torch.cat((slope, edge), dim)
+                    # An open face may reverse. Extrapolating the outgoing
+                    # wake back into the domain then injects kinetic energy.
+                    # Use quiescent exterior momentum on incoming characteristics
+                    # only. Diffusion still sees the zero-gradient ghost above.
+                    lo = edge if self.faces[2 * j] == "open" else edges[0]
+                    hi = edge if self.faces[2 * j + 1] == "open" else edges[1]
+                    left = torch.cat((lo, v + slope), dim)
+                    right = torch.cat((v - slope, hi), dim)
                 flux = adv * torch.where(adv >= 0, left, right) - (nu / self.dx) * diff
                 change -= flux.diff(dim=j + 1)
         return delta
