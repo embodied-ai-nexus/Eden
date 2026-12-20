@@ -109,3 +109,65 @@ def test_periodic_particle_momentum_and_budget():
     torch.testing.assert_close(grid.advance(0.002).sum((2, 3, 4)), grid.velocity.sum((2, 3, 4)))
     with pytest.raises(RuntimeError, match="CFL"):
         grid.advance(1.0)
+
+
+@pytest.mark.parametrize("boundary", [None, ("open",) * 6])
+@pytest.mark.parametrize("max_subcycles", [1, 4])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_particle_nonfinite_velocity_raises_cleanly(boundary, max_subcycles, bad):
+    grid = MACGrid(
+        AeroOptions(
+            resolution=(6, 6, 6),
+            spacing=0.05,
+            transport="particles",
+            boundaries=boundary,
+            max_subcycles=max_subcycles,
+        ),
+        2,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    grid.velocity[0, 0, 1, 1, 1] = bad
+    with pytest.raises(FloatingPointError, match="Nonfinite"):
+        grid.advance(0.002)
+
+
+def test_particles_and_centroid_float32():
+    for boundaries, inlet in (
+        (None, (0.0, 0.0, 0.0)),
+        (("inlet", "open", "wall", "wall", "wall", "wall"), (0.5, 0.0, 0.0)),
+    ):
+        grid = MACGrid(
+            AeroOptions(
+                resolution=(8, 8, 8),
+                spacing=0.05,
+                origin=(0.0, 0.0, 0.0),
+                transport="particles",
+                boundaries=boundaries,
+                inlet_velocity=inlet,
+                tolerance=1e-5,
+            ),
+            2,
+            device="cpu",
+            dtype=torch.float32,
+        )
+        u = grid.advance(0.004)
+        assert torch.isfinite(u).all()
+        assert grid.divergence(u).abs().max() < 1e-5
+    grid = MACGrid(
+        AeroOptions(resolution=(8, 8, 8), origin=(0, 0, 0), spacing=0.1, tolerance=1e-5),
+        1,
+        device="cpu",
+        dtype=torch.float32,
+    )
+    u = grid.velocity
+    p = u.new_tensor([[[0.3, 0.4, 0.4], [0.5, 0.5, 0.4]]])
+    n = u.new_tensor([[[0, 0, 1], [0, 0, 1]]])
+    faces = torch.tensor([[0, 1, 2], [1, 2, 3]])
+    v = u.new_zeros(1, 4, 3)
+    v[0, 1:, 2] = 0.5
+    inv = u.new_tensor([[0.0, 1, 2, 3]])
+    air, w, impulse, slip = exchange(grid, u, p, v, n, inv, faces)
+    assert slip.abs().max() < 1e-5
+    assert grid.divergence(air).abs().max() < 1e-5
+    torch.testing.assert_close(w - v, impulse * inv.unsqueeze(-1), atol=1e-5, rtol=1e-5)

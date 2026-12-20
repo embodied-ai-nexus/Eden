@@ -410,8 +410,8 @@ def draw_tunnel_mesh(pixels, triangles, colors, uv, texture, diffuse, shine):
                             # interpolate OBJ texture coordinates directly.
                             fx = (1 - a - b) * uv[t, 0, 0] + a * uv[t, 1, 0] + b * uv[t, 2, 0]
                             fy = (1 - a - b) * uv[t, 0, 1] + a * uv[t, 1, 1] + b * uv[t, 2, 1]
-                            col = round(fx * (texture.shape[1] - 1))
-                            row = round((1 - fy) * (texture.shape[0] - 1))
+                            col = min(max(round(fx * (texture.shape[1] - 1)), 0), texture.shape[1] - 1)
+                            row = min(max(round((1 - fy) * (texture.shape[0] - 1)), 0), texture.shape[0] - 1)
                             for channel in range(3):
                                 value = texture[row, col, channel] * diffuse[t] + shine[t]
                                 pixels[v, u, channel] = min(255, value)

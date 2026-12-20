@@ -479,18 +479,25 @@ class MochiSoftEntity(Entity):
 
     def set_shell_density(self, density):
         """Set mass per area in kg/m² in shell triangle order before build. Elasticity stays unchanged."""
-        if not self._is_shell or self._is_built:
-            raise ValueError("Set density on a shell before building the scene.")
+        if not self._is_shell:
+            raise ValueError(
+                f"Only shell entities support set_shell_density(), got material {type(self.material).__name__}."
+            )
+        if self._is_built:
+            raise ValueError("Set shell density before building the scene (entity is already built).")
         values = np.asarray(density, dtype=gs.np_float)
         if values.shape != (self.n_elements,) or not np.isfinite(values).all() or (values <= 0).any():
-            raise ValueError("Expected one finite positive areal density per shell triangle.")
+            raise ValueError(
+                f"Expected one finite positive areal density per shell triangle with shape ({self.n_elements},), "
+                f"got shape {values.shape}."
+            )
         self._shell_density = values.copy()
 
     @property
     def shell_density(self):
         """Triangle areal densities, defaulting to the shell material."""
         if not self._is_shell:
-            raise ValueError("Only shells have triangle areal densities.")
+            raise ValueError(f"Only shells have triangle areal densities, got material {type(self.material).__name__}.")
         if self._shell_density is None:
             return np.full(self.n_elements, self.material.areal_density, dtype=gs.np_float)
         return self._shell_density.copy()
@@ -652,6 +659,10 @@ class MochiSoftEntity(Entity):
 
     @property
     def idx_in_solver(self):
+        return self._idx_in_solver
+
+    @property
+    def idx_local(self):
         return self._idx_in_solver
 
     @property

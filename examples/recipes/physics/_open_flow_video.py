@@ -72,25 +72,30 @@ def frames(data, case):
         label(1728, 104, subtitle, 28, MUTED, "rm")
         label(95, 540, left, 26, TEAL, "mm")
         label(1822, 540, right, 26, TEAL, "mm")
-        for row in range(2, 32, 4):
-            for col in range(2, 64, 4):
+        ny, nx = vx.shape
+        cell_w, cell_h = 1536 / nx, 768 / ny
+        for row in range(2, ny, 4):
+            for col in range(2, nx, 4):
                 v = np.array((vx[row, col], -vz[row, col]))
                 speed = np.linalg.norm(v)
                 if speed < 0.035:
                     continue
                 v /= speed
-                center = np.array([204 + 24 * col, 168 + 24 * row])
+                center = np.array([192 + (col + 0.5) * cell_w, 156 + (row + 0.5) * cell_h])
                 delta = v * (6 + min(22, 8 * speed))
                 tip = center + delta
                 perp = np.array([-v[1], v[0]])
                 draw.line([tuple(center - delta), tuple(tip)], fill=(36, 153, 166), width=3)
                 draw.polygon([tuple(tip), tuple(tip - 9 * v + 5 * perp), tuple(tip - 9 * v - 5 * perp)], fill=TEAL)
+        display_scale = 1.6 * scale
         if case == "tunnel":
-            draw.line((816, 468, 1104, 612), fill=(8, 20, 32), width=25)
-            draw.line((816, 468, 1104, 612), fill=GOLD, width=13)
+            cx, cy = 192 + 1.6 * (width / 2), 156 + 1.6 * (height / 2)
+            dx_plate, dz_plate = 0.09 * display_scale, 0.045 * display_scale
+            draw.line((cx - dx_plate, cy - dz_plate, cx + dx_plate, cy + dz_plate), fill=(8, 20, 32), width=25)
+            draw.line((cx - dx_plate, cy - dz_plate, cx + dx_plate, cy + dz_plate), fill=GOLD, width=13)
         else:
             center = np.array((192 + 1.6 * sx, 156 + 1.6 * sy))
-            span = np.array((az, ax)) * radius * 1600
+            span = np.array((az, ax)) * radius * display_scale
             for color, thickness in [((6, 16, 29), 24), (GOLD, 9)]:
                 draw.line([tuple(center - span), tuple(center + span)], fill=color, width=thickness)
             for sign in (-1, 1):

@@ -1,51 +1,68 @@
 """Immersed free-slip boundaries. Interpolation and impulse spreading are exact transposes."""
 
-import itertools
+from collections.abc import Callable
+from typing import TYPE_CHECKING, NoReturn
 
 import torch
 
+if TYPE_CHECKING:
+    from eden.engine.solvers.aero.air import MACGrid
+
+
+def _raise_out_of_bounds(grid: "MACGrid", points: torch.Tensor) -> NoReturn:
+    lo = tuple(round(a, 9) for a in grid.options.origin)
+    hi = tuple(round(a + n * grid.dx, 9) for a, n in zip(grid.options.origin, grid.options.resolution))
+    if not torch.isfinite(points).all():
+        raise ValueError(
+            f"AERO boundary samples contain nonfinite coordinates; all samples must be finite and inside [{lo}, {hi}]."
+        )
+    flat = points.reshape(-1, points.shape[-1])
+    pmin = tuple(round(float(v), 6) for v in flat.amin(dim=0).tolist())
+    pmax = tuple(round(float(v), 6) for v in flat.amax(dim=0).tolist())
+    raise ValueError(
+        f"AERO boundary samples (min={pmin}, max={pmax}) must stay inside the bounded air grid [{lo}, {hi}]."
+    )
+
 
 class Interface:
-    def __init__(self, grid, points, normals):
-        options = grid.options
+    def __init__(
+        self, grid: "MACGrid", points: torch.Tensor, normals: torch.Tensor, *, check_bounds: bool = True
+    ) -> None:
         self.shape = grid.velocity.shape
-        origin = points.new_tensor(options.origin)
-        offsets = 0.5 * (1 - torch.eye(3, device=points.device, dtype=points.dtype))
-        coord = ((points - origin) / grid.dx)[:, :, None, :] - offsets
-        if options.interface_kernel == "peskin3":
+        local = (points - grid._origin) / grid.dx
+        coord = local[:, :, None, :] - grid._offsets
+        if grid.options.interface_kernel == "peskin3":
             # Three-point immersed-boundary delta. Both the first moment and
             # the sum of squared weights are independent of the grid phase.
-            base = coord.round()
-            corners = points.new_tensor(list(itertools.product((-1, 0, 1), repeat=3)), dtype=torch.long)
+            base = torch.nan_to_num(coord.round(), nan=0.0, posinf=0.0, neginf=0.0)
             offset = coord - base
             root = (1 - 3 * offset.square()).sqrt().unsqueeze(-2)
-            distance = (offset.unsqueeze(-2) - corners).abs()
-            weights = torch.where(corners == 0, (1 + root) / 3, (5 - 3 * distance - root) / 6).prod(-1)
+            distance = (offset.unsqueeze(-2) - grid._corners).abs()
+            weights = torch.where(grid._corners == 0, (1 + root) / 3, (5 - 3 * distance - root) / 6).prod(-1)
         else:
-            base = coord.floor()
+            base = torch.nan_to_num(coord.floor(), nan=0.0, posinf=0.0, neginf=0.0)
             frac = (coord - base).unsqueeze(-2)
-            corners = points.new_tensor(list(itertools.product((0, 1), repeat=3)), dtype=torch.long)
-            weights = torch.where(corners.bool(), frac, 1 - frac).prod(-1)
+            weights = torch.where(grid._corners_bool, frac, 1 - frac).prod(-1)
         self.weights = (weights * normals.unsqueeze(-1)).transpose(1, 2)
-        ijk = base.long().unsqueeze(-2) + corners
-        size = corners.new_tensor(options.resolution)
+        self.in_bounds: torch.Tensor | None = None
         if grid.box is None:
-            ijk = ijk % size
+            ijk = (base.long().unsqueeze(-2) + grid._corners) % grid._resolution
         else:
-            local = (points - origin) / grid.dx
-            if ((local < 0) | (local > size)).any():
-                raise ValueError("AERO boundary samples must stay inside the bounded air grid.")
-            last = size - 1 + torch.eye(3, device=points.device, dtype=torch.long)
-            ijk = torch.minimum(ijk.clamp_min(0), last[:, None, :])
+            self.in_bounds = ((local >= 0) & (local <= grid._resolution)).all()
+            if check_bounds and not self.in_bounds:
+                _raise_out_of_bounds(grid, points)
+            # Clamp before int64 conversion so deferred out-of-bounds samples cannot overflow or read out of range.
+            base = base.clamp(min=-1).minimum(grid._resolution)
+            ijk = torch.minimum((base.long().unsqueeze(-2) + grid._corners).clamp_min(0), grid._last[:, None, :])
         _, ny, nz = self.shape[-3:]
         i, j, k = ijk.unbind(-1)
         self.idx = ((i * ny + j) * nz + k).transpose(1, 2).flatten(2)
 
-    def sample(self, u):
+    def sample(self, u: torch.Tensor) -> torch.Tensor:
         samples = u.flatten(2).gather(2, self.idx).view_as(self.weights)
         return (samples * self.weights).sum((1, 3))
 
-    def spread(self, impulse):
+    def spread(self, impulse: torch.Tensor) -> torch.Tensor:
         values = (self.weights * impulse[:, None, :, None]).flatten(2)
         return values.new_zeros(self.shape).flatten(2).scatter_add_(2, self.idx, values).view(self.shape)
 
@@ -53,18 +70,18 @@ class Interface:
 class ShellMap:
     """Barycentric normal speed B and its work-conjugate impulse B^T."""
 
-    def __init__(self, normals, inverse_mass, faces=None):
+    def __init__(self, normals: torch.Tensor, inverse_mass: torch.Tensor, faces: torch.Tensor | None = None) -> None:
         self.normals = normals
         self.inverse_mass = inverse_mass
         self.faces = faces
         self.diagonal = inverse_mass if faces is None else inverse_mass[:, faces].sum(-1) / 9
 
-    def speed(self, v):
+    def speed(self, v: torch.Tensor) -> torch.Tensor:
         if self.faces is not None:
             v = v[:, self.faces].mean(2)
         return (v * self.normals).sum(-1)
 
-    def impulse(self, x):
+    def impulse(self, x: torch.Tensor) -> torch.Tensor:
         traction = x.unsqueeze(-1) * self.normals
         if self.faces is None:
             return traction
@@ -73,30 +90,71 @@ class ShellMap:
             result.index_add_(1, corner, traction, alpha=1 / 3)
         return result
 
-    def mobility(self, x):
+    def mobility(self, x: torch.Tensor) -> torch.Tensor:
         if self.faces is None:
             return self.inverse_mass * x
         return self.speed(self.inverse_mass.unsqueeze(-1) * self.impulse(x))
 
 
-def exchange(grid, air, points, velocity, normals, inverse_mass, faces=None):
-    """Solve (B M^-1 B^T + J P J^T / m_air) lambda = J u - B v."""
+def _exchange(
+    grid: "MACGrid",
+    air: torch.Tensor,
+    points: torch.Tensor,
+    velocity: torch.Tensor,
+    normals: torch.Tensor,
+    inverse_mass: torch.Tensor,
+    faces: torch.Tensor | None = None,
+    *,
+    check_bounds: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
     shell = ShellMap(normals, inverse_mass, faces)
-    updated, x, sampled = project_interface(
-        grid, air, points, normals, shell.speed(velocity), shell.diagonal, shell.mobility
+    updated, x, sampled, in_bounds = _project_interface(
+        grid,
+        air,
+        points,
+        normals,
+        shell.speed(velocity),
+        shell.diagonal,
+        shell.mobility,
+        check_bounds=check_bounds,
     )
     impulse = shell.impulse(x)
     projected = velocity + inverse_mass.unsqueeze(-1) * impulse
-    return updated, projected, impulse, sampled - shell.speed(projected)
+    return updated, projected, impulse, sampled - shell.speed(projected), in_bounds
 
 
-def project_interface(grid, air, points, normals, normal_speed, mobility_diagonal, mobility):
-    """Solve for normal impulses. Mobility maps impulses into changes of boundary speed."""
-    mapping = Interface(grid, points, normals)
+def exchange(
+    grid: "MACGrid",
+    air: torch.Tensor,
+    points: torch.Tensor,
+    velocity: torch.Tensor,
+    normals: torch.Tensor,
+    inverse_mass: torch.Tensor,
+    faces: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Solve (B M^-1 B^T + J P J^T / m_air) lambda = J u - B v."""
+    updated, projected, impulse, slip, _ = _exchange(
+        grid, air, points, velocity, normals, inverse_mass, faces, check_bounds=True
+    )
+    return updated, projected, impulse, slip
+
+
+def _project_interface(
+    grid: "MACGrid",
+    air: torch.Tensor,
+    points: torch.Tensor,
+    normals: torch.Tensor,
+    normal_speed: torch.Tensor,
+    mobility_diagonal: torch.Tensor,
+    mobility: Callable[[torch.Tensor], torch.Tensor],
+    *,
+    check_bounds: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    mapping = Interface(grid, points, normals, check_bounds=check_bounds)
     rhs = mapping.sample(air) - normal_speed
     diagonal = mobility_diagonal + mapping.weights.square().sum((1, 3)) / grid.cell_mass
 
-    def fluid(x):
+    def fluid(x: torch.Tensor) -> torch.Tensor:
         return grid.project(mapping.spread(x)) / grid.cell_mass
 
     x = torch.zeros_like(rhs)
@@ -106,9 +164,10 @@ def project_interface(grid, air, points, normals, normal_speed, mobility_diagona
     rz = (r * z).sum(-1, keepdim=True)
     # Re-evaluating the true slip from projected velocities adds roundoff.
     tol = grid.options.tolerance * (0.5 if grid.options.coupling == "strong" else 1.0)
+    check_interval = grid.options.check_interval
     for iteration in range(grid.options.iterations):
         active = r.abs().amax(1, keepdim=True) > tol
-        if iteration % 4 == 0 and not active.any():
+        if check_interval and iteration % check_interval == 0 and not active.any():
             break
         ap = mobility(p) + mapping.sample(fluid(p))
         denom = (p * ap).sum(-1, keepdim=True)
@@ -120,4 +179,20 @@ def project_interface(grid, air, points, normals, normal_speed, mobility_diagona
         p = z + torch.where(active, new / rz.clamp_min(torch.finfo(r.dtype).tiny), 0) * p
         rz = new
     updated = air - fluid(x)
-    return updated, x, mapping.sample(updated)
+    return updated, x, mapping.sample(updated), mapping.in_bounds
+
+
+def project_interface(
+    grid: "MACGrid",
+    air: torch.Tensor,
+    points: torch.Tensor,
+    normals: torch.Tensor,
+    normal_speed: torch.Tensor,
+    mobility_diagonal: torch.Tensor,
+    mobility: Callable[[torch.Tensor], torch.Tensor],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Solve for normal impulses. Mobility maps impulses into changes of boundary speed."""
+    updated, x, sampled, _ = _project_interface(
+        grid, air, points, normals, normal_speed, mobility_diagonal, mobility, check_bounds=True
+    )
+    return updated, x, sampled

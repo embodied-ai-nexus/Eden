@@ -3,7 +3,7 @@ networks, a distributional critic and a large GPU replay buffer.
 
 Declarative only — importing this module pulls in neither ``rsl_rl_flashsac`` nor rsl_rl, so a task config that uses
 it imports anywhere. Training needs the ``flashsac`` extra
-(``uv sync --inexact --extra flashsac --group flashsac-git``; ``rsl-rl-lib>=5.4.2,<6``).
+(``uv sync --inexact --extra flashsac --group flashsac-git``).
 The class names are the ones ``rsl_rl_flashsac`` resolves (its own modules first, then rsl_rl's).
 """
 

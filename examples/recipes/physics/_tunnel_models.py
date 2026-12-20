@@ -4,6 +4,7 @@ from importlib.resources import files
 
 import numpy as np
 import trimesh
+import trimesh.visual
 from scipy.spatial import cKDTree
 
 # Textured OBJ, longest dimension in metres. The Genesis assets are y-up.

@@ -98,6 +98,7 @@ def test_affine_mac_interpolation():
 
 
 def test_patch_retains_shed_vortex():
+    from eden.engine.solvers.aero.coupling import Interface
     from eden.engine.solvers.aero.refinement import MovingPatch
 
     grid = open_grid()
@@ -111,16 +112,31 @@ def test_patch_retains_shed_vortex():
     patch = MovingPatch(grid)
     # Fine circulation crosses half the face, with no pressure correction.
     assert patch.coarse.velocity[0, 0, 5, 3, 3].item() == pytest.approx(0.5)
-    patch.sync((0.14, 0.06, 0.04), 1e-6)
+    coarse_vel_ref = patch.coarse.velocity
+    patch.sync(torch.tensor([0.14, 0.06, 0.04], dtype=torch.float64), 1e-6)
+    assert patch.coarse.velocity is coarse_vel_ref
     assert patch.coarse.velocity[0, 0, 2, 3, 3].item() == pytest.approx(0.5, abs=0.001)
     assert grid.velocity.abs().max() < 0.001
+    # Shifted fine/coarse origins must stay synced with cached _origin tensors so Interface samples
+    # world coordinates in the moved window (including points outside the initial box [0, 0.16]).
+    for level in (grid, patch.coarse):
+        torch.testing.assert_close(
+            level._origin, torch.tensor(level.options.origin, dtype=level._origin.dtype, device=level._origin.device)
+        )
+    shifted_point = u.new_tensor([[[0.19, 0.06, 0.04]]])
+    normal = u.new_tensor([[[1.0, 0.0, 0.0]]])
+    assert torch.isfinite(Interface(grid, shifted_point, normal).sample(grid.velocity)).all()
     patch.sync((0.08, 0.06, 0.04), 1e-6)
     assert grid.velocity[0, 0, 2, 1, 2] > 0.1
+    # Verify Interface samples the restored vortex in world coordinates after returning.
+    vortex_pt = u.new_tensor([[[0.02, 0.015, 0.025]]])
+    assert Interface(grid, vortex_pt, normal).sample(grid.velocity).item() > 0.1
     for level in (grid, patch.coarse):
         assert level.divergence(level.velocity).abs().max() < 1e-10
 
 
 def test_refinement_guards():
+    from eden.engine.solvers.aero import AirSource
     from eden.engine.solvers.aero.refinement import MovingPatch
 
     with pytest.raises(ValueError, match="multiples"):
@@ -129,10 +145,43 @@ def test_refinement_guards():
         MovingPatch(open_grid(boundaries=None))
     with pytest.raises(ValueError, match="one environment"):
         MovingPatch(MACGrid(open_grid().options, 2, device="cpu", dtype=torch.float64))
+    with pytest.raises(ValueError, match="wind"):
+        MovingPatch(open_grid(wind=(0.5, 0.0, 0.0)))
+    with pytest.raises(ValueError, match="source-free"):
+        MovingPatch(open_grid(sources=(AirSource(kind="fan", center=(0.08, 0.06, 0.04), radius=0.02, speed=1.0),)))
     grid = open_grid()
     patch = MovingPatch(grid)
     with pytest.raises(ValueError, match="overlap"):
         patch.sync((2.0, 0.0, 0.0), 0.001)
+    with pytest.raises(ValueError, match="overlap"):
+        patch.sync((1e30, 0.0, 0.0), 0.001)
+    with pytest.raises(ValueError, match="finite"):
+        patch.sync((float("nan"), 0.0, 0.0), 0.001)
+    with pytest.raises(ValueError, match="3 finite"):
+        patch.sync((0.0, 0.0), 0.001)
+
+
+def test_muscl_and_patch_float32():
+    from eden.engine.solvers.aero.refinement import MovingPatch
+
+    opts = AeroOptions(
+        resolution=(12, 8, 8),
+        boundaries=("open",) * 6,
+        spacing=0.01,
+        origin=(0.0, 0.0, 0.0),
+        transport="muscl",
+        viscosity=1e-4,
+    )
+    grid = MACGrid(opts, 1, device="cpu", dtype=torch.float32)
+    grid.velocity.copy_(
+        grid.project(torch.randn(grid.velocity.shape, dtype=torch.float32, generator=torch.Generator().manual_seed(3)))
+    )
+    patch = MovingPatch(grid)
+    grid.velocity.copy_(grid.advance(0.002))
+    patch.sync((0.08, 0.04, 0.04), 0.002)
+    for level in (grid, patch.coarse):
+        assert torch.isfinite(level.velocity).all()
+        assert level.divergence(level.velocity).abs().max() * level.dx < 1e-5
 
 
 @pytest.mark.parametrize("sign", [-1, 1])

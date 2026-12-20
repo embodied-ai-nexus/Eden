@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from eden.engine.solvers.aero import AeroOptions
-from eden.engine.solvers.aero.rigid import RigidAero
+from eden.engine.solvers.aero.rigid import RigidAero, SharedRigidAero
 from examples.recipes.physics.aero_rigid import CASES, DT, model
 
 
@@ -83,5 +83,75 @@ def test_rigid_feedback(tmp_path, case):
         assert not u[1].any()
         aero.reset()
         assert not u.any() and not aero.impulse.any()
+    finally:
+        scene.destroy()
+
+
+def test_rigid_aero_rejects_unbuilt_and_incompatible_scenes():
+    opts = AeroOptions(resolution=(8, 8, 8), spacing=0.05)
+    points = [[0.0, 0.0, 0.0]]
+    normals = [[0.0, 0.0, 1.0]]
+
+    unbuilt = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1), show_viewer=False)
+    try:
+        box = unbuilt.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        with pytest.raises(ValueError, match="scene.build"):
+            RigidAero(unbuilt, box.links[0], points, normals, opts)
+    finally:
+        unbuilt.destroy()
+
+    mujoco_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1),
+        rigid_options=gs.options.RigidOptions(enable_mujoco_compatibility=True),
+        show_viewer=False,
+    )
+    try:
+        box = mujoco_scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        mujoco_scene.build()
+        with pytest.raises(ValueError, match="enable_mujoco_compatibility"):
+            RigidAero(mujoco_scene, box.links[0], points, normals, opts)
+    finally:
+        mujoco_scene.destroy()
+
+    grad_scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, requires_grad=True), show_viewer=False)
+    try:
+        box = grad_scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        grad_scene.build()
+        with pytest.raises(ValueError, match="requires_grad"):
+            RigidAero(grad_scene, box.links[0], points, normals, opts)
+    finally:
+        grad_scene.destroy()
+
+
+def test_shared_rigid_aero_open_box_reset_and_out_of_bounds():
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0, 0, 0)), show_viewer=False)
+    box = scene.add_entity(gs.morphs.Box(size=(0.04, 0.04, 0.004), pos=(0.1, 0.08, 0.06)))
+    scene.build(n_envs=2)
+    try:
+        opts = AeroOptions(
+            resolution=(10, 8, 6),
+            spacing=0.02,
+            origin=(0.0, 0.0, 0.0),
+            boundaries=("inlet", "open", "wall", "wall", "wall", "wall"),
+            inlet_velocity=(1.0, 0.0, 0.0),
+            max_subcycles=1,
+            check_interval=0,
+        )
+        aero = SharedRigidAero(scene, [(box.links[0], [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]])], opts)
+        init_u = aero.grid.velocity.clone()
+        aero.step()
+        assert (box.get_vel()[:, 0] > 0).all()
+        assert aero.slip.abs().max() <= opts.tolerance
+        after_u = aero.grid.velocity.clone()
+        aero.reset(envs_idx=[0])
+        torch.testing.assert_close(aero.grid.velocity[0], init_u[0], atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(aero.grid.velocity[1], after_u[1])
+        assert not aero.impulse[0].any() and aero.impulse[1].any()
+        # Moving a rigid link outside the bounded box raises cleanly via the deferred check without mutating air.
+        before_oob = aero.grid.velocity.clone()
+        box.set_pos(before_oob.new_tensor([[2.0, 0.08, 0.06]]), envs_idx=[0])
+        with pytest.raises(ValueError, match="inside"):
+            aero.step()
+        torch.testing.assert_close(aero.grid.velocity, before_oob)
     finally:
         scene.destroy()

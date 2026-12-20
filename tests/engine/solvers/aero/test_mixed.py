@@ -39,6 +39,60 @@ def test_binding_requires_a_shell(tmp_path):
         scene.destroy()
 
 
+def test_aero_without_mochi_entities_raises():
+    scene = make_scene()
+    try:
+        with pytest.raises(ValueError, match="at least one Mochi shell"):
+            scene.build()
+    finally:
+        scene.destroy()
+
+
+def test_bind_rigid_air_validates_surfaces_before_build():
+    scene = make_scene()
+    try:
+        add_sheet(scene, "launch")
+        fixed_box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002), fixed=True))
+        free_box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        with pytest.raises(ValueError, match="moving link"):
+            scene.mochi_solver.bind_rigid_air([(fixed_box.links[0], [[0, 0, 0]], [[0, 0, 1]])])
+        with pytest.raises(ValueError, match="nonzero"):
+            scene.mochi_solver.bind_rigid_air([(free_box.links[0], [[0, 0, 0]], [[0, 0, 0]])])
+        with pytest.raises(ValueError, match="appears twice"):
+            scene.mochi_solver.bind_rigid_air(
+                [
+                    (free_box.links[0], [[0, 0, 0]], [[0, 0, 1]]),
+                    (free_box.links[0], [[0.01, 0, 0]], [[0, 0, 1]]),
+                ]
+            )
+    finally:
+        scene.destroy()
+
+
+@pytest.mark.parametrize(
+    "rigid_kwargs, match",
+    [
+        ({"use_hibernation": True}, "use_hibernation"),
+        ({"enable_mujoco_compatibility": True}, "enable_mujoco_compatibility"),
+    ],
+)
+def test_mixed_aero_rejects_incompatible_rigid_options(rigid_kwargs, match):
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)),
+        rigid_options=gs.options.RigidOptions(**rigid_kwargs),
+        mochi_options=MochiOptions(aero=settings(tolerance=1e-5)),
+        show_viewer=False,
+    )
+    try:
+        add_sheet(scene, "launch")
+        box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.002)))
+        scene.mochi_solver.bind_rigid_air([(box.links[0], [[0, 0, 0]], [[0, 0, 1]])])
+        with pytest.raises(ValueError, match=match):
+            scene.build()
+    finally:
+        scene.destroy()
+
+
 def test_bidirectional_exchange_and_restore(tmp_path):
     scene = make_scene()
     sheet = add_sheet(scene, "launch")
@@ -133,5 +187,10 @@ def test_open_inlet_drives_both_solids(tmp_path):
         scene.reset(envs_idx=[0])
         torch.testing.assert_close(aero.grid.velocity[0], initial[0])
         torch.testing.assert_close(aero.grid.velocity[1], after[1])
+        before_oob = aero.grid.velocity.clone()
+        sheet.set_position([[2.0, 0.0, 0.0]], envs_idx=[0])
+        with pytest.raises(ValueError, match="inside"):
+            scene.step()
+        torch.testing.assert_close(aero.grid.velocity, before_oob)
     finally:
         scene.destroy()
