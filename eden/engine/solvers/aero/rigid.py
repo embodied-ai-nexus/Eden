@@ -9,7 +9,7 @@ from genesis.utils.geom import quat_to_R
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
-from eden.engine.solvers.aero.coupling import project_interface
+from eden.engine.solvers.aero.coupling import _project_interface, _raise_out_of_bounds
 from eden.engine.solvers.aero.options import AeroOptions
 
 # Instance attributes (`Simulator._sensor_manager`, `RigidSolver._options`) are not class members.
@@ -69,14 +69,7 @@ def validate_rigid_surfaces(scene, surfaces):
     return tuple(validated)
 
 
-def project_bodies(grid, air, points, normals, blocks, *, shell=None):
-    """Each (B, M, v) block covers one entity, including all its registered links.
-
-    Form M^-1 B^T once per tree. The rigid mobility is block diagonal across
-    entities, but pressure and interpolation couple every sample on the grid.
-    When present, the shell occupies the final sample range and the last
-    entry of the projected velocities, after the rigid generalized velocities.
-    """
+def _project_bodies(grid, air, points, normals, blocks, *, shell=None, check_bounds: bool = False):
     jacobians, masses, velocities = zip(*blocks)
     counts = [b.size(1) for b in jacobians]
     responses = [torch.linalg.solve(m, b.mT) for m, b in zip(masses, jacobians)]
@@ -105,7 +98,9 @@ def project_bodies(grid, air, points, normals, blocks, *, shell=None):
             return rigid
         return torch.cat((rigid, inverse_mass * p[:, rigid_count:]), dim=1)
 
-    updated, x, sampled = project_interface(grid, air, points, normals, normal_speed, diagonal, mobility)
+    updated, x, sampled, in_bounds = _project_interface(
+        grid, air, points, normals, normal_speed, diagonal, mobility, check_bounds=check_bounds
+    )
     projected = [v + change for v, change in zip(velocities, delta(x[:, :rigid_count]))]
     corrected = speed(projected)
     impulse = normals * x.unsqueeze(-1)
@@ -113,7 +108,21 @@ def project_bodies(grid, air, points, normals, blocks, *, shell=None):
         vertices = shell_velocity + inverse_mass.unsqueeze(-1) * impulse[:, rigid_count:]
         projected.append(vertices)
         corrected = torch.cat((corrected, (vertices * shell_normals).sum(-1)), dim=1)
-    return updated, projected, impulse, sampled - corrected
+    return updated, projected, impulse, sampled - corrected, in_bounds
+
+
+def project_bodies(grid, air, points, normals, blocks, *, shell=None):
+    """Each (B, M, v) block covers one entity, including all its registered links.
+
+    Form M^-1 B^T once per tree. The rigid mobility is block diagonal across
+    entities, but pressure and interpolation couple every sample on the grid.
+    When present, the shell occupies the final sample range and the last
+    entry of the projected velocities, after the rigid generalized velocities.
+    """
+    updated, projected, impulse, slip, _ = _project_bodies(
+        grid, air, points, normals, blocks, shell=shell, check_bounds=True
+    )
+    return updated, projected, impulse, slip
 
 
 def rigid_exchange(grid, air, points, normals, jacobian, mass, velocity):
@@ -233,11 +242,15 @@ class SharedRigidAero(RigidBoundaries):
     def _project_air(self):
         points, normals, blocks = self.gather()
         predicted, finite, cfl_ok = self.grid._advance(self.scene.dt)
-        air, projected, impulse, slip = project_bodies(self.grid, predicted, points, normals, blocks)
+        air, projected, impulse, slip, in_bounds = _project_bodies(
+            self.grid, predicted, points, normals, blocks, check_bounds=False
+        )
         max_slip = slip.abs().max()
         ok = torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)
         if finite is not None and cfl_ok is not None:
             ok = ok & finite & cfl_ok
+        if in_bounds is not None:
+            ok = ok & in_bounds
         if not ok:
             if finite is not None and not finite:
                 raise FloatingPointError("Nonfinite AERO velocity")
@@ -245,6 +258,8 @@ class SharedRigidAero(RigidBoundaries):
                 raise RuntimeError(
                     "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
                 )
+            if in_bounds is not None and not in_bounds:
+                _raise_out_of_bounds(self.grid, points)
             raise RuntimeError(
                 f"Rigid AERO slip reached {max_slip.item():.3g} m/s. "
                 "Increase iterations or space samples farther apart."

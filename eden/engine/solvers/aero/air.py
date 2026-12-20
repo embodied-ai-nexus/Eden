@@ -6,11 +6,13 @@ adjoints. The pressure Poisson solve uses the eigenvalues of their discrete prod
 
 import itertools
 import math
+from collections.abc import Iterable
+from typing import Any
 
 import torch
 
 from eden.engine.solvers.aero.boundaries import OpenBox
-from eden.engine.solvers.aero.options import AeroOptions
+from eden.engine.solvers.aero.options import AeroOptions, AirSource
 from eden.engine.solvers.aero.sources import source_fields
 
 
@@ -52,21 +54,19 @@ class MACGrid:
         self.inverse = self.dx**2 / laplacian
         self.inverse[0, 0, 0] = 0
 
-    def set_sources(self, sources) -> None:
+    def set_sources(self, sources: Iterable[AirSource]) -> None:
         """Replace actuators for subsequent advances, including moving nozzles."""
-        sources = tuple(sources)
-        if sources:
-            self.rate, self.drive, self.target_divergence = source_fields(self.options, sources, self.velocity)
+        sources_tuple = tuple(sources)
+        if sources_tuple:
+            self.rate, self.drive, self.target_divergence = source_fields(self.options, sources_tuple, self.velocity)
         else:
             self.rate = self.drive = None
             self.target_divergence = 0.0
-        self.sources = sources
+        self.sources = sources_tuple
 
-    def reset(self, idx) -> None:
+    def reset(self, idx: Any) -> None:
         if self.box is not None:
-            wind = self.box.project(self._wind.unsqueeze(0), self.target_divergence)
-            if isinstance(idx, int):
-                wind = wind[0]
+            wind = self.box.project(self._wind.unsqueeze(0), self.target_divergence)[0]
         else:
             wind = self._wind
         self.velocity[idx] = wind
@@ -96,7 +96,7 @@ class MACGrid:
         """
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
-        u = self.velocity
+        u = torch.where(self.box.mask, self.velocity, 0) if self.box is not None else self.velocity
         nu = self.options.viscosity
         # Each environment owns its CFL clock. Completed rows must also skip
         # subsequent projections so their roundoff is independent of the batch.

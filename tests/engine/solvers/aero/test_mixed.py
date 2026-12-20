@@ -187,5 +187,10 @@ def test_open_inlet_drives_both_solids(tmp_path):
         scene.reset(envs_idx=[0])
         torch.testing.assert_close(aero.grid.velocity[0], initial[0])
         torch.testing.assert_close(aero.grid.velocity[1], after[1])
+        before_oob = aero.grid.velocity.clone()
+        sheet.set_position([[2.0, 0.0, 0.0]], envs_idx=[0])
+        with pytest.raises(ValueError, match="inside"):
+            scene.step()
+        torch.testing.assert_close(aero.grid.velocity, before_oob)
     finally:
         scene.destroy()

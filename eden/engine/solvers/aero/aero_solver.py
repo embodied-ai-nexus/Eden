@@ -12,7 +12,7 @@ from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
-from eden.engine.solvers.aero.coupling import exchange
+from eden.engine.solvers.aero.coupling import _exchange, _raise_out_of_bounds
 from eden.engine.solvers.aero.options import AeroOptions
 
 require_members(__name__, {RigidSolver: ("refresh_forward_kinematics",)})
@@ -63,36 +63,45 @@ class AeroSolver:
         normals = torch.where(length > 0, normals / length.clamp_min(torch.finfo(velocity.dtype).tiny), 0)
         predicted, finite, cfl_ok = self.grid._advance(dt)
         if self.rigid is None:
-            air, projected, impulse, slip = exchange(self.grid, predicted, position, velocity, normals, inv_mass)
+            sample_points = position
+            air, projected, impulse, slip, in_bounds = _exchange(
+                self.grid, predicted, position, velocity, normals, inv_mass, check_bounds=False
+            )
             count = 0
             velocities = []
         else:
-            from eden.engine.solvers.aero.rigid import project_bodies
+            from eden.engine.solvers.aero.rigid import _project_bodies
 
             points, directions, blocks = self.rigid.gather()
             count = points.size(1)
-            air, velocities, impulse, slip = project_bodies(
+            sample_points = torch.cat((points, position), dim=1)
+            air, velocities, impulse, slip, in_bounds = _project_bodies(
                 self.grid,
                 predicted,
-                torch.cat((points, position), dim=1),
+                sample_points,
                 torch.cat((directions, normals), dim=1),
                 blocks,
                 shell=(velocity, inv_mass),
+                check_bounds=False,
             )
             projected = velocities.pop()
         max_slip = slip.abs().max()
         ok = normals_ok & torch.isfinite(slip).all() & (max_slip <= self.grid.options.tolerance)
         if finite is not None and cfl_ok is not None:
             ok = ok & finite & cfl_ok
+        if in_bounds is not None:
+            ok = ok & in_bounds
         if not ok:
-            if not normals_ok:
-                raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
             if finite is not None and not finite:
                 raise FloatingPointError("Nonfinite AERO velocity")
             if cfl_ok is not None and not cfl_ok:
                 raise RuntimeError(
                     "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
                 )
+            if in_bounds is not None and not in_bounds:
+                _raise_out_of_bounds(self.grid, sample_points)
+            if not normals_ok:
+                raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
             raise RuntimeError(
                 f"AERO projection residual {max_slip.item():.3g} m/s. Increase iterations or refine the air grid."
             )
