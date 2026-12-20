@@ -113,12 +113,18 @@ def test_exhausted_sweeps_leave_air_and_shell_uncommitted():
         scene.destroy()
 
 
-def test_strong_native_plate_impulse_once(tmp_path):
-    scene = scene_for(settings(tolerance=1e-5).model_copy(update={"coupling": "strong", "coupling_tolerance": 3e-4}))
+@pytest.mark.parametrize("sampling", ["vertex", "centroid"])
+def test_strong_native_plate_impulse_once(tmp_path, sampling):
+    scene = scene_for(
+        settings(tolerance=1e-5).model_copy(
+            update={"coupling": "strong", "coupling_tolerance": 3e-4, "shell_sampling": sampling}
+        )
+    )
     try:
         sheet = add_sheet(scene, "launch")
         (plate,), _, _ = build("launch", scene, tmp_path, batch=2)
         aero = scene.mochi_solver.aero
+        assert aero.slip.shape == (2, len(sheet.elems) if sampling == "centroid" else len(sheet.init_positions))
         sheet.set_velocity([[0, 0, 0.25]], envs_idx=[0])
         before = sheet.get_vertices_velocity().clone()
         initial = sheet.get_vertices_position().clone()

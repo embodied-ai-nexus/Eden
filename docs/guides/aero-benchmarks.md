@@ -169,8 +169,8 @@ Both Runge–Kutta stages project the velocity. The advective and diffusive
 CFL limit falls from 0.85 to 0.45. Each environment advances on its own
 clock. The recipe allows 128 subcycles for this more expensive option.
 Near the box boundary, the end cells revert to piecewise constant states.
-Open faces use interior momentum on outflow and quiescent exterior momentum
-on backflow. Prescribed inlets still supply their configured velocity.
+Open faces use interior momentum on outflow and ambient `wind` momentum
+(zero in still air) on backflow. Prescribed inlets still supply their configured velocity.
 
 The `--adaptive` option tracks the shell with a fine patch inside an open
 coarse grid. The original fine spacing and cell count stay fixed. Coarse
@@ -224,7 +224,8 @@ moves the particles with all three velocity components. Each deposits
 mass and momentum on up to eight nearby faces of its own component.
 A limited linear reconstruction reduces smoothing. Periodic domains
 restore the mean momentum per component. At open boundaries particles
-can leave and the missing volume is filled with still air. The grid
+can leave and the missing volume is filled with ambient `wind` (still air
+when `wind` is zero); prescribed inlets supply `inlet_velocity`. The grid
 applies viscosity, sources and a pressure projection each substep.
 
 The solver re-seeds from the grid every CFL substep. Strong coupling

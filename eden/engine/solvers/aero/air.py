@@ -115,12 +115,17 @@ class MACGrid:
                 dst = dst.narrow(axis, max(-int(delta), 0), length)
             dst.copy_(src)
         self.velocity.copy_(self.box.project(moved))
-        new_origin: tuple[float, float, float] = (
-            float(opt.origin[0] + int(shift[0]) * self.dx),
-            float(opt.origin[1] + int(shift[1]) * self.dx),
-            float(opt.origin[2] + int(shift[2]) * self.dx),
+        self._set_origin(
+            (
+                opt.origin[0] + int(shift[0]) * self.dx,
+                opt.origin[1] + int(shift[1]) * self.dx,
+                opt.origin[2] + int(shift[2]) * self.dx,
+            )
         )
-        self.options = opt.model_copy(update={"origin": new_origin})
+
+    def _set_origin(self, origin: Sequence[float] | np.ndarray) -> None:
+        new_origin: tuple[float, float, float] = (float(origin[0]), float(origin[1]), float(origin[2]))
+        self.options = self.options.model_copy(update={"origin": new_origin})
         self._origin.copy_(torch.tensor(new_origin, device=self._origin.device, dtype=self._origin.dtype))
 
     def reset(self, idx: Any) -> None:

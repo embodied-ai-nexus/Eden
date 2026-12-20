@@ -147,6 +147,7 @@ def test_fixed_iteration_and_single_subcycle_parity():
         grid_fixed.advance(0.001)
 
 
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
 @pytest.mark.parametrize("kernel", ["linear", "peskin3"])
 @pytest.mark.parametrize(
     "boundaries,inlet",
@@ -155,11 +156,12 @@ def test_fixed_iteration_and_single_subcycle_parity():
         (("inlet", "open", "wall", "wall", "wall", "wall"), (1.0, 0.0, 0.0)),
     ],
 )
-def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, kernel, boundaries, inlet):
+def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, transport, kernel, boundaries, inlet):
     opts = AeroOptions(
         resolution=(8, 8, 8),
         spacing=0.02,
         origin=(-0.15, -0.15, 0.2),
+        transport=transport,
         interface_kernel=kernel,
         boundaries=boundaries,
         inlet_velocity=inlet,
@@ -168,14 +170,27 @@ def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, kernel, b
         iterations=8,
     )
     grid = MACGrid(opts, 2, device="cuda", dtype=torch.float32)
-    points = grid.velocity.new_tensor([[[-0.07, -0.07, 0.28]]]).expand(2, -1, -1)
-    normals = grid.velocity.new_tensor([[[1.0, 0.0, 0.0]]]).expand_as(points)
-    v = torch.zeros_like(points)
-    inv_mass = grid.velocity.new_ones((2, 1))
+    points = grid.velocity.new_tensor([[[-0.07, -0.07, 0.28], [-0.05, -0.05, 0.28]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]).expand_as(points)
+    v = grid.velocity.new_zeros((2, 4, 3))
+    inv_mass = grid.velocity.new_ones((2, 4))
+    faces = torch.tensor([[0, 1, 2], [1, 2, 3]], device="cuda")
     # Warm up cuFFT / cuBLAS handles before measuring syncs.
     grid._advance(0.002)
-    _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)
+    _exchange(grid, grid.velocity, points[:, :1], v[:, :1], normals[:, :1], inv_mass[:, :1], check_bounds=False)
+    _exchange(grid, grid.velocity, points, v, normals, inv_mass, faces, check_bounds=False)
     assert count_cuda_syncs(lambda: grid._advance(0.002)) == 0
     assert (
-        count_cuda_syncs(lambda: _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)) == 0
+        count_cuda_syncs(
+            lambda: _exchange(
+                grid, grid.velocity, points[:, :1], v[:, :1], normals[:, :1], inv_mass[:, :1], check_bounds=False
+            )
+        )
+        == 0
+    )
+    assert (
+        count_cuda_syncs(
+            lambda: _exchange(grid, grid.velocity, points, v, normals, inv_mass, faces, check_bounds=False)
+        )
+        == 0
     )

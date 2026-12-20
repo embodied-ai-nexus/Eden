@@ -19,6 +19,7 @@ class OpenBox:
         self.muscl = options.transport == "muscl"
         self.faces: tuple[Face, Face, Face, Face, Face, Face] = options.boundaries
         self.inlet = options.inlet_velocity
+        self.wind = options.wind
         self.size = options.resolution
         self.dx = options.spacing
         self.mask = torch.zeros_like(like[:1], dtype=torch.bool)
@@ -110,10 +111,11 @@ class OpenBox:
                     slope = torch.cat((edge, slope.narrow(dim, 1, v.size(dim) - 2), edge), dim)
                     # An open face may reverse. Extrapolating the outgoing
                     # wake back into the domain then injects kinetic energy.
-                    # Use quiescent exterior momentum on incoming characteristics
+                    # Use ambient wind momentum on incoming characteristics
                     # only. Diffusion still sees the zero-gradient ghost above.
-                    lo = edge if self.faces[2 * j] == "open" else edges[0]
-                    hi = edge if self.faces[2 * j + 1] == "open" else edges[1]
+                    ambient = torch.full_like(edges[0], self.wind[i])
+                    lo = ambient if self.faces[2 * j] == "open" else edges[0]
+                    hi = ambient if self.faces[2 * j + 1] == "open" else edges[1]
                     left = torch.cat((lo, v + slope), dim)
                     right = torch.cat((v - slope, hi), dim)
                 flux = adv * torch.where(adv >= 0, left, right) - (nu / self.dx) * diff
