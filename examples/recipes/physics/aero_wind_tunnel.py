@@ -21,7 +21,6 @@ import shutil
 from pathlib import Path
 
 import numpy as np
-import torch
 
 import eden as en
 from eden.engine.solvers.aero import AeroOptions
@@ -34,20 +33,22 @@ SPAN = 0.15
 FEED_LENGTH = 1.04
 
 
-@torch.no_grad()
 def simulate(device, steps, speed, angles=(0, 15, 35)):
-    options = AeroOptions(resolution=(96, 32, 32), spacing=0.0125, origin=(-0.6, -0.2, -0.2), iterations=100)
-    grid = MACGrid(options, len(angles), device=device, dtype=torch.float64)
-    u = grid.velocity
-    # The upstream edge is high at positive incidence. Sample each mid-surface once.
-    theta = u.new_tensor(angles).deg2rad()
-    zero = torch.zeros_like(theta)
-    chord = torch.stack((theta.cos(), zero, -theta.sin()), dim=1)
-    normal = torch.stack((theta.sin(), zero, theta.cos()), dim=1)
-    xy = torch.cartesian_prod((u.new_tensor(range(12)) - 5.5) * CHORD / 12, (u.new_tensor(range(9)) - 4) * SPAN / 9)
-    points = chord[:, None] * xy[:, :1] + u.new_tensor([0, 1, 0]) * xy[:, 1:]
-    normals = normal[:, None].expand_as(points)
-    history = run(grid, points, normals, steps, speed)
+    import torch
+
+    with torch.no_grad():
+        options = AeroOptions(resolution=(96, 32, 32), spacing=0.0125, origin=(-0.6, -0.2, -0.2), iterations=100)
+        grid = MACGrid(options, len(angles), device=device, dtype=torch.float64)
+        u = grid.velocity
+        # The upstream edge is high at positive incidence. Sample each mid-surface once.
+        theta = u.new_tensor(angles).deg2rad()
+        zero = torch.zeros_like(theta)
+        chord = torch.stack((theta.cos(), zero, -theta.sin()), dim=1)
+        normal = torch.stack((theta.sin(), zero, theta.cos()), dim=1)
+        xy = torch.cartesian_prod((u.new_tensor(range(12)) - 5.5) * CHORD / 12, (u.new_tensor(range(9)) - 4) * SPAN / 9)
+        points = chord[:, None] * xy[:, :1] + u.new_tensor([0, 1, 0]) * xy[:, 1:]
+        normals = normal[:, None].expand_as(points)
+        history = run(grid, points, normals, steps, speed)
     return dict(angles=np.array(angles), chord=CHORD, **history)
 
 
@@ -72,11 +73,15 @@ def smoke_seeds():
 
 def advance_tracers(grid, markers, target, seeds, travel):
     """Interpolate each staggered velocity component at the 3D tracer positions."""
+    import torch
+
     u = grid.velocity
     size = u.new_tensor(grid.options.resolution)
+    origin = u.new_tensor(grid.options.origin)
+    extent = grid.dx * size
     offsets = 0.5 * torch.eye(3, dtype=u.dtype, device=u.device)
     # Each component is staggered half a cell toward its low face.
-    coord = (markers[None] + offsets[:, None] * grid.dx) * (2 / (grid.dx * size))
+    coord = 2 * (markers[None] + offsets[:, None] * grid.dx - origin) / extent - 1
     velocity = (
         torch.nn.functional.grid_sample(
             u.transpose(0, 1), coord.flip(-1)[:, None, None], align_corners=False, padding_mode="border"
@@ -87,27 +92,30 @@ def advance_tracers(grid, markers, target, seeds, travel):
     # Schedule each particle by distance through the feed. Waiting for slow
     # particles in the wake to exit would leave gaps at the inlet.
     inlet = grid.options.origin[0]
+    outlet = inlet + grid.options.resolution[0] * grid.dx
     phase = (seeds[:, :1] + travel - inlet) % FEED_LENGTH
     emitted = torch.cat((inlet + phase, seeds[:, 1:]), dim=1)
     moved = markers + DT * velocity
-    active = (markers[:, :1] >= inlet) & (moved[:, :1] < -inlet)
+    active = (markers[:, :1] >= inlet) & (moved[:, :1] < outlet)
     parked = seeds.new_tensor([inlet - 0.1, 0, 0])
     return torch.where(phase < target * DT, emitted, torch.where(active, moved, parked))
 
 
-@torch.no_grad()
 def simulate_model(device, steps, speed, model):
+    import torch
+
     if __package__:
         from examples.recipes.physics._tunnel_models import tunnel_model
     else:
         from _tunnel_models import tunnel_model
 
-    options = AeroOptions(resolution=(96, 56, 40), spacing=0.01, origin=(-0.48, -0.28, -0.2), iterations=150)
-    grid = MACGrid(options, 1, device=device, dtype=torch.float64)
-    points, normals, visual = tunnel_model(model, grid.dx)
-    samples = grid.velocity.new_tensor(points)[None]
-    seeds = grid.velocity.new_tensor(smoke_seeds())
-    history = run(grid, samples, grid.velocity.new_tensor(normals)[None], steps, speed, seeds)
+    with torch.no_grad():
+        options = AeroOptions(resolution=(96, 56, 40), spacing=0.01, origin=(-0.48, -0.28, -0.2), iterations=150)
+        grid = MACGrid(options, 1, device=device, dtype=torch.float64)
+        points, normals, visual = tunnel_model(model, grid.dx)
+        samples = grid.velocity.new_tensor(points)[None]
+        seeds = grid.velocity.new_tensor(smoke_seeds())
+        history = run(grid, samples, grid.velocity.new_tensor(normals)[None], steps, speed, seeds)
     return dict(
         model=model,
         points=points,
@@ -118,6 +126,8 @@ def simulate_model(device, steps, speed, model):
 
 
 def run(grid, points, normals, steps, speed, seeds=None):
+    import torch
+
     u = grid.velocity
     travel = 0.0
     markers = seeds

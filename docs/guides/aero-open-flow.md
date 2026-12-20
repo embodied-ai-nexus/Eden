@@ -82,7 +82,10 @@ grid.set_sources([])
 ```
 
 Source settings are shared across environments. Each environment has its own
-flow state. Reapply time-dependent controls when restoring a trajectory.
+flow state. Reapply time-dependent controls when restoring a trajectory:
+Mochi's `scene.reset()` restores the build-time velocity checkpoint (projected
+with the initial `options.sources`), whereas `SharedRigidAero.reset()`
+re-projects against the current `grid.sources`.
 Prescribed actuators exchange momentum with an external supply. They do not
 model blades, a solid casing, or reaction forces on a robot holding the nozzle.
 To check continuity, monitor `grid.divergence(grid.velocity) - grid.target_divergence`.

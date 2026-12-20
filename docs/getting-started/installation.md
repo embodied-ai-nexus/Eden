@@ -116,7 +116,7 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 | `rl-games` | rl-games | Training tasks whose `runner_options` select rl_games |
 | `sb3` | stable-baselines3 | Stable-Baselines3 through the gymnasium vector-env wrapper |
 | `skrl` | skrl | skrl through the gymnasium vector-env wrapper |
-| `flashsac` | `rsl-rl-lib>=5.4.2,<6`, rsl-rl-flashsac (git) | The FlashSAC off-policy learner |
+| `flashsac` | rsl-rl-lib >= 6.1, rsl-rl-flashsac (git) | The FlashSAC off-policy learner |
 | `policy-client` | pyzmq, msgpack, msgpack-numpy, websockets, json-numpy, pillow | Clients for server-backed policies (VLAs) |
 | `pose` | eden-gvhmr | Motion from video: `eden pose gvhmr` |
 | `soma-retargeter` | eden-soma-retargeter, py-soma-x | `eden retarget soma`; **uv in a clone only** |
@@ -179,10 +179,6 @@ a git URL, so the pinned git requirement lives in a dependency group named after
 With pip, install the extra and the pinned git requirement in one command. When the package is missing, the error
 Eden raises prints that command in full; the pins themselves are
 `eden.utils.distribution.UNPUBLISHED_REQUIREMENTS`.
-
-FlashSAC needs `rsl-rl-lib>=5.4.2,<6`. Include `"rsl-rl-lib>=5.4.2,<6"` in the pip install command.
-After syncing a checkout, prefix FlashSAC training and inference commands with
-`uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6"` to select that version for the run while keeping the project's usual version.
 
 ### Hardware SDKs Eden cannot declare
 

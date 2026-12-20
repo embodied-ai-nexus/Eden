@@ -6,7 +6,7 @@ import torch
 
 from eden.engine.solvers.aero import AeroOptions
 from eden.engine.solvers.aero.air import MACGrid
-from eden.engine.solvers.aero.coupling import Interface, exchange
+from eden.engine.solvers.aero.coupling import Interface, _exchange, exchange
 from eden.engine.solvers.mochi.options import MochiOptions
 
 
@@ -95,6 +95,24 @@ def test_exchange_adjoint_momentum_and_no_penetration(kernel):
     )
 
 
+def test_peskin3_bounded_near_wall_adjoint_and_no_penetration():
+    grid = make_grid(tolerance=1e-10, interface_kernel="peskin3", boundaries=("open",) * 6)
+    # Place one sample within half a cell of the lower boundary so the 3-point stencil clamps.
+    points = grid.velocity.new_tensor([[[-0.148, -0.148, 0.202], [-0.07, -0.06, 0.30]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[0.0, 0.0, 1.0], [0.0, 0.6, 0.8]]]).expand_as(points)
+    mapping = Interface(grid, points, normals)
+    impulse = grid.velocity.new_tensor([[1.0, 2.0], [3.0, 4.0]])
+    field = torch.randn(grid.velocity.shape, dtype=grid.velocity.dtype, generator=torch.Generator().manual_seed(1))
+    torch.testing.assert_close((mapping.sample(field) * impulse).sum(), (mapping.spread(impulse) * field).sum())
+    v = torch.zeros_like(points)
+    v[0, :, 2] = -0.5
+    mass = grid.velocity.new_tensor([[1e-4, 2e-4], [3e-4, 4e-4]])
+    air, w, force, slip = exchange(grid, grid.velocity, points, v, normals, 1 / mass)
+    assert slip.abs().max() < 1e-10
+    assert grid.divergence(air).abs().max() < 1e-10
+    torch.testing.assert_close((w - v) * mass[..., None], force)
+
+
 def test_options_reject_unsupported_configurations():
     with pytest.raises(gs.GenesisException, match="backward_euler"):
         MochiOptions(aero=AeroOptions(), integrator="bdf2")
@@ -102,3 +120,62 @@ def test_options_reject_unsupported_configurations():
         MochiOptions(aero=AeroOptions(), use_sleeping=True)
     with pytest.raises(ValueError):
         AeroOptions(wind=(0, 0, float("inf")))
+    with pytest.raises(ValueError):
+        AeroOptions(resolution=(3, 4, 4))
+    with pytest.raises(ValueError):
+        AeroOptions(check_interval=-1)
+
+
+def test_fixed_iteration_and_single_subcycle_parity():
+    grid_early = make_grid(tolerance=1e-10, check_interval=4)
+    grid_fixed = make_grid(tolerance=1e-10, check_interval=0, max_subcycles=1)
+    u = grid_early.velocity
+    points = u.new_tensor([[[-0.15, -0.15, 0.2], [-0.127, -0.151, 0.219]]]).expand(2, -1, -1)
+    normals = u.new_tensor([[[0, 0, 1], [0, 0.6, 0.8]]]).expand_as(points)
+    v = torch.zeros_like(points)
+    v[0, :, 2] = -1
+    inv_mass = 1 / u.new_tensor([[1e-4, 2e-4], [3e-4, 4e-4]])
+    a0, w0, f0, s0 = exchange(grid_early, u, points, v, normals, inv_mass)
+    a1, w1, f1, s1 = exchange(grid_fixed, u, points, v, normals, inv_mass)
+    for actual, expected in zip((a1, w1, f1, s1), (a0, w0, f0, s0)):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    with pytest.raises(RuntimeError, match="CFL"):
+        grid_fixed.velocity.fill_(10.0)
+        grid_fixed.advance(1.0)
+    grid_fixed.velocity[0, 0, 0, 0, 0] = float("nan")
+    with pytest.raises(FloatingPointError, match="Nonfinite"):
+        grid_fixed.advance(0.001)
+
+
+@pytest.mark.parametrize("kernel", ["linear", "peskin3"])
+@pytest.mark.parametrize(
+    "boundaries,inlet",
+    [
+        (None, (0.0, 0.0, 0.0)),
+        (("inlet", "open", "wall", "wall", "wall", "wall"), (1.0, 0.0, 0.0)),
+    ],
+)
+def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, kernel, boundaries, inlet):
+    opts = AeroOptions(
+        resolution=(8, 8, 8),
+        spacing=0.02,
+        origin=(-0.15, -0.15, 0.2),
+        interface_kernel=kernel,
+        boundaries=boundaries,
+        inlet_velocity=inlet,
+        max_subcycles=1,
+        check_interval=0,
+        iterations=8,
+    )
+    grid = MACGrid(opts, 2, device="cuda", dtype=torch.float32)
+    points = grid.velocity.new_tensor([[[-0.07, -0.07, 0.28]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[1.0, 0.0, 0.0]]]).expand_as(points)
+    v = torch.zeros_like(points)
+    inv_mass = grid.velocity.new_ones((2, 1))
+    # Warm up cuFFT / cuBLAS handles before measuring syncs.
+    grid._advance(0.002)
+    _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)
+    assert count_cuda_syncs(lambda: grid._advance(0.002)) == 0
+    assert (
+        count_cuda_syncs(lambda: _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)) == 0
+    )

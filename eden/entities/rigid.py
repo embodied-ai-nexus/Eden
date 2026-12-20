@@ -3322,9 +3322,136 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             b_global=b_global,
         )
 
-    def detect_collision(self, env_idx=0):
-        """Detect collision for the entity. This only supports a single environment."""
-        return self._entity.detect_collision(env_idx=env_idx)
+    def detect_collision(
+        self,
+        envs_idx=None,
+        with_entity=None,
+        exclude_self_contact: bool = False,
+        is_padded: bool = False,
+    ) -> torch.Tensor:
+        """Detect collisions involving this entity and return colliding ``(geom_a, geom_b)`` pairs.
+
+        Returns a tensor of shape ``(B, n_contacts, 2)`` (with ``-1`` in invalid/unused slots), where ``B`` is the
+        number of selected environments (``B = 1`` even when ``envs_idx`` is a scalar ``int``).
+        """
+        gs_other = getattr(with_entity, "_entity", with_entity)
+        return self._entity.detect_collision(
+            envs_idx=envs_idx,
+            with_entity=gs_other,
+            exclude_self_contact=exclude_self_contact,
+            is_padded=is_padded,
+        )
+
+    def plan_path(
+        self,
+        qpos_goal=None,
+        qpos_start=None,
+        num_waypoints: int | None = None,
+        max_retry: int = 4,
+        safety_margin: float = 0.0,
+        ignore_collision: bool = False,
+        envs_idx=None,
+        *,
+        goal_link=None,
+        goal_pos=None,
+        goal_quat=None,
+        ee_link_name: str | None = None,
+        with_entity=None,
+        attach_held_entities: bool = True,
+        seed: int | None = None,
+    ):
+        """Plan a collision-free, time-parametrized path using Genesis's batched motion planner.
+
+        Accepts either a joint-space goal (``qpos_goal``) or a Cartesian goal (``goal_link`` as a link name or
+        ``RigidLink``, with ``goal_pos`` and/or ``goal_quat`` in world frame, wxyz). Leaves scene state untouched.
+
+        ``qpos_goal``, ``qpos_start``, and the returned ``qpos`` / ``dofs_vel`` / ``dofs_acc`` use the entity's
+        configured DOF column order (matching :meth:`get_qpos` and :meth:`set_qpos`). Passing a scalar ``int`` for
+        ``envs_idx`` still returns a batched trajectory with ``B = 1``.
+
+        Returns
+        -------
+        path : genesis.engine.solvers.rigid.planner.PlannerPath
+            Planned trajectory carrying ``qpos``, ``dofs_vel``, ``dofs_acc`` of shape ``(N, B, n_cols)``, per-env
+            spacing ``dt`` of shape ``(B,)``, and certification mask ``is_valid`` of shape ``(B,)``.
+        """
+        if num_waypoints is not None and (
+            isinstance(num_waypoints, bool) or not isinstance(num_waypoints, int) or num_waypoints < 2
+        ):
+            raise ValueError(f"num_waypoints must be an integer >= 2 or None, got {num_waypoints!r}.")
+
+        idx = self.qs_idx_local
+        n_gs_qs = self._entity.n_qs
+        needs_remap = idx is not None and (
+            idx.numel() != n_gs_qs or not torch.equal(idx, torch.arange(n_gs_qs, device=idx.device, dtype=idx.dtype))
+        )
+        expected_cols = idx.numel() if idx is not None else n_gs_qs
+
+        def _to_genesis_qpos(qpos, param_name: str):
+            if qpos is None:
+                return None
+            q = torch.as_tensor(qpos, dtype=gs.tc_float, device=self.device)
+            if q.ndim not in (1, 2) or q.shape[-1] != expected_cols:
+                raise ValueError(
+                    f"`{param_name}` must have shape ({expected_cols},) or (B, {expected_cols}) matching this "
+                    f"entity's configured DOF columns, got {tuple(q.shape)}."
+                )
+            if not needs_remap:
+                return q
+            idx_long = idx.to(device=q.device, dtype=torch.long)
+            if idx_long.numel() == n_gs_qs:
+                full = torch.empty_like(q)
+                full[..., idx_long] = q
+                return full
+            # Configured DOFs are a subset of Genesis's qs: preserve unconfigured (e.g. passive) coordinates from live state.
+            base = self._entity.get_qpos(envs_idx=envs_idx).to(device=q.device, dtype=q.dtype).clone()
+            if q.ndim == 1:
+                if base.ndim == 2 and base.shape[0] == 1:
+                    full = base[0]
+                    full[idx_long] = q
+                    return full
+                base[..., idx_long] = q
+                return base
+            if base.ndim == 1:
+                base = base.unsqueeze(0)
+            if base.shape[0] != q.shape[0]:
+                raise ValueError(
+                    f"`{param_name}` batch size ({q.shape[0]}) does not match the selected environments ({base.shape[0]})."
+                )
+            base[:, idx_long] = q
+            return base
+
+        gs_qpos_goal = _to_genesis_qpos(qpos_goal, "qpos_goal")
+        gs_qpos_start = _to_genesis_qpos(qpos_start, "qpos_start")
+        gs_goal_link = self.get_link(goal_link) if isinstance(goal_link, str) else goal_link
+        gs_with_entity = getattr(with_entity, "_entity", with_entity)
+        path = self._entity.plan_path(
+            qpos_goal=gs_qpos_goal,
+            qpos_start=gs_qpos_start,
+            num_waypoints=num_waypoints,
+            max_retry=max_retry,
+            safety_margin=safety_margin,
+            ignore_collision=ignore_collision,
+            envs_idx=envs_idx,
+            goal_link=gs_goal_link,
+            goal_pos=goal_pos,
+            goal_quat=goal_quat,
+            ee_link_name=ee_link_name,
+            with_entity=gs_with_entity,
+            attach_held_entities=attach_held_entities,
+            seed=seed,
+        )
+        if not needs_remap:
+            return path
+        from dataclasses import replace
+
+        idx_out = idx.to(device=path.qpos.device, dtype=torch.long)
+        return replace(
+            path,
+            qpos=path.qpos.index_select(-1, idx_out),
+            dofs_vel=path.dofs_vel.index_select(-1, idx_out),
+            dofs_acc=path.dofs_acc.index_select(-1, idx_out),
+        )
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------ setters --------------------------------------

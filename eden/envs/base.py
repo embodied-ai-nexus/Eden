@@ -1679,10 +1679,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         .compute()`` runs once at the end of ``step()``. Skipping the
         redundant per-sub-step kernel work (visual-AABB updates, raycast,
         cache population) yields a ~2.3× speedup for perceptive_mimic at
-        decimation=4. ``_sensors_by_type`` is the dispatch dict the manager
+        decimation=4. ``_arrays`` is the dispatch dict the manager
         loops over; swapping it to empty short-circuits the expensive per-
-        sensor-class branch while leaving timeline ring rotations intact
-        (rings live in a separate ``_measured_timeline_ring`` dict).
+        sensor-class branch while leaving shared contexts updating every sub-step.
 
         Safety: when any sensor declares Genesis-level ``delay`` or
         ``history_length``, its ring slots beyond slot 0 need fresh writes every
@@ -1706,12 +1705,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self.scene.step()
             return
 
-        saved = sm._sensors_by_type
-        sm._sensors_by_type = {}
+        saved = sm._arrays
+        sm._arrays = {}
         try:
             self.scene.step()
         finally:
-            sm._sensors_by_type = saved
+            sm._arrays = saved
 
     def _compute_sensor_substep_skip_safe(self) -> bool:
         """Return True iff every sensor has Genesis-level ``delay == 0`` and ``history_length == 0``.

@@ -102,8 +102,7 @@ configures) next to the implementation.
 ### FlashSAC
 
 Off-policy SAC from the external `rsl-rl-flashsac` package, which is not on PyPI: install it with
-`uv sync --inexact --extra flashsac --group flashsac-git` in a checkout. Prefix FlashSAC commands with
-`uv run --no-sync --with "rsl-rl-lib>=5.4.2,<6"`.
+`uv sync --inexact --extra flashsac --group flashsac-git` in a checkout.
 
 ::: eden.learning.wrappers.rsl_rl.flashsac.options
     options:

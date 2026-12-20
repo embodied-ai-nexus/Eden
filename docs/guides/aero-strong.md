@@ -69,12 +69,13 @@ and graph kernels cannot run this outer iteration.
 
 ## How one substep works
 
-1. Mochi stores the stage start and builds contact candidates once. AERO
-   transports air once. The previous accepted impulse initializes the trial load.
-2. Mochi solves elasticity, inertia, damping and contact with the trial impulse
-   divided by the timestep as a constant force. This contributes to the Newton
-   residual and the work term for energy line search. Each trial starts at
-   the same stage, with the same prescribed pin targets.
+1. Mochi stores the stage start and AERO transports air once. The previous
+   accepted impulse initializes the trial load.
+2. On each sweep, Mochi refreshes fixed-collider contact candidates for the
+   trial air impulse and solves elasticity, inertia, damping and contact with
+   the trial impulse divided by the timestep as a constant force. This
+   contributes to the Newton residual and the work term for energy line search.
+   Each trial starts at the same stage, with the same prescribed pin targets.
 3. AERO updates sample positions and normals and solves for a new impulse.
    For trial impulse L and new impulse J, the interface approximates shell
    velocity by `v(L) + W (J - L)`. W is inverse lumped mass on free vertices

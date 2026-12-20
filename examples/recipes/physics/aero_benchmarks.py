@@ -114,33 +114,6 @@ def paper(case):
     return mesh, mass
 
 
-def follow(grid, center):
-    """Recenter a source-free, still-air box in whole cells, without periodic wrap.
-
-    Copy overlapping MAC faces in world coordinates. Incoming air is at rest.
-    Reproject the truncation at the boundary before the next simulation step.
-    """
-    import torch
-
-    opt = grid.options
-    shift = np.rint((center - opt.origin) / grid.dx - np.array(opt.resolution) / 2).astype(int)
-    if np.any(np.abs(shift) >= opt.resolution):
-        raise ValueError("Air windows do not overlap")
-    if not shift.any():
-        return
-    moved = torch.zeros_like(grid.velocity)
-    for j in range(3):
-        src = grid.box.component(grid.velocity, j)
-        dst = grid.box.component(moved, j)
-        for axis, delta in enumerate(shift, 1):
-            length = src.size(axis) - abs(int(delta))
-            src = src.narrow(axis, max(int(delta), 0), length)
-            dst = dst.narrow(axis, max(-int(delta), 0), length)
-        dst.copy_(src)
-    grid.velocity.copy_(grid.box.project(moved))
-    grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
-
-
 def simulate(
     case,
     samples,
@@ -274,7 +247,7 @@ def run(
                 if case != "landing":
                     center = (x.min(0) + x.max(0)) / 2
                     if patch is None:
-                        follow(aero.grid, center)
+                        aero.grid.recenter(center)
                     elif i:
                         patch.sync(center, interval)
                     origin = aero.grid.options.origin
@@ -426,7 +399,9 @@ def main():
     parser.add_argument(
         "--card-kernel", choices=("linear", "peskin3"), default="peskin3", help="Air interpolation for both free cards"
     )
-    parser.add_argument("-s", "--steps", type=int, help="Limit the number of 5 ms samples")
+    parser.add_argument(
+        "-s", "--steps", type=int, help="Number of 5 ms samples to simulate (defaults to each case's benchmark length)"
+    )
     parser.add_argument("-c", "--cpu", action="store_true", help="Run on CPU")
     parser.add_argument("-r", "--record", action="store_true", help="Save NPZ and JSON")
     parser.add_argument("-o", "--output-dir", type=Path, default=Path("renders/aero"), help="Recording directory")
@@ -451,7 +426,7 @@ def main():
         else:
             data = simulate(
                 case,
-                3 if en.is_smoke() else min(args.steps or CASES[case][0], CASES[case][0]),
+                3 if en.is_smoke() else (args.steps if args.steps is not None else CASES[case][0]),
                 args.card_kernel,
                 args.card_steps,
                 args.transport,

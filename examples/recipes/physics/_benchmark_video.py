@@ -53,16 +53,22 @@ def frames(case, data):
         result = f"Release   {value:.4f}    /    {stats['regime'] or 'partial'}" if value is not None else "Partial run"
 
     if "extended" in stats:
-        result = f"0.50 s   {stats['regime']}    /    {t[-1]:.2f} s   {stats['extended']['regime']}"
         subtitle = f"At 0.50 s    /    Pitch span {stats['pitch_span_deg']:.1f} deg    /    Net {stats['net_pitch_deg']:+.1f} deg"
         if stats["release_ratio"] is not None:
-            result = f"Release {stats['release_ratio']:.4f}    /    {stats['regime']} at 0.50 s"
+            result = (
+                f"Release {stats['release_ratio']:.4f}    /    "
+                f"0.50 s {stats['regime']}    /    {t[-1]:.2f} s {stats['extended']['regime']}"
+            )
+        else:
+            result = f"0.50 s   {stats['regime']}    /    {t[-1]:.2f} s   {stats['extended']['regime']}"
 
     view = Rotation.from_euler("zx", [28, 24], degrees=True).as_matrix()
     points = center[:, [0, 2]] * [1, -1]
     midpoint = (points.min(0) + points.max(0)) / 2
     trail = (points - midpoint) * min([470, 280] / np.maximum(np.ptp(points, axis=0), 0.001)) + [1520, 410]
-    graph = np.column_stack([1270 + 510 * t / t[-1], 815 - 130 * (signal - signal.min()) / max(np.ptp(signal), 1e-6)])
+    graph = np.column_stack(
+        [1270 + 510 * t / max(float(t[-1]), 1e-12), 815 - 130 * (signal - signal.min()) / max(np.ptp(signal), 1e-6)]
+    )
     for i in np.linspace(0, len(t) - 1, min(len(t), 300), dtype=int):
         image = Image.new("RGB", (1920, 1080), "#0b1929")
         draw = ImageDraw.Draw(image)
@@ -111,7 +117,8 @@ def frames(case, data):
         triangles = data["faces"]
         a, b, c = (x[i] @ view.T)[triangles].transpose(1, 0, 2)
         normals = np.cross(b - a, c - a)
-        normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+        norms = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = np.divide(normals, norms, out=np.zeros_like(normals), where=norms > 0)
         for k in np.argsort((a + b + c)[:, 1])[::-1]:
             n = normals[k]
             base = np.array([112, 235, 218] if n[1] < 0 else [255, 190, 109])
