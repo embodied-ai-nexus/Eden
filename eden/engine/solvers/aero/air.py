@@ -94,12 +94,13 @@ class MACGrid:
             raise ValueError(
                 f"MACGrid.recenter expected 3 finite world coordinates, got shape={coords.shape}, value={center!r}."
             )
-        shift = np.rint((coords - opt.origin) / self.dx - np.array(opt.resolution) / 2).astype(int)
-        if np.any(np.abs(shift) >= opt.resolution):
+        shift_f = np.rint((coords - opt.origin) / self.dx - np.array(opt.resolution) / 2)
+        if np.any(np.abs(shift_f) >= opt.resolution):
             raise ValueError(
                 f"Air windows do not overlap for center={tuple(float(v) for v in coords)} "
-                f"(cell shift={tuple(int(s) for s in shift)}, resolution={opt.resolution})."
+                f"(cell shift={tuple(float(s) for s in shift_f)}, resolution={opt.resolution})."
             )
+        shift = shift_f.astype(int)
         if not shift.any():
             return
         moved = torch.zeros_like(self.velocity)

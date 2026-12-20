@@ -133,9 +133,10 @@ def test_recenter_preserves_world_samples_and_interface_bounds():
     grid.recenter(np.array([0.12, 0.02, 0.06]))
     assert not grid.velocity.any()
 
-    # Non-overlapping shifts and unsupported grid configurations must fail fast.
-    with pytest.raises(ValueError, match="do not overlap"):
-        grid.recenter([1.0, 0.02, 0.06])
+    # Non-overlapping shifts (including huge coordinates that would overflow int64) and unsupported configs fail fast.
+    for far in ([1.0, 0.02, 0.06], [1e30, 0.02, 0.06]):
+        with pytest.raises(ValueError, match="do not overlap"):
+            grid.recenter(far)
     with pytest.raises(ValueError, match="finite world coordinates"):
         grid.recenter([float("nan"), 0.0, 0.0])
     with pytest.raises(ValueError, match="all-'open'"):
@@ -240,6 +241,47 @@ def test_vertex_contact_rule_live_plane_contact():
         scene.step()
         assert sheet.get_vertices_contact_force()[0, :, 2].sum() > 0
         assert sheet.get_vertices_position()[0, :, 2].min() > -0.001
+    finally:
+        scene.destroy()
+
+
+def test_recenter_origin_round_trips_through_scene_checkpoint():
+    import genesis as gs
+    import torch
+
+    from eden.engine.solvers.aero import AeroOptions
+    from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
+    from eden.engine.solvers.mochi.materials import Shell
+    from eden.utils.procedural_meshes import grid_sheet_file
+
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.002, substeps=1, gravity=(0, 0, 0)),
+        mochi_options=MochiOptions(
+            aero=AeroOptions(
+                origin=(-0.1, -0.1, -0.1),
+                resolution=(8, 8, 8),
+                spacing=0.025,
+                boundaries=("open",) * 6,
+            ),
+        ),
+        show_viewer=False,
+    )
+    scene.add_entity(
+        gs.morphs.Mesh(file=grid_sheet_file((0.06, 0.06), (2, 2))),
+        material=Shell(E=1e5, rho=80, thickness=0.001, penalty_coefficient=1e6, collider_type="none"),
+    )
+    try:
+        scene.build(n_envs=1)
+        grid = scene.mochi_solver.aero.grid
+        saved = scene.get_state()
+        original_origin = grid.options.origin
+        grid.recenter([0.05, 0.0, 0.0])
+        assert grid.options.origin != original_origin
+        scene.reset(state=saved)
+        assert grid.options.origin == original_origin
+        torch.testing.assert_close(
+            grid._origin, torch.tensor(original_origin, device=grid._origin.device, dtype=grid._origin.dtype)
+        )
     finally:
         scene.destroy()
 
