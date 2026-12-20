@@ -40,8 +40,10 @@ class AeroOptions(BaseModel):
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0)
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
-    transport: Literal["donor", "muscl"] = "donor"
-    """Donor-cell Euler or slope-limited MUSCL with two projected Runge–Kutta stages."""
+    transport: Literal["donor", "muscl", "particles"] = "donor"
+    """Donor-cell Euler, projected MUSCL RK2, or remeshed momentum particles."""
+    shell_sampling: Literal["vertex", "centroid"] = "vertex"
+    """Enforce free slip at shell vertices or at each triangle centroid."""
     interface_kernel: Literal["linear", "peskin3"] = "linear"
     """Interpolation and spreading kernel for immersed surfaces, in grid cells."""
     coupling: Literal["split", "strong"] = "split"

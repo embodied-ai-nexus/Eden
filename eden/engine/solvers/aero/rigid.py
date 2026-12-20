@@ -4,11 +4,11 @@ import torch
 from genesis.utils.geom import quat_to_R
 
 from eden.engine.solvers.aero.air import MACGrid
-from eden.engine.solvers.aero.coupling import project_interface
+from eden.engine.solvers.aero.coupling import ShellMap, project_interface
 from eden.engine.solvers.aero.options import AeroOptions
 
 
-def project_bodies(grid, air, points, normals, blocks, *, shell=None):
+def project_bodies(grid, air, points, normals, blocks, *, shell=None, faces=None):
     """Each (B, M, v) block covers one entity, including all its registered links.
 
     Form M^-1 B^T once per tree. The rigid mobility is block diagonal across
@@ -30,28 +30,29 @@ def project_bodies(grid, air, points, normals, blocks, *, shell=None):
     normal_speed = speed(velocities)
     rigid_count = sum(counts)
     if shell is not None:
-        # The shell contributes diagonal mobility, including zeros at pins.
         # Append it without constructing a dense vertex-by-vertex matrix.
         shell_velocity, inverse_mass = shell
-        shell_normals = normals[:, rigid_count:]
-        shell_speed = (shell_velocity * shell_normals).sum(-1)
+        boundary = ShellMap(normals[:, rigid_count:], inverse_mass, faces)
+        shell_speed = boundary.speed(shell_velocity)
         normal_speed = torch.cat((normal_speed, shell_speed), dim=1)
-        diagonal = torch.cat((diagonal, inverse_mass), dim=1)
+        diagonal = torch.cat((diagonal, boundary.diagonal), dim=1)
 
     def mobility(p):
         rigid = speed(delta(p[:, :rigid_count]))
         if shell is None:
             return rigid
-        return torch.cat((rigid, inverse_mass * p[:, rigid_count:]), dim=1)
+        return torch.cat((rigid, boundary.mobility(p[:, rigid_count:])), dim=1)
 
     updated, x, sampled = project_interface(grid, air, points, normals, normal_speed, diagonal, mobility)
     projected = [v + change for v, change in zip(velocities, delta(x[:, :rigid_count]))]
     corrected = speed(projected)
     impulse = normals * x.unsqueeze(-1)
     if shell is not None:
-        vertices = shell_velocity + inverse_mass.unsqueeze(-1) * impulse[:, rigid_count:]
+        nodal = boundary.impulse(x[:, rigid_count:])
+        impulse = torch.cat((impulse[:, :rigid_count], nodal), dim=1)
+        vertices = shell_velocity + inverse_mass.unsqueeze(-1) * nodal
         projected.append(vertices)
-        corrected = torch.cat((corrected, (vertices * shell_normals).sum(-1)), dim=1)
+        corrected = torch.cat((corrected, boundary.speed(vertices)), dim=1)
     return updated, projected, impulse, sampled - corrected
 
 

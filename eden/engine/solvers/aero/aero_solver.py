@@ -62,7 +62,8 @@ class AeroSolver:
         self.faces = torch.as_tensor(np.concatenate(triangles), device=device, dtype=torch.long)
         self.mass = torch.as_tensor(np.concatenate(masses), device=device, dtype=dtype)
         self.impulse = self.mass.new_zeros((batch, offset, 3))
-        self.slip = self.mass.new_zeros((batch, offset))
+        self.sample_faces = self.faces if options.shell_sampling == "centroid" else None
+        self.slip = self.mass.new_zeros((batch, offset if self.sample_faces is None else len(self.faces)))
 
         self.strong = options.coupling == "strong"
         self.sweeps = torch.zeros(batch, dtype=torch.int32, device=device)
@@ -71,9 +72,11 @@ class AeroSolver:
     def _normals(self, position):
         a, b, c = position[:, self.faces].unbind(2)
         area = torch.linalg.cross(b - a, c - a)
-        normals = torch.zeros_like(position)
-        for idx in self.faces.T:
-            normals.index_add_(1, idx, area)
+        normals = area
+        if self.sample_faces is None:
+            normals = torch.zeros_like(position)
+            for idx in self.faces.T:
+                normals.index_add_(1, idx, area)
         length = normals.norm(dim=-1, keepdim=True)
         if not (length > 0).all():
             raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
@@ -81,8 +84,12 @@ class AeroSolver:
 
     def _project(self, predicted, position, velocity, normals, inv_mass, rigid):
         velocities = None
+        if self.sample_faces is not None:
+            position = position[:, self.sample_faces].mean(2)
         if rigid is None:
-            air, projected, impulse, slip = exchange(self.grid, predicted, position, velocity, normals, inv_mass)
+            air, projected, impulse, slip = exchange(
+                self.grid, predicted, position, velocity, normals, inv_mass, self.sample_faces
+            )
         else:
             from eden.engine.solvers.aero.rigid import project_bodies
 
@@ -94,6 +101,7 @@ class AeroSolver:
                 torch.cat((directions, normals), dim=1),
                 blocks,
                 shell=(velocity, inv_mass),
+                faces=self.sample_faces,
             )
             projected = velocities.pop()
         if not torch.isfinite(slip).all() or slip.abs().max() > self.grid.options.tolerance:
@@ -156,7 +164,8 @@ class AeroSolver:
             # the inner PCG solution. Also bound the full free-vertex mismatch.
             delta = impulse[:, -n:] - load
             mismatch = projected - velocity
-            slip[:, -n:] += (mismatch * normals).sum(-1)
+            sample_error = mismatch if self.sample_faces is None else mismatch[:, self.sample_faces].mean(2)
+            slip[:, -normals.size(1) :] += (sample_error * normals).sum(-1)
             error = torch.maximum(slip.abs().amax(1), mismatch.norm(dim=-1).amax(1))
             if not torch.isfinite(error).all():
                 raise RuntimeError("Nonfinite strong AERO coupling residual.")

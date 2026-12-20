@@ -9,7 +9,7 @@ from eden.engine.solvers.aero import AeroOptions
 from eden.engine.solvers.aero.air import MACGrid
 
 
-def vortex_error(method, device="cpu"):
+def vortex_error(method, device="cpu", steps=32):
     # A two-dimensional Euler solution extruded along z. Evaluate each
     # component at its own MAC locations after a quarter-period of drift.
     n = 32
@@ -30,9 +30,9 @@ def vortex_error(method, device="cpu"):
         return field
 
     grid.velocity.copy_(exact(0))
-    for _ in range(32):
+    for _ in range(steps):
         grid.velocity = grid.advance(1 / 128)
-    reference = exact(0.25)
+    reference = exact(steps / 128)
     wake = reference - reference.mean((2, 3, 4), keepdim=True)
     u = grid.velocity
     torch.testing.assert_close(u.mean((2, 3, 4)), reference.mean((2, 3, 4)), atol=1e-12, rtol=0)
@@ -147,3 +147,9 @@ def test_open_backflow_cannot_reinject_wake(sign):
     expected[:, 0 if sign > 0 else -1] = -sign
     torch.testing.assert_close(delta, expected)
     assert float((u[:, 0, :, :-1, :-1] * delta).sum()) < 0
+
+
+def test_particle_vortex_after_four_periods():
+    error, energy = vortex_error("particles", steps=512)
+    assert error < 0.06
+    assert 0.98 < energy < 1.01

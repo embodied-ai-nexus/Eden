@@ -10,6 +10,7 @@ import torch
 
 from eden.engine.solvers.aero.boundaries import OpenBox, limited_slope
 from eden.engine.solvers.aero.options import AeroOptions
+from eden.engine.solvers.aero.particles import FaceParticles
 from eden.engine.solvers.aero.sources import source_fields
 
 
@@ -28,6 +29,7 @@ class MACGrid:
             .contiguous()
         )
         self.box = OpenBox(options, self.velocity) if options.boundaries is not None else None
+        self.particles = FaceParticles(self) if options.transport == "particles" else None
         self.set_sources(options.sources)
         if self.box is not None:
             self.velocity = self.box.project(self.velocity, self.target_divergence)
@@ -73,7 +75,7 @@ class MACGrid:
         return velocity - gradient / self.dx
 
     def advance(self, dt):
-        """Conservative momentum transport and explicit diffusion with bounded CFL substeps."""
+        """Momentum transport and explicit diffusion with bounded CFL substeps."""
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = self.velocity
@@ -86,7 +88,9 @@ class MACGrid:
             rate = (u.abs().amax(dim=(-3, -2, -1)).sum(1) + 6 * nu / self.dx) / self.dx
             if not torch.isfinite(rate).all():
                 raise FloatingPointError("Nonfinite AERO velocity")
-            h = torch.minimum(remaining, (0.45 if high_order else 0.85) / rate.clamp_min(1e-12))
+            h = torch.minimum(
+                remaining, (0.45 if high_order or self.particles is not None else 0.85) / rate.clamp_min(1e-12)
+            )
             step = h[:, None, None, None, None]
             projected = self._stage(u, step, nu)
             if high_order:
@@ -98,8 +102,11 @@ class MACGrid:
         raise RuntimeError("AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles.")
 
     def _stage(self, u, step, nu, initial=None):
-        delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
-        trial = u + (step / self.dx) * delta
+        if self.particles is not None:
+            trial = self.particles.transport(u, step / self.dx, nu / self.dx)
+        else:
+            delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
+            trial = u + (step / self.dx) * delta
         if self.rate is not None:
             trial = (trial + step * self.drive) / (1 + step * self.rate)
         if initial is not None:

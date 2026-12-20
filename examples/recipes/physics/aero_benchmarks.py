@@ -141,7 +141,16 @@ def follow(grid, center):
     grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
 
 
-def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor", adaptive=False, fine_landing=False):
+def simulate(
+    case,
+    samples,
+    card_kernel="peskin3",
+    card_steps=4,
+    transport="donor",
+    adaptive=False,
+    fine_landing=False,
+    sampling="vertex",
+):
     data = run(
         case,
         samples,
@@ -149,12 +158,13 @@ def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="dono
         transport,
         adaptive,
         fine_landing=fine_landing,
+        sampling=sampling,
         fine=card_steps == 103 and case in ("card", "flutter"),
     )
     if case in ("card", "flutter"):
         # A separate short solve resolves the first ten coupled steps without
         # changing dt mid-flight or interpolating the much coarser movie.
-        probe = run(case, samples, card_kernel, transport, adaptive, release=True)
+        probe = run(case, samples, card_kernel, transport, adaptive, release=True, sampling=sampling)
         _, v = trajectory(probe)
         data.update(
             release_time=probe["time"],
@@ -165,7 +175,9 @@ def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="dono
     return data
 
 
-def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=False, fine_landing=False):
+def run(
+    case, samples, card_kernel, transport, adaptive, *, release=False, fine=False, fine_landing=False, sampling="vertex"
+):
     import genesis as gs
 
     from eden.engine.solvers.aero import AeroOptions
@@ -174,7 +186,7 @@ def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=
     from eden.engine.solvers.mochi.materials import Rigid, Shell
 
     _, _, h, size, origin = CASES[case]
-    if case == "landing" and (fine_landing or transport == "muscl"):
+    if case == "landing" and (fine_landing or transport != "donor"):
         # Keep the floor half a cell above the air boundary. The 30 mm
         # MUSCL run failed the contact solve near touchdown on Babel.
         h, size, origin = 0.02, (34, 28, 21), (-0.34, -0.28, -0.01)
@@ -185,7 +197,8 @@ def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=
         resolution=size,
         spacing=h,
         transport=transport,
-        max_subcycles=128 if transport == "muscl" else 32,
+        shell_sampling=sampling,
+        max_subcycles=128 if transport != "donor" else 32,
         interface_kernel=card_kernel if card else ("peskin3" if case == "plane" else "linear"),
         origin=origin,
         anderson_depth=0 if card else 8,
@@ -397,7 +410,12 @@ def main():
     parser.add_argument(
         "--fine-landing", action="store_true", help="Use 20 mm air cells for donor landing to match the MUSCL grid"
     )
-    parser.add_argument("--transport", choices=("donor", "muscl"), default="donor", help="Air momentum transport")
+    parser.add_argument(
+        "--sampling", choices=("vertex", "centroid"), default="vertex", help="Air contact locations on the sheet"
+    )
+    parser.add_argument(
+        "--transport", choices=("donor", "muscl", "particles"), default="donor", help="Air momentum transport"
+    )
     parser.add_argument(
         "--card-steps",
         type=int,
@@ -439,6 +457,7 @@ def main():
                 args.transport,
                 args.adaptive,
                 args.fine_landing,
+                args.sampling,
             )
         report = json.dumps(measure(case, data), indent=2, allow_nan=False)
         print(report)

@@ -25,12 +25,14 @@ def scene_for(options):
     )
 
 
-def sheet_scene(budget=32, depth=0, layered=False):
+def sheet_scene(budget=32, depth=0, layered=False, sampling="vertex"):
     scene = scene_for(
         AeroOptions(
             coupling="strong",
             coupling_iterations=budget,
             anderson_depth=depth,
+            shell_sampling=sampling,
+            transport="particles" if sampling == "centroid" else "donor",
             resolution=(12, 12, 12),
             spacing=0.025,
             origin=(-0.15, -0.15, -0.15),
@@ -55,9 +57,9 @@ def sheet_scene(budget=32, depth=0, layered=False):
     return scene, sheet
 
 
-@pytest.mark.parametrize("depth", [0, 8])
-def test_strong_checkpoint_and_pins(depth):
-    scene, sheet = sheet_scene(depth=depth)
+@pytest.mark.parametrize(("depth", "sampling"), [(0, "vertex"), (8, "vertex"), (8, "centroid")])
+def test_strong_checkpoint_and_pins(depth, sampling):
+    scene, sheet = sheet_scene(depth=depth, sampling=sampling)
     try:
         aero = scene.mochi_solver.aero
         u = aero.grid.velocity
@@ -73,6 +75,9 @@ def test_strong_checkpoint_and_pins(depth):
         assert x[0, :, 2].mean() > 0 and not v[0, pins].any()
         torch.testing.assert_close((x - initial) / DT, v, atol=1e-6, rtol=1e-5)
         normals = aero._normals(x)
+        if sampling == "centroid":
+            x = x[:, aero.faces].mean(2)
+            v = v[:, aero.faces].mean(2)
         measured = Interface(aero.grid, x, normals).sample(u) - (normals * v).sum(-1)
         torch.testing.assert_close(aero.slip, measured, rtol=1e-5, atol=2e-7)
         assert measured.abs().max() <= aero.grid.options.coupling_tolerance
