@@ -5,6 +5,9 @@ MAC grid imposes free slip on shells and sampled native links. Split mode correc
 velocities after the predictor. Strong mode iterates on the same backward Euler stage.
 """
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NoReturn
+
 import numpy as np
 import torch
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
@@ -13,6 +16,9 @@ from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
 from eden.engine.solvers.aero.coupling import _exchange, _raise_out_of_bounds
 from eden.engine.solvers.aero.options import AeroOptions
+
+if TYPE_CHECKING:
+    from eden.engine.solvers.aero.rigid import PreparedBodies, RigidBoundaries
 
 require_members(__name__, {RigidSolver: ("refresh_forward_kinematics",)})
 
@@ -23,7 +29,7 @@ class AeroSolver:
     ) -> None:
         if not shells:
             raise ValueError("AERO requires at least one Mochi shell.")
-        self.rigid = None
+        self.rigid: RigidBoundaries | None = None
         self.shells = shells
         self.grid = MACGrid(options, batch, device=device, dtype=dtype)
         triangles = []
@@ -70,20 +76,30 @@ class AeroSolver:
             raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
         return normals
 
-    def _project(
+    def _project_unchecked(
         self,
         predicted: torch.Tensor,
         position: torch.Tensor,
         velocity: torch.Tensor,
         normals: torch.Tensor,
         inv_mass: torch.Tensor,
-        rigid,
+        rigid: tuple[torch.Tensor, torch.Tensor, list[Any], "PreparedBodies | None"] | None,
         *,
         normals_ok: torch.Tensor,
         finite: torch.Tensor | None = None,
         cfl_ok: torch.Tensor | None = None,
-    ):
-        velocities = []
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        list[torch.Tensor],
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor | None,
+        torch.Tensor,
+    ]:
+        velocities: list[torch.Tensor] = []
         if rigid is None:
             sample_points = position
             air, projected, impulse, slip, in_bounds = _exchange(
@@ -92,7 +108,7 @@ class AeroSolver:
         else:
             from eden.engine.solvers.aero.rigid import _project_bodies
 
-            points, directions, blocks = rigid
+            points, directions, blocks, prepared = rigid
             sample_points = torch.cat((points, position), dim=1)
             air, velocities, impulse, slip, in_bounds = _project_bodies(
                 self.grid,
@@ -102,6 +118,7 @@ class AeroSolver:
                 blocks,
                 shell=(velocity, inv_mass),
                 check_bounds=False,
+                prepared=prepared,
             )
             projected = velocities.pop()
         max_slip = slip.abs().max()
@@ -110,23 +127,35 @@ class AeroSolver:
             ok = ok & finite & cfl_ok
         if in_bounds is not None:
             ok = ok & in_bounds
-        if not ok:
-            if finite is not None and not finite:
-                raise FloatingPointError("Nonfinite AERO velocity")
-            if cfl_ok is not None and not cfl_ok:
-                raise RuntimeError(
-                    "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
-                )
-            if in_bounds is not None and not in_bounds:
-                _raise_out_of_bounds(self.grid, sample_points)
-            if not normals_ok:
-                raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
-            raise RuntimeError(
-                f"AERO projection residual {max_slip.item():.3g} m/s. Increase iterations or refine the air grid."
-            )
-        return air, projected, impulse, slip, velocities
+        return air, projected, impulse, slip, velocities, ok, max_slip, in_bounds, sample_points
 
-    def _commit(self, air, impulse, slip, velocities):
+    def _raise_projection_error(
+        self,
+        max_slip: torch.Tensor,
+        normals_ok: torch.Tensor,
+        in_bounds: torch.Tensor | None,
+        sample_points: torch.Tensor,
+        *,
+        finite: torch.Tensor | None = None,
+        cfl_ok: torch.Tensor | None = None,
+    ) -> NoReturn:
+        if finite is not None and not finite:
+            raise FloatingPointError("Nonfinite AERO velocity")
+        if cfl_ok is not None and not cfl_ok:
+            raise RuntimeError(
+                "AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles."
+            )
+        if in_bounds is not None and not in_bounds:
+            _raise_out_of_bounds(self.grid, sample_points)
+        if not normals_ok:
+            raise ValueError("AERO encountered a collapsed or inconsistently wound shell.")
+        raise RuntimeError(
+            f"AERO projection residual {max_slip.item():.3g} m/s. Increase iterations or refine the air grid."
+        )
+
+    def _commit(
+        self, air: torch.Tensor, impulse: torch.Tensor, slip: torch.Tensor, velocities: list[torch.Tensor]
+    ) -> None:
         if self.rigid is not None:
             count = self.rigid.impulse.size(1)
             self.rigid.apply(velocities, impulse[:, :count], slip[:, :count])
@@ -143,15 +172,22 @@ class AeroSolver:
         normals, normals_ok = self._compute_normals(position)
         inv_mass = (~fixed).to(velocity.dtype) / self.mass
         predicted, finite, cfl_ok = self.grid._advance(dt)
-        rigid = self.rigid.gather() if self.rigid is not None else None
-        air, projected, impulse, slip, velocities = self._project(
+        rigid = (*self.rigid.gather(), None) if self.rigid is not None else None
+        air, projected, impulse, slip, velocities, ok, max_slip, in_bounds, sample_points = self._project_unchecked(
             predicted, position, velocity, normals, inv_mass, rigid, normals_ok=normals_ok, finite=finite, cfl_ok=cfl_ok
         )
+        if not ok:
+            self._raise_projection_error(max_slip, normals_ok, in_bounds, sample_points, finite=finite, cfl_ok=cfl_ok)
         self._commit(air, impulse, slip, velocities)
         return projected
 
     @torch.no_grad()
-    def solve_strong(self, dt, fixed, solve_shell):
+    def solve_strong(
+        self,
+        dt: float,
+        fixed: torch.Tensor,
+        solve_shell: Callable[[torch.Tensor, torch.Tensor], tuple[torch.Tensor, torch.Tensor]],
+    ) -> None:
         """Partitioned implicit solve with per-environment Aitken relaxation.
 
         At trial load L, Mochi returns v(L). Approximate its response to the
@@ -160,32 +196,59 @@ class AeroSolver:
         The Newton solve itself always uses Mochi's consistent mass.
         """
         options = self.grid.options
-        predicted = self.grid.advance(dt)
-        rigid = self.rigid.gather() if self.rigid is not None else None
-        mobility = (~fixed).to(predicted.dtype) / self.mass
+        predicted, finite, cfl_ok = self.grid._advance(dt)
+        rigid = None
+        if self.rigid is not None:
+            from eden.engine.solvers.aero.rigid import _prepare_bodies
+
+            points, directions, blocks = self.rigid.gather()
+            rigid = (points, directions, blocks, _prepare_bodies(blocks))
+        free_mask = (~fixed).to(predicted.dtype)
+        free_vec = free_mask.unsqueeze(-1)
+        mobility = free_mask / self.mass
         weight = mobility.unsqueeze(-1)
-        load = self.impulse.clone()
+        # Keep trial loads zero on pinned vertices so support reaction impulses
+        # never enter Aitken relaxation; _commit still records full impulses.
+        load = self.impulse * free_vec
         sweeps = torch.zeros_like(self.sweeps)
         omega = torch.full_like(self.residual, 0.7)
-        previous = None
+        previous: torch.Tensor | None = None
         n = load.size(1)
         for k in range(options.coupling_iterations):
             active = sweeps == 0
             position, velocity = solve_shell(load, active)
             normals, normals_ok = self._compute_normals(position)
-            air, projected, impulse, slip, velocities = self._project(
-                predicted, position, velocity - weight * load, normals, mobility, rigid, normals_ok=normals_ok
+            step_finite = finite if k == 0 else None
+            step_cfl_ok = cfl_ok if k == 0 else None
+            air, projected, impulse, slip, velocities, proj_ok, max_slip, in_bounds, sample_points = (
+                self._project_unchecked(
+                    predicted,
+                    position,
+                    velocity - weight * load,
+                    normals,
+                    mobility,
+                    rigid,
+                    normals_ok=normals_ok,
+                    finite=step_finite,
+                    cfl_ok=step_cfl_ok,
+                )
             )
             # Measure slip against the actual finite-difference velocity, not
             # the inner PCG solution. Also bound the full free-vertex mismatch.
-            delta = impulse[:, -n:] - load
+            delta = (impulse[:, -n:] - load) * free_vec
             mismatch = projected - velocity
             slip[:, -n:] += (mismatch * normals).sum(-1)
             error = torch.maximum(slip.abs().amax(1), mismatch.norm(dim=-1).amax(1))
-            if not torch.isfinite(error).all():
-                raise RuntimeError("Nonfinite strong AERO coupling residual.")
-            sweeps[active & (error <= options.coupling_tolerance)] = k + 1
-            if sweeps.all():
+            error_finite = torch.isfinite(error).all()
+            sweeps = torch.where(active & proj_ok & error_finite & (error <= options.coupling_tolerance), k + 1, sweeps)
+            done = sweeps.all()
+            if (~proj_ok) | (~error_finite) | done:
+                if not proj_ok:
+                    self._raise_projection_error(
+                        max_slip, normals_ok, in_bounds, sample_points, finite=step_finite, cfl_ok=step_cfl_ok
+                    )
+                if not error_finite:
+                    raise RuntimeError("Nonfinite strong AERO coupling residual.")
                 self._commit(air, impulse, slip, velocities)
                 self.sweeps.copy_(sweeps)
                 self.residual.copy_(error)

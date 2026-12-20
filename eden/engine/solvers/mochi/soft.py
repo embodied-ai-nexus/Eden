@@ -4101,11 +4101,13 @@ def kernel_shell_air_load(
     mochi_state: MochiState,
     soft_info: MochiSoftInfo,
     soft_state: MochiSoftState,
+    rigid_config: qd.template(),
     assem_obj: qd.template(),
     assem_res: qd.template(),
     skip_ls_done: qd.i32,
 ):
     """External work of a constant trial force, including line-search evaluations."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_b, i_v in qd.ndrange(impulse.shape[0], impulse.shape[1]):
         if func_is_env_active(i_b, mochi_state, skip_ls_done) and not soft_state.verts_is_fixed[i_v, i_b]:
             force = (
@@ -4124,13 +4126,16 @@ def kernel_shell_restart(
     active: qd.types.ndarray(),
     mochi_state: MochiState,
     soft_state: MochiSoftState,
+    rigid_config: qd.template(),
     rollback: qd.i32,
 ):
     """Restart Newton from the original stage without advancing history or moving pins twice."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b in range(active.shape[0]):
         if not active[i_b]:
             mochi_state.is_active[i_b] = False
             mochi_state.status[i_b] = SOLVE_STATUS.CONVERGED
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_v, i_b in qd.ndrange(soft_state.verts_pos.shape[0], active.shape[0]):
         if active[i_b]:
             x = soft_state.verts_pos_stage_start[i_v, i_b]
@@ -4141,10 +4146,15 @@ def kernel_shell_restart(
 
 
 @qd.kernel
-def kernel_shell_converged(mochi_state: MochiState) -> qd.i32:
+def kernel_shell_failure_flags(mochi_state: MochiState, rigid_config: qd.template()) -> qd.i32:
     # The derived status array is published only after the substep commits.
-    failed = 0
+    stopped = 0
+    diverged = 0
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b in range(mochi_state.status.shape[0]):
-        if mochi_state.status[i_b] != SOLVE_STATUS.CONVERGED:
-            failed += 1
-    return failed == 0
+        status = mochi_state.status[i_b]
+        if status == SOLVE_STATUS.STOPPED:
+            stopped += 1
+        elif status != SOLVE_STATUS.CONVERGED:
+            diverged += 1
+    return (1 if stopped > 0 else 0) + (2 if diverged > 0 else 0)

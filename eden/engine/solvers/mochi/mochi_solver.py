@@ -163,7 +163,7 @@ from eden.engine.solvers.mochi.soft import (
     kernel_rod_update_conv_weights,
     kernel_shell_air_load,
     kernel_shell_assemble,
-    kernel_shell_converged,
+    kernel_shell_failure_flags,
     kernel_shell_restart,
     kernel_shell_stage_start,
     kernel_soft_apply_increment,
@@ -598,12 +598,21 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             from eden.engine.solvers.aero.aero_solver import AeroSolver
 
             if self._options.aero.coupling == "strong":
-                if self.n_dofs or any(not e.is_shell for e in self._soft_entities):
+                non_shells = [type(e.material).__name__ for e in self._soft_entities if not e.is_shell]
+                if self.n_dofs or non_shells:
+                    details = []
+                    if self.n_dofs:
+                        details.append(f"{self.n_dofs} Mochi rigid DOF(s)")
+                    if non_shells:
+                        details.append(f"non-shell soft material(s) {non_shells}")
                     raise ValueError(
-                        "Strong AERO requires Mochi shells and fixed colliders. Bind moving links through native Genesis."
+                        f"Strong AERO requires Mochi shells and fixed colliders only, but found {' and '.join(details)}. "
+                        "Bind moving rigid links through native Genesis."
                     )
                 if self._options.step_kernel not in ("auto", "pipeline"):
-                    raise ValueError("Strong AERO requires the pipeline step kernel.")
+                    raise ValueError(
+                        f"Strong AERO requires `step_kernel` to be 'auto' or 'pipeline', got {self._options.step_kernel!r}."
+                    )
             self.aero = AeroSolver(
                 self._options.aero,
                 [e for e in self._soft_entities if e.is_shell],
@@ -2059,7 +2068,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._newton_solve()
         self._finish_stage()
 
-    def _finish_stage(self):
+    def _finish_stage(self, *, soft_post_stage: bool = True):
         kernel_post_stage(
             self.dyn_state,
             self.dyn_info,
@@ -2071,7 +2080,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.mochi_config,
         )
         if self.has_soft:
-            kernel_soft_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
+            if soft_post_stage:
+                kernel_soft_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
             if self.n_rod_elems > 0:
                 kernel_rod_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
         if self.mochi_config.use_sleeping:
@@ -2294,6 +2304,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         self.mochi_state,
                         self.soft_info,
                         self.soft_state,
+                        self.rigid_config,
                         assem_obj,
                         assem_res,
                         skip_ls_done,
@@ -2472,11 +2483,18 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         def solve_shell(load, active):
             self._air_load = load.contiguous()
             kernel_reset_newton(self.mochi_state, self.rigid_config)
-            kernel_shell_restart(active.int(), self.mochi_state, state, False)
+            kernel_shell_restart(active.int(), self.mochi_state, state, self.rigid_config, False)
             self._newton_solve()
-            if not kernel_shell_converged(self.mochi_state):
+            failure = kernel_shell_failure_flags(self.mochi_state, self.rigid_config)
+            if failure:
+                reasons = []
+                if failure & 2:
+                    reasons.append("diverged")
+                if failure & 1:
+                    reasons.append(f"exhausted n_newton_iterations={self._options.n_newton_iterations}")
                 raise RuntimeError(
-                    "Mochi Newton solve failed during strong AERO coupling. Check Newton tolerances, precision and timestep."
+                    f"Mochi Newton solve failed during strong AERO coupling ({' and '.join(reasons)}). "
+                    "Check `n_newton_iterations`, `newton_abs_tol`, precision, and timestep."
                 )
             kernel_soft_post_stage(self.mochi_state, self.soft_info, state, self.rigid_config)
             return (
@@ -2487,11 +2505,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         try:
             self.aero.solve_strong(self.substep_dt, fixed, solve_shell)
         except Exception:
-            kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, True)
+            kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, self.rigid_config, True)
+            self.clear_errno()
             raise
         finally:
             self._air_load = None
-        self._finish_stage()
+        self._finish_stage(soft_post_stage=False)
 
     def _project_air(self):
         shells = self.aero.shells
