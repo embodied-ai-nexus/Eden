@@ -1,6 +1,6 @@
 ---
 name: eden-manipulation
-description: Scripted grasping, pick-and-place and collision-aware arm motion in Eden simulation. Covers choosing a grasp (GraspGen/GraspGenX or by hand), IK and task-space control, motion planning with cuRobo or OMPL, gripper physics (closed-loop Robotiq substeps, friction, per-object stiffness), grasp modes beyond top-down, verifying a grasp, and scripted demonstrators with eden datagen. Use when writing or debugging a scripted manipulation controller, a demonstrator, or a manipulation task's reset and success logic. Don't use for RL reward design (use eden-rl-task) or for driving real hardware (use eden-hardware-bringup).
+description: Scripted grasping, pick-and-place and collision-aware arm motion in Eden simulation. Covers choosing a grasp (GraspGen/GraspGenX or by hand), IK and task-space control, motion planning with GenesisPlanner, gripper physics (closed-loop Robotiq substeps, friction, per-object stiffness), grasp modes beyond top-down, verifying a grasp, and scripted demonstrators with eden datagen. Use when writing or debugging a scripted manipulation controller, a demonstrator, or a manipulation task's reset and success logic. Don't use for RL reward design (use eden-rl-task) or for driving real hardware (use eden-hardware-bringup).
 ---
 
 <!--
@@ -19,7 +19,7 @@ rather than from scratch:
 |---|---|
 | A pick, place or stack demonstrator | `eden datagen --task robosuite_stack` and `docs/guides/scripted-demos.md` (keyframe and tool-routine demonstrators, `eden/extensions/scripted_demos/`) |
 | Grasp poses for an object | `docs/guides/grasp-sampling.md`, `examples/recipes/planning/grasp_sampling_graspgenx.py` |
-| A collision-free joint path | `docs/guides/planning-and-sysid.md`: `CuroboPlanner` (end-effector goal, batched) or `OMPLPlanner` (joint goal) |
+| A collision-free joint path | `docs/guides/planning-and-sysid.md`: `GenesisPlanner` (joint-space or Cartesian goal, batched) |
 | Arm control in task space | `docs/guides/actions.md`, "Task-space controllers": `DifferentialIKController`, `IKPoseController`, `OperationalSpaceController` |
 | A gripper that holds things | `docs/guides/entities.md`, "Closed-loop grippers and constraint fidelity"; `examples/recipes/collision/robotiq_2f85_grasp.py` |
 

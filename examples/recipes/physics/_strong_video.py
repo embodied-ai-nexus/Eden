@@ -16,7 +16,8 @@ GOLD = (255, 191, 109)
 
 
 def frame(data, case, i):
-    times = (np.arange(len(data["strong_stats"])) + 1) * float(data["dt"])
+    dt = float(data["dt"])
+    times = (np.arange(len(data["strong_stats"])) + 1) * dt
     image = Image.new("RGB", (1920, 1080), (6, 16, 29))
     draw = ImageDraw.Draw(image)
 
@@ -26,7 +27,10 @@ def frame(data, case, i):
     text(74, 45, "EDEN   /   MOCHI + AERO", 23, MINT)
     text(74, 106, TITLES[case], 53)
     text(1846, 57, f"{times[i] * 1000:.0f} ms", 42, WHITE, "rm")
-    text(1846, 111, "2 ms per step    /    20x slow motion", 26, MUTED, "rm")
+    slow = 1.0 / (25.0 * dt)
+    text(1846, 111, f"{dt * 1000:g} ms per step    /    {slow:g}x slow motion", 26, MUTED, "rm")
+    origin = np.asarray(data.get("origin", (-0.18, -0.12, -0.12)), dtype=float)
+    spacing = float(data.get("spacing", 0.015))
     for j, (mode, tint) in enumerate((("split", GOLD), ("strong", MINT))):
         cx = 510 + 900 * j
         bottom = 574 if case == "landing" else 653
@@ -55,9 +59,10 @@ def frame(data, case, i):
             draw.ellipse((x - 119, y - 50, x + 119, y + 50), fill=(6, 19, 32), outline=(120, 169, 206), width=5)
         # Midplane arrows are sampled at cell centers. Clip the field to the camera.
         field = data[mode + "_air"][i]
-        for ix in range(2, 23, 2):
-            for iz in range(4, 21, 2):
-                start = np.array(project(-0.18 + (ix + 0.5) * 0.015, 0, -0.12 + (iz + 0.5) * 0.015))
+        nx, nz = field.shape[1], field.shape[2]
+        for ix in range(2, max(2, nx - 1), 2):
+            for iz in range(4, max(4, nz - 7), 2):
+                start = np.array(project(origin[0] + (ix + 0.5) * spacing, 0, origin[2] + (iz + 0.5) * spacing))
                 if not 295 < start[1] < 756:
                     continue
                 vx, vz = field[:, ix, iz]
@@ -82,7 +87,8 @@ def frame(data, case, i):
                 quads.append(q)
         for q in sorted(quads, key=lambda q: q.mean(0) @ np.array([0.3, 0.85, -0.45]), reverse=True):
             normal = np.cross(q[1] - q[0], q[3] - q[0])
-            light = 0.63 + 0.37 * abs(normal @ np.array([0.38, 0.17, 0.9])) / np.linalg.norm(normal)
+            norm = float(np.linalg.norm(normal))
+            light = 0.63 + (0.37 * abs(normal @ np.array([0.38, 0.17, 0.9])) / norm if norm > 0 else 0.0)
             polygon(q, tuple(int(k * light) for k in tint), tuple(int(k * 0.52) for k in tint))
         if case == "gust":
             for p in rows[0]:

@@ -63,6 +63,7 @@ def _kernel_broad_phase(
     call in Genesis' ``func_detection``.
     """
     func_broad_phase(
+        None,
         dyn_state,
         collider_state,
         dyn_info,
@@ -70,6 +71,7 @@ def _kernel_broad_phase(
         collider_info,
         rigid_config,
         collider_config,
+        False,
         errno,
     )
 

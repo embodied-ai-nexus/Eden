@@ -156,7 +156,7 @@ def main():
                 data.update({mode + "_" + key: value for key, value in result.items()})
             if args.record or args.video:
                 path.parent.mkdir(exist_ok=True, parents=True)
-                np.savez_compressed(path, dt=DT, **data)
+                np.savez_compressed(path, dt=DT, origin=np.array((-0.18, -0.12, -0.12)), spacing=0.015, **data)
         if args.video or args.replay:
             if __package__:
                 from examples.recipes.physics._strong_video import render

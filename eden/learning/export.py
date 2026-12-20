@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import inspect
 import json
 import os
 import shutil
@@ -104,8 +103,7 @@ def export_policy(
     if get_policy is None:
         raise TypeError(
             f"{type(runner).__qualname__} has no `alg.get_policy()`, so there is no policy model to export. Export "
-            f"reads the model through it, as rsl-rl-lib >= 4's algorithms provide it; under rsl-rl-lib 3, upgrade "
-            f"(a 3.x checkpoint loads into a 4.x to 6.x runner)."
+            f"reads the model through it, as rsl-rl-lib's algorithms provide it."
         )
     policy = get_policy()
     obs_groups = policy_obs_groups(policy)
@@ -222,21 +220,11 @@ def _export_hook(policy: Any, hook: str) -> Any:
     if method is None:
         raise TypeError(
             f"{type(policy).__module__}.{type(policy).__qualname__} has no `{hook}()`, so it cannot be exported. "
-            f"rsl-rl-lib >= 4 models define `as_onnx()` (`as_onnx(verbose)` before rsl-rl-lib 5.5.2; "
-            f"either form exports); a learner's own model exports by defining it, returning a module that runs the "
-            f"deployed composition on the concatenated observation (see RmaActorModel in "
+            f"rsl-rl-lib models define `as_onnx()`; a learner's own model exports by defining it, returning a module "
+            f"that runs the deployed composition on the concatenated observation (see RmaActorModel in "
             f"eden/learning/wrappers/rsl_rl/rma/model.py)."
         )
-    module = method(verbose=False) if hook == "as_onnx" and _takes_verbose(method) else method()
-    return module.cpu().eval()
-
-
-def _takes_verbose(as_onnx: Any) -> bool:
-    """Whether an ``as_onnx`` hook takes ``verbose``: rsl-rl-lib 4.x to 5.5.1 declare ``as_onnx(verbose)`` (required on
-    ``MLPModel``), 5.5.2 dropped the argument. Read from the bound method itself, so a model written against either
-    contract exports under either rsl-rl-lib.
-    """
-    return "verbose" in inspect.signature(as_onnx).parameters
+    return method().cpu().eval()
 
 
 def _export_onnx(policy: Any, path: str) -> None:

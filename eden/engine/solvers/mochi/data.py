@@ -266,7 +266,7 @@ def get_mochi_samples_info(solver):
 class MochiInfo:
     kind: ClassVar[DataKind] = DataKind.CONSTANT
     links: MochiLinksInfo
-    geoms: MochiGeomsInfo
+    geoms: MochiGeomsInfo = field(kind=DataKind.INFO)
     samples: MochiSamplesInfo
     # Whether contact between two links is enabled (layer and entity filters folded in).
     links_pair_enabled: qd.Tensor = field(kind=DataKind.INFO)
@@ -426,6 +426,7 @@ class MochiState:
     links_vel: qd.Tensor = field(kind=DataKind.STATE)
     links_ang: qd.Tensor = field(kind=DataKind.STATE)
     links_vsym: qd.Tensor = field(kind=DataKind.STATE)
+    links_contact_force: qd.Tensor = field(kind=DataKind.DERIVED)
     # Step-start extrapolation and stage-start reference of the current solve (identical for single-stage schemes).
     qpos_step_start: qd.Tensor
     qpos_stage_start: qd.Tensor
@@ -459,8 +460,6 @@ class MochiState:
     status: qd.Tensor = field(kind=DataKind.DERIVED)
     n_iter: qd.Tensor = field(kind=DataKind.DERIVED)
     n_pcg_iter: qd.Tensor = field(kind=DataKind.DERIVED)
-    # Net contact force on each link accumulated during the step's contact recording pass.
-    links_contact_force: qd.Tensor = field(kind=DataKind.DERIVED)
     # every environment index in order, and the batch size: the identity environment list of the step functions
     all_envs: qd.Tensor = field(kind=DataKind.CONSTANT)
     n_envs_all: qd.Tensor = field(kind=DataKind.CONSTANT)
@@ -522,6 +521,7 @@ def get_mochi_state(solver, max_pairs, has_dense):
         links_vel=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         links_ang=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         links_vsym=V(dtype=gs.qd_mat3, shape=(n_links_, _B)),
+        links_contact_force=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         qpos_step_start=V(dtype=gs.qd_float, shape=(n_qs_, _B)),
         qpos_stage_start=V(dtype=gs.qd_float, shape=(n_qs_, _B)),
         dofs_vel_stage_start=V(dtype=gs.qd_float, shape=(n_dofs_rigid_, _B)),
@@ -547,7 +547,6 @@ def get_mochi_state(solver, max_pairs, has_dense):
         status=V(dtype=gs.qd_int, shape=(_B,)),
         n_iter=V(dtype=gs.qd_int, shape=(_B,)),
         n_pcg_iter=V(dtype=gs.qd_int, shape=(_B,)),
-        links_contact_force=V(dtype=gs.qd_vec3, shape=(n_links_, _B)),
         all_envs=V(dtype=gs.qd_int, shape=(_B,)),
         n_envs_all=_scalar(gs.qd_int, _B),
         graph_is_first=_scalar(gs.qd_int, 0),

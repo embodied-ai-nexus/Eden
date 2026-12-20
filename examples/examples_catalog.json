@@ -1646,34 +1646,17 @@
     ]
   },
   {
-    "key": "recipes/planning/path_planning_curobo",
-    "path": "examples/recipes/planning/path_planning_curobo.py",
+    "key": "recipes/planning/path_planning_genesis",
+    "path": "examples/recipes/planning/path_planning_genesis.py",
     "tier": "recipe",
-    "purpose": "Collision-free arm motion planning with the cuRobo planner on a Franka.",
+    "purpose": "Batched collision-free arm motion planning with Genesis's GPU-first planner on a Franka.",
     "capabilities": [
-      "planning.curobo",
+      "planning.genesis",
       "robot.franka"
     ],
     "hardware": "cpu",
-    "run": "uv run python examples/recipes/planning/path_planning_curobo.py -v",
-    "optional_deps": [
-      "curobo"
-    ]
-  },
-  {
-    "key": "recipes/planning/path_planning_ompl",
-    "path": "examples/recipes/planning/path_planning_ompl.py",
-    "tier": "recipe",
-    "purpose": "Collision-free arm motion planning with the OMPL planner on a Franka.",
-    "capabilities": [
-      "planning.ompl",
-      "robot.franka"
-    ],
-    "hardware": "cpu",
-    "run": "uv run python examples/recipes/planning/path_planning_ompl.py -v",
-    "optional_deps": [
-      "ompl"
-    ]
+    "run": "uv run python examples/recipes/planning/path_planning_genesis.py -v",
+    "optional_deps": []
   },
   {
     "key": "recipes/pose_estimation/gvhmr/video_to_motion",
