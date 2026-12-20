@@ -724,6 +724,7 @@ class MochiSoftInfo:
     shell_elems_v: qd.Tensor
     shell_elems_hinge: qd.Tensor
     shell_elems_entity_idx: qd.Tensor
+    shell_elems_density: qd.Tensor
     shell_elems_area: qd.Tensor
     shell_elems_A_inv: qd.Tensor
     shell_elems_B: qd.Tensor
@@ -882,6 +883,7 @@ def get_mochi_soft_info(solver):
         shell_elems_v=V(dtype=gs.qd_ivec3, shape=(n_sh_,)),
         shell_elems_hinge=V(dtype=gs.qd_ivec3, shape=(n_sh_,)),
         shell_elems_entity_idx=V(dtype=gs.qd_int, shape=(n_sh_,)),
+        shell_elems_density=V(dtype=gs.qd_float, shape=(n_sh_,)),
         shell_elems_area=V(dtype=gs.qd_float, shape=(n_sh_,)),
         shell_elems_A_inv=V_MAT(n=2, m=2, dtype=gs.qd_float, shape=(n_sh_,)),
         shell_elems_B=V_MAT(n=2, m=2, dtype=gs.qd_float, shape=(n_sh_,)),

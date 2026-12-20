@@ -25,7 +25,7 @@ def scene_for(options):
     )
 
 
-def sheet_scene(budget=32, depth=0):
+def sheet_scene(budget=32, depth=0, layered=False):
     scene = scene_for(
         AeroOptions(
             coupling="strong",
@@ -42,6 +42,15 @@ def sheet_scene(budget=32, depth=0):
         gs.morphs.Mesh(file=grid_sheet_file((0.1, 0.1), (4, 4))),
         material=Shell(E=2e5, rho=80, thickness=0.001, penalty_coefficient=1e6, collider_type="none"),
     )
+    if layered:
+        density = sheet.shell_density
+        np.testing.assert_allclose(density, 0.08)
+        for invalid in (density[:-1], density * 0, density * np.nan):
+            with pytest.raises(ValueError, match="positive"):
+                sheet.set_shell_density(invalid)
+        density[sheet.init_positions[sheet.elems, 0].mean(1) > 0] *= 2
+        sheet.set_shell_density(density)
+        density[:] = 0
     scene.build(n_envs=2)
     return scene, sheet
 
@@ -194,3 +203,18 @@ def test_anderson_mixing_does_not_cross_environments():
         load = _mix_load(history, load, delta)
         torch.testing.assert_close(load[:1], single)
         assert not load[1].any()
+
+
+def test_folded_sheet_mass():
+    scene, sheet = sheet_scene(layered=True)
+    try:
+        solver = scene.mochi_solver
+        with pytest.raises(ValueError, match="before"):
+            sheet.set_shell_density(sheet.shell_density)
+        assert sheet.mass == pytest.approx(0.0012)
+        mass = solver.aero.mass.cpu().numpy()
+        np.testing.assert_allclose(solver.soft_info.verts_mass.to_numpy()[: len(mass)], mass, rtol=1e-5)
+        assert mass.sum() == pytest.approx(sheet.mass)
+        assert np.average(sheet.init_positions[:, 0], weights=mass) == pytest.approx(0.025 / 3)
+    finally:
+        scene.destroy()

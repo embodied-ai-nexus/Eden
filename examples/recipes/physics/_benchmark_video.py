@@ -6,10 +6,10 @@ from scipy.spatial.transform import Rotation
 
 if __package__:
     from examples.recipes.physics._aero_video import encode, font
-    from examples.recipes.physics.aero_benchmarks import measure, pitch_history, trajectory
+    from examples.recipes.physics.aero_benchmarks import measure, pitch_history, plane_pitch, trajectory
 else:
     from _aero_video import encode, font
-    from aero_benchmarks import measure, pitch_history, trajectory
+    from aero_benchmarks import measure, pitch_history, plane_pitch, trajectory
 
 VIEWS = {
     "plane": ("01", "Paper airplane", "2.8 m/s launch   /   5 deg nose up", 1800),
@@ -35,7 +35,8 @@ def frames(case, data):
     stats = measure(case, data)
     string = stats["string"]
     if case == "plane":
-        label, signal, unit = "Forward travel", center[:, 0], "m"
+        label, signal, unit = "Nose pitch", plane_pitch(x), "deg"
+        subtitle += f"   /   Range {stats['range_m']:.2f} m"
         value = stats["glide_ratio"]
         reference = f"E1   Glide ratio   {string['glide_ratio']}"
         result = f"Glide ratio   {value:.3f}" if value is not None else "Flight incomplete"
@@ -53,7 +54,9 @@ def frames(case, data):
 
     if "extended" in stats:
         result = f"0.50 s   {stats['regime']}    /    {t[-1]:.2f} s   {stats['extended']['regime']}"
-        subtitle += f"   /   Release {stats['release_ratio']:.4f}"
+        subtitle = f"At 0.50 s    /    Pitch span {stats['pitch_span_deg']:.1f} deg    /    Net {stats['net_pitch_deg']:+.1f} deg"
+        if stats["release_ratio"] is not None:
+            result = f"Release {stats['release_ratio']:.4f}    /    {stats['regime']} at 0.50 s"
 
     view = Rotation.from_euler("zx", [28, 24], degrees=True).as_matrix()
     points = center[:, [0, 2]] * [1, -1]
@@ -75,10 +78,11 @@ def frames(case, data):
             text(680, 60, "STRONG COUPLING", 25, CYAN)
             if i:
                 end = i * len(data["sweeps"]) // (len(t) - 1)
+                sweeps = data["sweeps"][end - 1]
                 text(
                     1190,
                     930,
-                    f"Step {end}    /    {data['sweeps'][end - 1]} sweeps    /    Residual {1000 * data['residuals'][end - 1]:.2f} mm/s",
+                    f"Step {end}    /    {sweeps} sweep{'s' if sweeps != 1 else ''}    /    Residual {1000 * data['residuals'][end - 1]:.2f} mm/s",
                     24,
                     MUTED,
                 )

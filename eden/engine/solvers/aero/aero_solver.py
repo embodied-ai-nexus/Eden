@@ -51,8 +51,9 @@ class AeroSolver:
             a, b, c = vertices[faces].transpose(1, 0, 2)
             areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
             mass = np.zeros(len(vertices))
+            triangle_mass = areas * shell.shell_density
             for corner in faces.T:
-                np.add.at(mass, corner, areas * shell.material.areal_density / 3)
+                np.add.at(mass, corner, triangle_mass / 3)
             if not np.all(mass > 0):
                 raise ValueError("AERO needs nondegenerate shells with positive vertex masses.")
             masses.append(mass)

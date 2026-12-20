@@ -12,10 +12,20 @@ class Interface:
         origin = points.new_tensor(options.origin)
         offsets = 0.5 * (1 - torch.eye(3, device=points.device, dtype=points.dtype))
         coord = ((points - origin) / grid.dx)[:, :, None, :] - offsets
-        base = coord.floor()
-        frac = (coord - base).unsqueeze(-2)
-        corners = points.new_tensor(list(itertools.product((0, 1), repeat=3)), dtype=torch.long)
-        weights = torch.where(corners.bool(), frac, 1 - frac).prod(-1)
+        if options.interface_kernel == "peskin3":
+            # Three-point immersed-boundary delta. Both the first moment and
+            # the sum of squared weights are independent of the grid phase.
+            base = coord.round()
+            corners = points.new_tensor(list(itertools.product((-1, 0, 1), repeat=3)), dtype=torch.long)
+            offset = coord - base
+            root = (1 - 3 * offset.square()).sqrt().unsqueeze(-2)
+            distance = (offset.unsqueeze(-2) - corners).abs()
+            weights = torch.where(corners == 0, (1 + root) / 3, (5 - 3 * distance - root) / 6).prod(-1)
+        else:
+            base = coord.floor()
+            frac = (coord - base).unsqueeze(-2)
+            corners = points.new_tensor(list(itertools.product((0, 1), repeat=3)), dtype=torch.long)
+            weights = torch.where(corners.bool(), frac, 1 - frac).prod(-1)
         self.weights = (weights * normals.unsqueeze(-1)).transpose(1, 2)
         ijk = base.long().unsqueeze(-2) + corners
         size = corners.new_tensor(options.resolution)

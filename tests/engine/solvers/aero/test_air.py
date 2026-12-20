@@ -58,8 +58,19 @@ def test_viscosity_decays_shear():
     torch.testing.assert_close(v.sum((2, 3, 4)), u.sum((2, 3, 4)))
 
 
-def test_exchange_adjoint_momentum_and_no_penetration():
-    grid = make_grid(tolerance=1e-10)
+def test_smooth_interface_moments():
+    grid = make_grid(interface_kernel="peskin3", origin=(0, 0, 0))
+    frac = torch.linspace(0, 1, 21, dtype=torch.float64)
+    points = (3 + frac)[None, :, None].expand(2, -1, 3) * grid.dx
+    mapping = Interface(grid, points, points.new_tensor([0.0, 0.0, 1.0]).expand_as(points))
+    grid.velocity[:, 2] = torch.arange(10, dtype=points.dtype) * grid.dx
+    torch.testing.assert_close(mapping.sample(grid.velocity), points[..., 2])
+    torch.testing.assert_close(mapping.weights.square().sum((1, 3)), torch.full_like(points[..., 2], 1 / 8))
+
+
+@pytest.mark.parametrize("kernel", ["linear", "peskin3"])
+def test_exchange_adjoint_momentum_and_no_penetration(kernel):
+    grid = make_grid(tolerance=1e-10, interface_kernel=kernel)
     u = grid.velocity
     points = u.new_tensor([[[-0.15, -0.15, 0.2], [-0.127, -0.151, 0.219]]]).expand(2, -1, -1)
     normals = u.new_tensor([[[0, 0, 1], [0, 0.6, 0.8]]]).expand_as(points)

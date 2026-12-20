@@ -13,13 +13,16 @@ Choose `plane`, `card`, `flutter` or `landing` for a single run. The default
 is `card`. Use `--record` on a compute node and `--replay` with the same case
 and output directory on a machine with FFmpeg and libx264. The default
 directory is `renders/aero`. The NPZ contains times, vertex positions and
-velocities in SI units, triangle indices and a floor contact flag. The `sweeps` and `residuals`
+velocities in SI units, triangle indices, triangle areal densities (kg/m²) and a floor contact flag. The `sweeps` and `residuals`
 arrays store iteration counts and maximum interface errors (m/s) for
 each physics step, starting with the first step after release. JSON
 includes the reference values and signed differences. Use `--steps 10` for
 a short release test. One sample spans 5 ms. The cards take four 1.25 ms steps per sample.
 The airplane and landing take two 2.5 ms steps. All cases save positions
-and velocities every 2.5 ms, including the initial state.
+and velocities every 2.5 ms, including the initial state. For each card
+we also save horizontal centre velocity after every solver step (`drift`)
+and run a separate ten-step release probe. The `release_*` arrays store
+probe times, centre velocities, sweeps and residuals.
 
 ## Reading the comparison
 
@@ -31,55 +34,91 @@ observed trajectories.
 
 | Experiment | Eden | STRING |
 | --- | --- | --- |
-| [Unclipped E1 airplane](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s5/ledger.md#L7-L18) | Glide ratio 0.981 | 0.809 |
-| [V5 square card](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L158-L160) | Release 0.8438, net pitch +5.4°, flutter | 0.8827, +276°, tumble |
-| [V5 wide card](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L189-L201) | Release 0.8689, net pitch +23.7°, flutter | 0.8388, +17.4°, flutter |
+| [Unclipped E1 airplane](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s5/ledger.md#L7-L18) | Glide ratio 1.544 | 0.809 |
+| [V5 square card](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L158-L160) | Release 0.8681, net pitch −22.9°, transient | 0.8827, +276°, tumble |
+| [V5 wide card](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L189-L201) | Release 0.8702, net pitch −9.1°, transient | 0.8388, +17.4°, flutter |
 | [V6(a) landing](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L158-L160) | First force at 0.5675 s, minimum clearance +0.106 mm | First pair at 0.56372 s, no reported penetration |
 
 ### Launch
 
 The [E1 release](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/app/config/aero/launch_e1.json) starts 0.9375 m above
-the floor with the nose up 5° and velocity (2.789, 0, 0.244) m/s. A tapered
-shell approximates the [folded plane](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/asset/aero/plane_a4.json) with a
-20 mm keel, 297 mm length, 174.54 mm span and 4.9896 g mass. It omits the
-separate paper layers and has a different mass distribution. The tapered mesh uses fewer
-vertices near the nose to separate the air samples. Its two wings share a
-keel and have mirrored triangles. This allows strong coupling from launch
-to floor crossing without relaxing the 0.002 m/s convergence criterion.
+the floor with the nose up 5° at 2.8 m/s. The [crease pattern](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/tool/plane/crease_pattern.py)
+keeps the full wing width for the aft 192 mm. The 45° corner folds put
+two layers of stock forward of this line. The [reference design](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/asset/aero/plane_a4.json)
+has a 20 mm keel, 297 mm length, 174.54 mm span and 4.9896 g mass.
 
-The plane pitches up, stalls and moves back. Its 0.801 m net horizontal
-displacement divided by 0.817 m of height loss gives the glide ratio.
-The run ends when the first vertex crosses the floor at 1.3025 s or after
-3 s. STRING's [flight metric](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/tool/plane/check_glide.py) uses a contact
-margin. Both glide ratios fall short of its target of 3.
+Eden uses a single connected shell. Before building the scene,
+`sheet.set_shell_density(...)` assigns 80 or 160 g/m² to each triangle.
+This affects inertia, gravity, the AERO coupling solve and measured centre of
+mass. Elastic coefficients stay uniform. The centre is 142.31 mm from the
+tail, within 0.11 mm of the reference. The earlier taper put it about 20 mm
+farther aft. Separate flap motion, self-contact and the relaxed folds are
+absent. Eden exposes both sides of the keel to air. STRING masks one side.
+
+With the previous elastic properties and the corrected outline, a uniform
+4.9896 g shell gave a glide ratio of 0.711 on Babel. Moving the same mass
+into the folded distribution raised the ratio to 2.338. The new plane uses
+0.1 mm stock with a 2 GPa modulus and ten times its flat plate rigidity.
+Linear air interpolation gave a glide ratio of 2.425 and a peak pitch of 20.4°.
+With the same three-point kernel as the cards, the plane pitched up to 39.1°
+(STRING reported 53°), stalled and moved back after reaching 1.395 m. It travelled
+1.217 m net over a 0.788 m drop before crossing at 1.430 s. The longer
+flight distance increases the discrepancy with E1's failed glide.
+
+The [flight metric](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/tool/plane/check_glide.py) divides horizontal
+centre displacement by height lost. Eden stops at the first vertex crossing
+of the floor or 3 s. STRING uses a contact margin. Both miss its target
+of 3. The pitch trace follows the launch axis using a least-squares rigid fit.
 
 ### Card motion
 
 Both cards start at rest at 1.5 m, pitched −10°, with a 50 mm chord,
-a 50 or 125 mm span and 200 g/m² areal mass. The [V5 analysis](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/tool/aero_v6.py#L503-L551)
-divides downward centre speed at 50 ms by free-fall speed. At 5 ms intervals
-we unwrap the pitch of the chord between the two edge centroids. An absolute
-net turn of at least 180° counts as tumbling. Otherwise flutter requires
-two pitch reversals exceeding 2° and at least one horizontal drift reversal
-after excluding speeds at or below 0.01 m/s.
+a 50 or 125 mm span and 200 g/m² areal mass. They use 0.25 mm stock,
+density 800 kg/m³, Young’s modulus 3.5 GPa and Poisson ratio 0.3.
+The shell vertices start 6.25 mm apart along the sheet axes.
 
-The comparison ends at 0.5 s. Both cards continue to 0.8 s, reported
-separately under `extended`. The wide card meets the flutter criterion
-in the first window. The square card also flutters and misses the
-published tumble. STRING reports different outcomes across repeats.
-Tightening the coupling tolerance from 0.002 to 0.0001 m/s
-on Babel gave 0.8409 for the square and 0.8659 for the wide card.
-Both still fluttered.
+The [V5 release code](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/tool/aero_v6.py#L503-L511) reads the tenth
+solver step. The [S7 run](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L107)
+used 10,300 steps in 100 frames. The release probe therefore restarts
+from the same initial state and divides downward centre speed at
+10 × 5/103 ms by free-fall speed at that instant. It uses a 0.00001 m/s
+coupling tolerance. The old 50 ms measurement is still available as
+`speed_ratio_50ms`. Old recordings without probe data give a null
+`release_ratio`.
 
-The cards use 0.25 mm stock at 800 kg/m³, Young's modulus 3.5 GPa and
-Poisson ratio 0.3. Their triangles span 6.25 mm along the grid axes before
-rotation. The previous 12.5 mm mesh and 6.25 mm air cells gave release
-ratios of 0.6989 and 0.6870. The updated mesh, material, timestep and
-3 mm cells reduce both errors, but neither ratio falls within STRING's
-±0.005 band. Air resolution and vertex spacing interact because the air
-solver enforces normal velocity at the vertices. A finer air grid
-alone leaves more space between constraints. Treat these as discretization
-studies. Grid convergence remains unverified.
+At 5 ms intervals we unwrap the pitch between the two edge centroids.
+An absolute net turn of at least 180° counts as tumbling. Otherwise flutter
+requires two pitch reversals exceeding 2° and at least one horizontal
+drift reversal after excluding speeds at or below 0.01 m/s. The comparison
+ends at 0.5 s. Both cards continue to 0.8 s, reported under `extended`.
+
+The three-point immersed-boundary kernel (`peskin3`) keeps the sum of
+squared interpolation weights constant as a vertex crosses a cell. It uses
+the same weights to transfer momentum back to the air. Both release
+errors still exceed STRING’s ±0.005 band.
+
+The square’s pitch spans 55.0° in the first 0.5 s. It reaches +22.1°
+and then reverses to −32.9°. The wide card also reverses once. Both
+satisfy the flutter rule by 0.8 s. Neither tumbles. The previous linear
+kernel produced wide-card flutter sooner, with +23.7° net pitch at 0.5 s,
+but its ten-step release ratio was 0.9426. Run both kernels with the same
+air grid to check the tradeoff.
+
+```bash
+uv run python examples/recipes/physics/aero_benchmarks.py --case flutter --card-kernel linear --video -o renders/linear
+uv run python examples/recipes/physics/aero_benchmarks.py --case card --card-steps 103 --steps 100 --record -o renders/fine
+```
+
+The second command matches the S7 step count, uses a 0.00001 m/s
+coupling tolerance, saves one sample per 5 ms and stops at 0.5 s.
+The square’s pitch span increased to 62.7° but its net turn was −29.5°.
+The timestep alone does not explain the missing tumble.
+
+The [published repeats](https://github.com/ExcitedButter/String/blob/6f8f6c674a7481a1e394d13dbdf69f09424c352a/String_World/AERO/handoff/s7/p2-task-12-report.md#L189-L201)
+also differ in regime. STRING transports particles on an adaptive air grid.
+Eden uses donor-cell transport and enforces normal velocity at discrete
+vertices. The resulting wake and stability of the falling sheet depend on
+both grid spacing and shell resolution. Grid convergence remains unverified.
 
 ### Landing and numerical limits
 
@@ -104,7 +143,7 @@ use Anderson mixing with eight previous loads. The cards use Aitken
 relaxation. Each step must converge within 180 sweeps. The summary
 reports the worst residual and maximum sweep count over the run.
 
-The airplane (10 mm cells) and cards fly in initially still air with
+The airplane (10 mm cells) and cards (3 mm cells) fly in initially still air with
 open boundaries. A moving window follows the shell in whole-cell
 increments. It preserves overlapping face velocities in world space,
 fills new cells with still air and projects the result to restore

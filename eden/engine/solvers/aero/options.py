@@ -40,6 +40,8 @@ class AeroOptions(BaseModel):
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0)
     density: PositiveFloat = 1.2
     viscosity: float = Field(default=1.5e-5, ge=0.0, description="Kinematic viscosity in m²/s")
+    interface_kernel: Literal["linear", "peskin3"] = "linear"
+    """Interpolation and spreading kernel for immersed surfaces, in grid cells."""
     coupling: Literal["split", "strong"] = "split"
     anderson_depth: int = Field(
         default=0, ge=0, le=16, description="Strong coupling load history. Zero selects Aitken relaxation."

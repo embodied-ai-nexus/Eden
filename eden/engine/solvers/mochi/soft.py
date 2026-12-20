@@ -3018,7 +3018,7 @@ def kernel_init_shell_fields(
         soft_info.shell_elems_area[i_t] = area
         soft_info.shell_elems_A_inv[i_t] = A_inv
         soft_info.shell_elems_B[i_t] = B
-        rho = soft_info.entities_rho[i_e]
+        rho = soft_info.shell_elems_density[i_t]
         is_collider = soft_info.entities_collider_type[i_e] == COLLIDER_TYPE.POINT_CLOUD
         for k in qd.static(range(3)):
             i_v = soft_info.shell_elems_v[i_t][k]
@@ -3113,7 +3113,7 @@ def func_shell_assemble(
         is_missing = func_shell_missing(i_t, soft_info)
         h = mochi_state.dt_stage[i_b]
         area = soft_info.shell_elems_area[i_t]
-        rho = soft_info.entities_rho[i_e]
+        rho = soft_info.shell_elems_density[i_t]
         factor = soft_info.entities_stiffness_damping[i_e] / h
         scale = 1.0 + factor
         ss_weight = factor / scale

@@ -1275,6 +1275,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.soft_info.entities_queries_tets.from_numpy(queries_tets)
         self.soft_info.entities_queries_spheres.from_numpy(queries_spheres)
         if self.n_shell_elems > 0:
+            self.soft_info.shell_elems_density.from_numpy(np.concatenate([entity.shell_density for entity in shells]))
             kernel_init_shell_fields(
                 shell_elems_v, shell_elems_hinge, shell_elems_entity_idx, self.soft_info, self.rigid_config
             )
