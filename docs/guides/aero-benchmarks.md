@@ -260,3 +260,20 @@ Particles gained a small amount of energy at 0.25 s. At 4 s (512 steps)
 they retained 99.76% with 4.43% relative error. This test checks
 smooth advection in free air. It does not measure wake shedding at a
 moving paper edge.
+
+### Flight and contact with particle transport
+
+One FP64 Babel run per configuration, with the single-level grid and the reference windows above.
+
+| Metric | Particle + vertex | Particle + centroid | STRING |
+| --- | ---: | ---: | ---: |
+| Square release ratio | 0.8681 | 0.8792 | 0.8827 |
+| Square pitch at 0.5 s | −24.0° | −19.9° | +276° |
+| Wide release ratio | 0.8702 | 0.8671 | 0.8388 |
+| Wide pitch at 0.5 s | −5.9° | −10.3° | +17.4° |
+| Airplane glide ratio | 1.545 | 0.862 | 0.809 |
+| Landing time | 0.5500 s | 0.5025 s | 0.56372 s |
+
+The airplane reached 52.5° peak pitch against STRING’s 53°. Triangle sampling reduced the absolute glide-ratio error by 93% relative to the vertex control.
+
+Triangle sampling cut the square release error by 76%. Both cards were transient at 0.5 s and fluttered by 0.8 s with triangle sampling. The square still did not tumble. The wide card’s initial acceleration improved slightly while its pitch moved farther from the reference. Both landing runs used the same 20 mm spacing. Triangle sampling gave 0.113 mm minimum clearance but landed 61 ms early. Eden detects the first force and STRING reports the first contact pair.
