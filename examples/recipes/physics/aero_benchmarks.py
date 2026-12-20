@@ -141,8 +141,16 @@ def follow(grid, center):
     grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
 
 
-def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor", adaptive=False):
-    data = run(case, samples, card_kernel, transport, adaptive, fine=card_steps == 103 and case in ("card", "flutter"))
+def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor", adaptive=False, fine_landing=False):
+    data = run(
+        case,
+        samples,
+        card_kernel,
+        transport,
+        adaptive,
+        fine_landing=fine_landing,
+        fine=card_steps == 103 and case in ("card", "flutter"),
+    )
     if case in ("card", "flutter"):
         # A separate short solve resolves the first ten coupled steps without
         # changing dt mid-flight or interpolating the much coarser movie.
@@ -157,7 +165,7 @@ def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="dono
     return data
 
 
-def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=False):
+def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=False, fine_landing=False):
     import genesis as gs
 
     from eden.engine.solvers.aero import AeroOptions
@@ -166,6 +174,10 @@ def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=
     from eden.engine.solvers.mochi.materials import Rigid, Shell
 
     _, _, h, size, origin = CASES[case]
+    if case == "landing" and (fine_landing or transport == "muscl"):
+        # Keep the floor half a cell above the air boundary. The 30 mm
+        # MUSCL run failed the contact solve near touchdown on Babel.
+        h, size, origin = 0.02, (34, 28, 21), (-0.34, -0.28, -0.01)
     card = case in ("card", "flutter")
     subdivisions = 103 if fine else (2 if card and not release else 1)
     interval = RELEASE_DT if release else (0.005 if fine else DT)
@@ -382,6 +394,9 @@ def main():
         action="store_true",
         help="Track flying shells with two levels of air resolution (fixed grid for landing)",
     )
+    parser.add_argument(
+        "--fine-landing", action="store_true", help="Use 20 mm air cells for donor landing to match the MUSCL grid"
+    )
     parser.add_argument("--transport", choices=("donor", "muscl"), default="donor", help="Air momentum transport")
     parser.add_argument(
         "--card-steps",
@@ -423,6 +438,7 @@ def main():
                 args.card_steps,
                 args.transport,
                 args.adaptive,
+                args.fine_landing,
             )
         report = json.dumps(measure(case, data), indent=2, allow_nan=False)
         print(report)

@@ -157,7 +157,7 @@ Run each variant in a separate directory. This keeps release conditions,
 the coupling tolerance and the scoring windows fixed.
 
 ```bash
-uv run python examples/recipes/physics/aero_benchmarks.py --case all --record -o renders/donor
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --fine-landing --record -o renders/donor
 uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport muscl --record -o renders/muscl
 uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport muscl --adaptive --record -o renders/patch
 ```
@@ -192,7 +192,14 @@ only on the fine grid, and the far wake is lost when it leaves the coarse
 box. STRING uses particle flow maps and an adaptive octree. The two-level
 mode supports a single environment without wind or sources, six open faces
 and axis lengths divisible by four with at least eight cells. The landing
-case retains its fixed grid and floor, so it only tests transport.
+case retains a fixed grid and floor, so it only tests transport.
+
+The default donor landing keeps its original 30 mm spacing. MUSCL uses
+20 mm cells for landing because the 30 mm run failed to converge near
+touchdown, even with additional Newton iterations. Use `--fine-landing`
+for a matched donor control. Both runs keep the original contact ramp,
+2.5 ms timestep and convergence tolerances. The 20 mm box spans
+0.68 × 0.56 × 0.42 m, with the floor half a cell above the lower wall.
 
 Run `uv run pytest -q tests/engine/solvers/aero/test_wake.py` for a
 translating Taylor–Green vortex, per-environment timing and a return trip
