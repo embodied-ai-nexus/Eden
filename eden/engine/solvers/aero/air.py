@@ -8,7 +8,7 @@ import math
 
 import torch
 
-from eden.engine.solvers.aero.boundaries import OpenBox
+from eden.engine.solvers.aero.boundaries import OpenBox, limited_slope
 from eden.engine.solvers.aero.options import AeroOptions
 from eden.engine.solvers.aero.sources import source_fields
 
@@ -73,30 +73,36 @@ class MACGrid:
         return velocity - gradient / self.dx
 
     def advance(self, dt):
-        """Conservative donor-cell transport and explicit diffusion with bounded CFL substeps."""
+        """Conservative momentum transport and explicit diffusion with bounded CFL substeps."""
         if not math.isfinite(dt) or dt <= 0:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = self.velocity
         nu = self.options.viscosity
         # Each environment owns its CFL clock. Completed rows must also skip
         # subsequent projections so their roundoff is independent of the batch.
+        high_order = self.options.transport == "muscl"
         remaining = u.new_full((u.shape[0],), dt)
         for _ in range(self.options.max_subcycles):
             rate = (u.abs().amax(dim=(-3, -2, -1)).sum(1) + 6 * nu / self.dx) / self.dx
             if not torch.isfinite(rate).all():
                 raise FloatingPointError("Nonfinite AERO velocity")
-            h = torch.minimum(remaining, 0.85 / rate.clamp_min(1e-12))
-            delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
+            h = torch.minimum(remaining, (0.45 if high_order else 0.85) / rate.clamp_min(1e-12))
             step = h[:, None, None, None, None]
-            trial = u + (step / self.dx) * delta
-            if self.rate is not None:
-                trial = (trial + step * self.drive) / (1 + step * self.rate)
-            projected = self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
+            projected = self._stage(u, step, nu)
+            if high_order:
+                projected = 0.5 * (u + self._stage(projected, step, nu))
             u = torch.where(step > 0, projected, u)
             remaining -= h
             if not (remaining > 0).any():
                 return u
         raise RuntimeError("AERO CFL subcycle budget exceeded. Reduce the scene timestep or increase max_subcycles.")
+
+    def _stage(self, u, step, nu):
+        delta = self.box.transport(u, nu) if self.box is not None else self._periodic_transport(u, nu)
+        trial = u + (step / self.dx) * delta
+        if self.rate is not None:
+            trial = (trial + step * self.drive) / (1 + step * self.rate)
+        return self.box.project(trial, self.target_divergence) if self.box is not None else self.project(trial)
 
     def _periodic_transport(self, u, nu):
         delta = torch.zeros_like(u)
@@ -105,6 +111,12 @@ class MACGrid:
             forward = torch.roll(u, -1, j + 2)
             speed = forward[:, j]
             advector = 0.5 * (speed[:, None] + torch.stack([torch.roll(speed, 1, i + 1) for i in range(3)], 1))
-            flux = advector * torch.where(advector >= 0, u, forward) - (nu / self.dx) * (forward - u)
+            diff = forward - u
+            left, right = u, forward
+            if self.options.transport == "muscl":
+                slope = 0.5 * limited_slope(torch.roll(diff, 1, j + 2), diff)
+                left = u + slope
+                right = forward - torch.roll(slope, -1, j + 2)
+            flux = advector * torch.where(advector >= 0, left, right) - (nu / self.dx) * diff
             delta += torch.roll(flux, 1, j + 2) - flux
         return delta

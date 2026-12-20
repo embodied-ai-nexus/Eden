@@ -3,8 +3,16 @@
 import torch
 
 
+def limited_slope(backward, forward):
+    """Monotonized central slope. Opposing differences give zero at extrema."""
+    centered = (backward + forward) * 0.5
+    bound = 2 * torch.minimum(backward.abs(), forward.abs())
+    return torch.where(backward * forward > 0, torch.clamp(centered, -bound, bound), 0.0)
+
+
 class OpenBox:
     def __init__(self, options, like):
+        self.muscl = options.transport == "muscl"
         self.faces = options.boundaries
         self.inlet = options.inlet_velocity
         self.size = options.resolution
@@ -61,7 +69,7 @@ class OpenBox:
         return result
 
     def transport(self, u, nu):
-        """Donor-cell fluxes. Extend outflow with zero gradient, prescribe inflow."""
+        """Conservative momentum fluxes. Extend outflow with zero gradient, prescribe inflow."""
         delta = torch.zeros_like(u)
         for i in range(3):
             v = self.component(u, i)
@@ -81,6 +89,16 @@ class OpenBox:
                     edges.append(ghost)
                 left = torch.cat((edges[0], v), j + 1)
                 right = torch.cat((v, edges[1]), j + 1)
-                flux = adv * torch.where(adv >= 0, left, right) - (nu / self.dx) * (right - left)
+                diff = right - left
+                if self.muscl:
+                    # No stencil wraps through a physical boundary. Keep the two
+                    # exterior fluxes first order, including prescribed inlets.
+                    dim = j + 1
+                    slope = limited_slope(diff.narrow(dim, 0, v.size(dim)), diff.narrow(dim, 1, v.size(dim))) * 0.5
+                    edge = torch.zeros_like(edges[0])
+                    slope = torch.cat((edge, slope.narrow(dim, 1, v.size(dim) - 2), edge), dim)
+                    left = left + torch.cat((edge, slope), dim)
+                    right = right - torch.cat((slope, edge), dim)
+                flux = adv * torch.where(adv >= 0, left, right) - (nu / self.dx) * diff
                 change -= flux.diff(dim=j + 1)
         return delta

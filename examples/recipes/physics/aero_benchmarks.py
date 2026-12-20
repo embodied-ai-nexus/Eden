@@ -141,12 +141,12 @@ def follow(grid, center):
     grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
 
 
-def simulate(case, samples, card_kernel="peskin3", card_steps=4):
-    data = run(case, samples, card_kernel, fine=card_steps == 103 and case in ("card", "flutter"))
+def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor"):
+    data = run(case, samples, card_kernel, transport, fine=card_steps == 103 and case in ("card", "flutter"))
     if case in ("card", "flutter"):
         # A separate short solve resolves the first ten coupled steps without
         # changing dt mid-flight or interpolating the much coarser movie.
-        probe = run(case, samples, card_kernel, release=True)
+        probe = run(case, samples, card_kernel, transport, release=True)
         _, v = trajectory(probe)
         data.update(
             release_time=probe["time"],
@@ -157,7 +157,7 @@ def simulate(case, samples, card_kernel="peskin3", card_steps=4):
     return data
 
 
-def run(case, samples, card_kernel, *, release=False, fine=False):
+def run(case, samples, card_kernel, transport, *, release=False, fine=False):
     import genesis as gs
 
     from eden.engine.solvers.aero import AeroOptions
@@ -171,6 +171,8 @@ def run(case, samples, card_kernel, *, release=False, fine=False):
     air = AeroOptions(
         resolution=size,
         spacing=h,
+        transport=transport,
+        max_subcycles=128 if transport == "muscl" else 32,
         interface_kernel=card_kernel if card else ("peskin3" if case == "plane" else "linear"),
         origin=origin,
         anderson_depth=0 if card else 8,
@@ -369,6 +371,7 @@ def measure(case, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=(*CASES, "all"), default="card", help="Benchmark to run")
+    parser.add_argument("--transport", choices=("donor", "muscl"), default="donor", help="Air momentum transport")
     parser.add_argument(
         "--card-steps",
         type=int,
@@ -407,6 +410,7 @@ def main():
                 3 if en.is_smoke() else min(args.steps or CASES[case][0], CASES[case][0]),
                 args.card_kernel,
                 args.card_steps,
+                args.transport,
             )
         report = json.dumps(measure(case, data), indent=2, allow_nan=False)
         print(report)
