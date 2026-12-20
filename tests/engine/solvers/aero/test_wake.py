@@ -63,3 +63,73 @@ def test_muscl_clocks_and_projection(boundaries):
     result = grid.advance(0.005)
     torch.testing.assert_close(result[:1], single.advance(0.005), atol=1e-12, rtol=0)
     assert grid.divergence(result).abs().max() < 1e-10
+
+
+def open_grid(**kwargs):
+    opts = dict(
+        resolution=(16, 12, 8),
+        boundaries=("open",) * 6,
+        spacing=0.01,
+        origin=(0.0, 0.0, 0.0),
+        transport="muscl",
+        viscosity=0.0,
+    )
+    return MACGrid(AeroOptions(**(opts | kwargs)), 1, device="cpu", dtype=torch.float64)
+
+
+def test_affine_mac_interpolation():
+    from eden.engine.solvers.aero.refinement import MovingPatch
+
+    fine = open_grid()
+    patch = MovingPatch(fine)
+
+    def affine(grid):
+        field = torch.zeros_like(grid.velocity)
+        for i in range(3):
+            u = grid.box.component(field, i)
+            for j in range(3):
+                shape = [1] * 4
+                shape[j + 1] = u.size(j + 1)
+                p = torch.arange(u.size(j + 1), dtype=u.dtype).view(shape)
+                u.add_((j + 1) * (grid.options.origin[j] + (p + 0.5 * (i != j)) * grid.dx))
+        return field
+
+    torch.testing.assert_close(patch._prolong(affine(patch.coarse)), affine(fine))
+
+
+def test_patch_retains_shed_vortex():
+    from eden.engine.solvers.aero.refinement import MovingPatch
+
+    grid = open_grid()
+    u = grid.velocity
+    # A solenoidal loop straddling four coarse cells at the trailing end.
+    u[0, 0, 2, 1, 2:4] = 1
+    u[0, 0, 2, 2, 2:4] = -1
+    u[0, 1, 1, 2, 2:4] = -1
+    u[0, 1, 2, 2, 2:4] = 1
+    assert not grid.divergence(u).any()
+    patch = MovingPatch(grid)
+    # Fine circulation crosses half the face, with no pressure correction.
+    assert patch.coarse.velocity[0, 0, 5, 3, 3].item() == pytest.approx(0.5)
+    patch.sync((0.14, 0.06, 0.04), 1e-6)
+    assert patch.coarse.velocity[0, 0, 2, 3, 3].item() == pytest.approx(0.5, abs=0.001)
+    assert grid.velocity.abs().max() < 0.001
+    patch.sync((0.08, 0.06, 0.04), 1e-6)
+    assert grid.velocity[0, 0, 2, 1, 2] > 0.1
+    for level in (grid, patch.coarse):
+        assert level.divergence(level.velocity).abs().max() < 1e-10
+
+
+def test_refinement_guards():
+    from eden.engine.solvers.aero.refinement import MovingPatch
+
+    with pytest.raises(ValueError, match="multiples"):
+        MovingPatch(open_grid(resolution=(16, 14, 12)))
+    with pytest.raises(ValueError, match="open"):
+        MovingPatch(open_grid(boundaries=None))
+    with pytest.raises(ValueError, match="one environment"):
+        MovingPatch(MACGrid(open_grid().options, 2, device="cpu", dtype=torch.float64))
+    grid = open_grid()
+    patch = MovingPatch(grid)
+    with pytest.raises(ValueError, match="overlap"):
+        patch.sync((2.0, 0.0, 0.0), 0.001)

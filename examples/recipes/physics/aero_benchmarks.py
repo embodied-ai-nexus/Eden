@@ -141,12 +141,12 @@ def follow(grid, center):
     grid.options = opt.model_copy(update={"origin": tuple(opt.origin + shift * grid.dx)})
 
 
-def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor"):
-    data = run(case, samples, card_kernel, transport, fine=card_steps == 103 and case in ("card", "flutter"))
+def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="donor", adaptive=False):
+    data = run(case, samples, card_kernel, transport, adaptive, fine=card_steps == 103 and case in ("card", "flutter"))
     if case in ("card", "flutter"):
         # A separate short solve resolves the first ten coupled steps without
         # changing dt mid-flight or interpolating the much coarser movie.
-        probe = run(case, samples, card_kernel, transport, release=True)
+        probe = run(case, samples, card_kernel, transport, adaptive, release=True)
         _, v = trajectory(probe)
         data.update(
             release_time=probe["time"],
@@ -157,10 +157,11 @@ def simulate(case, samples, card_kernel="peskin3", card_steps=4, transport="dono
     return data
 
 
-def run(case, samples, card_kernel, transport, *, release=False, fine=False):
+def run(case, samples, card_kernel, transport, adaptive, *, release=False, fine=False):
     import genesis as gs
 
     from eden.engine.solvers.aero import AeroOptions
+    from eden.engine.solvers.aero.refinement import MovingPatch
     from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
     from eden.engine.solvers.mochi.materials import Rigid, Shell
 
@@ -230,6 +231,7 @@ def run(case, samples, card_kernel, transport, *, release=False, fine=False):
             records = []
             drift = []
             aero = scene.mochi_solver.aero
+            patch = MovingPatch(aero.grid) if adaptive and case != "landing" else None
             sweeps = []
             residuals = []
             intervals = samples if fine else 2 * samples
@@ -245,7 +247,11 @@ def run(case, samples, card_kernel, transport, *, release=False, fine=False):
                 x = sheet.get_vertices_position()[0].cpu().numpy().copy()
                 contact = case == "landing" and bool(sheet.get_vertices_contact_force().abs().max().item())
                 if case != "landing":
-                    follow(aero.grid, (x.min(0) + x.max(0)) / 2)
+                    center = (x.min(0) + x.max(0)) / 2
+                    if patch is None:
+                        follow(aero.grid, center)
+                    elif i:
+                        patch.sync(center, interval)
                     origin = aero.grid.options.origin
                 if np.any(x < origin) or np.any(x > np.array(origin) + h * np.array(size)):
                     raise RuntimeError(f"Left air domain at {i * interval}s")
@@ -371,6 +377,11 @@ def measure(case, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=(*CASES, "all"), default="card", help="Benchmark to run")
+    parser.add_argument(
+        "--adaptive",
+        action="store_true",
+        help="Track flying shells with two levels of air resolution (fixed grid for landing)",
+    )
     parser.add_argument("--transport", choices=("donor", "muscl"), default="donor", help="Air momentum transport")
     parser.add_argument(
         "--card-steps",
@@ -411,6 +422,7 @@ def main():
                 args.card_kernel,
                 args.card_steps,
                 args.transport,
+                args.adaptive,
             )
         report = json.dumps(measure(case, data), indent=2, allow_nan=False)
         print(report)

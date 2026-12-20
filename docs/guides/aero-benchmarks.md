@@ -150,3 +150,51 @@ fills new cells with still air and projects the result to restore
 incompressibility. The finite window discards the distant wake. The
 landing grid stays fixed. These differences from STRING's adaptive
 air discretization limit quantitative agreement.
+
+## Wake transport and moving refinement
+
+Run each variant in a separate directory. This keeps release conditions,
+the coupling tolerance and the scoring windows fixed.
+
+```bash
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --record -o renders/donor
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport muscl --record -o renders/muscl
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport muscl --adaptive --record -o renders/patch
+```
+
+The default `AeroOptions(transport="donor")` uses donor-cell fluxes.
+`transport="muscl"` reconstructs left and right velocities with a
+monotonized central slope limiter. Adjacent cells share a momentum flux.
+Both Runge–Kutta stages project the velocity. The advective and diffusive
+CFL limit falls from 0.85 to 0.45. Each environment advances on its own
+clock. The recipe allows 128 subcycles for this more expensive option.
+Near the box boundary, the end cells revert to piecewise constant states.
+
+The `--adaptive` option tracks the shell with a fine patch inside an open
+coarse grid. The original fine spacing and cell count stay fixed. Coarse
+cells are twice as wide. Together these grids cover eight times the fine
+volume with twice its cell count. A uniform fine grid covering the same
+volume would require eight times the cells. This comparison counts grid
+cells only. It excludes interpolation buffers and pressure workspaces.
+
+At each recording interval the outer grid advances over the elapsed time.
+Each covered coarse face receives the average of four fine faces. The
+grids then move in whole coarse cells. Coincident fine faces keep their
+values. Trilinear interpolation at staggered face positions supplies new
+fine faces and the patch's exterior normal velocities. The coarse exterior
+receives quiescent air. Both grids project again after transfer.
+
+This is a body-following, two-level approximation with separate pressure
+solves. The projections can change interface fluxes. The shell couples
+only on the fine grid, and the far wake is lost when it leaves the coarse
+box. STRING uses particle flow maps and an adaptive octree. The two-level
+mode supports a single environment without wind or sources, six open faces
+and axis lengths divisible by four with at least eight cells. The landing
+case retains its fixed grid and floor, so it only tests transport.
+
+Run `uv run pytest -q tests/engine/solvers/aero/test_wake.py` for a
+translating Taylor–Green vortex, per-environment timing and a return trip
+through the coarse wake. The vortex test compares velocity error against
+an exact translating solution and measures kinetic energy after subtracting
+the uniform drift. The flight metrics separately measure motion of the
+coupled shell.
