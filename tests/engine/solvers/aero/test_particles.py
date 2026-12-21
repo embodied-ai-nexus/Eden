@@ -241,6 +241,18 @@ def test_quadrants_deposit_and_diffuse_match_torch(boundaries, inlet, dtype, mon
             inlet_val=inlet_val,
         )
         torch.testing.assert_close(diff_qd, diff_ref, atol=atol, rtol=rtol)
+        # Scalar diffusion with batch > 1 must also match without reading the dummy coefficient array.
+        monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda _: False)
+        diff_scalar_ref = g.particles._diffuse(res_ref, i, 0.03)
+        monkeypatch.undo()
+        diff_scalar_qd = qd_diffuse(
+            res_qd,
+            0.03,
+            periodic=g.box is None,
+            inlet_flags=g.particles._inlet_flags,
+            inlet_val=inlet_val,
+        )
+        torch.testing.assert_close(diff_scalar_qd, diff_scalar_ref, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("transport", ["particles", "flowmap"])
@@ -280,9 +292,17 @@ def test_quadrants_full_transport_matches_torch(transport, boundaries, dtype, mo
 @pytest.mark.parametrize("boundaries", [None, ("open",) * 6])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtype):
-    from eden.engine.solvers.aero._kernels import qd_deposit, qd_sample_scalar
+    from eden.engine.solvers.aero._kernels import (
+        can_use_quadrants,
+        qd_advect_deposit,
+        qd_deposit,
+        qd_diffuse,
+        qd_sample_scalar,
+    )
 
     device = _qd_device(dtype)
+    assert not can_use_quadrants(torch.empty(0, device=device, dtype=torch.float16))
+    assert not can_use_quadrants(torch.empty(0, device=device, dtype=torch.int64))
     opts = AeroOptions(
         resolution=(8, 8, 8),
         spacing=0.05,
@@ -313,6 +333,32 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
     assert mass.shape == f.shape and mom.shape == f.shape
     with pytest.raises(ValueError, match="points shape"):
         qd_sample_scalar(f, torch.zeros((2, 3, 3), device=device, dtype=dtype), 0, periodic=boundaries is None)
+    with pytest.raises(ValueError, match="delta shape"):
+        qd_deposit(
+            f,
+            torch.zeros((2, 3, 3), device=device, dtype=dtype),
+            periodic=boundaries is None,
+            inlet_flags=g.particles._inlet_flags,
+            inlet_val=0.0,
+        )
+    with pytest.raises(ValueError, match="courant"):
+        qd_advect_deposit(
+            g.velocity,
+            torch.zeros(1, device=device, dtype=dtype),
+            0,
+            opts.resolution,
+            periodic=boundaries is None,
+            inlet_flags=g.particles._inlet_flags,
+            inlet_val=0.0,
+        )
+    with pytest.raises(ValueError, match="diffusion"):
+        qd_diffuse(
+            f,
+            torch.zeros(1, device=device, dtype=dtype),
+            periodic=boundaries is None,
+            inlet_flags=g.particles._inlet_flags,
+            inlet_val=0.0,
+        )
     for bad in (float("nan"), float("inf")):
         g.reset(slice(None))
         g.velocity[0, 0, 1, 1, 1] = bad

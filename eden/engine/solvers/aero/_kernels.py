@@ -32,7 +32,7 @@ def can_use_quadrants(tensor: torch.Tensor) -> bool:
     arch = impl.current_cfg().arch
     dev = tensor.device.type
     if dev == "cuda":
-        return arch == qd.cuda
+        return arch == qd.cuda and tensor.device.index == torch.cuda.current_device()
     if dev == "cpu":
         return arch in (qd.x64, qd.arm64)
     return False
@@ -398,21 +398,15 @@ def _get_kernels() -> dict[str, Any]:
             px0 = qd.cast(ix, fp_t) + (zero if qd.static(comp == 0) else half)
             py0 = qd.cast(iy, fp_t) + (zero if qd.static(comp == 1) else half)
             pz0 = qd.cast(iz, fp_t) + (zero if qd.static(comp == 2) else half)
-            u0_s = (
-                v
-                if qd.static(comp == 0)
-                else _trilinear_sample(u, b, 0, True, px0, py0 - half, pz0 - half, nx0, ny, nz, periodic, use_f64)
-            )
-            u1_s = (
-                v
-                if qd.static(comp == 1)
-                else _trilinear_sample(u, b, 1, True, px0 - half, py0, pz0 - half, nx, ny1, nz, periodic, use_f64)
-            )
-            u2_s = (
-                v
-                if qd.static(comp == 2)
-                else _trilinear_sample(u, b, 2, True, px0 - half, py0 - half, pz0, nx, ny, nz2, periodic, use_f64)
-            )
+            u0_s = v
+            u1_s = v
+            u2_s = v
+            if qd.static(comp != 0):
+                u0_s = _trilinear_sample(u, b, 0, True, px0, py0 - half, pz0 - half, nx0, ny, nz, periodic, use_f64)
+            if qd.static(comp != 1):
+                u1_s = _trilinear_sample(u, b, 1, True, px0 - half, py0, pz0 - half, nx, ny1, nz, periodic, use_f64)
+            if qd.static(comp != 2):
+                u2_s = _trilinear_sample(u, b, 2, True, px0 - half, py0 - half, pz0, nx, ny, nz2, periodic, use_f64)
             mx = px0 + half * c_b * u0_s
             my = py0 + half * c_b * u1_s
             mz = pz0 + half * c_b * u2_s
@@ -546,7 +540,9 @@ def _get_kernels() -> dict[str, Any]:
                 inlet_z1,
             )
             lap = (vx_hi - v) - (v - vx_lo) + (vy_hi - v) - (v - vy_lo) + (vz_hi - v) - (v - vz_lo)
-            coeff = diff[b] if qd.static(diff_is_tensor) else d_s
+            coeff = d_s
+            if qd.static(diff_is_tensor):
+                coeff = diff[b]
             out[b, ix, iy, iz] = v + coeff * lap
 
     @qd.func
@@ -641,8 +637,11 @@ def _get_kernels() -> dict[str, Any]:
                 vm1 = inlet_v if ix == 0 else vm1
             if qd.static(inlet_x1):
                 vp1 = inlet_v if ix == lx - 1 else vp1
-            vm2 = u[b, comp, qd.max(ix - 2, 0), iy, iz] if qd.static(muscl) else v0
-            vp2 = u[b, comp, qd.min(ix + 2, lx - 1), iy, iz] if qd.static(muscl) else v0
+            vm2 = v0
+            vp2 = v0
+            if qd.static(muscl):
+                vm2 = u[b, comp, qd.max(ix - 2, 0), iy, iz]
+                vp2 = u[b, comp, qd.min(ix + 2, lx - 1), iy, iz]
             adv_lo = zero
             adv_hi = zero
             if qd.static(comp == 0):
@@ -671,8 +670,11 @@ def _get_kernels() -> dict[str, Any]:
                 vm1 = inlet_v if iy == 0 else vm1
             if qd.static(inlet_y1):
                 vp1 = inlet_v if iy == ly - 1 else vp1
-            vm2 = u[b, comp, ix, qd.max(iy - 2, 0), iz] if qd.static(muscl) else v0
-            vp2 = u[b, comp, ix, qd.min(iy + 2, ly - 1), iz] if qd.static(muscl) else v0
+            vm2 = v0
+            vp2 = v0
+            if qd.static(muscl):
+                vm2 = u[b, comp, ix, qd.max(iy - 2, 0), iz]
+                vp2 = u[b, comp, ix, qd.min(iy + 2, ly - 1), iz]
             if qd.static(comp == 1):
                 adv_lo = half * (u[b, 1, ix, ym1, iz] + v0)
                 adv_hi = half * (v0 + u[b, 1, ix, yp1, iz])
@@ -699,8 +701,11 @@ def _get_kernels() -> dict[str, Any]:
                 vm1 = inlet_v if iz == 0 else vm1
             if qd.static(inlet_z1):
                 vp1 = inlet_v if iz == lz - 1 else vp1
-            vm2 = u[b, comp, ix, iy, qd.max(iz - 2, 0)] if qd.static(muscl) else v0
-            vp2 = u[b, comp, ix, iy, qd.min(iz + 2, lz - 1)] if qd.static(muscl) else v0
+            vm2 = v0
+            vp2 = v0
+            if qd.static(muscl):
+                vm2 = u[b, comp, ix, iy, qd.max(iz - 2, 0)]
+                vp2 = u[b, comp, ix, iy, qd.min(iz + 2, lz - 1)]
             if qd.static(comp == 2):
                 adv_lo = half * (u[b, 2, ix, iy, zm1] + v0)
                 adv_hi = half * (v0 + u[b, 2, ix, iy, zp1])
@@ -771,6 +776,8 @@ def qd_advect_deposit(
     u_c = u.contiguous()
     c_c = courant.reshape(-1).contiguous()
     b = u_c.size(0)
+    if c_c.numel() != b:
+        raise ValueError(f"qd_advect_deposit expected {b} courant values, got {c_c.numel()}.")
     nx, ny, nz = size
     lx = nx if periodic else nx + int(comp == 0)
     ly = ny if periodic else ny + int(comp == 1)
@@ -810,6 +817,10 @@ def qd_deposit(
     """Fused 6-neighbor limited slope + 8-corner trilinear affine scatter into (mass, momentum)."""
     f_c = field.contiguous()
     d_c = delta.contiguous()
+    b, nx, ny, nz = f_c.shape
+    expected = (b, nx * ny * nz, 3)
+    if tuple(d_c.shape) != expected:
+        raise ValueError(f"qd_deposit expected delta shape {expected}, got {tuple(d_c.shape)}.")
     mass = torch.zeros_like(f_c)
     momentum = torch.zeros_like(f_c)
     _get_kernels()["deposit"](
@@ -842,7 +853,12 @@ def qd_diffuse(
     f_c = field.contiguous()
     out = torch.empty_like(f_c)
     diff_is_tensor = isinstance(diffusion, torch.Tensor)
-    diff_arr = diffusion.reshape(-1).contiguous() if diff_is_tensor else f_c.new_empty(1)
+    if diff_is_tensor:
+        diff_arr = diffusion.reshape(-1).contiguous()
+        if diff_arr.numel() != f_c.size(0):
+            raise ValueError(f"qd_diffuse expected {f_c.size(0)} diffusion coefficients, got {diff_arr.numel()}.")
+    else:
+        diff_arr = f_c.new_empty(1)
     diff_scalar = 0.0 if diff_is_tensor else float(diffusion)
     _get_kernels()["diffuse"](
         f_c,
