@@ -149,16 +149,7 @@ def simulate(
 
 
 def run(
-    case,
-    samples,
-    card_kernel,
-    transport,
-    adaptive,
-    *,
-    release=False,
-    fine=False,
-    fine_landing=False,
-    sampling="vertex",
+    case, samples, card_kernel, transport, adaptive, *, release=False, fine=False, fine_landing=False, sampling="vertex"
 ):
     import genesis as gs
 

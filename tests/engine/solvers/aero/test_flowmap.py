@@ -54,6 +54,21 @@ def test_map_steps_validation():
         AeroOptions(transport="donor", map_steps=4)
 
 
+@pytest.mark.parametrize("map_steps", [2, 4])
+def test_periodic_flowmap_non_default_map_steps_and_halo(map_steps):
+    g = grid(resolution=(10, 10, 10), spacing=0.1, map_steps=map_steps, wind=(1.0, 0.5, -0.25))
+    g.velocity.normal_(generator=torch.Generator().manual_seed(9))
+    g.velocity.copy_(g.project(g.velocity))
+    initial_momentum = g.velocity.sum((2, 3, 4))
+    expected_ages = [*range(1, map_steps + 1), 1]
+    for expected in expected_ages:
+        g.commit(g.advance(0.004))
+        assert g.maps.state[-1].item() == expected
+    assert torch.isfinite(g.velocity).all()
+    assert g.divergence(g.velocity).abs().max() < 1e-10
+    torch.testing.assert_close(g.velocity.sum((2, 3, 4)), initial_momentum)
+
+
 def test_flowmap_recenter_and_moving_patch():
     from eden.engine.solvers.aero.refinement import MovingPatch
 

@@ -138,10 +138,15 @@ class FaceParticles:
             laplacian += (hi - field) - (field - lo)
         return field + diffusion * laplacian
 
-    def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
+    def _fields(self, u: torch.Tensor) -> list[torch.Tensor]:
         fields = [self.component(u, i)[:, None] for i in range(3)]
         if self.box is None:
             fields = [F.pad(x, (self.halo,) * 6, mode="circular") for x in fields]
+        return fields
+
+    def _advect(
+        self, u: torch.Tensor, fields: list[torch.Tensor], courant: torch.Tensor, nu_over_dx: float
+    ) -> torch.Tensor:
         start = self.seeds.expand(u.size(0), -1, -1)
         scale = courant.view(-1, 1, 1)
         mid = start + 0.5 * scale * self.sample(fields, start)
@@ -151,6 +156,9 @@ class FaceParticles:
         for i, d in enumerate(delta.split(self.counts, 1)):
             self.component(out, i).copy_(self.deposit(self.component(u, i), d, i, diffusion))
         return out
+
+    def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
+        return self._advect(u, self._fields(u), courant, nu_over_dx)
 
 
 class FlowMaps(FaceParticles):
@@ -193,23 +201,17 @@ class FlowMaps(FaceParticles):
                         n = min(abs(int(s)), field.size(axis))
                         field.narrow(axis, field.size(axis) - n if s > 0 else 0, n).zero_()
 
-    def fields(self, u: torch.Tensor) -> list[torch.Tensor]:
-        fields = [self.component(u, i)[:, None] for i in range(3)]
-        if self.box is None:
-            fields = [F.pad(x, (self.halo,) * 6, mode="circular") for x in fields]
-        return fields
-
     def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
         assert self.pending is not None
         old, reference, last, age = self.pending
         continuing = (age > 0) & (age < self.period)
         displacement = torch.where(continuing[:, None, None], old, 0.0)
         points = self.seeds + displacement
-        fields = self.fields(u)
+        fields = self._fields(u)
         scale = courant.reshape(-1, 1, 1)
         mid = points + 0.5 * scale * self.sample(fields, points)
         traced = displacement + scale * self.sample(fields, mid)
-        increments = self.fields(u - last)
+        increments = self._fields(u - last)
         carried = torch.zeros_like(u)
         deposit = torch.zeros_like(u)
         for j, (pos, delta) in enumerate(zip(points.split(self.counts, 1), traced.split(self.counts, 1))):
@@ -220,8 +222,10 @@ class FlowMaps(FaceParticles):
             value = torch.where(continuing[:, None, None, None], self.component(reference, j) + change, v)
             self.component(carried, j).copy_(value)
             self.component(deposit, j).copy_(self.deposit(value, delta, j, 0.0))
+        del increments, points, mid
         # Blend with freshly seeded carriers to fill holes and limit distortion.
-        fresh = super().transport(u, courant, 0.0)
+        fresh = self._advect(u, fields, courant, 0.0)
+        del fields
         mapped = torch.lerp(fresh, deposit, 0.5)
         if self.box is None:
             mapped = mapped + (u - mapped).mean((2, 3, 4), keepdim=True)
