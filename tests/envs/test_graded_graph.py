@@ -402,3 +402,10 @@ def test_masked_scene_reset_matches_genesis_for_empty_partial_and_full_masks():
 @pytest.mark.slow
 def test_observation_replay_matches_eager_history_across_episode_resets():
     assert _run("observation_replay")["replays"] >= 8
+
+
+@requires_cuda
+def test_observation_contact_reset_avoids_recapture_storm():
+    result = _run("observation_contact_reset")
+    assert result["recaptures"] == 0
+    assert result["steps"] == 10

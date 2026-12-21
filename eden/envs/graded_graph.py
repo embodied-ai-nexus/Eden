@@ -71,6 +71,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves
 
+from eden.entities.step_outputs import flush_collider_detected_tracker, validate_collider_detected_tracker
 from eden.utils.common import frozen_value
 
 if TYPE_CHECKING:
@@ -463,6 +464,9 @@ class ObservationPhaseGraph:
         ]
         self._links: list[tuple[str, Any, Any, Any]] = []
         self._leaves: list[tuple[str, Any, Any, tuple]] = []
+        solver = env.rigid_solver
+        if solver is not None and solver.is_active and getattr(solver, "collider", None) is not None:
+            validate_collider_detected_tracker(solver.collider)
 
     def _resolve_obs_terms(self) -> list[tuple[str, Any, tuple[str, ...]]]:
         obs_mgr = self._env.observation_manager
@@ -533,6 +537,11 @@ class ObservationPhaseGraph:
         return _clone_obs_tree(self._outputs)
 
     def _capture(self, fingerprint: tuple[tuple, tuple]) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]:
+        # Flush Genesis's lazy contact-detection tracker before capture (not on steady-state replays)
+        # so contact queries inside the graph do not evaluate record.envs against the transient env.reset_buf mask.
+        solver = self._env.rigid_solver
+        if solver is not None and solver.is_active and getattr(solver, "collider", None) is not None:
+            flush_collider_detected_tracker(solver.collider)
         self._graph, self._outputs = None, None
         graph = torch.cuda.CUDAGraph()
         reads = _ReadRecorder()

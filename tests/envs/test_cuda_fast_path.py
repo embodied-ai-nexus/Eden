@@ -192,3 +192,56 @@ def test_masked_reset_log_filter_drops_zero_reset_entries():
     runner = _Runner()
     runner.logger.log()
     assert logged_ep_extras == [{"r": 5.0}]
+
+
+def test_flush_collider_detected_tracker_on_real_genesis_collider():
+    from eden.entities.step_outputs import flush_collider_detected_tracker, validate_collider_detected_tracker
+    from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions
+    from eden.utils.configs import EdenConfig
+    from tests.support.envs import build_env
+
+    # Missing private attributes fail loud at validation time.
+    with pytest.raises(RuntimeError, match="validate_collider_detected_tracker"):
+        validate_collider_detected_tracker(object())
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=4),
+        scene_options=SceneOptions(
+            plane=PlaneOptions(),
+            box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05)),
+        ),
+    )
+    env = build_env(config, reset=True)
+    collider = env.rigid_solver.collider
+    validate_collider_detected_tracker(collider)
+
+    # Trigger collision detection across all envs so _is_all_detected is True.
+    env.step()
+    env.entities["box"].detect_collision()
+    assert collider._is_all_detected is True
+
+    # Branch 1: partial bool-mask pose write while _is_all_detected is True.
+    mask_a = torch.tensor([True, False, True, False], device=env.device)
+    env.entities["box"].set_pos(torch.tensor([[0.0, 0.0, 0.1], [0.0, 0.0, 0.1]], device=env.device), envs_idx=mask_a)
+    flush_collider_detected_tracker(collider)
+    assert collider._is_all_detected is False
+    assert collider._is_all_contacts_valid is False
+    assert collider._detected_contacts_cache == {}
+    assert collider._detected_envs_mask is not None
+    assert torch.equal(collider._detected_envs_mask, ~mask_a)
+
+    # Branch 2: second partial bool-mask pose write while _detected_envs_mask is not None.
+    mask_b = torch.tensor([False, True, False, False], device=env.device)
+    env.entities["box"].set_pos(torch.tensor([[0.0, 0.0, 0.12]], device=env.device), envs_idx=mask_b)
+    flush_collider_detected_tracker(collider)
+    assert torch.equal(collider._detected_envs_mask, ~(mask_a | mask_b))
+
+    # No-op when no changes are pending.
+    flush_collider_detected_tracker(collider)
+    assert torch.equal(collider._detected_envs_mask, ~(mask_a | mask_b))
+
+    # Branch 3: full-batch pose write (record.envs is None) clears _detected_envs_mask.
+    env.entities["box"].set_pos(torch.tensor([[0.0, 0.0, 0.15]] * 4, device=env.device))
+    flush_collider_detected_tracker(collider)
+    assert collider._is_all_detected is False
+    assert collider._detected_envs_mask is None
