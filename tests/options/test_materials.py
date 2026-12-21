@@ -77,6 +77,28 @@ def test_material_forwards_every_set_field_to_genesis(options_cls, genesis_cls):
     assert {name: getattr(material, name) for name in forwarded} == forwarded
 
 
+def test_an_old_sph_liquid_fails_once_saying_what_became_of_each_field():
+    """A config saved before Genesis made DFSPH its only SPH solver carries all three, at their defaults too: one error
+    must tell what became of each, not three errors repeating the field list, and not a typo's "not a field".
+    """
+    with pytest.raises(ValidationError) as error:
+        SPHLiquidMaterialOptions(stiffness=50_000.0, exponent=7.0, gamma=0.01)
+    message = str(error.value)
+    assert "1 validation error" in message and message.count("Valid fields") == 1
+    assert (
+        "Retired ['stiffness', 'exponent'] of SPHLiquidMaterialOptions: the equation of state of the WCSPH" in message
+    )
+    assert "Retired ['gamma'] of SPHLiquidMaterialOptions: Genesis replaced this unitless cohesion" in message
+
+
+def test_a_subclass_inherits_the_retired_fields_of_its_base():
+    class TintedLiquid(SPHLiquidMaterialOptions):
+        pass
+
+    with pytest.raises(ValidationError, match=r"Retired \['gamma'\] of TintedLiquid"):
+        TintedLiquid(gamma=0.01)
+
+
 @pytest.mark.parametrize("field", ["friction_torsional", "friction_rolling"])
 def test_a_negative_rigid_friction_axis_is_rejected_at_construction(field):
     """Genesis would reject it only at build; the field constraint moves that to the config."""
@@ -250,3 +272,76 @@ def test_scene_rejects_mixing_mochi_with_other_solvers():
         marker=BoxOptions(material=KinematicMaterialOptions()),
         cube=BoxOptions(material=MochiRigidMaterialOptions()),
     )
+
+
+def test_use_visual_raycasting_is_routed_to_entity_spec_not_material():
+    """Genesis 1.5 deprecated ``use_visual_raycasting`` on materials; ``Entity.pre_build`` sets it on the spec."""
+    from eden.envs.base import EnvBase
+    from eden.options import EnvOptions
+
+    rigid_mat = RigidMaterialOptions(use_visual_raycasting=True).to_genesis_material()
+    assert rigid_mat.use_visual_raycasting is None
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(
+            box=BoxOptions(size=(0.2, 0.2, 0.2), material=RigidMaterialOptions(use_visual_raycasting=True)),
+            col_box=BoxOptions(
+                size=(0.2, 0.2, 0.2),
+                vis_mode="collision",
+                material=RigidMaterialOptions(use_visual_raycasting=True),
+            ),
+            ghost=BoxOptions(size=(0.2, 0.2, 0.2), material=KinematicMaterialOptions(use_visual_raycasting=True)),
+        ),
+    )
+    try:
+        env.build()
+        assert env.entities["box"]._entity.spec.use_visual_raycasting is True
+        assert env.entities["col_box"]._entity.spec.use_visual_raycasting is True
+        assert env.entities["col_box"]._entity.spec.vis.debug_vis_mode == "collision"
+        assert env.entities["ghost"]._entity.spec.use_visual_raycasting is True
+    finally:
+        env.destroy()
+
+
+def test_use_visual_raycasting_routes_through_mochi_rigid_spec():
+    """``MochiRigid`` subclasses ``gs.materials.Rigid``; ``use_visual_raycasting`` must still use ``MochiRigidSpec``."""
+    from eden.engine.solvers.mochi.specs import MochiRigidSpec
+    from eden.envs.base import EnvBase
+    from eden.options import EnvOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(
+            box=BoxOptions(size=(0.2, 0.2, 0.2), material=MochiRigidMaterialOptions(use_visual_raycasting=True)),
+        ),
+    )
+    try:
+        env.build()
+        spec = env.entities["box"]._entity.spec
+        assert isinstance(spec, MochiRigidSpec)
+        assert spec.use_visual_raycasting is True
+    finally:
+        env.destroy()
+
+
+def test_kinematic_with_use_visual_raycasting_still_rejects_visualize_contact():
+    """Routing ``use_visual_raycasting`` through the entity spec must keep Genesis' ``visualize_contact`` guard."""
+    from eden.envs.base import EnvBase
+    from eden.options import EnvOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(
+            ghost=BoxOptions(
+                size=(0.2, 0.2, 0.2),
+                visualize_contact=True,
+                material=KinematicMaterialOptions(use_visual_raycasting=True),
+            ),
+        ),
+    )
+    try:
+        with pytest.raises(gs.GenesisException, match="visualize_contact"):
+            env.build()
+    finally:
+        env.destroy()

@@ -13,8 +13,9 @@ broadcast (``SplatCamera``) or per-env (``BatchSplatCamera``) is a *camera* choi
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
-import genesis as gs
 from genesis.options.renderers import RendererOptions
 
 from eden.envs.base import EnvBase, RLEnvBase
@@ -37,7 +38,7 @@ from eden.options import (
 )
 from eden.utils.batch_splat_renderer import BatchSplatRenderer, SplatEntry
 from eden.utils.configs import EdenSplatConfig, EdenSplatRLConfig
-from eden.utils.misc import resolve_named_entity
+from eden.utils.misc import assert_unbuilt, resolve_named_entity
 
 
 class _SplatEnvMixin:
@@ -202,9 +203,9 @@ class _SplatEnvMixin:
         per_env_pose = bool(camera_options.attach_entity_name) or bool(camera_options.follow_entity_name)
         return BatchSplatCamera if per_env_pose else SplatCamera
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def _setup_cameras(self):
-        self.cameras: dict[str, object] = {}
+        self.cameras: dict[str, Any] = {}
         for camera_name in self.cameras_options.keys():
             camera_options: CameraOptions = getattr(self.cameras_options, camera_name)
             cam_cls = self._splat_camera_class(camera_options)
@@ -258,12 +259,13 @@ class SplatEnvBase(_SplatEnvMixin, EnvBase[EdenSplatConfig]):
 
 # _SplatEnvMixin must stay first so its _setup_cameras / _load_managers override EnvBase's
 # (see the mixin docstring).
-class SplatRLEnvBase(_SplatEnvMixin, RLEnvBase, EnvBase[EdenSplatRLConfig]):
+class SplatRLEnvBase(_SplatEnvMixin, RLEnvBase[EdenSplatRLConfig]):
     """RL environment with a gsplat splat background (splat scene + full RL surface).
 
     The RL counterpart of :class:`SplatEnvBase`, sharing its splat plumbing via
-    :class:`_SplatEnvMixin`; the extra ``EnvBase[EdenSplatRLConfig]`` base re-binds the config leaf,
-    the same way :class:`~eden.envs.base.MimicRLEnvBase` does.
+    :class:`_SplatEnvMixin`; subscripting :class:`~eden.envs.base.RLEnvBase` with
+    :class:`~eden.options.config.EdenSplatRLConfig` re-binds the config leaf, the same way
+    :class:`~eden.envs.base.MimicRLEnvBase` does.
     """
 
     def __init__(

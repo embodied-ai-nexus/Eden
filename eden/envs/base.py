@@ -18,27 +18,45 @@ from __future__ import annotations
 import inspect
 import re
 from collections import defaultdict
-from collections.abc import Hashable, Iterator
+from collections.abc import Generator, Hashable
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin
+from typing_extensions import TypeVar
 
 import genesis as gs
+
+# genesis-world 1.5.0: `genesis.engine.couplers` imported before `genesis.engine.solvers` is a circular import
+# (couplers -> utils.sdf -> solvers -> collider -> utils.sdf, half-initialized), even after `gs.init()`.
+import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
 from genesis.repr_base import RBC
-from genesis.utils.array_class import ErrorCode
-from genesis.utils.misc import qd_from_torch, qd_to_torch
+from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
+from genesis.engine.solvers.base_solver import _or_errno
+from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE
+from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE
 from genesis.typing import Vec2FType
+from genesis.utils.misc import qd_to_torch
 
 import eden as en
 from eden.constants import EventMode
+from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
 from eden.envs.draw_debug_mixin import DrawDebugMixin
-from eden.envs.graded_graph import BakedHostReadError, GradedPhaseGraph
+from eden.envs.graded_graph import (
+    BakedHostReadError,
+    GradedPhaseGraph,
+    MaskedSceneResetFastPath,
+    MotionPhaseGraph,
+    ObservationPhaseGraph,
+    build_masked_reset_fast_path,
+    observations_graph_compatible,
+)
 from eden.options import (
     ActionManagerOptions,
     BatchRendererOptions,
@@ -64,6 +82,9 @@ from eden.options._metadata import OPTION_METADATA_KEYS
 from eden.types import VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
+    assert_built,
+    assert_unbuilt,
+    env_indices,
     invert_segmentation_idx_dict,
     resolve_named_entity,
     sanitize_envs_idx,
@@ -88,7 +109,7 @@ _STARTUP, _RESET, _INTERVAL = EventMode
 # `EnvOptions` spells the rigid-solver enums as strings so a config round-trips as plain
 # data; these are the only place that vocabulary meets the Genesis enums.
 _CONSTRAINT_SOLVERS = {"newton": gs.constraint_solver.Newton, "cg": gs.constraint_solver.CG}
-_FRICTION_CONES = {"pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
+_FRICTION_CONES = {None: None, "pyramidal": gs.friction_cone.pyramidal, "elliptic": gs.friction_cone.elliptic}
 _INTEGRATORS = {
     "approximate_implicitfast": gs.integrator.approximate_implicitfast,
     "implicitfast": gs.integrator.implicitfast,
@@ -104,37 +125,62 @@ _CONTACT_RESOLUTIONS = {
 
 #: The config leaf an env class is parameterized by — ``EnvBase[EdenRLConfig]`` and friends.
 TConfig = TypeVar("TConfig", bound=EdenConfig)
+TRLConfig = TypeVar("TRLConfig", bound=EdenRLConfig, default=EdenRLConfig)
 _R = TypeVar("_R")
 
 
-#: The solver errors that leave an env's state corrupt but its scene sound, which a reset of the env recovers:
-#: a NaN contact, force or acceleration and a diverged implicit solve. Every other error a solver registers is a
-#: misconfiguration of the scene, which a reset must not hide: a contact capacity overflow, an unsupported collision
-#: pair, or a NaN gradient under ``requires_grad`` (a rollout too stiff to differentiate, which the message says how to
-#: shorten).
-_RECOVERABLE_SOLVER_ERRORS = (
-    ErrorCode.INVALID_CONTACT_NAN
-    | ErrorCode.INVALID_FORCE_NAN
-    | ErrorCode.INVALID_ACC_NAN
-    | MochiErrorCode.MOCHI_DIVERGED
-)
+#: Per class of Genesis error codes, the errors that leave an env's state corrupt but its scene sound, which a reset of
+#: the env recovers: a NaN state, or a solve left unconverged. One that ends ``_ERRORED_EPISODES_TO_RAISE`` episodes of
+#: an env in a row is a misconfiguration after all (a time step too long for a material, an iteration cap too low), kept
+#: across the env's reset and raised (see ``EnvBase._keep_recurring_errors``). Every other error a solver or coupler
+#: registers is a misconfiguration of the scene, which a reset must not hide: a capacity overflow, an unsupported
+#: collision pair, or a NaN gradient under ``requires_grad`` (``BACKWARD_ERROR_CODE``: a rollout too stiff to
+#: differentiate, which the message says how to shorten). So is every error of a class missing here: kept across the reset and raised, never hidden.
+#: Each system numbers its errors from the same low bits in its own ``errno``, and a solver's holds two classes (its
+#: own and ``BACKWARD_ERROR_CODE``), so each registered code is sorted by its own class, never by its system's.
+_RECOVERABLE_ERRORS: dict[type, int] = {
+    RIGID_ERROR_CODE: RIGID_ERROR_CODE.INVALID_CONTACT_NAN
+    | RIGID_ERROR_CODE.INVALID_FORCE_NAN
+    | RIGID_ERROR_CODE.INVALID_ACC_NAN,
+    MochiErrorCode: MochiErrorCode.MOCHI_DIVERGED,
+    FEM_ERROR_CODE: FEM_ERROR_CODE.INVALID_VERTEX_NAN,
+    MPM_ERROR_CODE: MPM_ERROR_CODE.INVALID_VELOCITY_NAN,
+    SAP_ERROR_CODE: SAP_ERROR_CODE.INVALID_SOLVE,
+}
 
 
-def _misconfiguration_errors(solver) -> int:
-    """The bits of the errors ``solver`` registered that are a misconfiguration of the scene, not a corrupt state.
+#: How many episodes of an env in a row a recoverable error must end before it raises: the env's initial state causes it
+#: then, not a rare one. The chance is per env: one whose episodes the error ends at random with a chance p raises with a
+#: chance of about p**10 per episode, 1e-10 at p = 0.1 and 1e-3 at p = 0.5. An env whose own startup state makes the
+#: error likely (a mass or a friction randomized once) thus stops the run, where a reset would lose it alone.
+_ERRORED_EPISODES_TO_RAISE = 10
+
+
+def _recoverable_errors(system) -> int:
+    """The bits of the errors ``system`` registered that a reset of the env recovers (see ``_RECOVERABLE_ERRORS``)."""
+    recoverable = 0
+    for code in _solver_errno_attribute(system, "_error_reports"):
+        recoverable |= int(code) & int(_RECOVERABLE_ERRORS.get(type(code), 0))
+    return recoverable
+
+
+def _misconfiguration_errors(system) -> int:
+    """The bits of the errors ``system`` (a solver or the coupler) registered that are a misconfiguration of the scene,
+    not a corrupt state (see ``_RECOVERABLE_ERRORS``).
 
     Only a registered error has a message the check raises; a bit no kernel registered would be carried past every
     reset without ever raising, so it is left to the reset like a corrupt state.
     """
-    registered = 0
-    for code in _solver_errno_attribute(solver, "_error_messages"):
-        registered |= int(code)
-    return registered & ~_RECOVERABLE_SOLVER_ERRORS
+    misconfigured = 0
+    for code in _solver_errno_attribute(system, "_error_reports"):
+        if not int(code) & int(_RECOVERABLE_ERRORS.get(type(code), 0)):
+            misconfigured |= int(code)
+    return misconfigured
 
 
 def _latched_errors(solver) -> torch.Tensor:
-    """The error flags ``solver`` latched per env since its last reset (see ``Solver.update_errno``)."""
-    return _solver_errno_attribute(solver, "_errno_latched")
+    """The sticky per-env error flags ``solver`` holds since its last reset (see ``ErrnoMixin.register_errors``)."""
+    return qd_to_torch(_solver_errno_attribute(solver, "_errno"), copy=not gs.use_zerocopy)
 
 
 def _solver_errno_attribute(solver, name: str):
@@ -151,42 +197,16 @@ def _solver_errno_attribute(solver, name: str):
         ) from None
 
 
-def _zero_applied_control_force(solver, envs_idx: slice | torch.Tensor | None) -> None:
-    """Zero the control force ``solver`` reports for ``envs_idx`` (all of them if None): no step has applied one since.
-
-    ``get_dofs_control_force`` reads ``dofs.qf_applied``, which a scene reset leaves at the last force of the episode
-    that ended. ``envs_idx`` is a slice, env ids or a bool mask over the envs, written without a GPU->CPU sync.
-
-    The write bypasses the state changes Genesis records for a differentiable rollout (``mutates``), which holds only
-    because ``qf_applied`` is an output of a step: the next one overwrites it before anything reads it.
-    """
-    if not solver.is_active or solver.n_dofs == 0:
-        return
-    field = solver.dyn_state.dofs.qf_applied
-    forces = qd_to_torch(field, copy=not gs.use_zerocopy)  # (n_dofs, n_envs), the layout of the field
-    if envs_idx is None or isinstance(envs_idx, slice):
-        forces[:, envs_idx if envs_idx is not None else slice(None)] = 0.0
-    elif envs_idx.dtype == torch.bool:
-        forces.masked_fill_(envs_idx[None, :], 0.0)
-    else:
-        forces.index_fill_(1, envs_idx.long(), 0.0)
-    if not gs.use_zerocopy:
-        qd_from_torch(field, forces)
-    elif gs.backend == gs.metal:
-        torch.mps.synchronize()
-
-
 def _skip_errno_check(blocking: bool = True) -> None:
     pass
 
 
 @contextmanager
-def _errno_check_deferred(sim) -> Iterator[None]:
+def _errno_check_deferred(sim) -> Generator[None, None, None]:
     """Skip the check of the solvers' error flags that ``sim.step()`` opens with (see ``EnvBase._run_sim_steps``).
 
-    The flags stay latched in the solvers until their envs are reset, so the next check that runs raises what is left.
-    On CPU the step clears the simulator's flag that one is pending along with the skipped check, and sets it again
-    from the latched flags once the step is over. The behaviour is pinned by ``tests/envs/test_base.py``.
+    The flags stay sticky in each solver's ``_errno`` until their envs are reset, so the next check that runs raises
+    what is left. The behaviour is pinned by ``tests/envs/test_base.py``.
     """
     sim.check_errno = _skip_errno_check  # an instance attribute, which `Simulator.step` calls instead of the method
     try:
@@ -281,6 +301,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     #: :attr:`fixed_shape_queries`, set only by :meth:`fixed_shape_query_scope`.
     _fixed_shape_queries: bool = False
 
+    #: The envs written since each active solver (rigid, Mochi) last stepped, keyed by solver, whose step outputs the
+    #: reads zero (:mod:`eden.entities.step_outputs`). Set at :meth:`post_build_setup`; ``None`` before.
+    _step_output_staleness: dict[Any, StepOutputStaleness] | None = None
+
     #: The metric manager, or ``None`` when the task declares no metric terms — which is what
     #: :meth:`_load_managers` leaves behind, and what every consumer in the tree (and the idiom
     #: taught in ``docs/guides/terms.md``) tests for with ``if env.metric_manager is not None``.
@@ -313,16 +337,22 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             if not (isinstance(origin, type) and issubclass(origin, EnvBase)):
                 continue
             args = get_args(base)
-            if not args or isinstance(args[0], TypeVar):
+            if not args:
                 continue
-            if not (isinstance(args[0], type) and issubclass(args[0], EdenConfig)):
+            arg = args[0]
+            if isinstance(arg, TypeVar):
+                default = getattr(arg, "__default__", None)
+                if not isinstance(default, type):
+                    continue
+                arg = default
+            if not (isinstance(arg, type) and issubclass(arg, EdenConfig)):
                 # The TypeVar bound is not enforced at runtime, and an unchecked binding only
                 # surfaces as a missing-`model_fields` AttributeError on the first `config` access.
                 raise TypeError(
-                    f"{cls.__name__} is parameterized as {origin.__name__}[{args[0]!r}], but the type "
+                    f"{cls.__name__} is parameterized as {origin.__name__}[{arg!r}], but the type "
                     f"argument must be an EdenConfig subclass."
                 )
-            cls._CONFIG_CLASS = args[0]
+            cls._CONFIG_CLASS = arg
             cls._check_leaf_is_constructible()
             break
 
@@ -436,75 +466,75 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Build default scene kwargs from env_options fields
         scene_kwargs = dict(
             sim_options=gs.options.SimOptions(
-                dt=env_options.sim_dt,
-                substeps=env_options.sim_substeps,
-                requires_grad=env_options.requires_grad,
+                dt=self.env_options.sim_dt,
+                substeps=self.env_options.sim_substeps,
+                requires_grad=self.env_options.requires_grad,
             ),
             viewer_options=gs.options.ViewerOptions(
-                refresh_rate=int(1 / env_options.sim_dt),
+                refresh_rate=int(1 / self.env_options.sim_dt),
                 camera_pos=(2.0, 0.0, 2.5),
                 camera_lookat=(0.0, 0.0, 0.5),
                 camera_fov=40,
-                enable_default_keybinds=env_options.enable_default_keybinds,
+                enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
             vis_options=gs.options.VisOptions(
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
-                split_envs=env_options.env_separate_rigid,
-                show_link_frame=env_options.show_link_frame,
-                show_world_frame=env_options.show_world_frame,
-                show_cameras=env_options.show_camera_frustums,
-                segmentation_level=env_options.segmentation_level,
-                background_color=env_options.background_color,
-                shadow=env_options.rasterizer_shadows,
+                split_envs=self.env_options.env_separate_rigid,
+                show_world_frame=self.env_options.show_world_frame,
+                show_cameras=self.env_options.show_camera_frustums,
+                segmentation_level=self.env_options.segmentation_level,
+                background_color=self.env_options.background_color,
+                shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
                 # No ``dt=`` here: a solver dt is now an *authored* integration interval, and
                 # authoring the step dt while also passing ``SimOptions.substeps > 1`` is a
                 # conflict Genesis rejects. The rigid solver derives its rate from
                 # ``SimOptions(dt, substeps)`` like every other solver.
-                constraint_solver=_CONSTRAINT_SOLVERS[env_options.solver],
-                constraint_timeconst=env_options.constraint_timeconst
-                if env_options.constraint_timeconst is not None
-                else max(0.01, 2 * env_options.sim_dt / env_options.sim_substeps),
-                use_gjk_collision=env_options.use_gjk_collision,
-                max_collision_pairs=env_options.max_collision_pairs,
-                multiplier_collision_broad_phase=env_options.multiplier_collision_broad_phase,
-                iterations=env_options.iterations,
-                tolerance=env_options.tolerance,
-                ls_iterations=env_options.ls_iterations,
-                ls_tolerance=env_options.ls_tolerance,
+                constraint_solver=_CONSTRAINT_SOLVERS[self.env_options.solver],
+                constraint_timeconst=self.env_options.constraint_timeconst
+                if self.env_options.constraint_timeconst is not None
+                else max(0.01, 2 * self.env_options.sim_dt / self.env_options.sim_substeps),
+                use_gjk_collision=self.env_options.use_gjk_collision,
+                max_collision_pairs=self.env_options.max_collision_pairs,
+                multiplier_collision_broad_phase=self.env_options.multiplier_collision_broad_phase,
+                iterations=self.env_options.iterations,
+                tolerance=self.env_options.tolerance,
+                ls_iterations=self.env_options.ls_iterations,
+                ls_tolerance=self.env_options.ls_tolerance,
                 enable_collision=True,
-                enable_self_collision=env_options.enable_self_collision,
-                enable_neutral_collision=env_options.enable_neutral_collision,
+                enable_self_collision=self.env_options.enable_self_collision,
+                enable_neutral_collision=self.env_options.enable_neutral_collision,
                 enable_joint_limit=True,
-                use_hibernation=env_options.use_hibernation,
-                batch_links_info=env_options.batch_links_info,
-                batch_joints_info=env_options.batch_joints_info,
-                batch_dofs_info=env_options.batch_dofs_info,
-                enable_multi_contact=env_options.enable_multi_contact,
-                enable_torsional_friction=env_options.enable_torsional_friction,
-                enable_rolling_friction=env_options.enable_rolling_friction,
-                friction_cone=_FRICTION_CONES[env_options.friction_cone],
-                integrator=_INTEGRATORS[env_options.integrator],
-                impratio=env_options.impratio,
-                contact_resolution=_CONTACT_RESOLUTIONS[env_options.contact_resolution],
-                noslip_iterations=env_options.noslip_iterations,
+                use_hibernation=self.env_options.use_hibernation,
+                batch_links_info=self.env_options.batch_links_info,
+                batch_joints_info=self.env_options.batch_joints_info,
+                batch_dofs_info=self.env_options.batch_dofs_info,
+                enable_multi_contact=self.env_options.enable_multi_contact,
+                enable_torsional_friction=self.env_options.enable_torsional_friction,
+                enable_rolling_friction=self.env_options.enable_rolling_friction,
+                friction_cone=_FRICTION_CONES[self.env_options.friction_cone],
+                integrator=_INTEGRATORS[self.env_options.integrator],
+                impratio=self.env_options.impratio,
+                contact_resolution=_CONTACT_RESOLUTIONS[self.env_options.contact_resolution],
+                noslip_iterations=self.env_options.noslip_iterations,
+                vis=gs.options.RigidVisOptions(link_frames=self.env_options.show_link_frame),
             ),
-            coupler_options=env_options.coupler_options,
-            fem_options=env_options.fem_options,
-            mpm_options=env_options.mpm_options,
-            sph_options=env_options.sph_options,
-            pbd_options=env_options.pbd_options,
+            coupler_options=self.env_options.coupler_options,
+            fem_options=self.env_options.fem_options,
+            mpm_options=self.env_options.mpm_options,
+            sph_options=self.env_options.sph_options,
+            pbd_options=self.env_options.pbd_options,
             profiling_options=gs.options.ProfilingOptions(
-                show_FPS=env_options.show_FPS,
+                show_FPS=self.env_options.show_FPS,
             ),
-            renderer=renderer_options,
+            renderer=self.renderer_options,
             show_viewer=show_viewer,
         )
 
         # Allow extra fields on EnvOptions to override auto-constructed defaults
-        extras = env_options.__pydantic_extra__ or {}
+        extras = self.env_options.__pydantic_extra__ or {}
         internal_keys = set(OPTION_METADATA_KEYS)
         for key, value in extras.items():
             if key not in internal_keys:
@@ -516,9 +546,14 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.scene = gs.Scene(**scene_kwargs)
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
-        # The misconfiguration flags of the envs a reset or a setter cleared, per solver, which the next control step
-        # raises (see `get_solver_error_envs_mask`), and whether any were kept since. Allocated on the first use.
-        self._misconfigurations: list[tuple[Any, int, torch.Tensor]] | None = None
+        # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
+        # reset or a setter cleared, per system, which the next control step raises (see `get_solver_error_envs_mask`),
+        # and whether any were kept since. Allocated on the first use.
+        self._misconfigurations: list[tuple[Any, int, int, torch.Tensor]] | None = None
+        # Per env, how many episodes in a row ended on a recoverable error (see `_keep_recurring_errors`), allocated on
+        # first use
+        self._errored_episodes: torch.Tensor | None = None
+        self._errno_systems: list[Any] | None = None
         self._has_kept_misconfigurations = False
 
         # gs-madrona bakes the light count at scene.build(), so BatchRenderer
@@ -715,21 +750,21 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         return env
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def _setup_cameras(self):
         for camera_name in self.cameras_options.keys():
             camera_options: CameraOptions = getattr(self.cameras_options, camera_name)
             camera = Camera(env=self, options=camera_options, key=camera_name)
             self.cameras[camera_name] = camera
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def _setup_sensors(self):
         for sensor_name in self.sensors_options.keys():
             sensor_options: SensorOptions = getattr(self.sensors_options, sensor_name)
             sensor = Sensor(env=self, options=sensor_options)
             self.sensors[sensor_name] = sensor
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def register_pre_build_hook(self, hook: Callable[[], None]) -> None:
         self._pre_build_hooks.append(hook)
 
@@ -783,42 +818,99 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         """
         (self._pre_substep_callbacks if before else self._substep_callbacks).append(callback)
 
-    def _kept_misconfigurations(self) -> list[tuple[Any, int, torch.Tensor]]:
-        """``(solver, misconfiguration codes, flags kept across a reset)`` of each solver whose errors Eden reads.
+    @assert_built
+    def _error_systems(self) -> list[Any]:
+        """The solvers and the coupler of the scene that registered errors: those whose flags Eden reads.
 
-        Allocated once, after the build: every solver registers its errors as it builds (``Solver.register_errors``;
-        the NaN gradient of ``requires_grad`` in ``Solver.build``), so the codes read then are all there will be.
+        Every active system of the simulator carries per-env error flags (``ErrnoMixin``), the coupler included, but
+        only one that registered an error ever raises one. Listed once the scene is built: every system registers its
+        errors as it builds (``ErrnoMixin.register_errors``; the NaN gradient of ``requires_grad`` in ``Solver.build``),
+        so the ones read then are all there will be.
+        """
+        if self._errno_systems is None:
+            systems = _solver_errno_attribute(self.scene.sim, "_active_systems")
+            self._errno_systems = [system for system in systems if _solver_errno_attribute(system, "_error_reports")]
+        return self._errno_systems
+
+    def _kept_misconfigurations(self) -> list[tuple[Any, int, int, torch.Tensor]]:
+        """``(system, misconfiguration codes, recoverable codes, flags kept across a reset)`` of each system whose
+        errors Eden reads (see ``_error_systems``). Allocated once, after the build.
         """
         if self._misconfigurations is None:
-            solvers = [solver for solver in (self.rigid_solver, self._mochi_solver) if solver is not None]
             self._misconfigurations = [
-                (solver, _misconfiguration_errors(solver), torch.zeros_like(_latched_errors(solver)))
-                for solver in solvers
+                (
+                    system,
+                    _misconfiguration_errors(system),
+                    _recoverable_errors(system),
+                    torch.zeros_like(_latched_errors(system)),
+                )
+                for system in self._error_systems()
             ]
         return self._misconfigurations
 
     def _keep_misconfigurations(self) -> None:
         """Keep the misconfiguration flags the solvers latched, before a reset or a setter clears them."""
-        for solver, codes, kept in self._kept_misconfigurations():
+        for solver, codes, _, kept in self._kept_misconfigurations():
             kept.bitwise_or_(_latched_errors(solver) & codes)
         self._has_kept_misconfigurations = True
+
+    def _note_recurring_errors(self, exc: BaseException) -> None:
+        """Say on ``exc``, an error check's raise, which envs it raised for because their episodes kept ending on a
+        recoverable error (see ``_keep_recurring_errors``): Genesis' own message reads as a one-off, or a bug to report.
+        """
+        if self._errored_episodes is None:
+            return
+        envs = (self._errored_episodes >= _ERRORED_EPISODES_TO_RAISE).nonzero().flatten().tolist()
+        if envs:
+            shown = ", ".join(map(str, envs[:8])) + (f" and {len(envs) - 8} more" if len(envs) > 8 else "")
+            exc.add_note(
+                f"Raised for env(s) {shown}, whose last {_ERRORED_EPISODES_TO_RAISE} episodes in a row all ended on "
+                "this error. A reset recovers it when a rare state causes it; here each env's own initial state does. "
+                "Make the step stable for that state (a shorter EnvOptions.sim_dt or more sim_substeps, more solver "
+                "iterations, other material parameters, or the env's randomized ranges) rather than catching the "
+                "error, which would leave the env ending every episode on it."
+            )
+
+    def _keep_recurring_errors(self, envs_idx: torch.Tensor) -> None:
+        """Keep, like a misconfiguration, the recoverable errors of the envs about to be reset whose episodes ended on
+        one ``_ERRORED_EPISODES_TO_RAISE`` times in a row: the next control step raises them.
+
+        A reset recovers a NaN state or an unconverged solve that a rare state caused. One that the env's initial state
+        causes (a time step too long for a material, an SAP iteration cap too low) ends every episode, at whatever
+        step it diverges, and would otherwise never raise. An episode ending any other way restarts the count.
+        ``envs_idx`` holds the ids or the bool mask of the envs reset. Sync-free: called before the reset clears their
+        flags.
+        """
+        if self._errored_episodes is None:
+            self._errored_episodes = torch.zeros((self.num_envs,), dtype=torch.int32, device=self.device)
+        if envs_idx.dtype == torch.bool:
+            resetting = envs_idx
+        else:
+            resetting = torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
+            resetting.index_fill_(0, envs_idx.long(), True)
+        errored = torch.zeros_like(resetting)
+        for solver, _, recoverable, _ in self._kept_misconfigurations():
+            errored |= (_latched_errors(solver) & recoverable) != 0
+        count = torch.where(errored, self._errored_episodes + 1, 0)
+        torch.where(resetting, count, self._errored_episodes, out=self._errored_episodes)
+        recurs = resetting & (self._errored_episodes >= _ERRORED_EPISODES_TO_RAISE)
+        for solver, _, recoverable, kept in self._kept_misconfigurations():
+            kept.bitwise_or_(torch.where(recurs, _latched_errors(solver) & recoverable, 0))
 
     def _raise_kept_misconfigurations(self, sim) -> None:
         """Hand the solvers back the misconfiguration flags a reset or a setter cleared, which the ``scene.step()``
         about to run then raises with the option to change (on CUDA, whose check does not wait for the device, the next
         one).
 
-        Sync-free: the flags join those the solver latched, and Genesis' own check raises them. On CPU that check runs
-        only while the simulator records a flag as pending, which a deferred sim step after the setter cleared the
-        flags left unset, so it is set again here. Skipped when nothing was kept since the last control step, which a
-        step without a reset or a substep callback is.
+        Sync-free: the flags are ORed back into each solver's sticky ``_errno``, and Genesis' own check raises them.
+        Skipped when nothing was kept since the last control step, which a step without a reset or a substep callback
+        is.
         """
         if not self._has_kept_misconfigurations:
             return
-        for solver, _, kept in self._kept_misconfigurations():
-            _latched_errors(solver).bitwise_or_(kept)
+        for solver, _, _, kept in self._kept_misconfigurations():
+            _or_errno(_solver_errno_attribute(solver, "_errno"), kept)
             kept.zero_()
-        sim._has_errno_flags = True  # read on CPU only: the check finds nothing to raise if no flag was kept
         self._has_kept_misconfigurations = False
 
     def _run_sim_steps(self, *, apply_actions: bool) -> None:
@@ -832,19 +924,23 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for i in range(self.env_options.decimation):
             self._sim_step_counter += 1
             if apply_actions:
-                self.action_manager.apply_actions()
+                self.action_manager.apply_actions(substep=i)
             for callback in self._pre_substep_callbacks:
                 callback()
             if i == 0:  # after anything that could call a setter, right before the step that checks the flags
                 self._raise_kept_misconfigurations(sim)
             with nullcontext() if i == 0 else _errno_check_deferred(sim):
-                self._scene_step_with_sensor_gating(is_last_substep=(i == self.env_options.decimation - 1))
+                try:
+                    self._scene_step_with_sensor_gating(is_last_substep=(i == self.env_options.decimation - 1))
+                except gs.GenesisException as e:
+                    self._note_recurring_errors(e)
+                    raise
             if self._substep_callbacks or self._pre_substep_callbacks:
                 self._keep_misconfigurations()  # before a callback's setter clears them (see register_substep_callback)
             for callback in self._substep_callbacks:
                 callback()
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def build(
         self,
         env_spacing: Vec2FType | None = None,
@@ -877,7 +973,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.post_build_setup()
         self._verify_build()
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def pre_build_setup(self):
         for entity in self.entities.values():
             entity.pre_build()
@@ -891,11 +987,19 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for hook in self._pre_build_hooks:
             hook()
 
-    @gs.assert_built
+    @assert_built
     def post_build_setup(self):
+        # Before anything below can write the state: an entity's post_build or a manager may set a pose.
+        self._step_output_staleness = {
+            solver: StepOutputStaleness(solver)
+            for solver in (self.scene.rigid_solver, self._mochi_solver)
+            if solver is not None and solver.is_active
+        }
         for entity in self.entities.values():
             entity.post_build()
 
+        # After the entities: a following camera measures its offset from its entity in post_build(), which must see
+        # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
             camera.post_build()
 
@@ -912,7 +1016,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # NOTE: save the post setup state for reset
         self.reset_state = self.scene.get_state()
 
-    @gs.assert_built
+    @assert_built
     def _verify_build(self):
         if self.rigid_solver.n_equalities > 0:
             if self.env_options.sim_dt / self.env_options.sim_substeps > 0.004:
@@ -1006,7 +1110,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             "recorder_manager": lambda: RecorderManager(self, self.recorder_options),
         }
 
-    @gs.assert_built
+    @assert_built
     def _load_managers(self):
         """Construct every manager in :meth:`_manager_order`, then fire the STARTUP events.
 
@@ -1044,7 +1148,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         if _STARTUP in self.event_manager.available_modes:
             self.event_manager.compute(mode=_STARTUP)
 
-    @gs.assert_built
+    @assert_built
     def summary(self) -> str:
         """Return a human-readable summary of the environment and its managers."""
         msg = "Environment Summary:\n"
@@ -1152,21 +1256,26 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return self._mochi_solver
 
     def get_solver_error_envs_mask(self) -> torch.Tensor:
-        """Envs a physics solver flagged since their last reset, ``(num_envs,)`` bool.
+        """Envs a physics solver or the coupler flagged since their last reset, ``(num_envs,)`` bool.
 
-        The rigid solver's errors (a NaN contact force) and, in a Mochi scene, the Mochi solver's (a diverged
-        implicit solve). The termination manager truncates these envs, and the reward and metric managers drop what
+        Every system of the scene that registers errors: the rigid solver's (a NaN contact force), in a Mochi scene the
+        Mochi solver's (a diverged implicit solve), and those of the soft-body solvers and the SAP coupler. The
+        termination manager truncates these envs, and the reward and metric managers drop what
         their terms read of them, so no value of the corrupt state reaches the learner; the reset clears the flag
         before the next error check would raise for the whole scene.
 
         A misconfiguration of the scene (a contact capacity overflow, an unsupported collision pair, a NaN gradient
-        under ``requires_grad``; see ``_RECOVERABLE_SOLVER_ERRORS``) is reset and dropped the same way, but the env
+        under ``requires_grad``; see ``_RECOVERABLE_ERRORS``) is reset and dropped the same way, but the env
         keeps its flag across the reset, and the next control step raises it with the message that names the option to
-        change (on CUDA, whose check does not wait for the device, the one after).
+        change (on CUDA, whose check does not wait for the device, the one after). So does a corrupt state that ends
+        ``_ERRORED_EPISODES_TO_RAISE`` episodes of an env in a row (``_keep_recurring_errors``).
         """
-        mask = self.rigid_solver.get_error_envs_mask()
-        if self._mochi_solver is not None:
-            mask = mask | self._mochi_solver.get_error_envs_mask()
+        systems = self._error_systems()
+        if not systems:
+            return torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
+        mask = systems[0].get_error_envs_mask()
+        for system in systems[1:]:
+            mask = mask | system.get_error_envs_mask()
         return mask
 
     @property
@@ -1319,7 +1428,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return cache[key]
 
     @contextmanager
-    def compute_pass(self) -> Iterator[None]:
+    def compute_pass(self) -> Generator[None, None, None]:
         """Open a :meth:`compute_once` pass for the duration of the block, unless one is already open.
 
         A pass opened inside another joins it and leaves it open on exit, so a manager's term loop run inside
@@ -1345,7 +1454,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return self._fixed_shape_queries
 
     @contextmanager
-    def fixed_shape_query_scope(self) -> Iterator[None]:
+    def fixed_shape_query_scope(self) -> Generator[None, None, None]:
         """Make every query in the block take its fixed-shape form (:attr:`fixed_shape_queries`).
 
         The CUDA graph of the graded phase (``EnvOptions.cuda_graph_options``) runs each graded step in one, the
@@ -1359,6 +1468,33 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             yield
         finally:
             self._fixed_shape_queries = previous
+
+    def step_output_staleness(self, solver) -> StepOutputStaleness | None:
+        """The envs written since ``solver`` last stepped, whose step outputs read zero (:mod:`eden.entities.step_outputs`).
+
+        Parameters
+        ----------
+        solver : genesis Solver
+            The solver an entity lives in (``entity.entity.solver``).
+
+        Returns
+        -------
+        StepOutputStaleness | None
+            None before :meth:`post_build_setup`, and for a solver that holds no output (the kinematic one, an inactive
+            one): its reads go unfiltered.
+        """
+        return None if self._step_output_staleness is None else self._step_output_staleness.get(solver)
+
+    def sync_device_fields(self) -> None:
+        """Bring the env's own device-side state up to date with the host before a graded step, which may replay a CUDA
+        graph that cannot make a host decision itself (``EnvOptions.cuda_graph_options``).
+
+        The env's counterpart of :meth:`~eden.managers.base.ManagerBase.sync_device_fields`, which
+        :class:`~eden.envs.graded_graph.GradedPhaseGraph` calls with the managers' before each graded step. Today it
+        clears the step-output marks a step outdated (:meth:`StepOutputStaleness.sync`).
+        """
+        for staleness in (self._step_output_staleness or {}).values():
+            staleness.sync()
 
     def get_entity(self, name: str) -> "Entity":
         """Return the entity registered under ``name``, or raise naming the ones that exist.
@@ -1543,10 +1679,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         .compute()`` runs once at the end of ``step()``. Skipping the
         redundant per-sub-step kernel work (visual-AABB updates, raycast,
         cache population) yields a ~2.3× speedup for perceptive_mimic at
-        decimation=4. ``_sensors_by_type`` is the dispatch dict the manager
+        decimation=4. ``_arrays`` is the dispatch dict the manager
         loops over; swapping it to empty short-circuits the expensive per-
-        sensor-class branch while leaving timeline ring rotations intact
-        (rings live in a separate ``_measured_timeline_ring`` dict).
+        sensor-class branch while leaving shared contexts updating every sub-step.
 
         Safety: when any sensor declares Genesis-level ``delay`` or
         ``history_length``, its ring slots beyond slot 0 need fresh writes every
@@ -1560,12 +1695,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self.scene.step()
             return
 
-        sim = self.scene._sim
-        if not hasattr(sim, "_sensor_manager"):
-            self.scene.step()
-            return
-
-        sm = sim._sensor_manager
+        sm = self.scene._sim._sensor_manager
         # Decided once (the sensor options do not change after build), then a single attribute read.
         cached = getattr(self, "_sensor_substep_skip_safe", None)
         if cached is None:
@@ -1575,12 +1705,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self.scene.step()
             return
 
-        saved = sm._sensors_by_type
-        sm._sensors_by_type = {}
+        saved = sm._arrays
+        sm._arrays = {}
         try:
             self.scene.step()
         finally:
-            sm._sensors_by_type = saved
+            sm._arrays = saved
 
     def _compute_sensor_substep_skip_safe(self) -> bool:
         """Return True iff every sensor has Genesis-level ``delay == 0`` and ``history_length == 0``.
@@ -1600,16 +1730,36 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     def _reset_scene_and_events(self, envs_idx: slice | torch.Tensor | None) -> slice | torch.Tensor | None:
         """Shared ``_reset_idx`` prologue: reset the scene and fire RESET-mode events.
 
-        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (honoring the
-        MPM-no-slice and IPC-full-scene-only constraints), then runs RESET-mode events.
+        Sanitizes ``envs_idx``, resets the Genesis scene for those envs (converting slice
+        indices to an index tensor and honoring the IPC full-scene reset constraint), then runs RESET-mode events.
         Returns the sanitized ``envs_idx`` that the caller's per-manager resets and
         ``episode_length_buf`` zeroing should use, or ``None`` when no envs need
         resetting (caller should early-return an empty info dict).
         """
+        masked_reset = getattr(self, "_masked_reset", None)
+        if (
+            masked_reset is not None
+            and not self.recorder_manager.is_recording
+            and isinstance(envs_idx, torch.Tensor)
+            and envs_idx.dtype == torch.bool
+            and envs_idx.ndim == 1
+            and envs_idx.shape[0] == self.num_envs
+            and envs_idx.device == self.device
+        ):
+            self._keep_recurring_errors(envs_idx)
+            self._keep_misconfigurations()
+            masked_reset(envs_idx)
+            if _RESET in self.event_manager.available_modes:
+                env_step_count = self._sim_step_counter // self.env_options.decimation
+                self.event_manager.compute(
+                    mode=_RESET, envs_idx=envs_idx, global_env_step_count=env_step_count, n_envs=self.num_envs
+                )
+            return envs_idx
+
         envs_idx, n_envs = sanitize_envs_idx(envs_idx, self.num_envs, return_n_envs=True)
         if n_envs == 0:
             return None
-        # Genesis MPM coupler kernels don't accept slice; convert to index tensor.
+        # Convert slice to a tensor so downstream index-based helpers (e.g. `_keep_recurring_errors`) receive a Tensor.
         if isinstance(envs_idx, slice):
             _scene_envs_idx = self._all_indices[envs_idx]
         else:
@@ -1620,12 +1770,14 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         _reset_envs_idx = None if self._has_ipc_coupler else _scene_envs_idx
         # The reset clears every error flag of the reset envs, and so may a setter the RESET events or the managers
         # call on them (the MochiSolver's do). Those of a misconfiguration are kept here meanwhile, for the next
-        # control step to raise (see `_raise_kept_misconfigurations`).
+        # control step to raise (see `_raise_kept_misconfigurations`), with any recoverable error that recurred at once.
+        self._keep_recurring_errors(_scene_envs_idx)
         self._keep_misconfigurations()
-        self.scene.reset(state=self.reset_state, envs_idx=_reset_envs_idx)
-        for solver in (self.rigid_solver, self._mochi_solver):
-            if solver is not None:
-                _zero_applied_control_force(solver, _reset_envs_idx)
+        # Handed ids, not a mask: the solvers' `set_state` turns a mask into ids itself, a sync per reset, while the
+        # auto-reset took them once for every consumer (`sharing_env_indices`).
+        self.scene.reset(
+            state=self.reset_state, envs_idx=None if _reset_envs_idx is None else env_indices(_reset_envs_idx)
+        )
 
         if _RESET in self.event_manager.available_modes:
             env_step_count = self._sim_step_counter // self.env_options.decimation
@@ -1764,7 +1916,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             )
 
 
-class RLEnvBase(EnvBase[EdenRLConfig]):
+class RLEnvBase(EnvBase[TRLConfig]):
     """
     Base class for all RL environments.
 
@@ -1817,6 +1969,10 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
     #: The CUDA graph :meth:`step` replays its graded phase from (``EnvOptions.cuda_graph_options``); ``None``
     #: runs it eagerly. Created in :meth:`post_build_setup`, once the managers exist.
     _graded_graph: GradedPhaseGraph | None = None
+    #: The CUDA graph :meth:`step` replays phase 19 (observations) from when ``capture_observations=True``.
+    _obs_graph: ObservationPhaseGraph | None = None
+    #: Sync-free CUDA-graphed masked scene reset when ``fast_masked_reset=True`` on pure rigid scenes.
+    _masked_reset: MaskedSceneResetFastPath | None = None
 
     #: True inside :meth:`graded_capture_scope`, so that :attr:`common_step_counter` can refuse a read the graph
     #: would bake in.
@@ -1829,6 +1985,10 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
     @property
     def common_step_counter(self) -> int:
         """Control steps taken since construction, one count shared by every env.
+
+        A training run resumed from an rsl_rl or rl_games checkpoint of its own task (the same config class) starts
+        it at the count the checkpoint saved (:meth:`state_dict` / :meth:`load_state_dict`), so the steps of the runs
+        before it are included. A checkpoint of another task leaves it at 0.
 
         Reading it while the graded phase is captured (``EnvOptions.cuda_graph_options``) raises
         :class:`~eden.envs.graded_graph.BakedHostReadError`: the graph would replay the count it read on every
@@ -1849,18 +2009,50 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
     def common_step_counter(self, value: int) -> None:
         self._common_step_counter = value
 
+    def state_dict(self) -> dict[str, Any]:
+        """The env's training progress, which a checkpoint saves so a resumed run continues from it.
+
+        Today that is ``common_step_counter``, which step-scheduled curricula and events read. Curriculum terms
+        already expose ``state_dict()`` / ``load_state_dict()`` for their own adaptive state; it belongs here too, as
+        another key, when term state is checkpointed. The training runners save this dict
+        (:class:`~eden.envs.wrappers.rsl_rl_env.EnvStateCheckpointMixin`,
+        :meth:`~eden.envs.wrappers.rl_games_env.RlGamesVecEnvWrapper.get_env_state`) and decide whether a checkpoint's
+        is this run's to restore.
+        """
+        return {"common_step_counter": int(self.common_step_counter)}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore what :meth:`state_dict` returned.
+
+        A key this Eden does not know (a checkpoint saved by a newer one) is skipped with a warning that names it,
+        so the rest of the state still loads.
+        """
+        if "common_step_counter" not in state:
+            raise KeyError(
+                f"env state {sorted(state)} has no 'common_step_counter'. Pass the dict env.state_dict() returned."
+            )
+        self.common_step_counter = int(state["common_step_counter"])
+        unknown = sorted(set(state) - {"common_step_counter"})
+        if unknown:
+            en.logger.warning(
+                f"The env state being restored has keys this Eden does not know: {unknown}. They were skipped; a "
+                "newer Eden saved them, and loading the checkpoint with that version restores them."
+            )
+
     @contextmanager
-    def graded_capture_scope(self) -> Iterator[None]:
-        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase.
+    def graded_capture_scope(self) -> Generator[None, None, None]:
+        """Refuse reads of :attr:`common_step_counter` in the block, which captures the graded phase, and read the
+        contacts without Genesis' cache of them (:func:`~eden.entities.step_outputs.uncached_contact_reads`).
 
         :class:`~eden.envs.graded_graph.GradedPhaseGraph` captures in one: the graph would replay the count a
-        term read there on every later step. Leaving it restores the guard as it found it, so a nested scope
-        leaves the outer one open.
+        term read there on every later step, and the contacts the cache served it, those of the capture step.
+        Leaving it restores the guard as it found it, so a nested scope leaves the outer one open.
         """
         previous = self._graded_capture_active
         self._graded_capture_active = True
         try:
-            yield
+            with uncached_contact_reads():
+                yield
         finally:
             self._graded_capture_active = previous
 
@@ -1945,7 +2137,7 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
             "curriculum_manager": lambda: CurriculumManager(self, self.curriculum_options),
         }
 
-    @gs.assert_built
+    @assert_built
     def summary(self) -> str:
         """Return a human-readable summary, including RL managers (reward, termination, etc.)."""
         msg = super().summary()
@@ -2038,10 +2230,15 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         else:
             final_obs = None
 
-        # Always call _reset_idx — bool-mask ops are no-ops for all-False. The mask's ids are taken once
-        # here, for every consumer that gathers the resetting rows, and its count gates the reset: one
-        # GPU->CPU sync for the whole reset rather than one per consumer.
-        with sharing_env_indices(self.reset_buf):
+        # Always call _reset_idx — bool-mask ops are no-ops for all-False. When the sync-free masked
+        # reset fast path is active (pure rigid CUDA scene, not recording), skip `sharing_env_indices`
+        # so no per-step `nonzero()` GPU->CPU sync runs.
+        reset_ctx = (
+            nullcontext()
+            if (self._masked_reset is not None and not self.recorder_manager.is_recording)
+            else sharing_env_indices(self.reset_buf)
+        )
+        with reset_ctx:
             self.reset_info = self._reset_idx(self.reset_buf)
             # Terms rebuild per-step caches from the final post-reset state, before the
             # recorder snapshots new-episode data and observations read them below.
@@ -2062,7 +2259,10 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         if _INTERVAL in self.event_manager.available_modes:
             self.event_manager.compute(mode=_INTERVAL, dt=self.dt)
 
-        self.obs_buf = self.observation_manager.compute(update_history=True)
+        if self._obs_graph is not None:
+            self.obs_buf = self._obs_graph()
+        else:
+            self.obs_buf = self.observation_manager.compute(update_history=True)
 
         if not self.training and self.command_manager is not None:
             self.command_manager.draw_vis()
@@ -2079,11 +2279,16 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
             extras,
         )
 
-    @gs.assert_built
+    @assert_built
     def post_build_setup(self):
         super().post_build_setup()
-        if self.env_options.cuda_graph_options is not None:
-            self._graded_graph = GradedPhaseGraph(self, self._compute_graded, self.env_options.cuda_graph_options)
+        options = self.env_options.cuda_graph_options
+        if options is not None and (options.require_cuda or torch.device(self.device).type == "cuda"):
+            self._graded_graph = GradedPhaseGraph(self, self._compute_graded, options)
+            if options.capture_observations and observations_graph_compatible(self):
+                self._obs_graph = ObservationPhaseGraph(self, options)
+            if options.fast_masked_reset:
+                self._masked_reset = build_masked_reset_fast_path(self)
 
     def _compute_graded(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The graded phase of :meth:`step` (phases 6-9), eagerly: ``(reset_buf, reward_buf)``.
@@ -2198,12 +2403,12 @@ class RLEnvBase(EnvBase[EdenRLConfig]):
         )
 
 
-class MimicRLEnvBase(RLEnvBase, EnvBase[EdenMimicConfig]):
+class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
     """Base class for all Mimic RL environments.
 
-    The extra ``EnvBase[EdenMimicConfig]`` base is how this leaf re-binds its config: ``RLEnvBase``
-    is itself instantiable so it binds ``EdenRLConfig`` outright rather than staying generic, which
-    leaves it unsubscriptable — a plain ``MimicRLEnvBase(RLEnvBase)`` would inherit that binding.
+    Subscripting :class:`RLEnvBase` with :class:`~eden.options.config.EdenMimicConfig` re-binds
+    ``_CONFIG_CLASS`` for this leaf (``RLEnvBase`` itself defaults its type parameter to
+    ``EdenRLConfig`` so it remains directly instantiable).
     """
 
     def __init__(
@@ -2250,7 +2455,7 @@ class MimicRLEnvBase(RLEnvBase, EnvBase[EdenMimicConfig]):
 
         self.motion_options = motion_options or MotionManagerOptions()
 
-    @gs.assert_built
+    @assert_built
     def _load_managers(self):
         from eden.managers.motion_manager import MotionManager
 
@@ -2260,7 +2465,18 @@ class MimicRLEnvBase(RLEnvBase, EnvBase[EdenMimicConfig]):
 
         super()._load_managers()
 
-    @gs.assert_built
+    @assert_built
+    def post_build_setup(self):
+        super().post_build_setup()
+        options = self.env_options.cuda_graph_options
+        if (
+            options is not None
+            and options.capture_motion
+            and (options.require_cuda or torch.device(self.device).type == "cuda")
+        ):
+            self.motion_manager._fill_graph = MotionPhaseGraph(self, self.motion_manager, options)
+
+    @assert_built
     def summary(self) -> str:
         """Return a human-readable summary, including the motion manager."""
         msg = super().summary()

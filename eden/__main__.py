@@ -2,7 +2,7 @@
 
 Declares the ``COMMANDS`` table — one :class:`Command` per subcommand, wiring
 each to a handler in the area modules under :mod:`eden.utils.cli` (grouped by
-area: ``tasks``, ``terms``, ``examples``, ``viewers``, ``devices``,
+area: ``tasks``, ``terms``, ``examples``, ``viewers``, ``audit``, ``devices``,
 ``dataset``, ``pose``, ``retarget``, ``teleop``, ``maintenance``) — then
 builds the argparse tree and dispatches over it via the primitives in
 :mod:`eden.utils.cli.registry`.
@@ -22,6 +22,7 @@ import sys
 
 import eden
 from eden._logging import LOG_THEME_ENV_VAR
+from eden.utils.cli.audit import audit_command
 from eden.utils.cli.dataset import _run_datagen, _run_lerobot_convert
 from eden.utils.cli.devices import (
     _run_gello_calibrate,
@@ -31,13 +32,14 @@ from eden.utils.cli.devices import (
     _run_wuji_monitor,
     _run_wuji_scan,
 )
+from eden.utils.cli.doctor import _configure_doctor, _run_doctor
 from eden.utils.cli.examples import (
     _configure_examples_list,
     _configure_examples_smoke,
     _run_examples_list,
     _run_examples_smoke,
 )
-from eden.utils.cli.maintenance import _run_clean, _run_list
+from eden.utils.cli.maintenance import _configure_list, _run_clean, _run_list
 from eden.utils.cli.pose import _run_gvhmr
 from eden.utils.cli.registry import Command, _add_command, _dispatch
 from eden.utils.cli.retarget import (
@@ -48,6 +50,7 @@ from eden.utils.cli.retarget import (
     _run_otretarget,
     _run_soma,
 )
+from eden.utils.cli.skills import _configure_skills_list, _configure_skills_show, _run_skills_list, _run_skills_show
 from eden.utils.cli.tasks import (
     deploy_task,
     export_task,
@@ -70,13 +73,32 @@ from eden.utils.cli.viewers import (
 )
 
 COMMANDS: tuple[Command, ...] = (
-    Command("list", "List all available tasks", handler=_run_list),
+    Command(
+        "doctor",
+        "Run read-only preflight checks for Python/Eden/Genesis versions, renderer stack, GPU visibility, and task assets",
+        handler=_run_doctor,
+        configure=_configure_doctor,
+    ),
+    Command(
+        "list",
+        "List all available tasks, or those carrying a tag (e.g. 'eden list --tag locomotion')",
+        handler=_run_list,
+        configure=_configure_list,
+    ),
     Command(
         "terms",
         "List every registered term and the parameters it accepts "
         "(e.g. 'eden terms --kind reward', 'eden terms --json')",
         handler=_run_terms,
         configure=_configure_terms,
+    ),
+    Command(
+        "skills",
+        "Browse the agent workflows shipped with Eden",
+        subcommands=(
+            Command("list", "List Eden workflows", handler=_run_skills_list, configure=_configure_skills_list),
+            Command("show", "Read a workflow", handler=_run_skills_show, configure=_configure_skills_show),
+        ),
     ),
     Command(
         "examples",
@@ -114,7 +136,7 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "export",
-        "Export a trained checkpoint's policy as ONNX / TorchScript plus a policy_spec.json "
+        "Export a trained checkpoint's policy as ONNX plus a policy_spec.json "
         "(observations, actions, control rate) for a runtime outside Eden.",
         handler=export_task,
         forwards_extra=True,
@@ -328,6 +350,13 @@ COMMANDS: tuple[Command, ...] = (
         configure=_configure_arrange,
     ),
     Command("snap", "Take a snapshot of the scene/entity", handler=_run_snap, configure=_configure_snap),
+    Command(
+        "audit",
+        "Check an entity, an asset file or a task's robot for physics problems: mass, armature, limits, contacts, "
+        "settling, holding",
+        handler=audit_command,
+        forwards_extra=True,
+    ),
     Command("clean", "Clean up logs", handler=_run_clean),
 )
 

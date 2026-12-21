@@ -9,6 +9,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   captures ran (a weight is read from the device, so it needs none) and whether the doubled weight reached
   the replayed reward. Every capture, and the replays after it, are checked against eager runs by the graph
   itself, so finishing without an error is the equivalence result.
+* ``task_replay TASK`` — exercise both default graphs across changing reset masks and scheduled updates.
+* ``masked_reset`` — compare the graphed rigid restore with Genesis on identical state for three mask shapes.
+* ``observation_replay`` — compare history windows with eager previews across partial resets.
 * ``python_state`` — a box env whose reward reads a Python counter it advances in ``compute()``. Reports the
   error a validated replay raises.
 * ``host_read`` — a box env whose reward reads a value back with ``.item()``. Reports the capture error.
@@ -20,6 +23,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
 * ``env_constant`` — the ``field_change`` reward, with ``env.max_episode_length`` changed long after the capture.
 * ``term_replaced`` — the ``field_change`` reward, swapped in its manager for a copy of itself long after the
   capture: the graph would neither replay the new term nor watch its fields.
+* ``term_added`` — the ``field_change`` reward, with a second term installed on the reward manager
+  (``RewardManager.check_term`` / ``install_term``) long after the capture, which gives every per-term buffer a new
+  column. Reports whether the replays after it weighted and summed the new column.
 * ``one_off`` — the ``field_change`` reward with its ``scale`` changed once, on the step right after the capture.
 * ``storm`` — the ``field_change`` reward with its ``scale`` changed on every step after the capture.
 * ``counter_read`` — a box env whose reward branches on ``env.common_step_counter``. Reports the capture error.
@@ -34,6 +40,10 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
   the contact-axis widths the reward saw (the warm-up, the eager runs of each validation and the capture all
   read the padded form) and any error: a float sum over a trimmed axis in the eager runs and a padded one in
   the graph can differ in its last bits.
+* ``stale_contacts`` — the ``contacts`` box, whose reward counts its contacts per env, and an env whose pose is
+  written (in place) between the physics step and the graded phase on every third step, a different env each time.
+  The write drops that env's contacts until its next step (``eden.entities.step_outputs``). Reports the steps whose replayed
+  reward kept or dropped the wrong envs' contacts, and any error.
 """
 
 from __future__ import annotations
@@ -44,11 +54,11 @@ import json
 #: The envs forced to time out in every step of the ``task`` scenario.
 RESET_ENVS = slice(0, 4)
 
-#: The ``fresh_cache`` reward's per-step cache, emptied before every step as Genesis empties its query cache.
+#: The ``fresh_cache`` reward's per-step cache, emptied before every step.
 FRESH_CACHE: dict = {}
 
 
-def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False):
+def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False, **config_kwargs):
     from eden.envs.base import env_class_for_config
     from eden.options import BoxOptions, CudaGraphOptions, EnvOptions, PlaneOptions, SceneOptions
     from eden.options.managers.rewards import RewardManagerOptions, RewardTermOptions
@@ -64,6 +74,7 @@ def _box_env(reward_name: str, num_envs: int = 16, on_a_plane: bool = False):
         env_options=EnvOptions(num_envs=num_envs, cuda_graph_options=CudaGraphOptions()),
         scene_options=scene,
         reward_options=RewardManagerOptions(probe=RewardTermOptions(name=reward_name)),
+        **config_kwargs,
     )
     env = env_class_for_config(config).from_config(config, show_viewer=False)
     env.build()
@@ -193,6 +204,11 @@ def _register_probe_terms() -> None:
             self.widths.append(contacts["valid_mask"].shape[-1])
             return torch.sum(torch.norm(contacts["force_a"], dim=-1) * contacts["valid_mask"], dim=-1)
 
+    @REWARD_TERM_REGISTRY.register()
+    def contact_count_reward(env) -> torch.Tensor:
+        contacts = env.entities["box"].get_contacts(with_entity=env.entities["plane"])
+        return contacts["valid_mask"].sum(dim=-1).float()
+
 
 BOX_REWARDS = {
     "python_state": "python_counter_reward",
@@ -202,6 +218,7 @@ BOX_REWARDS = {
     "rebind_holder": "held_offset_reward",
     "env_constant": "scaled_height_reward",
     "term_replaced": "scaled_height_reward",
+    "term_added": "scaled_height_reward",
     "one_off": "scaled_height_reward",
     "storm": "scaled_height_reward",
     "counter_read": "counter_gated_reward",
@@ -209,17 +226,20 @@ BOX_REWARDS = {
     "hidden_state": "hidden_counter_reward",
     "fresh_cache": "fresh_cache_reward",
     "contacts": "contact_force_reward",
+    "stale_contacts": "contact_count_reward",
 }
 
 
 def _change_late(env, scenario: str) -> None:
     """What changes, once, long after the capture, in the scenarios that re-capture.
 
-    ``field_change``, ``rebind``, ``rebind_holder``, ``env_constant`` and ``term_replaced``.
+    ``field_change``, ``rebind``, ``rebind_holder``, ``env_constant``, ``term_replaced`` and ``term_added``.
     """
     import copy
 
     import torch
+
+    from eden.options.managers.rewards import RewardTermOptions
 
     term = env.reward_manager.get_term("probe")
     for _ in range(env.env_options.cuda_graph_options.recapture_window + 10):
@@ -230,6 +250,11 @@ def _change_late(env, scenario: str) -> None:
         env.max_episode_length += 1
     elif scenario == "term_replaced":
         env.reward_manager.terms["probe"] = copy.copy(term)
+    elif scenario == "term_added":
+        checked = env.reward_manager.check_term(
+            "added", RewardTermOptions(name="scaled_height_reward", weight=3.0), allow_untracked=True
+        )
+        env.reward_manager.install_term(checked)
     elif scenario == "rebind_holder":
         term._held = {"offset": torch.ones(env.num_envs, device=env.device)}
     else:
@@ -250,8 +275,171 @@ def _step_until_error(env, steps: int = 12, every_step=None) -> str | None:
     return None
 
 
+def _stale_contacts(env, captures) -> dict:
+    """Step the ``stale_contacts`` scenario: the steps whose graded reward dropped other envs than the written one."""
+    import torch
+
+    box, run_sim_steps = env.entities["box"], env._run_sim_steps
+    written: list[int | None] = []
+
+    def run_then_write(**kwargs) -> None:
+        run_sim_steps(**kwargs)
+        step = len(written) + 1
+        i = step % env.num_envs if step % 3 == 0 else None
+        if i is not None:  # the pose it holds, so only the marks change
+            envs_idx = torch.tensor([i], device=env.device)
+            box.set_pos(box.get_pos(envs_idx=envs_idx), envs_idx=envs_idx)
+        written.append(i)
+
+    env._run_sim_steps = run_then_write
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    wrong, error = [], None
+    try:
+        for step in range(1, 25):
+            env.step(action)
+            dropped = (env.reward_manager._step_raw_reward[:, 0] == 0).nonzero().flatten().tolist()
+            if dropped != ([] if written[-1] is None else [written[-1]]):
+                wrong.append({"step": step, "written": written[-1], "dropped": dropped})
+    except RuntimeError as exc:
+        error = str(exc)
+    return {"captures": captures(), "error": error, "wrong_steps": wrong}
+
+
+def _masked_reset() -> dict:
+    """Compare two restores from the same live state, including derived fields absent from checkpoints."""
+    import torch
+    from genesis.utils.data import ArrayItem, DataKind
+    from genesis.utils.misc import qd_to_torch
+
+    env = _box_env("contact_count_reward", on_a_plane=True)
+    fast = env._masked_reset
+    assert fast is not None, "A plain rigid box scene must activate masked reset"
+    solver = env.rigid_solver
+    live = {
+        item.name: qd_to_torch(item.array, copy=False)
+        for item in solver.data
+        if isinstance(item, ArrayItem)
+        and item.kind == DataKind.STATE
+        and item.name in env.reset_state.solvers["RigidSolver"].arrays
+    }
+    live["steps"] = env.scene.sim._steps
+    live["dynamic"] = qd_to_torch(solver.dyn_info.equalities.n_dynamic_constraints, copy=False)
+    collider = solver.collider.collider_state
+    live["contacts"] = qd_to_torch(collider.n_contacts, copy=False)
+    for field in ("link_a_idx", "link_b_idx", "geom_a_idx", "geom_b_idx", "pos", "normal", "force", "penetration"):
+        live[f"contact.{field}"] = qd_to_torch(getattr(collider.contact_data, field), copy=False)
+    for field in ("n_rows", "n_rows_equality", "n_rows_frictionloss", "n_rows_cone"):
+        live[field] = qd_to_torch(getattr(solver.constraint_solver.constraint_state, field), copy=False)
+
+    ids = torch.arange(env.num_envs, device=env.device)
+    for _ in range(16):
+        env.scene.step()
+    assert live["contacts"].any() and live["contact.force"].any()
+    solver.add_weld_constraint(env.entities["box"].links[0].idx, env.entities["plane"].links[0].idx)
+    assert live["dynamic"].all()
+    # Exercise vector components and counters that are normally zero for a free box.
+    live["dyn_state.links.cfrc_input_ang"].fill_(1)
+    live["n_rows_equality"].fill_(2)
+    live["errno"].fill_(1)  # Genesis 1.6 keeps errors in the solver until each row resets.
+    before = {k: v.clone() for k, v in live.items()}
+    for mask in (ids < 0, ids % 2 == 0, ids >= 0):
+        for key, value in live.items():
+            value.copy_(before[key])
+        if mask.any():
+            env.scene.reset(state=env.reset_state, envs_idx=ids[mask])
+        expected = {k: v.clone() for k, v in live.items()}
+        for key, value in live.items():
+            value.copy_(before[key])
+        fast(mask)
+        torch.testing.assert_close(live, expected, rtol=0, atol=0, equal_nan=True)
+    assert fast._graph is not None
+    return {"masks": 3}
+
+
+def _observation_replay() -> dict:
+    """Preview each frame eagerly without advancing history, then commit that frame through the graph."""
+    import torch
+
+    from eden.managers.terms.observations.common import episode_phase
+    from eden.managers.terms.observations.proprio import base_pos
+    from eden.options import ObservationGroupOptions, ObservationManagerOptions
+    from eden.terms import ObsTerm
+
+    options = ObservationManagerOptions(
+        policy=ObservationGroupOptions(
+            position=ObsTerm.configure(func=base_pos, params={"entity_name": "box"}),
+            phase=ObsTerm.configure(func=episode_phase),
+            history_length=3,
+        )
+    )
+    env = _box_env("scaled_height_reward", observation_options=options)
+    graph = env._obs_graph
+    assert graph is not None
+    previous = snapshot = captured = None
+    replays = 0
+    for step in range(12):
+        env.scene.step()
+        env.episode_length_buf.add_(1)
+        if step in (4, 8):
+            env.reset(envs_idx=slice(0, env.num_envs // 2))
+        expected = env.observation_manager.compute(update_history=False)["policy"].clone()
+        actual = graph()["policy"]
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        if previous is not None:
+            assert torch.equal(previous, snapshot)
+        previous, snapshot = actual, actual.clone()
+        if captured is not None:
+            assert graph._graph is captured
+            replays += 1
+        captured = graph._graph
+    return {"replays": replays}
+
+
+def _task_replay(task: str) -> int:
+    import torch
+
+    from eden.envs.base import env_class_for_config
+    from eden.tasks import TASK_REGISTRY
+
+    cfg = TASK_REGISTRY.build(task)
+    cfg.env_options.num_envs = 32
+    parkour = task == "extreme_parkour_teacher"
+    if parkour:
+        cfg.env_options.batch_dofs_info = True
+    env = env_class_for_config(cfg).from_config(cfg, show_viewer=False)
+    env.build()
+    if parkour:
+        env.load_state_dict({"common_step_counter": 24})
+    env.reset(seed=0)
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    with torch.inference_mode():
+        for step in range(20):
+            if step >= 6:
+                env.episode_length_buf[step % 4] = env.max_episode_length - 1
+            obs, *_ = env.step(action)
+            if task in ("assistmimic_bed", "piano") and step in (7, 18):
+                # Pose writes during reset invalidate Genesis' derived link state.
+                # Check the replay before any eager read can refresh those links.
+                eager = env.observation_manager.compute(update_history=False)
+                torch.testing.assert_close(obs, eager)
+            if parkour and step == 0:
+                assert obs["policy"][:, 53:185].abs().max() > 0  # scan due on restored step 25
+        graph = env._obs_graph
+        assert graph is not None and graph._graph is not None
+        if parkour:
+            # An interval event can write gains after post_reset, immediately before observations.
+            robot = env.entities["robot"]
+            kp = robot.default_dofs_kp.expand(env.num_envs, -1)
+            robot.set_dofs_kp(kp * 1.2, dofs_idx_local=robot.dofs_idx_local)
+            replayed = graph()["policy"][:, 199:211].clone()
+            eager = env.observation_manager.compute()["policy"][:, 199:211]
+            assert eager.abs().max() > 0.1
+            torch.testing.assert_close(replayed, eager, rtol=0, atol=0)
+    return len(graph._recaptures)
+
+
 def main(scenario: str, task: str | None) -> None:
-    import eden as en  # before genesis and torch (DDP import order)
+    import eden as en  # isort: skip  # before genesis and torch (DDP import order)
     import genesis as gs
 
     en.init(backend=gs.gpu, logging_level="WARNING")
@@ -268,6 +456,17 @@ def main(scenario: str, task: str | None) -> None:
         return capture(self, *args)
 
     GradedPhaseGraph._capture = counting_capture
+
+    if scenario in ("masked_reset", "observation_replay"):
+        _register_probe_terms()
+        result = _masked_reset() if scenario == "masked_reset" else _observation_replay()
+        print("RESULT " + json.dumps(result))
+        return
+
+    if scenario == "task_replay":
+        recaptures = _task_replay(task)
+        print("RESULT " + json.dumps({"captures": captures, "observation_recaptures": recaptures}))
+        return
 
     if scenario == "task":
         from eden.envs.base import env_class_for_config
@@ -298,9 +497,9 @@ def main(scenario: str, task: str | None) -> None:
         print("RESULT " + json.dumps({"captures": captures, "weight_applied": weight_applied}))
     else:
         _register_probe_terms()
-        env = _box_env(BOX_REWARDS[scenario], on_a_plane=scenario == "contacts")
+        env = _box_env(BOX_REWARDS[scenario], on_a_plane=scenario in ("contacts", "stale_contacts"))
         term = env.reward_manager.get_term("probe")
-        if scenario in ("field_change", "rebind", "rebind_holder", "env_constant", "term_replaced"):
+        if scenario in ("field_change", "rebind", "rebind_holder", "env_constant", "term_replaced", "term_added"):
             _change_late(env, scenario)
         if scenario == "storm":
             error = _step_until_error(env, steps=8, every_step=lambda: setattr(term, "scale", term.scale + 1.0))
@@ -314,6 +513,19 @@ def main(scenario: str, task: str | None) -> None:
                     term.scale = 2.0
 
             error = _step_until_error(env, every_step=change_after_the_capture)
+        elif scenario == "term_added":
+            import torch
+
+            error = _step_until_error(env)
+            rewards = env.reward_manager
+            height = env.entities["box"].get_pos()[:, 2]
+            scored = bool(
+                torch.equal(rewards._step_raw_reward[:, 1], height)
+                and torch.equal(rewards._step_reward[:, 1], rewards._step_raw_reward[:, 1] * 3.0)
+                and torch.allclose(rewards._reward_buf, rewards._step_reward.sum(dim=1) * env.dt)
+            )
+            print("RESULT " + json.dumps({"captures": captures, "error": error, "scored": scored}))
+            return
         elif scenario == "hidden_state":
             error = _step_until_error(env)
             counts = term._hidden.count.unique().tolist()
@@ -322,6 +534,9 @@ def main(scenario: str, task: str | None) -> None:
         elif scenario == "contacts":
             error = _step_until_error(env)
             print("RESULT " + json.dumps({"captures": captures, "error": error, "widths": sorted(set(term.widths))}))
+            return
+        elif scenario == "stale_contacts":
+            print("RESULT " + json.dumps(_stale_contacts(env, lambda: captures)))
             return
         elif scenario == "fresh_cache":
             import torch
@@ -343,7 +558,7 @@ def main(scenario: str, task: str | None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("scenario", choices=("task", *BOX_REWARDS))
+    parser.add_argument("scenario", choices=("task", "task_replay", "masked_reset", "observation_replay", *BOX_REWARDS))
     parser.add_argument("task", nargs="?")
     args = parser.parse_args()
     main(args.scenario, args.task)

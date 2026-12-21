@@ -72,7 +72,7 @@ from eden.extensions.policies.husky.policy import HuskyG1
 from eden.learning.wrappers.rsl_rl.amp_ppo import RslRlAmpPpoAlgorithmOptions
 from eden.managers.modifiers.observations import UniformNoise
 from eden.managers.terms.actions.joint_actions import ImplicitPDController
-from eden.options import ObservationGroupOptions, RewardGroupOptions
+from eden.options import CudaGraphOptions, ObservationGroupOptions, RewardGroupOptions
 from eden.options.entities import PlaneOptions, SceneOptions
 from eden.options.learning.rsl_rl import (
     RslRlActorOptions,
@@ -175,7 +175,7 @@ _AMP_MOTION_FILE = "objects/skateboard/husky_amp_push_motions.npz"
 _LEGACY_EXAMPLE_AMP_CLASS_NAME = "amp_training.ppo:AmpPPO"
 
 
-@TASK_REGISTRY.register()
+@TASK_REGISTRY.register(tags=("locomotion",))
 class HuskyConfig(EdenRLConfig):
     """G1 humanoid skateboarding on flat ground (HUSKY training port)."""
 
@@ -220,6 +220,7 @@ class HuskyConfig(EdenRLConfig):
         batch_dofs_info=False,
         batch_links_info=True,  # RandomizeComShift writes per-env link COMs
         enable_self_collision=True,
+        cuda_graph_options=CudaGraphOptions(require_cuda=False),
     )
 
     scene_options: SceneOptions = SceneOptions(

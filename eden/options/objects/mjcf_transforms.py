@@ -25,6 +25,8 @@ The transforms here fix what Genesis' MJCF loader does differently from MuJoCo /
   :func:`remove_freejoint_from_root_body` — robosuite wraps an object in ``<body><body
   name="object">`` and adds the free joint at load time; here the wrapper is unwrapped and the
   free joint follows ``is_fixed_base``.
+* :func:`root_at_child_body` — drops an adapter root body (the Wuji Hand 2 hand2_2 mount plate) so the model is
+  rooted at its child, as a file without the adapter would be.
 """
 
 from __future__ import annotations
@@ -123,7 +125,7 @@ def transform_identity(transform: XmlTransform) -> tuple[str, ...]:
             *(repr(argument) for argument in transform.args),
             *(f"{key}={value!r}" for key, value in sorted(transform.keywords.items())),
         )
-    return (f"{transform.__module__}.{transform.__qualname__}",)
+    return (f"{transform.__module__}.{getattr(transform, '__qualname__', repr(transform))}",)
 
 
 def materialize_xml(
@@ -210,7 +212,7 @@ def extract_wrapped_object_body(root: ET.Element, _source_dir: Path, *, strict: 
     outer_bodies = worldbody.findall("./body")
     wrapper = outer_bodies[0] if len(outer_bodies) == 1 else None
     source_body = wrapper.find("./body[@name='object']") if wrapper is not None else None
-    if source_body is None:
+    if source_body is None or wrapper is None:
         if strict:
             raise ValueError(
                 "object descriptor must be one wrapper body with a direct child body named 'object', "
@@ -268,6 +270,37 @@ def remove_freejoint_from_root_body(root: ET.Element, _source_dir: Path) -> bool
     for joint in joints:
         body.remove(joint)
     return bool(joints)
+
+
+def root_at_child_body(root: ET.Element, _source_dir: Path) -> bool:
+    """Drop the root body and make its one child body the root, at the world origin.
+
+    For an adapter the file's root body carries (a hand's wrist mount plate): its inertial, geoms and sites go with
+    it, and so do the ``<contact><exclude>`` entries that name it. The child's pose against it is dropped, so the
+    child's frame becomes the entity's. A root body with a joint, or with other than one child body, raises:
+    dropping it would drop a degree of freedom or a branch of the tree.
+    """
+    body = _root_body(root)
+    children = [] if body is None else body.findall("body")
+    if body is None or len(children) != 1 or body.find("joint") is not None or body.find("freejoint") is not None:
+        found = "no root body" if body is None else f"root body {body.get('name')!r} with {len(children)} child bodies"
+        raise ValueError(
+            f"root_at_child_body needs a root body with no joint and exactly one child body to root the model at; "
+            f"found {found}. Apply it before add_freejoint_to_root_body, and only to a file whose root is an adapter."
+        )
+    worldbody = root.find("worldbody")
+    assert worldbody is not None
+    child = children[0]
+    for attribute in _WRAPPER_POSE_ATTRIBUTES:
+        child.attrib.pop(attribute, None)
+    worldbody.insert(list(worldbody).index(body), child)
+    worldbody.remove(body)
+    if (contact := root.find("contact")) is not None:
+        name = body.get("name")
+        for element in list(contact):
+            if name is not None and name in (element.get("body1"), element.get("body2")):
+                contact.remove(element)
+    return True
 
 
 _RENDER_SIGNATURE_ATTRIBUTES = (
@@ -417,6 +450,8 @@ def flatten_cube_textures(root: ET.Element, source_dir: Path) -> bool:
         if not name:
             continue
         file_attribute = texture.get("file")
+        if not file_attribute:
+            continue
         path = Path(file_attribute) if os.path.isabs(file_attribute) else source_dir / texture_dir / file_attribute
         flattened[name] = _mean_texture_rgb(path)
         asset.remove(texture)

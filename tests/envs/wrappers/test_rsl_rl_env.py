@@ -6,6 +6,8 @@ files saved by a real runner (or rewritten from one into an older layout).
 
 from __future__ import annotations
 
+import copy
+import inspect
 import json
 import logging
 import os
@@ -15,6 +17,8 @@ from importlib import metadata
 import gymnasium as gym
 import pytest
 import torch
+from rsl_rl.runners import OnPolicyRunner
+from tensordict import TensorDict
 
 from eden.envs.wrappers import rsl_rl_env
 from eden.envs.wrappers.rsl_rl_env import (
@@ -35,10 +39,11 @@ from eden.envs.wrappers.rsl_rl_env import (
     make_rsl_rl_runner,
     rsl_rl_runner_class,
 )
-from eden.utils.configs import EdenConfig, EdenRLConfig
+from eden.envs.wrappers.rsl_rl_compat import FINAL_OBS_KEY, MEAN_REWARD_KEY, stock_nan_check_reads_nested_groups
+from eden.utils.configs import EdenConfig, EdenRLConfig, config_qualname
 from eden.utils.warning import warn_once
 from tests.envs.conftest import trace_config
-from tests.envs.wrappers.conftest import rsl_rl_runner_options
+from tests.envs.wrappers.conftest import built_gym_pendulum_env, ending, rsl_rl_runner_options
 from tests.support.motion import build_mimic_env, manager_options, pin_clips, term_options, write_library
 
 INSTALLED = metadata.version("rsl-rl-lib")
@@ -98,6 +103,26 @@ def test_step_reports_dones_as_terminated_or_truncated_and_time_outs_only_where_
 
     _, _, dones, extras = wrapper.step(torch.zeros(env.num_envs, 1))
     assert dones.tolist() == [0, 0] and extras["time_outs"].tolist() == [False, False]
+
+
+def test_a_done_envs_last_observation_also_reaches_rsl_rl_as_final_obs(pendulum_file):
+    """rsl-rl-lib >= 6.0 reads ``extras["final_obs"]`` (its runner's NaN check, SAC); Eden's env publishes
+    ``extras["final_observations"]``, which Eden's own algorithms read. The wrapper hands rsl_rl the same tensors.
+    """
+    env = built_gym_pendulum_env(pendulum_file, num_envs=3)
+    try:
+        wrapper = RslRlVecEnvWrapper(env, options=rsl_rl_runner_options())
+        wrapper.step(torch.ones(3, 1))
+        with ending(env, [True, False, False]):
+            _, _, dones, extras = wrapper.step(torch.ones(3, 1))
+    finally:
+        env.destroy()
+
+    assert dones.tolist() == [1, 0, 0]
+    final, published = extras[FINAL_OBS_KEY], extras["final_observations"]
+    assert isinstance(final, TensorDict) and final.batch_size == torch.Size([3])
+    assert final["policy"] is published["policy"]  # no copy
+    assert final["critic", "dofs_pos"] is published["critic"]["dofs_pos"]  # a non-concatenated group stays nested
 
 
 def test_observation_spaces_follow_each_groups_layout(wrapper):
@@ -203,6 +228,22 @@ def test_progress_file_is_not_written_without_a_log_dir_or_on_a_logging_disabled
     assert not (tmp_path / "progress.json").exists()
 
 
+def test_a_nan_check_the_installed_rsl_rl_cannot_make_is_refused_before_the_first_step(wrapper, tmp_path):
+    """The pendulum's ``critic`` group keeps its terms apart, which rsl-rl-lib 6.0's ``find_nonfinite`` cannot read:
+    it would fail with an ``AttributeError`` naming no group at the end of the first rollout.
+    """
+    runner_dict = json.loads(json.dumps(wrapper.runner_dict))
+    runner_dict["check_for_nan"] = True
+    runner = MimicOnPolicyRunner(wrapper, runner_dict, log_dir=str(tmp_path), device="cpu")
+    steps_before = int(wrapper.unwrapped.common_step_counter)
+    if stock_nan_check_reads_nested_groups():
+        runner.learn(num_learning_iterations=1)  # 5.x's check_nan reads the group; 3.x and 4.x check nothing
+        return
+    with pytest.raises(ValueError, match=r"check_for_nan=True.*group\(s\) 'critic'.*concatenate_terms=True"):
+        runner.learn(num_learning_iterations=1)
+    assert int(wrapper.unwrapped.common_step_counter) == steps_before  # refused before the env stepped
+
+
 def test_a_non_zero_ddp_rank_runner_accumulates_no_episode_extras(wrapper, tmp_path, monkeypatch):
     """rsl_rl's rollout loop appends ``extras["log"]`` per step; on a rank that never logs, nothing may
     clear them, so they must not accumulate there (GPU tensors pinned for the whole run).
@@ -214,7 +255,7 @@ def test_a_non_zero_ddp_rank_runner_accumulates_no_episode_extras(wrapper, tmp_p
     runner.logger.init_logging_writer()
 
     for _ in range(50):
-        runner.logger.process_env_step(torch.zeros(2), torch.zeros(2), {"log": {"x": torch.ones(2)}})
+        runner.logger.process_env_step(torch.zeros(2), {"log": {"x": torch.ones(2)}}, {MEAN_REWARD_KEY: torch.zeros(2)})
 
     assert runner.logger.ep_extras == []
 
@@ -310,7 +351,13 @@ def offline_wandb(tmp_path, monkeypatch):
         wandb.finish()
 
 
-@pytest.mark.parametrize("logger", ["wandb", {"class_name": "WandbLogWriter", "project_name": "eden-test"}])
+@pytest.mark.parametrize(
+    "logger",
+    [
+        "wandb",
+        {"class_name": "WandbLogWriter", "project_name": "eden-test"},
+    ],
+)
 def test_while_wandb_may_still_be_uploading_one_checkpoint_more_stays(wrapper, tmp_path, offline_wandb, logger):
     """A wandb run reads each saved checkpoint through a symlink in the background.
 
@@ -375,6 +422,300 @@ def test_a_save_outside_the_model_checkpoint_naming_prunes_nothing(wrapper, tmp_
     runner.save(str(tmp_path / "export.pt"))
 
     assert sorted(p.name for p in tmp_path.glob("*.pt")) == ["export.pt", "model_2.pt"]
+
+
+# ---------------------------------------------------------------------------
+# The env state across a resume
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def step_counter(wrapper):
+    """The shared env, with the ``common_step_counter`` a test rewinds or resumes put back afterwards."""
+    env = wrapper.unwrapped
+    before = env.common_step_counter
+    yield env
+    env.common_step_counter = before
+
+
+def _trained_checkpoint(wrapper, log_dir) -> str:
+    """Train 2 iterations into ``log_dir``; return the path of the newest checkpoint the run saved."""
+    runner_dict = {**wrapper.runner_dict, "save_interval": 1}
+    MimicOnPolicyRunner(wrapper, runner_dict, log_dir=str(log_dir), device="cpu").learn(num_learning_iterations=2)
+    return os.path.join(log_dir, rsl_rl_env.model_checkpoints(str(log_dir))[-1][1])
+
+
+def _accepts_strict(runner_class) -> bool:
+    return "strict" in inspect.signature(runner_class.load).parameters
+
+
+def test_a_resumed_run_continues_the_step_counter_its_checkpoint_saved(wrapper, step_counter, tmp_path):
+    """Step-scheduled curricula read the counter: a resume that restarted it at 0 restarted their schedule (#47)."""
+    checkpoint = _trained_checkpoint(wrapper, tmp_path / "run")
+    reached = step_counter.common_step_counter
+    assert reached > 0
+    record = torch.load(checkpoint, weights_only=False)["infos"][rsl_rl_env.ENV_STATE_INFOS_KEY]
+    assert record["task"] == config_qualname(wrapper.unwrapped.config)
+    assert record["env"] == {"common_step_counter": reached}
+    step_counter.common_step_counter = 0  # what the resumed run's freshly built env starts from
+
+    resumed = make_rsl_rl_runner(wrapper, checkpoint=checkpoint, log_dir=str(tmp_path / "resumed"))
+
+    assert step_counter.common_step_counter == reached
+    assert resumed.current_learning_iteration == rsl_rl_env.model_checkpoints(str(tmp_path / "run"))[-1][0]
+    # `load_runner_checkpoint` reads through the mixin's `load(path, *args, **kwargs)` to decide on `strict=`.
+    assert ("strict" in rsl_rl_env._load_parameters(resumed)) == _accepts_strict(OnPolicyRunner)
+
+
+def _checkpoint_at_iteration_7(runner, step_counter, path) -> dict:
+    """Save ``runner`` at iteration 7 to ``path``, rewind the env's counter to a fresh run's 0, and return the saved
+    state for a test to edit and write back.
+    """
+    runner.current_learning_iteration = 7
+    runner.save(path)
+    step_counter.common_step_counter = 0
+    return torch.load(path, weights_only=False)
+
+
+def _save_config_beside(wrapper, checkpoint: str, *, config_class: str | None = None) -> None:
+    """Write the ``config.json`` a training run saves beside its checkpoints, naming ``config_class`` if given, or no
+    class at all for ``""`` (a save from before configs recorded their class).
+    """
+    sibling = os.path.join(os.path.dirname(checkpoint), "config.json")
+    wrapper.unwrapped.config.save_as_json(sibling, lock_config=False)
+    if config_class is not None:
+        saved = json.loads(pathlib.Path(sibling).read_text())
+        if config_class:
+            saved["_meta"]["_option_class_"] = config_class
+        else:
+            del saved["_meta"]["_option_class_"]
+        pathlib.Path(sibling).write_text(json.dumps(saved))
+
+
+def _without_record(state: dict, path: str) -> None:
+    """Write ``state`` back to ``path`` as a checkpoint saved before the env-state record existed."""
+    del state["infos"][rsl_rl_env.ENV_STATE_INFOS_KEY]
+    torch.save(state, path)
+
+
+def test_a_checkpoint_of_another_task_leaves_the_counter_at_its_start(
+    wrapper, runner, step_counter, tmp_path, eden_caplog
+):
+    """A warm start from another task's run: that run's step count is not this task's schedule."""
+    path = str(tmp_path / "model_7.pt")
+    state = _checkpoint_at_iteration_7(runner, step_counter, path)
+    record = state["infos"][rsl_rl_env.ENV_STATE_INFOS_KEY]
+    record["task"], record["env"]["common_step_counter"] = "eden.tasks.other.OtherTaskConfig", 999
+    torch.save(state, path)
+
+    resumed = make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert resumed.current_learning_iteration == 7
+    assert step_counter.common_step_counter == 0
+    (message,) = _warnings(eden_caplog, "was trained on eden.tasks.other.OtherTaskConfig")
+    assert "subtract 999 from each stage's `step`" in message
+
+
+@pytest.mark.parametrize(("saved_class", "restored"), [(None, True), ("OtherTaskConfig", False)], ids=str)
+def test_a_record_from_a_script_run_as_main_matches_the_same_class_imported(
+    wrapper, runner, step_counter, tmp_path, saved_class, restored
+):
+    """A script's config class is ``__main__.Class`` when the script runs directly and ``module.Class`` imported."""
+    path = str(tmp_path / "model_7.pt")
+    state = _checkpoint_at_iteration_7(runner, step_counter, path)
+    record = state["infos"][rsl_rl_env.ENV_STATE_INFOS_KEY]
+    record["task"] = f"__main__.{saved_class or type(wrapper.unwrapped.config).__name__}"
+    record["env"]["common_step_counter"] = 999
+    torch.save(state, path)
+
+    make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert step_counter.common_step_counter == (999 if restored else 0)
+
+
+def test_a_checkpoint_without_the_record_resumes_the_counter_from_its_iteration(
+    wrapper, runner, step_counter, tmp_path, eden_caplog
+):
+    """A checkpoint saved before the record existed, beside its run's ``config.json`` of this task:
+    ``iteration * num_steps_per_env``, with a warning that calls it a lower bound.
+    """
+    path = str(tmp_path / "model_7.pt")
+    _without_record(_checkpoint_at_iteration_7(runner, step_counter, path), path)
+    _save_config_beside(wrapper, path)
+
+    make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert step_counter.common_step_counter == 7 * wrapper.runner_dict["num_steps_per_env"]
+    (message,) = _warnings(eden_caplog, "records no env state")
+    assert "lower bound" in message
+
+
+@pytest.mark.parametrize(
+    ("config_class", "warning"),
+    [
+        (None, "Eden cannot tell whether it is this run's task"),
+        ("", "Eden cannot tell whether it is this run's task"),
+        ("OtherTaskConfig", "OtherTaskConfig, not this run's"),
+    ],
+    ids=["loose", "config_without_class", "other_task"],
+)
+def test_a_checkpoint_without_the_record_of_an_unconfirmed_task_leaves_the_counter_at_its_start(
+    wrapper, runner, step_counter, tmp_path, eden_caplog, config_class, warning
+):
+    """Without a record, only the ``config.json`` beside the checkpoint names its task: no such file, one that
+    records no class, or one of another class, and the iteration's step count is not known to be this task's schedule.
+    """
+    path = str(tmp_path / "model_7.pt")
+    _without_record(_checkpoint_at_iteration_7(runner, step_counter, path), path)
+    if config_class is not None:
+        _save_config_beside(wrapper, path, config_class=config_class)
+
+    resumed = make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert resumed.current_learning_iteration == 7
+    assert step_counter.common_step_counter == 0
+    assert _warnings(eden_caplog, warning)
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]"], ids=["malformed", "not_a_mapping"])
+def test_an_unreadable_config_beside_the_checkpoint_restarts_the_counter_and_the_resume_goes_on(
+    wrapper, runner, step_counter, tmp_path, eden_caplog, content
+):
+    """The file is read only to name the checkpoint's task, after the weights have loaded: it must not stop the run."""
+    path = str(tmp_path / "model_7.pt")
+    _without_record(_checkpoint_at_iteration_7(runner, step_counter, path), path)
+    (tmp_path / "config.json").write_text(content)
+
+    resumed = make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert resumed.current_learning_iteration == 7
+    assert step_counter.common_step_counter == 0
+    (message,) = _warnings(eden_caplog, "the config.json beside it could not be read")
+    assert "Eden cannot tell whether it is this run's task" in message
+
+
+def test_a_record_at_another_iteration_than_the_load_resumed_restarts_the_counter_and_says_so(
+    wrapper, runner, step_counter, tmp_path, eden_caplog
+):
+    """A runner whose ``save`` and ``load`` disagree about the iteration: the record cannot be placed in this run."""
+    path = str(tmp_path / "model_7.pt")
+    state = _checkpoint_at_iteration_7(runner, step_counter, path)
+    state["infos"][rsl_rl_env.ENV_STATE_INFOS_KEY]["iteration"] = 5
+    torch.save(state, path)
+
+    resumed = make_rsl_rl_runner(wrapper, checkpoint=path, log_dir=str(tmp_path / "resumed"))
+
+    assert resumed.current_learning_iteration == 7
+    assert step_counter.common_step_counter == 0
+    assert _warnings(eden_caplog, "was recorded at iteration 5")
+
+
+def test_a_runner_without_num_steps_per_env_restarts_an_unrecorded_counter_and_says_so(
+    wrapper, runner, step_counter, tmp_path, eden_caplog
+):
+    path = str(tmp_path / "model_7.pt")
+    _without_record(_checkpoint_at_iteration_7(runner, step_counter, path), path)
+    _save_config_beside(wrapper, path)
+    resumed = make_rsl_rl_runner(wrapper, log_dir=str(tmp_path / "resumed"))
+    del resumed.cfg["num_steps_per_env"]
+
+    load_runner_checkpoint(resumed, path)
+
+    assert resumed.current_learning_iteration == 7
+    assert step_counter.common_step_counter == 0
+    assert _warnings(eden_caplog, "has no num_steps_per_env to derive one from")
+
+
+class _LoadOverridingRunner(MimicOnPolicyRunner):
+    """A learner that extends loading the usual way: its own ``load`` calling ``super().load``."""
+
+    def load(self, path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        self.loaded_from = path
+        return super().load(path, *args, **kwargs)
+
+
+def test_a_runner_that_overrides_load_and_calls_super_still_restores(wrapper, runner, step_counter, tmp_path):
+    path = str(tmp_path / "model_7.pt")
+    step_counter.common_step_counter = 28
+    _checkpoint_at_iteration_7(runner, step_counter, path)
+    overriding = _LoadOverridingRunner(wrapper, wrapper.runner_dict, log_dir=None, device="cpu")
+
+    load_runner_checkpoint(overriding, path)
+
+    assert overriding.loaded_from == path
+    assert step_counter.common_step_counter == 28
+    assert ("strict" in rsl_rl_env._load_parameters(overriding)) == _accepts_strict(OnPolicyRunner)
+
+
+def test_a_deep_copied_runner_loads_and_restores_into_itself(wrapper, runner, step_counter, tmp_path):
+    path = str(tmp_path / "model_7.pt")
+    step_counter.common_step_counter = 28
+    _checkpoint_at_iteration_7(runner, step_counter, path)
+    # No log_dir: rsl-rl-lib 3.x opens its TensorBoard writer in __init__ when given one, and the writer's thread lock
+    # cannot be deep-copied (4.x and later open it in learn()). Built directly, since make_rsl_rl_runner(log_dir=None)
+    # falls back to en.log_dir.
+    original = MimicOnPolicyRunner(wrapper, wrapper.runner_dict, log_dir=None, device="cpu")
+    clone = copy.deepcopy(original, {id(wrapper): wrapper})  # one env: the scene is not the runner's to copy
+
+    load_runner_checkpoint(clone, path)
+
+    assert clone.current_learning_iteration == 7
+    assert original.current_learning_iteration in (0, None)
+    assert step_counter.common_step_counter == 28
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into a read-only directory")
+def test_a_legacy_checkpoint_converted_outside_its_directory_still_reads_the_config_beside_it(
+    wrapper, runner, step_counter, tmp_path, eden_caplog
+):
+    """A read-only run directory: rsl_rl loads a converted copy from a temporary file, which names the original, so
+    the counter is still matched against the ``config.json`` beside it, and the warning names that file.
+    """
+    run_dir = tmp_path / "read_only_run"
+    run_dir.mkdir()
+    path = str(run_dir / "model_7.pt")
+    _write_legacy(runner, path)
+    _save_config_beside(wrapper, path)
+    step_counter.common_step_counter = 0
+    resumed = make_rsl_rl_runner(wrapper, log_dir=str(tmp_path / "resumed"))
+    run_dir.chmod(0o555)
+    try:
+        load_runner_checkpoint(resumed, path)
+    finally:
+        run_dir.chmod(0o755)
+
+    assert not list(run_dir.glob("*.converted.pt"))
+    assert step_counter.common_step_counter == 7 * wrapper.runner_dict["num_steps_per_env"]
+    (message,) = _warnings(eden_caplog, "records no env state")
+    assert message.startswith(f"Checkpoint {path} records")
+
+
+def test_a_teacher_loaded_into_a_fresh_distillation_leaves_the_counter_at_its_start(
+    runner, distiller, step_counter, tmp_path
+):
+    """The distillation starts its own iterations at 0, so its schedules start there too."""
+    path = str(tmp_path / "model_7.pt")
+    step_counter.common_step_counter = 7 * 4
+    runner.current_learning_iteration = 7
+    runner.save(path)
+    step_counter.common_step_counter = 0
+
+    load_runner_checkpoint(distiller, path)
+
+    assert distiller.current_learning_iteration in (0, None)
+    assert step_counter.common_step_counter == 0
+
+
+def test_an_eval_env_keeps_its_own_step_counter(pendulum_file, wrapper, step_counter, tmp_path):
+    """Its curricula are frozen, and ``eden inference`` replays from step 0."""
+    checkpoint = _trained_checkpoint(wrapper, tmp_path / "run")
+    config = trace_config(pendulum_file, str(tmp_path / "recordings"))
+    config.runner_options = rsl_rl_runner_options()
+    evaluation = RslRlVecEnvWrapper.from_config(config, eval_mode=True)
+
+    make_rsl_rl_runner(evaluation, checkpoint=checkpoint, log_dir=None, for_inference=True)
+
+    assert evaluation.unwrapped.common_step_counter == 0
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +856,7 @@ def test_a_legacy_distillation_checkpoint_is_refused_before_anything_is_converte
     message = str(excinfo.value)
     assert message.startswith(f"Legacy checkpoint {path} is an rsl-rl-lib 3.x distillation checkpoint")
     assert "student.* (" in message and "teacher_obs_normalizer.* (" in message
-    assert "Nothing was converted or loaded" in message and "replays under rsl-rl-lib 3.x" in message
+    assert "Nothing was converted or loaded" in message and "rsl-rl-lib >= 6.1" in message
     assert not list(tmp_path.glob("*.converted.pt"))
     assert not distiller.alg.teacher_loaded
     for key, value in distiller.alg.teacher.state_dict().items():
@@ -536,7 +877,7 @@ def test_a_legacy_checkpoint_with_keys_the_converter_cannot_map_is_refused(runne
     message = str(excinfo.value)
     assert message.startswith(f"Legacy checkpoint {path} has 'model_state_dict' keys the legacy converter")
     assert "memory_a.* (1 key)." in message and "actor_obs_normalizer.*" in message
-    assert "not an rsl-rl-lib 4.x/5.x version to install" in message
+    assert "Retrain the policy under rsl-rl-lib >= 6.1" in message
     assert not list(tmp_path.glob("*.converted.pt"))
 
 
@@ -588,7 +929,9 @@ def test_a_legacy_checkpoint_is_converted_beside_the_original_and_loads(runner, 
 
     assert os.path.exists(tmp_path / "ckpt.log.converted.pt")  # the task's std_type, in the name
     assert open(path, "rb").read() == original  # never modified in place
-    expected["distribution.log_std_param"] = torch.log(std)  # raw std -> log for a 'log' distribution
+    # raw std -> log for a 'log' distribution; rsl-rl-lib 4.x keeps it on the model, 5.x and later on its distribution
+    log_std_key = next(key for key in ("distribution.log_std_param", "log_std") if key in expected)
+    expected[log_std_key] = torch.log(std)
     _assert_actor_is(runner, expected)
 
 
@@ -647,19 +990,23 @@ def test_legacy_conversion_passes_a_current_checkpoint_through_and_refuses_an_un
 @pytest.mark.parametrize(
     ("runner_dict", "std_type"),
     [
-        ({"actor": {"distribution_cfg": {"std_type": "scalar"}}}, "scalar"),  # rsl-rl 5
-        ({"actor": {"noise_std_type": "log"}}, "log"),  # rsl-rl 4: distribution_cfg flattened
-        ({"policy": {"noise_std_type": "log"}}, "log"),  # rsl-rl 3
+        ({"actor": {"distribution_cfg": {"std_type": "scalar"}}}, "scalar"),
+        ({"actor": {"distribution_cfg": {"std_type": "log"}}}, "log"),
         ({"student": {"distribution_cfg": {"std_type": "log"}}, "teacher": {}}, "log"),  # distillation
-        ({"student": {"noise_std_type": "log"}, "teacher": {}}, "log"),  # distillation, rsl-rl 4
         # A legacy ``std`` lands in the teacher, so a teacher with a distribution decides.
-        ({"student": {"noise_std_type": "log"}, "teacher": {"noise_std_type": "scalar"}}, "scalar"),
+        (
+            {
+                "student": {"distribution_cfg": {"std_type": "log"}},
+                "teacher": {"distribution_cfg": {"std_type": "scalar"}},
+            },
+            "scalar",
+        ),
         ({}, None),
         ({"actor": "not-a-dict"}, None),
         ({"actor": {}}, None),
     ],
 )
-def test_detect_std_type_reads_every_translated_layout(runner_dict, std_type):
+def test_detect_std_type_reads_every_runner_head(runner_dict, std_type):
     assert _detect_std_type(runner_dict) == std_type
 
 
@@ -702,7 +1049,7 @@ def test_the_key_audit_names_what_strict_false_would_silently_skip(runner, tmp_p
     assert "missing in ckpt: 1, unexpected in ckpt: 1" in actor
     assert "mlp.0.bias" in actor and "stale_buffer" in actor
     assert not _warnings(eden_caplog, "critic checkpoint key audit")
-    assert _audit_rsl_rl_checkpoint_keys(runner, path, "cpu") == sorted(saved)  # names only, never the weights
+    assert _audit_rsl_rl_checkpoint_keys(runner, path) == sorted(saved)  # names only, never the weights
 
 
 def test_a_checkpoint_missing_a_top_level_key_names_the_file_both_versions_and_its_keys(runner, tmp_path, eden_caplog):

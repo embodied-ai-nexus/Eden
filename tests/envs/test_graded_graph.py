@@ -9,11 +9,11 @@ validation rests on are exercised here directly.
 from __future__ import annotations
 
 import json
-from collections import OrderedDict
 import pathlib
 import subprocess
 import sys
 import types
+from collections import OrderedDict
 
 import pytest
 import torch
@@ -43,6 +43,7 @@ def _run(*argv: str) -> dict:
     result = subprocess.run(
         [sys.executable, "-m", "tests.support.graded_graph", *argv],
         cwd=repo,
+        check=False,
         capture_output=True,
         text=True,
         timeout=1800,
@@ -59,6 +60,17 @@ def test_a_cpu_env_refuses_the_graph_at_build():
     )
     with pytest.raises(ValueError, match=r"needs a CUDA device.*cuda_graph_options=None.*backend=gs\.cuda"):
         build_env(config)
+
+
+def test_a_cpu_env_grades_eagerly_when_the_graph_does_not_require_cuda():
+    config = EdenRLConfig(
+        env_options=EnvOptions(num_envs=2, cuda_graph_options=CudaGraphOptions(require_cuda=False)),
+        scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.5))),
+    )
+    env = build_env(config, reset=True)
+    assert env._graded_graph is None
+    _, reward, terminated, truncated, _ = env.step()
+    assert reward.shape == terminated.shape == truncated.shape == (2,)
 
 
 def test_an_env_with_no_graded_phase_refuses_the_graph_at_construction():
@@ -82,6 +94,13 @@ def test_a_task_replays_its_graded_phase_as_its_eager_step_computes_it(task):
 
 @requires_cuda
 @pytest.mark.slow
+@pytest.mark.parametrize("task", ["homie", "extreme_parkour_teacher", "assistmimic_bed", "piano", "omnireset"])
+def test_default_graphs_survive_changing_reset_masks_and_scheduled_updates(task):
+    assert _run("task_replay", task) == {"captures": 1, "observation_recaptures": 0}
+
+
+@requires_cuda
+@pytest.mark.slow
 @pytest.mark.parametrize("scenario", ["field_change", "rebind", "rebind_holder", "env_constant", "term_replaced"])
 def test_a_baked_in_value_or_a_rebound_buffer_changed_after_validation_re_captures(scenario):
     """Long after the replays were validated: a configured field changed, a buffer the graph reads rebound to a
@@ -90,6 +109,13 @@ def test_a_baked_in_value_or_a_rebound_buffer_changed_after_validation_re_captur
     the new capture is validated again.
     """
     assert _run(scenario) == {"captures": 2, "error": None}
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_a_reward_term_added_after_validation_re_captures_and_the_replays_score_it():
+    """``RewardManager.check_term`` / ``install_term`` adds a term and widens every per-term buffer: one re-capture."""
+    assert _run("term_added") == {"captures": 2, "error": None, "scored": True}
 
 
 @requires_cuda
@@ -113,7 +139,10 @@ def test_a_field_changed_on_every_step_refuses_to_re_capture_every_step_naming_i
 def test_a_term_branching_on_the_step_counter_fails_the_capture_naming_its_line():
     """A replay would keep the branch the capture took, whichever step the counter later reaches."""
     result = _run("counter_read")
-    assert "capturing the graded phase failed at tests/support/graded_graph.py:" in result["error"]
+    assert (
+        "capturing the graded phase (metric, termination and reward compute) failed at tests/support/graded_graph.py:"
+        in result["error"]
+    )
     assert "(counter_gated_reward)" in result["error"]
     assert "env.common_step_counter was read" in result["error"]
     assert "cuda_graph_options=None" in result["error"]
@@ -162,6 +191,20 @@ def test_a_float_sum_over_contacts_validates_since_every_graded_run_reads_the_pa
     assert result["error"] is None
     assert result["captures"] == 1
     assert len(result["widths"]) == 1
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_a_replayed_contact_read_drops_only_the_envs_written_since_this_step():
+    """The marks of the envs written since the step are cleared on the host before each replay, outside the graph.
+
+    A capture records no host branch: had it baked the marks of the capture step (or none), a replay would drop
+    the contacts of an env written steps ago, or keep those of an env written this step.
+    """
+    result = _run("stale_contacts")
+    assert result["error"] is None
+    assert result["captures"] == 1
+    assert result["wrong_steps"] == []
 
 
 @requires_cuda
@@ -257,7 +300,7 @@ def test_reading_the_step_counter_during_a_capture_raises():
         with env.graded_capture_scope():  # a nested scope leaves the outer one open
             pass
         with pytest.raises(BakedHostReadError, match=r"env\.common_step_counter was read.*cuda_graph_options=None"):
-            env.common_step_counter
+            _ = env.common_step_counter
     with pytest.raises(RuntimeError, match="capture failed"), env.graded_capture_scope():
         raise RuntimeError("capture failed")  # a failed capture leaves the env stepping eagerly, counter readable
     env.common_step_counter += 1  # outside a capture it reads and writes as a plain int
@@ -347,3 +390,15 @@ def test_the_walk_reaches_a_tensor_however_deep_it_is_held_and_enters_each_objec
 
     assert list(found) == ["env" + ".next" * 30 + ".buffer"]
     assert len(found["env" + ".next" * 30 + ".buffer"].chain) == 30
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_masked_scene_reset_matches_genesis_for_empty_partial_and_full_masks():
+    assert _run("masked_reset") == {"masks": 3}
+
+
+@requires_cuda
+@pytest.mark.slow
+def test_observation_replay_matches_eager_history_across_episode_resets():
+    assert _run("observation_replay")["replays"] >= 8

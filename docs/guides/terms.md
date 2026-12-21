@@ -9,8 +9,8 @@ review a term; the per-kind pages ([actions](actions.md), [observations](observa
 [curricula](curricula.md), [metrics and recorders](metrics-and-recorders.md)) build on it.
 
 !!! tip "Coding agents"
-    In an Eden checkout, the `writing-eden-terms` skill (`.claude/skills/writing-eden-terms/`) turns this page
-    into a checklist to verify a term against. It is repo-only: `pip install` ships `eden/`, not `.claude/`.
+    Run `eden skills show writing-eden-terms` for a checklist to verify a term against. It works in
+    both an Eden checkout and an installed environment.
 
 ## Terms at a glance
 
@@ -337,7 +337,8 @@ phase 19's *post*-reset observations: the freshly reset envs observe the dead ep
 and nothing raises. Keeping the caches coherent is your job, and the split is principled:
 
 - **Zero in `reset()`** what is honestly unknown until the next physics step: contact forces, latched contact
-  states, air time.
+  states, air time. A direct read agrees: until its next step, a reset env reads no contacts and zero forces and
+  accelerations (see [Entities](entities.md#a-pose-setter-clears-the-step-outputs-of-the-envs-it-writes)).
 - **Recompute in `post_reset()`** what is derivable from the post-reset scene: poses, targets,
   phase-derived quantities.
 
@@ -859,7 +860,7 @@ parameter names too, so "which term takes `max_vel`?" is `eden terms --grep max_
 matches, so a script can branch on it.
 
 An index of the catalog — every term's key, class, module and summary, without parameters — ships inside the
-installed package at `eden/resources/term_catalog.md`, for an Eden installed without the docs. Both pages are
+installed package at `eden/resources/term_catalog.md`. The build copies it from `.agents/term_catalog.md`. Both pages are
 generated from the registries: after adding, renaming or re-parameterizing a term, regenerate them from a repo
 checkout with `uv run python -m eden.managers.catalog` (`--check` reports staleness without writing).
 `tests/resources/test_term_catalog.py` fails while either is stale.

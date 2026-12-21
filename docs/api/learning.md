@@ -8,7 +8,7 @@ themselves are on the [learning options page](options/learning.md).
 
 ## Policy export
 
-`eden export` writes `policy.onnx`, `policy.pt` (TorchScript) and `policy_spec.json` for a runtime outside Eden.
+`eden export` writes `policy.onnx` and `policy_spec.json` for a runtime outside Eden.
 See the [policy export guide](../guides/policy-export.md).
 
 ::: eden.learning.export
@@ -109,6 +109,41 @@ Off-policy SAC from the external `rsl-rl-flashsac` package, which is not on PyPI
       show_root_heading: false
 
 ::: eden.learning.wrappers.rsl_rl.flashsac.runner
+    options:
+      show_root_heading: false
+
+### SuperMimic
+
+A motion tracker trained through one learned, differentiable world model (the `supermimic` task). The options
+default to SuperMimic's method with BlinkMimic's learner-side recipe; `examples/projects/mimic/supermimic/README.md`
+lists the defaults that differ from the SuperMimic paper's values.
+
+::: eden.learning.wrappers.rsl_rl.supermimic.options
+    options:
+      show_root_heading: false
+
+::: eden.learning.wrappers.rsl_rl.supermimic.runner
+    options:
+      show_root_heading: false
+
+The motion term the runner trains on, what it checks and reads off the task, and the observation and termination
+terms such a task configures:
+
+::: eden.learning.wrappers.rsl_rl.supermimic.motion
+    options:
+      show_root_heading: false
+
+::: eden.learning.wrappers.rsl_rl.supermimic.task_contract
+    options:
+      show_root_heading: false
+
+::: eden.learning.wrappers.rsl_rl.supermimic.terms
+    options:
+      show_root_heading: false
+
+The left-right mirror that `world_model.mirror_share` applies to a share of each world-model batch:
+
+::: eden.learning.wrappers.rsl_rl.supermimic.mirror
     options:
       show_root_heading: false
 

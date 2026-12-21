@@ -7,9 +7,11 @@ its options class lives here and :func:`eden.engine.solvers.mochi.hosting.instal
 from typing import Any, Literal
 
 import genesis as gs
-from genesis.options.solvers import GravityMixin, TimeBasedMixin
+from genesis.options.solvers import GravityMixin, KinematicVisOptions, TimeBasedMixin
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, UnitInterval
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
+
+from eden.engine.solvers.aero.options import AeroOptions
 
 
 class MochiOptions(GravityMixin, TimeBasedMixin):
@@ -116,8 +118,9 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         through normal damping; the explicit form is cheaper and smoother. Defaults to False.
     boundary_element_type : str, optional
         Quadrature rule placing contact sample points on the collision triangles: "P1Q1" (centroid), "P1Q3" (3 points
-        per triangle, degree 2), "P1Q6" (6 points, degree 4). More points resolve contact patches better at a
-        proportional cost. Defaults to "P1Q3".
+        per triangle, degree 2), "P1Q6" (6 points, degree 4), or "vertex" (the three corners, degree 1).
+        Use the vertex rule for thin sheets contacting planes. It can miss contacts in triangle interiors.
+        More points improve patch resolution at a proportional cost. Defaults to "P1Q3".
     equality_stiffness : float, optional
         Stiffness of the penalty enforcing the equality constraints of the articulations (connect, weld and joint
         couplings; loop closures): the constraint violation is penalized by `0.5 * k * |c|^2`. Defaults to 1e6.
@@ -150,9 +153,10 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     use_sleeping : bool, optional
         Whether bodies at rest are put to sleep: a sleeping body keeps its pose exactly and costs neither contact nor
         element work until an awake body comes near it or a setter changes its state, its controls, the gravity or the
-        contact settings. It pays off for scenes with many settled objects. The cost is physical: slow motion stops for
-        good, such as creep on a slope or the slow settling of a soft body, and the trajectory differs from a run
-        without sleeping. Bodies under an active controller and rods never sleep. Defaults to False.
+        contact settings. Its velocity reads zero from the step after it falls asleep. It pays off for scenes with many
+        settled objects. The cost is physical: slow motion stops for good, such as creep on a slope or the slow settling
+        of a soft body, and the trajectory differs from a run without sleeping. Bodies under an active controller and
+        rods never sleep. Defaults to False.
     sleep_threshold : float, optional
         A step counts as at rest for a body when the solve reduced its residual by less than this factor from the
         warm start, which an unforced body at equilibrium does not improve on. Higher values sleep sooner. Only steps
@@ -197,6 +201,9 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         in it and allocated at the first solve). Defaults to 6.
     """
 
+    aero: AeroOptions | None = None
+    """Couple shells to incompressible air. Requires backward Euler and disabled sleeping."""
+
     IK_max_targets: PositiveInt = 6
     integrator: Literal["backward_euler", "bdf2"] = "backward_euler"
     use_newton_euler_inertia: StrictBool = False
@@ -222,7 +229,7 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     friction_with_collider_normal: StrictBool = True
     fade_friction: StrictBool = True
     implicit_normal_force_for_dissipation: StrictBool = False
-    boundary_element_type: Literal["P1Q1", "P1Q3", "P1Q6"] = "P1Q3"
+    boundary_element_type: Literal["P1Q1", "P1Q3", "P1Q6", "vertex"] = "P1Q3"
     equality_stiffness: PositiveFloat = 1e6
     equality_damping: NonNegativeFloat = 0.0
     max_contact_pairs_per_env: PositiveInt | None = None
@@ -243,7 +250,17 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     batch_links_info: StrictBool = False
     batch_joints_info: StrictBool = False
     batch_dofs_info: StrictBool = False
+    vis: KinematicVisOptions = Field(default_factory=KinematicVisOptions)
+    """The markers the interactive viewer and the debug cameras draw for the solver's links (their frames), as for a
+    kinematic solver. Documented here rather than under ``Parameters``: the class inherits ``Options.__init__(**data)``,
+    so griffe flags every entry there (``docs/hooks/griffe_warnings.py``)."""
 
     def model_post_init(self, context: Any) -> None:
+        if self.aero is not None and (self.integrator != "backward_euler" or self.use_sleeping):
+            gs.raise_exception("AERO requires backward_euler and use_sleeping=False.")
+        if self.aero is not None and self.aero.coupling == "strong" and self.step_kernel not in ("auto", "pipeline"):
+            gs.raise_exception(
+                f"Strong AERO requires `step_kernel` to be 'auto' or 'pipeline', got {self.step_kernel!r}."
+            )
         if not (0.0 < self.linesearch_alpha < 1.0):
             gs.raise_exception("`linesearch_alpha` must be strictly between 0 and 1.")

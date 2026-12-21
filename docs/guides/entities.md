@@ -43,8 +43,9 @@ The options side has one class per shape of asset:
   `--inexact` on later `uv sync` calls so it stays.
 - `RobotOptions` is an `EntityOptions` that is articulated and actuated by default; every robot preset
   subclasses it (see [Robots](robots.md)).
-- `PlaneOptions`, `BoxOptions`, `SphereOptions` and `CylinderOptions` are primitives (`PrimitiveOptions`). A
-  primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions` is a Mochi-only primitive.
+- `PlaneOptions`, `BoxOptions`, `SphereOptions`, `CylinderOptions`, `CapsuleOptions` and `EllipsoidOptions` are
+  primitives (`PrimitiveOptions`). A primitive has no joints, so any `default_dofs_*` field on one raises. `RodOptions`
+  is a Mochi-only primitive.
 - `TerrainOptions` builds a height field from generators (see [Terrains](scenes-and-terrains.md#terrains)).
 - `GroupedEntityOptions` builds one entity that holds a different variant per environment (see
   [Heterogeneous entities](#heterogeneous-entities-groupedentityoptions)).
@@ -154,9 +155,10 @@ A free joint on any *other* body (a second top-level body, or a free body in a f
 under `<worldbody>`, where Genesis keeps a `world` link first) is not a floating base Eden can pose: load that
 body as its own entity. A welded child is exempt, because attaching removes its base joints.
 
-The robosuite and LIBERO object families rewrite their MJCF from the flag at load (their class sets
-`mjcf_follows_is_fixed_base = True`), so for them the option is the source of truth. `eden view` and `eden
-arrange` pin or free an entity only where the flag reaches the asset.
+The robosuite and LIBERO object families and the Wuji Hand 2 hand2_2 presets rewrite their MJCF from the flag at load
+(each class sets `mjcf_follows_is_fixed_base = True` and adds or removes the root body's free joint in
+`resolve_runtime_file`), so for them the option is the source of truth. `eden view` and `eden arrange` pin or free an
+entity only where the flag reaches the asset.
 
 For a primitive, `fixed=True` and `is_fixed_base=True` mean the same thing.
 
@@ -344,35 +346,44 @@ call them for you (see [Actions](actions.md)).
     joint columns into this order for you, but on a floating base it puts six base columns in front of them
     (see below).
 
-Two index spaces address a DOF, and each fits one kind of use:
+Two index spaces address a DOF (plus a 6-column base prefix on floating-base Jacobians), and `DofSelection`
+bundles all three so callers rarely need raw indices at all:
 
 | Space | Comes from | Use it for |
 |---|---|---|
-| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit`, and every full-width `get_dofs_*()` read; `get_jacobian` after its base columns (below) |
-| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local`, or `find_named_dofs_idx_local` for an uncontrolled joint | only the `dofs_idx_local=` argument of `get_dofs_*` / `set_dofs_*` / `control_dofs_*` |
+| **column** (position in `dofs_name`) | `find_named_dofs(...).columns` (GPU tensor) / `.column_indices` (host `tuple[int, ...]`) | the columns of `default_dofs_*`, `soft_dofs_pos_limits`, `get_dofs_limit()`, and every full-width `get_dofs_*()` read |
+| **Jacobian column** | `find_named_dofs(...).jacobian_columns` / `.jacobian_column_indices`, or pass `dofs=sel` to `get_jacobian()` | the columns of `get_jacobian()` (automatically shifted by `+6` on a floating base and `0` on an immobile base) |
+| **local** (Genesis' index within the entity) | `find_named_dofs(...).dofs_idx_local` / `.local_indices`, or `find_named_dofs_idx_local` for an uncontrolled joint | raw Genesis-level `dofs_idx_local=` calls (Eden's `get_dofs_*` / `set_dofs_*` / `control_dofs_*` / `inverse_kinematics` also accept the `DofSelection` directly) |
+
+For NumPy arrays and Python loops, use the host-side `tuple[int, ...]` fields (`column_indices`,
+`local_indices`, `jacobian_column_indices`) rather than `list(dofs.columns)`: iterating a 1-D CUDA tensor
+yields 0-D CUDA tensors that raise `TypeError` on NumPy indexing, whereas the host tuples are populated
+during resolution with zero device-to-host sync.
 
 `get_jacobian` is column space offset by the base. On an entity whose base can move, its first six columns are
 the free base joint's DOFs and the joints follow in `dofs_name` order, so joint column `c` is Jacobian column
 `c + 6`. An immobile base (`entity.has_immobile_base`: a fixed base, or a hand or gripper welded into a rig) has no
 base columns. Joints left out of `dofs_name` have no column at all. Indexing a floating-base Jacobian with
-`.columns` alone silently reads the wrong joints. `DifferentialIKController` adds the offset itself
-(`base_offset` in `eden/managers/terms/actions/task_space_actions.py`).
+`.columns` alone silently reads the wrong joints — prefer `robot.get_jacobian(ee_link, dofs=sel)` or
+`sel.jacobian_columns`.
 
 They agree only when the robot has a fixed base, controls every joint that has a DOF, and declares its joints in
 tree order. Otherwise a local index used as a column silently reads another joint's value. A floating base
 shifts every local index by six, so the last six also run past the final column; on CUDA that surfaces as an
 asynchronous device-side assert, far from the faulty line.
 
-Resolve names **once, in `build()`**, with `find_named_dofs`. Its `DofSelection` carries both spaces from the
-same resolution, so they cannot drift apart:
+Resolve names **once, in `build()`**, with `find_named_dofs`. Pass the resulting `DofSelection` directly to
+entity getters, setters, controllers, and `get_jacobian()`, and use `.columns` only when indexing raw property
+tensors:
 
 ```python
 def build(self):
     self._dofs = robot.find_named_dofs(self.dofs_name)  # None selects every controlled DOF
 
 def compute(self):
-    limits = robot.soft_dofs_pos_limits[:, self._dofs.columns]   # property tensor: columns
-    pos = robot.get_dofs_pos(dofs_idx_local=self._dofs.dofs_idx_local)  # Genesis call: local indices
+    limits = robot.soft_dofs_pos_limits[:, self._dofs.columns]  # property tensor: columns
+    pos = robot.get_dofs_pos(self._dofs)                        # DOF getter / setter / controller
+    J = robot.get_jacobian(ee_link, dofs=self._dofs)            # Jacobian: base offset handled
 ```
 
 A multi-DOF joint (a ball joint) contributes one entry per DOF, and `names` repeats it. A free base or a passive
@@ -455,7 +466,7 @@ The PD gains a policy's position targets are tracked with are **entity options**
 
 ```python
 # one gain for every DOF
-hand = en.robots.WujiHand2Beta2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
+hand = en.robots.WujiHand2_2_R(default_dofs_kp={"*": 50.0}, default_dofs_kd={"*": 1.0})
 
 # per joint group: the patterns must not overlap, and should cover every DOF
 robot = en.robots.Oli(
@@ -526,7 +537,8 @@ hand = en.robots.XHand1_R(default_dofs_armature={"*": 1.0 / 300})
 ```
 
 Because the fill lands at build, the pre-build joint description still reads the raw asset value. Audit the
-built `get_dofs_armature()`, which is also what `default_dofs_armature` is seeded from.
+built `get_dofs_armature()`, which is also what `default_dofs_armature` is seeded from. `eden audit <Entity>`
+compares the two and names every DOF that received the fill (see [`eden audit`](../reference/cli.md#eden-audit)).
 `tests/entities/test_rigid.py` pins the fill rule.
 
 ### Implicit damping
@@ -614,22 +626,32 @@ follows a mass or centre-of-mass write automatically.
 
 ## Contacts and constraints
 
-### A pose setter clears every contact of the envs it writes
+### A pose setter clears the step outputs of the envs it writes
 
-`get_contacts`, `get_grouped_contacts` and the contact forces report the contacts found at the last
-`scene.step()`. Every pose setter of a rigid entity (`set_pos`, `set_quat`, `set_qpos`, `set_dofs_pos`) drops
-**all** of them in the environments it writes, not only the moved entity's, because they were found at the old
-pose; the constraint solver also starts those environments cold. They come back at the next step. So a term that
-teleports something after physics (an interval event, see [Environments](environments.md)) empties the contacts
-any later read sees in that step, and rewriting a marker every step costs every env its solver warm start. Write
-only the environments whose pose changes (as `LiberoStoveBurnerVisualization` in `eden/tasks/libero` does with a
-bool mask), or give a marker `KinematicMaterialOptions()`: the kinematic solver has no collider to clear.
+`get_contacts`, `get_grouped_contacts`, `get_links_net_contact_force`, `get_dofs_force`, `get_dofs_control_force`,
+`get_links_acc` and `get_links_acc_ang` report what the last `scene.step()` computed. Every pose setter of a rigid
+entity (`set_pos`, `set_quat`, `set_qpos`, `set_dofs_pos`), and a reset, makes **all** of them unknown in the
+environments it writes, not only for the moved entity, because they were computed at the old configuration: those
+environments read no contact and zero forces and accelerations until their next step. An environment just reset
+therefore starts its episode from zero, never from the last values of the episode that ended. A write of the
+velocities alone (a push) or of the model (a weld, a randomized mass) leaves them readable.
+
+Genesis 1.5 refuses these reads after any write to the state, in every environment. Eden reads them per environment
+instead (`eden/entities/step_outputs.py`): the environments the write did not reach keep what the step left.
+
+So a term that teleports something after physics (an interval event, see [Environments](environments.md)) empties
+the contacts and forces any later read sees in that step. Write only the environments whose pose changes (as
+`LiberoStoveBurnerVisualization` in `eden/tasks/libero` does with a bool mask), or give a marker
+`KinematicMaterialOptions()`: the kinematic solver has no collider to clear.
 
 ### Trimmed and padded contact reads
 
 `get_contacts()` trims its result to the most live contacts any env has, which reads that count back to the
-host: one GPU→CPU sync per call. `get_contacts(is_padded=True)` returns every contact slot of each env instead,
-with no sync. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
+host: two GPU→CPU syncs per call, one for the contact points and one for their forces. Genesis 1.5 does not share
+that count between the calls of one step, so every trimmed read pays it. `get_contacts(is_padded=True)` returns
+every contact slot of each env instead, with no sync. Eden's terms that read contacts every step (contact rewards,
+observations, terminations and metrics, the welding actions, `get_grouped_contacts`) use the padded form; use it
+in a new one too. In both, `valid_mask` marks the contacts of the pair asked for, and a reader must respect it: the
 trimmed form also holds other entities' contacts. In the padded form the floating-point fields (`position`,
 `force_a`, `force_b`, …) of every invalid slot are zero, so `force * valid_mask` and
 `where(valid_mask, force, 0)` agree. While the graded phase runs under a CUDA graph
@@ -643,8 +665,15 @@ contact width sees the full capacity.
   and the other's `conaffinity` share a set bit.
 - `collision_link_patterns` keeps collision only on the links matching the patterns, and disables it on every
   other link, before the scene is built. The composite rigs use `collision_link_patterns=[".*pad"]` on the
-  Robotiq 2F85 so objects are pinched between the pads instead of wedged against the inner linkage.
-  `collision_friction` sets the friction of the geoms it keeps.
+  Robotiq 2F85 so objects are pinched between the pads instead of wedged against the inner linkage. That holds
+  for primitive, URDF and mesh-file objects, but not for MJCF or USD ones. On the rigid solver, the disabled links
+  still collide with an MJCF or USD entity that sets no `collision_link_patterns` itself: Genesis reads that
+  entity's `contype` / `conaffinity` as a self-collision mask, and skips a pair across two entities on their bits
+  only when neither has one. A line in the build log, starting `[collision mask]`, names those entities: a warning
+  with a fix when one of them can move into the masked links (it has DOFs of its own: an object to grasp, a door),
+  info when all are static scenery or the entities this one is welded into. The
+  kept geoms keep their own bits, which from then on filter pairs with other entities too. To set the kept links'
+  friction, name them in `default_geoms_friction` (below).
 
 A kinematic entity has no collision geometry, so these options are ignored on it with a warning.
 
@@ -659,8 +688,7 @@ Check this when matching another simulator's grasp behaviour. The same rule appl
 coefficients below.
 
 Set friction entity-wide with `material=RigidMaterialOptions(friction=...)`, or per link pattern with
-`default_geoms_friction={pattern: value}`, which is applied at build and keeps every link colliding. Prefer the
-latter over `collision_friction`, which only covers the geoms `collision_link_patterns` keeps.
+`default_geoms_friction={pattern: value}`, which is applied at build and leaves collision as it is.
 
 ### Torsional and rolling friction are opt-in, and their strength is per geom
 
@@ -778,8 +806,8 @@ The build-time knobs are fields of every entity options class (`BaseEntityOption
 |---|---|
 | `default_dofs_frictionloss` | per-DOF dry friction (stiction) torque |
 | `default_dofs_spring_ref` | the reference a passive spring pulls toward |
-| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` for all of the entity's equality constraints (loop closures, joint couplings) |
-| `default_geoms_sol_params` | the same seven numbers for the collision geoms of links matching each pattern |
+| `default_equalities_sol_params` | `(timeconst, dampratio, dmin, dmax, width, mid, power)` — or the 2-tuple shorthand `(timeconst, dampratio)` using MuJoCo/Genesis's default impedance `(0.9, 0.95, 0.001, 0.5, 2.0)` — for all of the entity's equality constraints (loop closures, joint couplings) |
+| `default_geoms_sol_params` | the same 7-tuple or 2-tuple shorthand for the collision geoms of links matching each pattern (exact name, glob such as `"*"`, or regex such as `".*"`) |
 
 `en.robots.Robotiq2f85` ships defaults tuned against MuJoCo: drive cap 2.4 N·m per driver (tendon `forcerange`
 5 × wrap coef 0.485), loop closures and pads at `timeconst` 0.002 with `dmax` 0.999, spring reference 2.62 rad,
@@ -836,9 +864,21 @@ frame-alignment correction a hand with non-default `up` / `front` needs.
 
 ## Fixed, kinematic and invisible entities
 
-- `is_fixed_base=True` pins the root link to the world (see the MJCF rule above).
+- `is_fixed_base=True` pins the root link to the world (see the MJCF rule above). Posing it per env needs
+  `batch_fixed_verts=True`: otherwise `set_pos` / `set_quat` raise on a subset of envs or on values that differ
+  per env, on the rigid solver and on Mochi. That check covers a base link with collision geoms.
+  A base link without geoms, such as the `world` root link Genesis gives an MJCF whose top bodies have no joint,
+  takes a per-env pose anyway (from the setters or from `place_on_to`). Reset states store no root for either
+  kind, so a restored row finds the entity where the scene reset puts it (`env.reset_state`, taken after the
+  STARTUP events, so a STARTUP placement is part of it). `capture_reset_states` raises when a captured env holds
+  it elsewhere: moved after that, and not reset since. A RESET event that moves it counts too, even one that writes
+  the same pose on every reset, since the capture compares with the reset state alone. Only the entities passed
+  to `capture_reset_states` are checked, so a moved table left out of the capture passes even when captured
+  objects rest on it. A RESET event that poses such an entity per env needs `batch_fixed_verts=True`, and the row
+  then decides that pose; `ResetFromStateBuffer` does not check it.
 - `material=KinematicMaterialOptions()` puts the entity in Genesis' kinematic solver: it is posed but not
-  simulated and has **no collision geometry**. Use it for goal ghosts and markers. `vis_mode="collision"` or
+  simulated and has **no collision geometry**. Use it for goal ghosts and markers. A fixed one therefore takes a
+  per-env pose without `batch_fixed_verts=True`, and the reset-state rule above applies to it. `vis_mode="collision"` or
   `"sdf"` on a kinematic entity falls back to its visual mesh with a warning, and `collision_link_patterns` and
   `is_support_enabled` are ignored on it.
 - `visualization=False` hides an entity from rendering while it still collides.
@@ -958,7 +998,13 @@ vertex-based solid, shell or rod. Solver settings (`MochiOptions`, precision, pe
     `default_dofs_frictionloss`, `default_dofs_force_limits`, the constraint-solver parameters and support
     surfaces are rejected at validation (the solver reads none of them), `set_mass` raises (set the material's
     `rho`), and per-env DOF info is `MochiOptions.batch_dofs_info`, not the `EnvOptions` field of the same name.
-    `MochiSoftEntity.set_quat` raises: bake the orientation into `default_root_quat`.
+    `MochiSoftEntity.set_quat` raises: bake the orientation into `default_root_quat`. `set_pos` / `set_quat` whose
+    move carries a fixed link with collision geoms (the entity's own or an attached entity's) place every geom of the
+    moved envs at once; other moves place theirs at the next step. As on the rigid solver, they raise when they would
+    pose a fixed base link with collision geoms, of an entity built without `batch_fixed_verts=True`, on a subset of
+    envs or differently in different envs. A base link without geoms is accepted per env on both solvers; see
+    [Fixed, kinematic and invisible entities](#fixed-kinematic-and-invisible-entities) for what reset states do with
+    it.
 
 ```python
 from eden.engine.solvers.mochi import MochiOptions
@@ -982,7 +1028,7 @@ scene_options = SceneOptions(
 ```
 
 A **rod** (`RodOptions`) is the one morph unique to this solver: the centerline polyline plus a
-`MochiRodMaterialOptions`; clamp it after build by fixing its first nodes (`set_vertices_fixed([0, 1])`). A
+`MochiRodMaterialOptions`; clamp it by fixing its first two nodes from a STARTUP event (`PinSoftBodyVertices`). A
 **solid** may load a tetrahedral mesh directly, a tetgen `.node` (its `.ele` sibling is read alongside) or a
 legacy ASCII `.vtk`, which only a `MochiElasticMaterialOptions` entity may do. A tetgen box meshes into a handful
 of tetrahedra, too few to deform, so `eden.utils.procedural_meshes` writes regular meshes to the cache:
@@ -992,9 +1038,11 @@ for a shell).
 **Pinning and driving vertices.** `set_vertices_fixed` / `set_vertices_target` take one vertex set for every env,
 `(n,)`, or one per env: an `(n_envs, n)` tensor padded with `-1`, which stays on the device. This is how a
 gripper carries whichever vertices it closed on in each env (`SettledGraspLatch` / `FeatureGraspLatch` in
-`eden.tasks.mochi.custom_terms`). A pin, and the position it holds the vertex to, live outside the state
-`scene.reset` restores, so re-pin at reset (`PinSoftBodyVertices`) rather than once at startup, and release
-whatever a gripper held when its env resets.
+`eden.tasks.mochi.custom_terms`). A pin, and the position it holds the vertex to, are part of the state
+`scene.reset` restores. An env takes that state at the end of its build, after the STARTUP events, so a pin made at
+STARTUP (`PinSoftBodyVertices`) holds through every reset, a pin made from code after `env.build()` lasts until its
+env next resets, and a reset releases whatever a gripper held. Writing a pinned vertex's position moves the hold with
+it, so a RESET event that places the body carries its pins along.
 
 **Mounting a soft body.** A **solid** mounted on a robot link (a sponge under a gripper) is named in
 `attachments_dict` like a welded rigid child. The mounting transform means what it means for
@@ -1050,6 +1098,30 @@ Worked scripts for every feature above are in `examples/recipes/mochi/`; the Moc
 of generators. Its `default_root_quat` must be the identity. The options, the generator catalog, and the
 `Terrain` API (`bounds`, `get_height`, `subterrain_origins`, `goals`) are on
 [Scenes and terrains](scenes-and-terrains.md#terrains).
+
+## Auditing a built entity (`eden audit`)
+
+`eden audit` builds one entity alone on a ground plane and checks what Genesis made of it: masses, the armature
+fill, joint ranges, self-contact, a drop for a free body and a PD hold for a fixed one. Audit it as the task builds
+it, `eden audit --task <task> [--entity <name>]`, or a new asset at a task's physics,
+`eden audit path/to/asset.urdf --task <task>`. What each check measures, and every flag, is in the
+[command reference](../reference/cli.md#eden-audit). What to do about a finding:
+
+| Check | Fix |
+|---|---|
+| Build raises on inertia | The asset's inertia tensor is not physical. Fix it in the asset, or set `recompute_inertia=True` to derive it from the collision geometry and the material density. |
+| Build raises on `<inertial><density>` | Genesis' URDF parser needs explicit `<mass>` and `<inertia>`. |
+| `collision` | No collision shapes: add them to the asset, or check that `collision=False` and `collision_link_patterns` are not hiding them. |
+| `mass` | Give massless links a `<mass>`. A link lighter than 1e-4 kg with stiff contacts (finger pads) can jitter; raise it if nothing depends on it. |
+| `mass_ratio` | Over 100x across a joint slows the solver and jitters. Lump tiny links into their parent, or make the masses realistic. |
+| `armature` | Set `default_dofs_armature` from the source asset or the motor datasheet, or `default_armature=0.0` ([the 0.1 trap](#armature-defaults-and-the-urdf-01-trap)). For a URDF every hinge gets the 0.1 fill. |
+| `joint_limits` | An empty range is a fixed joint authored as a hinge: make it fixed. |
+| `self_contact`, live pairs | Two links touch at the default pose: trim the shapes, or move `default_dofs_pos`. |
+| `self_contact`, dropped pairs | Genesis never collides the shape pairs that overlap at the asset's zero pose; the count says whether the two links still collide through other shapes. Usually intended (adjacent shells). If the pair must collide, fix the overlap in the asset, or set `EnvOptions.enable_neutral_collision=True` scene-wide. |
+| `settle` explodes or rests deep in the ground | Check mass and inertia first, then thin or concave collision meshes (`convexify`, `decompose_object_error_threshold`, `coacd_threshold`). Stiffen one object with `default_geoms_sol_params`, never a global `constraint_timeconst`. A deep `peak_penetration` with a shallow `rest_penetration` is the impact, not a defect. |
+| `settle` jitters in place | Contacts or inertia: overlapping or thin collision shapes, a tiny link mass, an inertia far from what the shape implies. A pass that says "still moving steadily" is a roll or an unpowered robot folding, not a defect. |
+| `hold` skipped | No gains: set `default_dofs_kp` / `default_dofs_kd` from the source stack (Isaac Lab's `stiffness` is Eden's kp). |
+| `hold` drifts | The gains do not hold the arm against gravity, or the default pose sits on a limit. Compare with the source stack's gains and armature; a closed-loop gripper also needs `max_substep_dt`. |
 
 ## See also
 

@@ -298,10 +298,21 @@ HIMPPO), and evaluation recording that needs the terminal frame. It is off by de
 To change what counts as the terminal observation, override `RLEnvBase._compute_final_observations()`,
 for example to skip a group whose terms are unsafe to evaluate on the post-physics state.
 
+### What the scene reset restores
+
+Phase 13 restores each reset environment to the scene state taken in `post_build_setup()` (`env.reset_state`):
+the state every solver declares (Genesis' `DataKind.STATE`: coordinates, velocities, control targets and modes)
+as it stood then, startup events included. What Genesis holds as the model rather than the state (masses,
+friction ratios, gains, set by setters or INTERVAL events) is not reset: an INTERVAL friction randomization
+carries over a reset. RESET events re-randomize what they set, so randomize per episode with RESET mode.
+A Mochi scene's reset restores the MochiSolver's own state instead (coordinates, velocities, link poses, the
+integration history and the deformable vertices), which holds no control target or mode: those keep their last
+values until the next action sets them.
+
 ### Solver errors
 
-A physics solver that leaves an environment's state corrupt (a NaN contact, force or acceleration, or a
-diverged Mochi solve) does not stop the run:
+A physics solver or coupler that leaves an environment's state corrupt (a NaN contact, force or acceleration, a
+diverged Mochi solve, a NaN FEM or MPM state, an SAP solve at its iteration cap) does not stop the run:
 
 - phases 6 and 9 drop what the metric and reward terms read from those environments, so no NaN reaches
   the learner;
@@ -315,11 +326,13 @@ the check that would raise for the whole scene. An environment that nothing rese
 raises at the next control step.
 
 A **misconfiguration** of the scene is never reset away. An environment flagged with a contact capacity
-overflow, an unsupported collision pair or, under `requires_grad`, a NaN gradient is truncated and its
-values dropped like any other, but it keeps the flag across the reset. The flag is handed back to the
+overflow (of any solver, or of the SAP coupler), an unsupported collision pair, under `requires_grad` a NaN
+gradient, or an error of a class `_RECOVERABLE_ERRORS` does not list is truncated and its values dropped
+like any other, but it keeps the flag across the reset. The flag is handed back to the
 solver right before the first `scene.step()` of the next control step, which then raises with a message
 naming the option to change (on CUDA, the step after that, since its check does not wait for the
-device).
+device). So is a corrupt state that ends 10 episodes of an environment in a row, which the environment's initial
+state causes (a time step too long for an FEM material, say); a note on the error names those environments.
 
 ### Replaying the graded phase from a CUDA graph
 
@@ -332,7 +345,7 @@ replay.
 <!-- TODO(material): an eager vs graph-mode step-time table per task, with the GPU it was measured on. -->
 
 It is off by default (`cuda_graph_options=None`) and needs an `RLEnvBase` on a CUDA device; any other
-environment refuses it. It is in `EnvOptions.training_only_fields`, which `eden inference`, `eden export`
+environment refuses it, unless `require_cuda=False` lets a CPU or Metal one run the phase eagerly. It is in `EnvOptions.training_only_fields`, which `eden inference`, `eden export`
 and `eden deploy` reset when they replay a run's own config. `CudaGraphOptions` (`eden.options.envs`)
 holds its settings:
 
@@ -342,6 +355,7 @@ holds its settings:
 | `validation_steps` | `3` | Replays after each capture that are also run eagerly and compared bit for bit (at least 1). |
 | `recapture_window` | `100` | The span, in steps, over which re-captures are counted. |
 | `max_recaptures_per_window` | `2` | Re-captures allowed within the window; one more raises, naming what changed. |
+| `require_cuda` | `True` | Raise at build on a device without CUDA. `False` runs the phase eagerly there, for a task config that turns the graph on and must also build on a CPU host (`supermimic` does). |
 
 A term the graph cannot reproduce fails a validated replay, and the error names the buffers that differ.
 Before every replay the graph checks what it baked in, and re-captures (and re-validates) when one of
@@ -466,7 +480,7 @@ env.training              # False when built with eval_mode=True
 env.episode_length_buf    # (num_envs,) steps into the current episode
 env.max_episode_length    # steps per episode (RLEnvBase and subclasses)
 env.max_episode_length_s  # seconds per episode (RLEnvBase and subclasses)
-env.common_step_counter   # control steps since construction (RLEnvBase and subclasses)
+env.common_step_counter   # control steps since construction, plus a resumed checkpoint's (RLEnvBase and subclasses)
 print(env.summary())      # every manager and its terms
 ```
 

@@ -5,6 +5,9 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 from typing import Any, Literal, NamedTuple
 import numpy as np
 
@@ -20,7 +23,17 @@ _DEFAULT_POLICY_INFERENCE_STEPS = 1000
 def smoke_task(extra_args: list[str]) -> None:
     """Build a registered task and step it a few times with no action (end-to-end smoke check)."""
     from eden.tasks.parser import get_task_argparser, get_task_config_from_args
+    from eden.utils.cli.result import (
+        CommandResult,
+        NextAction,
+        add_result_json_arg,
+        emit_and_exit,
+        extract_result_json_arg,
+        parse_args_with_result_json,
+        stdout_to_stderr_if,
+    )
 
+    result_json_hint = extract_result_json_arg(extra_args)
     parser = get_task_argparser(
         description="Build a task by name and step it a few times — a one-call end-to-end sanity check.",
         argv=extra_args,
@@ -38,49 +51,167 @@ def smoke_task(extra_args: list[str]) -> None:
         "--profile_warmup", type=int, default=10, help="Warmup steps before measuring, with --profile (default: 10)."
     )
     parser.add_argument("--profile_steps", type=int, default=50, help="Measured steps, with --profile (default: 50).")
-    args = parser.parse_args(extra_args)
-    _validate_task_arg(args, parser)
-    if args.num_envs <= 0:
-        parser.error("--num_envs must be a positive integer.")
-    if args.steps <= 0:
-        parser.error("--steps must be a positive integer.")
-    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
-        parser.error("--profile_warmup must be >= 0 and --profile_steps must be a positive integer.")
+    add_result_json_arg(parser)
 
-    import eden as en
-    import genesis as gs
+    def _invalid(
+        message: str,
+        reason_code: str,
+        next_actions: list[NextAction] | None = None,
+        dest: str | None = None,
+    ) -> None:
+        target = dest if dest is not None else result_json_hint
+        if target is not None:
+            emit_and_exit(
+                CommandResult(
+                    command="smoke",
+                    status="invalid_input",
+                    reason_code=reason_code,
+                    message=message,
+                    next_actions=next_actions or [],
+                ),
+                target,
+            )
+        parser.error(message)
 
-    en.init(
-        backend=gs.gpu if not args.cpu else gs.cpu,
-        log_root_path=f"logs/smoke/{args.task}",
-        performance_mode=True,
-    )
-
-    config = get_task_config_from_args(args, run_name=args.run_name)
-
-    if args.profile:
-        from eden.utils.profiling import run_smoke_profile
-
-        report, path = run_smoke_profile(
-            config,
-            num_envs=args.num_envs,
-            warmup=args.profile_warmup,
-            measure=args.profile_steps,
-            eval_mode=args.eval_mode,
+    args = parse_args_with_result_json(parser, extra_args, command="smoke", result_json=result_json_hint)
+    result_json = args.result_json if args.result_json is not None else result_json_hint
+    if not args.task:
+        _invalid(
+            "--task is required (run 'eden list' to see available tasks).",
+            "missing_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
         )
-        print(report.render())
-        print(f"📊 wrote {path}")
+    from eden.tasks import TASK_REGISTRY
+
+    if args.task not in TASK_REGISTRY:
+        _invalid(
+            TASK_REGISTRY.missing_task_message(args.task),
+            "unknown_task",
+            [NextAction(summary="List registered tasks", command=["eden", "list", "--json"])],
+            dest=result_json,
+        )
+    if args.num_envs <= 0:
+        _invalid("--num_envs must be a positive integer.", "invalid_num_envs", dest=result_json)
+    if args.steps <= 0:
+        _invalid("--steps must be a positive integer.", "invalid_steps", dest=result_json)
+    if args.profile and (args.profile_warmup < 0 or args.profile_steps <= 0):
+        _invalid(
+            "--profile_warmup must be >= 0 and --profile_steps must be a positive integer.",
+            "invalid_profile_args",
+            dest=result_json,
+        )
+
+    profile_result: tuple[object, object] | None = None
+    try:
+        with stdout_to_stderr_if(result_json == "-"):
+            import eden as en
+            import genesis as gs
+
+            en.init(
+                backend=gs.gpu if not args.cpu else gs.cpu,
+                log_root_path=f"logs/smoke/{args.task}",
+                performance_mode=True,
+            )
+
+            config = get_task_config_from_args(args, run_name=args.run_name)
+
+            if args.profile:
+                from eden.utils.profiling import run_smoke_profile
+
+                report, path = run_smoke_profile(
+                    config,
+                    num_envs=args.num_envs,
+                    warmup=args.profile_warmup,
+                    measure=args.profile_steps,
+                    eval_mode=args.eval_mode,
+                )
+                profile_result = (report, path)
+            else:
+                from eden.utils.smoke import build_and_step
+
+                build_and_step(
+                    config,
+                    num_envs=args.num_envs,
+                    num_steps=args.steps,
+                    eval_mode=args.eval_mode,
+                    show_viewer=args.show_viewer,
+                )
+    except Exception as exc:
+        if result_json is None:
+            raise
+        err_name = type(exc).__name__
+        err_msg = str(exc)
+        is_offline_or_missing = isinstance(exc, FileNotFoundError) or "LocalEntryNotFoundError" in err_name
+        status = "blocked" if is_offline_or_missing else "failed"
+        reason_code = "missing_prerequisite" if is_offline_or_missing else f"runtime_error:{err_name}"
+        next_actions = (
+            [
+                NextAction(
+                    summary="Run preflight diagnostics for this task",
+                    command=["eden", "doctor", "--task", args.task, "--result-json"],
+                )
+            ]
+            if args.task
+            else []
+        )
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status=status,
+                reason_code=reason_code,
+                message=f"{err_name}: {err_msg}",
+                data={"task": args.task, "num_envs": args.num_envs, "steps": args.steps, "cpu": bool(args.cpu)},
+                next_actions=next_actions,
+            ),
+            result_json,
+        )
         return
 
-    from eden.utils.smoke import build_and_step
+    if profile_result is not None:
+        report, path = profile_result
+        if result_json is None:
+            print(report.render())
+            print(f"📊 wrote {path}")
+            return
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"Profiled '{args.task}' ({args.num_envs} env(s), {args.profile_steps} step(s)).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "profile_warmup": args.profile_warmup,
+                    "profile_steps": args.profile_steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+                artifacts={"term_cost": str(path)},
+            ),
+            result_json,
+        )
+        return
 
-    build_and_step(
-        config,
-        num_envs=args.num_envs,
-        num_steps=args.steps,
-        eval_mode=args.eval_mode,
-        show_viewer=args.show_viewer,
-    )
+    if result_json is not None:
+        emit_and_exit(
+            CommandResult(
+                command="smoke",
+                status="ok",
+                reason_code="ok",
+                message=f"smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).",
+                data={
+                    "task": args.task,
+                    "num_envs": args.num_envs,
+                    "steps": args.steps,
+                    "eval_mode": args.eval_mode,
+                    "cpu": bool(args.cpu),
+                },
+            ),
+            result_json,
+        )
+        return
     print(f"✅ smoke OK: built '{args.task}' with {args.num_envs} env(s) and ran {args.steps} step(s).")
 
 
@@ -133,8 +264,9 @@ def _checkpoint_sibling_config(args) -> str | None:
         return None
     if getattr(args, "config", None) and is_full_config(read_config_arg(args.config)):
         return None  # an explicit saved config replaces the checkpoint's own; let the rebuild path apply it
-    sibling = os.path.join(os.path.dirname(os.path.abspath(args.checkpoint)), "config.json")
-    return sibling if os.path.exists(sibling) else None
+    from eden.utils.configs import saved_training_config
+
+    return saved_training_config(args.checkpoint)
 
 
 def _replay_log_root(args, *, task_less: str) -> str:
@@ -176,7 +308,7 @@ def _replay_log_root(args, *, task_less: str) -> str:
     import eden as en
 
     from eden.tasks import TASK_REGISTRY
-    from eden.utils.configs import read_config_file, saved_config_qualname
+    from eden.utils.configs import read_config_file, same_config_class, saved_config_qualname
 
     task = getattr(args, "task", None)
     if not task:
@@ -184,7 +316,7 @@ def _replay_log_root(args, *, task_less: str) -> str:
     sibling = _checkpoint_sibling_config(args)
     saved = saved_config_qualname(read_config_file(sibling)) if sibling else None
     built = TASK_REGISTRY.config_qualname_for_task(task)
-    if saved is None or built is None or saved == built:
+    if saved is None or built is None or same_config_class(saved, built):
         # Nothing to check against (no replay to do, or a legacy save with no class tag), or it
         # checks out. ``built`` is None only for an unregistered ``--task``, which the caller has
         # already rejected — and a helper that only picks a directory must never warn on a guess.
@@ -249,9 +381,9 @@ def _config_from_checkpoint(args):
         en.logger.info(f"🧩 Reset the training-only env_options {', '.join(reset)} for the replay.")
     if getattr(args, "config", None):
         # A *saved* --config would have suppressed the sibling above, so this is a partial.
-        config = config.with_overrides_from_dict(read_config_arg(args.config))
-    for overrides in overrides_from_args(args):
-        config = config.with_overrides_from_dict(overrides)
+        config = config.with_overrides_from_dict(read_config_arg(args.config), source=f"--config {args.config}")
+    for number, overrides in enumerate(overrides_from_args(args), start=1):
+        config = config.with_overrides_from_dict(overrides, source=f"--override #{number}")
     _apply_run_name(config, getattr(args, "run_name", ""))
     en.logger.info(f"🧩 Loaded the checkpoint's own config ~~<{sibling}>~~ (--config/--override on top).")
     return config
@@ -432,6 +564,45 @@ def train_task(extra_args: list[str]) -> None:
         _run_train_rsl_rl(config, checkpoint=checkpoint)
 
 
+class _LiveRewards(NamedTuple):
+    """Where ``eden inference --live_rewards`` serves its Viser viewer."""
+
+    port: int
+    host: str = "localhost"
+
+
+def _tcp_port(value: str) -> int:
+    """Parse a TCP port for argparse: an integer from 0 (the OS picks a free one) to 65535."""
+    port = int(value) if value.isdigit() else -1
+    if not 0 <= port <= 65535:
+        import argparse
+
+        raise argparse.ArgumentTypeError(f"{value!r} is not a TCP port; give an integer from 0 to 65535.")
+    return port
+
+
+def _no_active_reward_terms(config) -> str | None:
+    """Why ``config`` builds no reward term the viewer could plot, or None when it builds at least one.
+
+    Mirrors ``RewardManager._prepare_terms``, which builds every term (flat or inside a group) of nonzero weight.
+    """
+    from eden.options.managers.rewards import RewardGroupOptions
+
+    options = getattr(config, "reward_options", None)
+    if options is None:
+        return f"{type(config).__name__} has no reward_options"
+    weights = []
+    for key in options.term_keys():
+        entry = getattr(options, key)
+        group = entry.term_keys() if isinstance(entry, RewardGroupOptions) else None
+        weights += [getattr(entry, name).weight for name in group] if group is not None else [entry.weight]
+    if not weights:
+        return "reward_options declares no term"
+    if not any(weights):
+        return "every reward term has weight 0.0, and a weight-0 term is not built"
+    return None
+
+
 def inference_task(extra_args: list[str]) -> None:
     """``eden inference --task <name> --checkpoint <path> [task-mod flags]``.
 
@@ -462,6 +633,23 @@ def inference_task(extra_args: list[str]) -> None:
         argv=extra_args,
     )
     _add_shared_policy_cli_args(parser, command="inference")
+    parser.add_argument(
+        "--live_rewards",
+        "--live-rewards",
+        nargs="?",
+        const=8080,
+        type=_tcp_port,
+        metavar="PORT",
+        help="Open a Viser rollout with live reward plots, editable weights, and link impulses on PORT "
+        "(default 8080; 0 lets the OS pick a free one).",
+    )
+    parser.add_argument(
+        "--live_rewards_host",
+        default=None,
+        metavar="HOST",
+        help="Interface the --live_rewards viewer binds (default localhost). 0.0.0.0 serves every interface, "
+        "which lets anyone who can reach the port change weights and push links.",
+    )
     parser.add_argument(
         "--rec",
         action="store_true",
@@ -516,6 +704,10 @@ def inference_task(extra_args: list[str]) -> None:
         "Ignored by policies that don't take one; they use their default clip.",
     )
     args = parser.parse_args(extra_args)
+    if args.live_rewards is not None and not args.task:
+        parser.error("--live_rewards requires --task to supply the reward terms.")
+    if args.live_rewards_host is not None and args.live_rewards is None:
+        parser.error("--live_rewards_host only applies to the --live_rewards viewer; add --live_rewards [PORT].")
     if args.extension_policy:
         if args.checkpoint:
             parser.error("--policy and --checkpoint are mutually exclusive; 'eden deploy' supports both as slots.")
@@ -557,6 +749,21 @@ def inference_task(extra_args: list[str]) -> None:
         if args.rec:
             config.add_recording_camera()
 
+    live_rewards = None
+    if args.live_rewards is not None:
+        # Refused here, before the env and the policy are built, rather than when the viewer opens.
+        reason = _no_active_reward_terms(config)
+        if reason is not None:
+            parser.error(
+                f"--live_rewards plots reward terms, but task '{args.task}' has no active one: {reason}. "
+                "Pick a task with a nonzero-weight reward term, or drop --live_rewards."
+            )
+        live_rewards = _LiveRewards(port=args.live_rewards, host=args.live_rewards_host or "localhost")
+
+    loop_fn = _run_sim2sim_loop if args.run_async else _run_eval_loop
+    if live_rewards is not None:
+        loop_fn = partial(loop_fn, reward_plots=live_rewards)
+
     if args.extension_policy:
         _run_inference_policy(
             config,
@@ -569,7 +776,8 @@ def inference_task(extra_args: list[str]) -> None:
             motion_file=args.motion_file,
             clip_name=args.clip_name,
             base_command=tuple(args.base_command),
-            loop_fn=_run_sim2sim_loop if args.run_async else None,
+            loop_fn=loop_fn if args.run_async else None,
+            reward_plots=live_rewards,
         )
         return
 
@@ -590,18 +798,18 @@ def inference_task(extra_args: list[str]) -> None:
         record=args.rec,
         max_steps=args.steps,
         max_episodes=args.episodes,
-        loop_fn=_run_sim2sim_loop if args.run_async else None,
+        loop_fn=loop_fn,
     )
 
 
 def export_task(extra_args: list[str]) -> None:
-    """``eden export --task <name> --checkpoint <path> [--format onnx,jit] [--out DIR]``.
+    """``eden export --task <name> --checkpoint <path> [--format onnx] [--out DIR]``.
 
-    Writes the checkpoint's policy as a graph a runtime outside Eden can load (ONNX, TorchScript) and a
+    Writes the checkpoint's policy as an ONNX graph a runtime outside Eden can load and a
     ``policy_spec.json`` describing its observations, actions and control rate (:mod:`eden.learning.export`).
     The env is built from the checkpoint's own ``config.json``, as ``eden inference`` builds it, with one env in
     eval mode and without the event terms that would randomize what the spec records as nominal: the spec is read
-    off it, and every graph is checked against the policy on its observations.
+    off it, and the graph is checked against the policy on its observations.
     """
     from eden.learning.export import (
         EXPORT_FORMATS,
@@ -612,14 +820,15 @@ def export_task(extra_args: list[str]) -> None:
     from eden.tasks.parser import get_task_argparser, get_task_config_from_args
 
     parser = get_task_argparser(
-        description="Export a trained checkpoint's policy (ONNX / TorchScript) and its policy_spec.json "
-        "for a runtime outside Eden.",
+        description="Export a trained checkpoint's policy as ONNX and its policy_spec.json for a runtime outside Eden.",
         argv=extra_args,
     )
     parser.add_argument(
         "--format",
         default=",".join(EXPORT_FORMATS),
-        help=f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} (default: all of them).",
+        help=(
+            f"Comma-separated formats to write, from {', '.join(EXPORT_FORMATS)} (default: {','.join(EXPORT_FORMATS)})."
+        ),
     )
     parser.add_argument(
         "--out",
@@ -675,6 +884,7 @@ def export_task(extra_args: list[str]) -> None:
             "eden export reads rsl_rl checkpoints only: an rl_games checkpoint has no export hooks to build the "
             "graph from. Export it with rl_games' own tooling, or train the task with rsl_rl (its default runner)."
         )
+    _check_exportable_runner(config)
     config.env_options.num_envs = 1
     if hasattr(config.runner_options, "logger"):
         config.runner_options.logger = "tensorboard"  # never wandb-log an export
@@ -1300,13 +1510,8 @@ def deploy_task(extra_args: list[str]) -> None:
         config = _config_from_checkpoint(args) or get_task_config_from_args(args, run_name=args.run_name)
         if _is_rl_games(config):
             sys.exit("'eden deploy' currently supports rsl_rl checkpoints only.")
-        _strip_training_randomization(config)
-        config.env_options.num_envs = 1
-        config.env_options.episode_length_s = 1e9
-        if hasattr(config.runner_options, "logger"):
-            config.runner_options.logger = "tensorboard"
-        # The deploy config snapshot is saved inside _run_deploy, after the
-        # extension policies' command terms are merged in.
+        # _run_deploy strips the training randomization and sets one env. The deploy config snapshot is saved
+        # inside _run_deploy, after the extension policies' command terms are merged in.
     else:
         # Task-less deploy: the env is built from the env-owning extension policy's
         # own spec methods inside _run_deploy (_env_owning_slot).
@@ -2373,6 +2578,62 @@ def _warn_on_task_robot_gains(dep, pinned_robots: list[tuple[str, Any]]) -> None
             )
 
 
+def _checkpoint_trained_robots(checkpoints: list[str], entity_name: str, robot_options) -> list[tuple[str, Any]]:
+    """Each checkpoint's robot as its training ``config.json`` saved it, or why it cannot be read.
+
+    Every checkpoint slot runs at the deploy env robot's gains (:func:`_load_checkpoint_slots`), which are the
+    first checkpoint's own only when the env was built from its ``config.json`` without overrides. The
+    comparison is a diagnostic, so a config that does not load (a retired field, an unimportable task class, a
+    renamed entity) yields its error as a string for :func:`_warn_on_checkpoint_gains` to report; it never
+    stops a deploy that would otherwise run. A composite rig is skipped: :meth:`DeploymentBase.wire_gains`
+    reads no gains from one.
+    """
+    from eden.extensions.deployment.base import scene_entity_options
+    from eden.options.entities import CompositeEntityOptions
+    from eden.utils.configs import EdenConfig, saved_training_config
+
+    if isinstance(robot_options, CompositeEntityOptions):
+        return []
+    trained = []
+    for ckpt in checkpoints:
+        saved = saved_training_config(ckpt)
+        if saved is None:
+            trained.append((ckpt, None))
+            continue
+        try:
+            trained.append((ckpt, scene_entity_options(EdenConfig.load_from_file(saved).scene_options, entity_name)))
+        except Exception as exc:  # noqa: BLE001 -- reported by _warn_on_checkpoint_gains, see the docstring
+            trained.append((ckpt, f"{saved} did not load ({type(exc).__name__}: {exc})"))
+    return trained
+
+
+def _warn_on_checkpoint_gains(dep, trained_robots: list[tuple[str, Any]]) -> None:
+    """Warn for each checkpoint the deploy runs at other gains than its ``config.json`` says it trained at.
+
+    Silent for a checkpoint replayed from its own config. The others are an ``--extra_checkpoint`` trained at
+    other gains, a ``--config`` / ``--override`` that changed the robot's, and a checkpoint with no
+    ``config.json``, whose training gains are unknown.
+    """
+    import eden as en
+    from eden.utils.string import first_few
+
+    deployed = dep.wire_gains()
+    for ckpt, robot in trained_robots:
+        if robot is None or isinstance(robot, str):
+            why = "has no config.json beside it" if robot is None else f"has a config.json, but {robot}"
+            en.logger.warning(
+                f"[deploy] '{ckpt}' {why}, so the gains it was trained at are unknown; it runs at the --task robot's. "
+                "Check them against its training run before going live."
+            )
+            continue
+        for gain, joints in _differing_joints(dep.dofs_name, dep.wire_gains(robot), deployed, "deployed"):
+            en.logger.warning(
+                f"[deploy] '{ckpt}' runs at the --task robot's {gain}, not the one its config.json says it was "
+                f"trained at — {first_few(joints)}. To run it at its own, deploy it from its own config.json (no "
+                "--config / --override changing the robot), or give the task's robot those gains."
+            )
+
+
 def _warn_on_unswitchable_slot_gains(dep, slots: list[_DeploySlot]) -> None:
     """Warn for each slot whose gains the robot will not run, on a backend that cannot switch gains.
 
@@ -2382,7 +2643,7 @@ def _warn_on_unswitchable_slot_gains(dep, slots: list[_DeploySlot]) -> None:
     theirs once at connect or run their own loop, so one gain set runs whichever slot is active.
 
     Where the backend can say what that set is in a policy's units
-    (``DeploymentBase.programmed_gains``: Wuji Hand 2's MIT gains), every slot is compared with
+    (``DeploymentBase.programmed_gains``: Wuji Hand 2's MIT gains in joint space), every slot is compared with
     it, a lone one and the boot slot included. Where it cannot (XHand firmware units, Franka
     ``arm_stiffness``, Hand 1's position loop), the slots are compared with the boot slot, since
     of two slots trained at different gains at most one can run at its own.
@@ -2606,6 +2867,23 @@ def _check_deployable_runner(config) -> None:
         )
 
 
+def _check_exportable_runner(config) -> None:
+    """Exit, before anything is built, when the task's runner says its policy cannot be exported.
+
+    A runner named by import path may set ``export_unsupported`` to the reason: its inference policy reads something
+    an exported graph does not have (the SuperMimic policy reads the motion library). Without the attribute the
+    export goes ahead, as it does for the ConTrack runner.
+    """
+    from eden.envs.wrappers.rsl_rl_env import rsl_rl_runner_class
+
+    class_name = getattr(config.runner_options, "class_name", None) or "OnPolicyRunner"
+    if ":" not in class_name:
+        return
+    reason = getattr(rsl_rl_runner_class(class_name), "export_unsupported", None)
+    if reason:
+        sys.exit(f"{reason} Nothing was built.")
+
+
 def _load_checkpoint_slots(env, dep, checkpoints: list[str]) -> list[_DeploySlot]:
     """Load every checkpoint into an independent policy slot, *before* any hardware contact.
 
@@ -2695,6 +2973,7 @@ def _deploy_control_loop(
     import torch
 
     import eden as en
+    from eden.extensions.deployment.base import DeployStop
 
     active = 0
     en.logger.info(f"[deploy] Loaded {len(slots)} policy slot(s); boot-active: {slots[0].label}")
@@ -2756,6 +3035,11 @@ def _deploy_control_loop(
                 env.unwrapped.scene.visualizer.update()
     except KeyboardInterrupt:
         en.logger.info("[deploy] Interrupted — closing deployment.")
+    except DeployStop as exc:
+        # A backend's guard ended the run. Logged before close() for the reason SystemExit is, below: the
+        # operator needs the message, and the traceback lands after Genesis' teardown output.
+        en.logger.error(f"[deploy] Stopped: {exc} -- closing the deployment.")
+        raise
     except SystemExit as exc:
         # A slot refusing its own policy's action on the first control step
         # (:func:`_validate_step_action`). Logged here because ``sys.exit``'s own message
@@ -3036,7 +3320,7 @@ class _OperatorCommandReader:
         self._owns_term = owns_term
 
     @classmethod
-    def for_deploy(cls, env, entity_name: str, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
+    def for_deploy(cls, env, mode: str, term_name: str | None, ranges: dict, gamepad_layout: str):
         """Build a reader, or ``None`` when no operator device is in play."""
         if mode not in _DEVICE_VELOCITY_COMMANDS:
             return None
@@ -3079,6 +3363,42 @@ def _rig_option_kwargs(rig_opts: dict | None, deployment_cls: type, entity_name:
     return kwargs
 
 
+def _prepare_deploy_config(config) -> None:
+    """Make a task config a deploy config, in place: training randomization off, one env, no episode end.
+
+    In :func:`_run_deploy` rather than in its CLI caller, so a Python caller of ``_run_deploy`` gets it too: a
+    domain-randomization term left on can reach the robot (``RandomizeDofsPosOffset`` adds its draw to every
+    position target sent).
+    """
+    _strip_training_randomization(config)
+    config.env_options.num_envs = 1
+    config.env_options.episode_length_s = 1e9
+    if hasattr(config.runner_options, "logger"):
+        config.runner_options.logger = "tensorboard"
+
+
+def _check_rig_backend(deployment_cls: type | None, robot_options, entity_name: str) -> None:
+    """Refuse a caller's backend class that cannot drive a composite rig, before the policies are built.
+
+    A rig's deployment hands each part to that part's own backend (``CompositeDeployment.part_backends``), which a
+    single-robot backend has no way to do.
+    """
+    from eden.extensions.deployment.composite import CompositeDeployment
+    from eden.options.entities import CompositeEntityOptions
+
+    if (
+        deployment_cls is None
+        or not isinstance(robot_options, CompositeEntityOptions)
+        or issubclass(deployment_cls, CompositeDeployment)
+    ):
+        return
+    raise ValueError(
+        f"_run_deploy got deployment_cls={deployment_cls.__name__} for '{entity_name}', a composite rig "
+        f"({type(robot_options).__name__}). A rig deploys through CompositeDeployment or a subclass of it, which "
+        "runs each part on that part's own backend. Pass one of those, or leave deployment_cls unset."
+    )
+
+
 def _run_deploy(
     config,
     *,
@@ -3089,7 +3409,7 @@ def _run_deploy(
     gain_ramp_steps: int | None = None,
     base_policy: str = "none",
     base_command: tuple[float, float, float] = (0.0, 0.0, 0.0),
-    extension_policies: list[str] = (),
+    extension_policies: Sequence[str] = (),
     robot_name: str = "G1Dofs29",
     motion_file: str | None = None,
     estimate_lin_vel: bool = False,
@@ -3123,11 +3443,45 @@ def _run_deploy(
     mujoco_props: list[str] | None = None,
     imu_opts: dict | None = None,
     rig_opts: dict | None = None,
+    deployment_cls: type | None = None,
+    control_loop: Callable[..., None] | None = None,
 ) -> None:
+    """Build the deploy env, the deployment and the policy slots, then run the control loop.
+
+    ``deployment_cls`` replaces the backend that :func:`resolve_deployment_for` would pick for the robot; for a
+    composite rig it must be a :class:`CompositeDeployment` subclass. ``control_loop`` replaces
+    :func:`_deploy_control_loop` and is called with the same arguments. It then owns what that loop does at
+    either end. Before ``dep.connect()``, when ``dep.sends_command_gains``, it sets the boot slot's gains
+    (``dep.set_gains(*slots[0].gains, ramp_steps=0)``), so the robot is never commanded at others. After the last
+    step it calls ``dep.close()`` and ``operator.close()`` in a ``finally``; ``close()`` settles the robot,
+    restores the command terms the deployment substituted and flushes the debug record. This function does not
+    define connecting a deployment again after ``close()``. Both default to plain
+    ``eden deploy``. They let an application that drives the operator state machine itself, from a UI of its
+    own, reuse the env, slot and entity-swap wiring here.
+
+    A task ``config`` is made a deploy config in place (:func:`_prepare_deploy_config`) before anything else reads
+    it, so pass a copy to keep the caller's.
+    """
     import eden as en
-    from eden.extensions.deployment import DEPLOYMENT_REGISTRY, resolve_deployment_for
+    from eden.extensions.deployment import DEPLOYMENT_REGISTRY, DeploymentBase, resolve_deployment_for
     from eden.extensions.deployment.base import scene_entity_options
     from eden.options.entities import CompositeEntityOptions
+
+    if deployment_cls is not None and not (
+        isinstance(deployment_cls, type) and issubclass(deployment_cls, DeploymentBase)
+    ):
+        raise TypeError(
+            f"_run_deploy got deployment_cls={deployment_cls!r}; it takes a DeploymentBase subclass, the class "
+            "itself. For a DEPLOYMENT_REGISTRY key, pass DEPLOYMENT_REGISTRY.get(key)."
+        )
+    if mujoco and deployment_cls is not None:
+        raise ValueError(
+            f"_run_deploy got deployment_cls={deployment_cls.__name__} and mujoco=True; --mujoco picks the MuJoCo "
+            "backend itself, so the given class would not run. Pass one of them."
+        )
+
+    if config is not None:
+        _prepare_deploy_config(config)
 
     # In sim-to-sim mode the robot's physics run in-process, so the Genesis env is only
     # ever a state mirror; drive the viewer from the sim backend (MuJoCo's own window)
@@ -3185,6 +3539,7 @@ def _run_deploy(
     robot_options = getattr(scene_options, entity_name, None)
     if not isinstance(robot_options, CompositeEntityOptions):
         robot_options = scene_entity_options(scene_options, entity_name)
+    _check_rig_backend(deployment_cls, robot_options, entity_name)
 
     # Resolve each slot's pinned robot now, while the env still holds the sim entity: this calls
     # into policy code, and the deployment constructed below swaps that entity, after which a
@@ -3192,6 +3547,7 @@ def _run_deploy(
     # too, for the same reason.
     pinned_robots = [(label, cls.robot_options()) for label, cls in ext_specs]
     _check_pinned_gains(pinned_robots, robot_options)
+    trained_robots = _checkpoint_trained_robots(checkpoints, entity_name, robot_options)
 
     def _resolve_command_terms(label: str) -> list:
         terms = []
@@ -3235,9 +3591,13 @@ def _run_deploy(
         rig = isinstance(robot_options, CompositeEntityOptions)
         deployment_cls = DEPLOYMENT_REGISTRY.get("mujoco_composite_deployment" if rig else "mujoco_deployment")
         en.logger.info(f"[deploy] sim-to-sim via {deployment_cls.__name__} (robot binding overridden by --mujoco).")
-    else:
+    elif deployment_cls is None:
         deployment_cls = resolve_deployment_for(robot_options)
         en.logger.info(f"[deploy] Using {deployment_cls.__name__} for {type(robot_options).__name__}")
+    else:
+        en.logger.info(
+            f"[deploy] Using {deployment_cls.__name__} (given by the caller) for {type(robot_options).__name__}"
+        )
     # Backend-specific options are only accepted by the backends that declare them
     # (configure() rejects unknown params), so include them conditionally.
     configure_kwargs = dict(
@@ -3350,7 +3710,7 @@ def _run_deploy(
     # substituted, so the stick drives whichever slot is active rather than only the one
     # whose command lives on the env.
     operator = _OperatorCommandReader.for_deploy(
-        env.unwrapped, entity_name, velocity_command, plan.term_name, plan.ranges, gamepad_layout
+        env.unwrapped, velocity_command, plan.term_name, plan.ranges, gamepad_layout
     )
     ext_slots = [
         _extension_policy_slot(
@@ -3375,9 +3735,10 @@ def _run_deploy(
     slots = _order_policy_slots(ext_slots, ckpt_slots, has_base)
     if config is not None:
         _warn_on_task_robot_gains(dep, pinned_robots)
+    _warn_on_checkpoint_gains(dep, trained_robots)
     _warn_on_unswitchable_slot_gains(dep, slots)
 
-    _deploy_control_loop(env, dep, slots, entity_name, genesis_show_viewer, operator=operator)
+    (control_loop or _deploy_control_loop)(env, dep, slots, entity_name, genesis_show_viewer, operator=operator)
 
 
 def _route_backend_flag(
@@ -3458,6 +3819,24 @@ def _draw_motion_ghost(env, motion_manager, entity_name: str, prev_node):
     return env.draw_debug_spheres(poss, radius=_GHOST_SPHERE_RADIUS, color=_GHOST_COLOR)
 
 
+@contextmanager
+def _inference_step(env, reward_plots, *, pace=True):
+    if reward_plots is None:
+        yield env.step, lambda: 0.0
+        return
+
+    try:
+        from eden.extensions.visualization.reward_viewer import RewardViewer
+    except ModuleNotFoundError as exc:
+        if exc.name != "viser":
+            raise
+        raise ImportError(f"--live_rewards requires Viser. Install it with {install_hint('vis')}.") from exc
+
+    with closing(RewardViewer(env, host=reward_plots.host, port=reward_plots.port)) as viewer:
+        viewer.update()
+        yield partial(viewer.step, pace=pace), lambda: viewer.viewer_time
+
+
 def _run_inference_policy(
     config,
     policy_name: str,
@@ -3470,6 +3849,7 @@ def _run_inference_policy(
     motion_file: str | None,
     clip_name: str | None = None,
     base_command: tuple[float, float, float],
+    reward_plots: _LiveRewards | None = None,
     loop_fn=None,
 ) -> None:
     """Roll out a frozen extension policy in sim — no checkpoint, no hardware.
@@ -3491,7 +3871,8 @@ def _run_inference_policy(
     from tqdm import tqdm
 
     import eden as en
-    from eden.options.camera import CameraOptions, CamerasOptions
+    from eden.options.camera import CamerasOptions
+    from eden.utils.configs import default_recording_camera
 
     cls = _resolve_extension_policy(policy_name)
     cmd_options = _extension_command_options(cls, entity_name, motion_file, clip_name)
@@ -3515,13 +3896,7 @@ def _run_inference_policy(
         env = env_class_for_config(config).from_config(config, show_viewer=show_viewer, eval_mode=True)
         env.build()
     else:
-        cameras_options = (
-            CamerasOptions(
-                rec=CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=entity_name)
-            )
-            if record
-            else None
-        )
+        cameras_options = CamerasOptions(rec=default_recording_camera(entity_name)) if record else None
         env = _build_extension_env(cls, robot_name, entity_name, show_viewer, cmd_options, cameras_options)
 
     # Forward --clip_name to the policy instance using the same signal as the command term
@@ -3552,9 +3927,9 @@ def _run_inference_policy(
 
     obs, _ = env.reset()
     policy.reset()
-    with torch.no_grad():
+    with torch.no_grad(), _inference_step(env, reward_plots) as (step, _):
         for _ in tqdm(range(max_steps), desc="inference"):
-            obs, _, terminated, timeouts, _ = env.step(policy.step(obs))
+            obs, _, terminated, timeouts, _ = step(policy.step(obs))
             # Task envs terminate/auto-reset mid-run; rewind the policy's
             # per-env state (last-action buffers, gait phase, ...) to match.
             dones = terminated | timeouts
@@ -3777,24 +4152,21 @@ def _check_rsl_rl_algorithm(options) -> None:
     """
     import eden as en
     from eden.envs.wrappers.rsl_rl_env import import_class_path
-    from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version, translate_runner_dict
+    from eden.options.learning.rsl_rl.translate import translate_runner_dict
 
     algorithm = options.algorithm
-    name = algorithm.class_name
+    translated = translate_runner_dict(options.dict(), algorithm)
+    name = translated["algorithm"]["class_name"]
     if ":" in name:
         alg_cls = import_class_path(name, "runner_options.algorithm.class_name")[1]
         if alg_cls is None:
             raise ValueError(f"runner_options.algorithm.class_name={name!r}: no such attribute.")
-    elif detect_rsl_rl_major_version() >= 5:
+    else:
         from rsl_rl.utils import resolve_callable
 
         alg_cls = resolve_callable(name)
-    else:
-        return  # rsl-rl-lib < 5 resolves its bare names itself, from a differently shaped dict
     if en.distributed.is_distributed() and getattr(alg_cls, "distributed_unsupported", None):
         sys.exit(alg_cls.distributed_unsupported)
-    if detect_rsl_rl_major_version() < 5:
-        return
     from rsl_rl.algorithms import PPO, Distillation
 
     if not (isinstance(alg_cls, type) and issubclass(alg_cls, (PPO, Distillation))):
@@ -3803,7 +4175,7 @@ def _check_rsl_rl_algorithm(options) -> None:
         return
     accepted, required = _accepted_keywords(alg_cls)
     # What rsl_rl's ``PPO.construct_algorithm`` passes as keywords: the translated dict, less what it consumes itself.
-    passed = set(translate_runner_dict(options.dict(), algorithm)["algorithm"]) - {"class_name", "share_cnn_encoders"}
+    passed = set(translated["algorithm"]) - {"class_name", "share_cnn_encoders"}
     unknown = sorted(passed - accepted) if accepted is not None else []
     missing = sorted(required - passed - {"device", "multi_gpu_cfg"})
     if missing:
@@ -3845,7 +4217,8 @@ def _accepted_keywords(cls) -> tuple[set[str] | None, set[str]]:
 def _rsl_rl_env_and_runner(config, checkpoint: str | None, *, inference: bool = False, **env_kwargs):
     """The rsl_rl env wrapper and runner ``config.runner_options`` names: rsl_rl_flashsac's ``OffPolicyRunner`` for
     :class:`RslRlFlashSacRunnerOptions` (on a wrapper that also hands it the action bounds and the pre-reset
-    observation of timed-out envs), else rsl_rl's on-policy / distillation runner.
+    observation of timed-out envs), else the runner ``runner_options.class_name`` names
+    (:func:`~eden.envs.wrappers.rsl_rl_env.make_rsl_rl_runner`).
 
     ``inference`` builds a runner only to run the policy (no FlashSAC replay buffer); ``env_kwargs`` go to
     ``from_config``.
@@ -4092,6 +4465,7 @@ def _run_eval_loop(
     env,
     policy_fn,
     *,
+    reward_plots: _LiveRewards | None = None,
     record: bool = False,
     max_steps: int | None = None,
     max_episodes: int | None = None,
@@ -4110,9 +4484,9 @@ def _run_eval_loop(
     # rsl_rl env.reset() returns (obs, extras); rl_games returns just obs.
     reset_out = env.reset()
     obs = reset_out[0] if isinstance(reset_out, tuple) else reset_out
-    with torch.no_grad():
+    with torch.no_grad(), _inference_step(env, reward_plots) as (step, _):
         for _ in tqdm(range(step_budget), desc="inference"):
-            obs = env.step(policy_fn(obs))[0]
+            obs = step(policy_fn(obs))[0]
             metrics.update(env.unwrapped.reset_buf, env.unwrapped.metric_manager)
             if metrics.done:
                 break
@@ -4143,6 +4517,7 @@ def _run_sim2sim_loop(
     env,
     policy_fn,
     *,
+    reward_plots: _LiveRewards | None = None,
     record: bool = False,
     max_steps: int | None = None,
     max_episodes: int | None = None,
@@ -4226,7 +4601,9 @@ def _run_sim2sim_loop(
     n_stale = 0
     last_version = 0
     busy_time = 0.0
+    view = ExitStack()
     try:
+        step, viewer_time = view.enter_context(_inference_step(env, reward_plots, pace=False))
         # Wait for the first action before engaging the control loop — a
         # deployment doesn't start stepping before the policy produced a
         # target either.
@@ -4238,6 +4615,7 @@ def _run_sim2sim_loop(
         wall_start = time.perf_counter()
         for _ in tqdm(range(step_budget), desc="sim2sim"):
             t0 = time.perf_counter()
+            viewer_start = viewer_time()
             if shared["exc"] is not None:
                 raise shared["exc"]
             with lock:
@@ -4247,7 +4625,7 @@ def _run_sim2sim_loop(
                 n_stale += 1
             last_version = version
 
-            obs = env.step(action)[0]
+            obs = step(action)[0]
             with lock:
                 shared["obs"] = _clone_obs(obs)
                 obs_ready.set()
@@ -4259,16 +4637,17 @@ def _run_sim2sim_loop(
             if rec is not None:
                 rec.render_rgb()
 
-            elapsed = time.perf_counter() - t0
+            elapsed = time.perf_counter() - t0 - (viewer_time() - viewer_start)
             busy_time += elapsed
             if elapsed > control_dt:
                 n_overruns += 1
             else:
                 time.sleep(control_dt - elapsed)
-        wall_time = time.perf_counter() - wall_start
+        wall_time = time.perf_counter() - wall_start - viewer_time()
     finally:
         stop.set()
         worker.join(timeout=1.0)
+        view.close()
         if rec is not None:
             rec.stop_recording()
 

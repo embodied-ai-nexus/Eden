@@ -22,7 +22,7 @@ import math
 
 from eden import observations, terminations
 from eden.managers.terms.rewards.common import MetricReward
-from eden.options import ObservationGroupOptions
+from eden.options import CudaGraphOptions, ObservationGroupOptions
 from eden.options.entities import BoxOptions, PlaneOptions, SceneOptions
 from eden.options.managers.rewards import RewardGroupOptions
 from eden.options.robots.smpl_humanoid import PhcSmplHumanoid
@@ -147,7 +147,7 @@ def _rewards(torque_reduction_weight: float | None = None) -> RewardManagerOptio
     )
 
 
-@TASK_REGISTRY.register(name="assistmimic")
+@TASK_REGISTRY.register(name="assistmimic", tags=("motion_tracking",))
 class AssistMimicConfig(EdenRLConfig):
     """AssistMimic help-up on Inter-X with PHC's SMPL humanoid (no fingers)."""
 
@@ -167,6 +167,7 @@ class AssistMimicConfig(EdenRLConfig):
         enable_self_collision=True,
         enable_multi_contact=True,
         env_spacing=(5.0, 5.0),
+        cuda_graph_options=CudaGraphOptions(require_cuda=False),
     )
 
     scene_options: SceneOptions = SceneOptions(
@@ -203,7 +204,7 @@ BED_SIZE = (1.905, 0.9906, 0.42)
 BED_POS = (0.3, 0.19, 0.2286)
 
 
-@TASK_REGISTRY.register(name="assistmimic_bed")
+@TASK_REGISTRY.register(name="assistmimic_bed", tags=("motion_tracking",))
 class AssistMimicBedConfig(AssistMimicConfig):
     """AssistMimic's HHI-Assist task: helping a recipient out of bed (``env_im_hhi-assist.yaml``)."""
 

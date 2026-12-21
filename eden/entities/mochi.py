@@ -27,6 +27,7 @@ import eden as en
 from eden.entities.base import Entity
 from eden.entities.rigid import RigidEntity
 from eden.utils.assets import get_asset_path
+from eden.utils.misc import assert_unbuilt
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidLink
@@ -119,6 +120,10 @@ class MochiRigidEntity(RigidEntity):
     def _apply_constraint_sol_params(self) -> None:
         """No-op: penalty contact has no constraint-solver parameters (the options are rejected up front)."""
 
+    def _collision_mask_peers(self) -> list[str]:
+        """None: the MochiSolver filters every pair by its ``contype`` / ``conaffinity`` bits, with no local masks."""
+        return []
+
     def set_mass(self, mass):
         raise NotImplementedError(
             f"MochiRigidEntity '{self.name}': link masses are fixed at build by the MochiSolver. Set "
@@ -174,9 +179,19 @@ class MochiRigidEntity(RigidEntity):
             _, links_idx_local = self.find_named_links_idx_local(links, preserve_order=True)
         self._entity.set_contact_params(links_idx_local=links_idx_local, **params)
 
-    def set_friction(self, friction: float) -> None:
+    def set_friction(self, friction: float | torch.Tensor) -> None:
         """Set the Coulomb friction coefficient of every link."""
-        self._entity.set_friction(friction)
+        if isinstance(friction, torch.Tensor):
+            if friction.numel() != 1:
+                raise ValueError(
+                    f"MochiRigidEntity.set_friction expects a scalar float or 1-element tensor, got shape "
+                    f"{tuple(friction.shape)}: Mochi contact friction is shared across all environments rather "
+                    f"than batched per-env. Pass a single float or 0-D tensor instead."
+                )
+            value: float = float(friction.item())
+        else:
+            value = friction
+        self._entity.set_friction(value)
 
     def set_has_gravity(self, has_gravity: bool) -> None:
         """Switch gravity on or off for this body."""
@@ -221,8 +236,12 @@ class MochiSoftEntity(Entity):
 
     # ---- generic Entity interface --------------------------------------------------------------
 
-    def get_pos(self, envs_idx=None):
-        """Mean vertex position (unweighted centroid), shape ``(B, 3)``."""
+    def get_pos(self, envs_idx=None, *, relative: bool = False):
+        """Mean vertex position (unweighted centroid), shape ``(B, 3)``.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_pos")
         pos = self.get_vertex_positions()
         centroid = pos.mean(dim=1)
         return centroid if envs_idx is None else centroid[envs_idx]
@@ -234,8 +253,12 @@ class MochiSoftEntity(Entity):
         vel = self.get_vertex_velocities().mean(dim=1)
         return vel if envs_idx is None else vel[envs_idx]
 
-    def get_quat(self, envs_idx=None):
-        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation."""
+    def get_quat(self, envs_idx=None, *, relative: bool = False):
+        """Identity quaternion (wxyz) for every env, shape ``(B, 4)``: a soft body has no rigid orientation.
+
+        ``relative`` must be False (see :meth:`~eden.entities.base.Entity._reject_relative`).
+        """
+        self._reject_relative(relative, "get_quat")
         if self._identity_quat is None or self._identity_quat.shape[0] != self._env.num_envs:
             self._identity_quat = (
                 torch.tensor([1.0, 0.0, 0.0, 0.0], device=self.device).expand(self._env.num_envs, -1).contiguous()
@@ -261,13 +284,23 @@ class MochiSoftEntity(Entity):
 
     def set_com_offset(self, offset, envs_idx=None):
         """Translate the body by an offset of its rest positions, shape ``(3,)`` or ``(B, 3)``."""
-        offset = torch.as_tensor(offset)
-        if offset.shape[-1] != 3 or offset.ndim > 2 or (offset.ndim == 2 and offset.shape[0] == self.n_vertices):
+        init_positions = torch.as_tensor(self.init_positions, dtype=gs.tc_float, device=self.device)
+        offset = torch.as_tensor(offset, dtype=gs.tc_float, device=self.device)
+        expected_envs = (
+            self._env.num_envs if envs_idx is None else len(self._entity._solver._sim.sanitize_envs_idx(envs_idx))
+        )
+        looks_like_vertices = (
+            offset.ndim == 2 and offset.shape[0] == self.n_vertices and self.n_vertices != expected_envs
+        )
+        if offset.ndim not in (1, 2) or offset.shape[-1] != 3 or looks_like_vertices:
             raise ValueError(
                 f"set_com_offset expects (3,) or (num_envs, 3); got {tuple(offset.shape)}. For absolute "
                 f"per-vertex positions (vertex dim {self.n_vertices}) use set_vertex_positions()."
             )
-        self._entity.set_position(offset, envs_idx=envs_idx)
+        # Forward explicit per-vertex positions: (3,) -> (n_vertices, 3), (B, 3) -> (B, n_vertices, 3).
+        # Passing raw 2D offsets to `_entity.set_position` would misread a (B, 3) offset as per-vertex
+        # positions whenever B == n_vertices (e.g. num_envs == n_vertices or len(envs_idx) == n_vertices).
+        self._entity.set_position(init_positions + offset.unsqueeze(-2), envs_idx=envs_idx)
 
     def set_vertex_positions(self, pos, envs_idx=None):
         """Set absolute world vertex positions, shape ``(n_vertices, 3)`` or ``(B, n_vertices, 3)``."""
@@ -440,7 +473,7 @@ class MochiSoftEntity(Entity):
 
     # ---- pre-build-only ------------------------------------------------------------------------
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def attach_to_link(
         self, entity: MochiRigidEntity, link_name: str, verts_idx, stiffness: float = 1e6, damping: float = 0.0
     ) -> None:
@@ -467,7 +500,7 @@ class MochiSoftEntity(Entity):
         self._require_added("attach_to_link")
         self._entity.attach_to_link(entity.get_link(link_name), verts_idx, stiffness=stiffness, damping=damping)
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def set_rest_positions(self, positions) -> None:
         """Move the body's rest geometry before the scene is built (pre-build only).
 
@@ -502,7 +535,7 @@ class MochiSoftEntity(Entity):
         self._entity.init_positions = positions
         self._rest_positions_moved = True
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def set_visual_mesh(self, file: str, pos=(0.0, 0.0, 0.0), euler=(0.0, 0.0, 0.0), scale: float = 1.0) -> None:
         """Skin a detailed render mesh onto the simulation tetrahedra (solids only, pre-build only).
 
@@ -535,7 +568,7 @@ class MochiSoftEntity(Entity):
             )
         self._entity.set_visual_mesh(file=get_asset_path(file), pos=pos, euler=euler, scale=scale)
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def set_contact_skin(self, file: str, pos=(0.0, 0.0, 0.0), euler=(0.0, 0.0, 0.0), scale: float = 1.0) -> None:
         """Carry this solid's contact samples on a detailed triangle surface (solids only, pre-build only).
 

@@ -5,7 +5,8 @@
 # (quadrants) and hosted on Genesis.
 # SPDX-License-Identifier: Apache-2.0
 import os
-from typing import NamedTuple
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
 
 import genesis as gs
 import genesis.utils.element as eu
@@ -14,7 +15,7 @@ import genesis.utils.mesh as mu
 import numpy as np
 import torch
 import trimesh
-from genesis.engine.entities.base_entity import Entity
+from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.utils.misc import tensor_to_array
 
 from eden.engine.solvers.mochi import materials as mochi_materials
@@ -22,6 +23,12 @@ from eden.engine.solvers.mochi.mochi_entity import filter_entity_contacts
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.engine.solvers.mochi.states import MochiSoftEntityState
 from eden.engine.solvers.mochi.vis_geom import MochiVisGeom
+
+if TYPE_CHECKING:
+    from genesis.engine.scene import Scene
+
+    from eden.engine.solvers.mochi.mochi_solver import MochiSolver
+    from eden.engine.solvers.mochi.specs import MochiSoftSpec
 
 TET_NODE_FORMAT = ".node"
 TET_VTK_FORMAT = ".vtk"
@@ -146,6 +153,17 @@ def embed_in_tets(points, verts, tets):
     return elems_idx, bary
 
 
+@dataclass
+class MochiSoftEntityDescription(EntityDescription):
+    """Describe one deformable Mochi body by its spec and resolved surface alone.
+
+    genesis-world creates every entity from a description, which for its own deformables also holds the meshes their
+    resolution derives, so that a scene file rebuilds them without reading an asset. A Mochi body still derives its
+    mesh as it is created (``MochiSoftEntity.sample``), and the MochiSolver refuses ``scene.export``, so the
+    description holds nothing more.
+    """
+
+
 class MochiSoftEntity(Entity):
     """
     Deformable body simulated by the MochiSolver: a tetrahedral mesh (`materials.Elastic`), a thin shell made of the
@@ -158,34 +176,35 @@ class MochiSoftEntity(Entity):
     the centerline and renders as a tube.
     """
 
+    _description_cls = MochiSoftEntityDescription
+
     def __init__(
         self,
-        scene,
-        solver,
-        material,
-        morph,
-        surface,
-        idx,
-        idx_in_solver,
-        v_start,
-        vvert_start,
-        vface_start,
-        name=None,
+        scene: "Scene",
+        solver: "MochiSolver",
+        desc: MochiSoftEntityDescription,
+        idx: int,
+        idx_in_solver: int,
+        v_start: int,
+        vvert_start: int,
+        vface_start: int,
     ):
-        self._is_shell = isinstance(material, mochi_materials.Shell)
-        self._is_rod = isinstance(material, mochi_materials.Rod)
-        if self._is_rod != isinstance(morph, Rod):
+        spec: MochiSoftSpec = desc.spec
+        self._is_shell = isinstance(spec.material, mochi_materials.Shell)
+        self._is_rod = isinstance(spec.material, mochi_materials.Rod)
+        if self._is_rod != isinstance(spec.morph, Rod):
             gs.raise_exception(
                 "A `Rod` morph (eden.engine.solvers.mochi.morphs) requires a `Rod` material "
                 "(eden.engine.solvers.mochi.materials), and conversely."
             )
-        super().__init__(idx, scene, morph, solver, material, surface, name=name)
+        super().__init__(idx, scene, solver, desc)
         self._idx_in_solver = idx_in_solver
         self._v_start = v_start
         self._vvert_start = vvert_start
         self._vface_start = vface_start
         self._attachments = []
         self._contact_skin = None
+        self._shell_density = None
 
         self.sample()
 
@@ -203,12 +222,8 @@ class MochiSoftEntity(Entity):
         if self._is_rod:
             return "rod"
         prefix = "shell" if self._is_shell else "soft"
-        if isinstance(morph, gs.morphs.Box):
-            return f"{prefix}_box"
-        if isinstance(morph, gs.morphs.Sphere):
-            return f"{prefix}_sphere"
-        if isinstance(morph, gs.morphs.Cylinder):
-            return f"{prefix}_cylinder"
+        if isinstance(morph, gs.morphs.Primitive):
+            return f"{prefix}_{morph._identifier()}"
         if isinstance(morph, gs.morphs.Mesh):
             return f"{prefix}_{os.path.splitext(os.path.basename(morph.file))[0]}"
         return f"{prefix}_body"
@@ -392,8 +407,12 @@ class MochiSoftEntity(Entity):
     # ---------------------------------------- io ----------------------------------------
     # ------------------------------------------------------------------------------------
 
+    def _build(self) -> None:
+        """Mark the entity built, which the MochiSolver does once the arrays of the deformable bodies exist."""
+        self._is_built = True
+
     def get_state(self):
-        state = MochiSoftEntityState(self, self._sim.cur_step_global)
+        state = MochiSoftEntityState(self, self._solver.sim.cur_step_global)
         self._solver.get_soft_entity_state(self, state.pos, state.vel)
         return state
 
@@ -416,7 +435,7 @@ class MochiSoftEntity(Entity):
         damping : float, optional
             Damping d on the violation rate, adding 1/2 (d / dt) |c - c_stage_start|^2 per stage. Defaults to 0.
         """
-        if self.is_built:
+        if self._is_built:
             gs.raise_exception("Attachments must be registered before the scene is built.")
         verts_idx = np.unique(np.asarray(verts_idx, dtype=gs.np_int).reshape((-1,)))
         if len(verts_idx) == 0 or verts_idx[0] < 0 or verts_idx[-1] >= self.n_vertices:
@@ -458,6 +477,31 @@ class MochiSoftEntity(Entity):
             ]
         )
 
+    def set_shell_density(self, density):
+        """Set mass per area in kg/m² in shell triangle order before build. Elasticity stays unchanged."""
+        if not self._is_shell:
+            raise ValueError(
+                f"Only shell entities support set_shell_density(), got material {type(self.material).__name__}."
+            )
+        if self._is_built:
+            raise ValueError("Set shell density before building the scene (entity is already built).")
+        values = np.asarray(density, dtype=gs.np_float)
+        if values.shape != (self.n_elements,) or not np.isfinite(values).all() or (values <= 0).any():
+            raise ValueError(
+                f"Expected one finite positive areal density per shell triangle with shape ({self.n_elements},), "
+                f"got shape {values.shape}."
+            )
+        self._shell_density = values.copy()
+
+    @property
+    def shell_density(self):
+        """Triangle areal densities, defaulting to the shell material."""
+        if not self._is_shell:
+            raise ValueError(f"Only shells have triangle areal densities, got material {type(self.material).__name__}.")
+        if self._shell_density is None:
+            return np.full(self.n_elements, self.material.areal_density, dtype=gs.np_float)
+        return self._shell_density.copy()
+
     def set_contact_skin(self, file, pos=(0.0, 0.0, 0.0), euler=(0.0, 0.0, 0.0), scale=1.0):
         """Carry the contact samples of this solid on a triangle surface embedded in its simulation tetrahedra.
 
@@ -493,7 +537,7 @@ class MochiSoftEntity(Entity):
 
     def _load_embedded_mesh(self, file, pos, euler, scale, kind):
         """Load a triangle mesh and place it in the frame of the simulation mesh (see `set_visual_mesh`)."""
-        if self.is_built:
+        if self._is_built:
             gs.raise_exception(f"The {kind} must be set before the scene is built.")
         if self._is_shell or self._is_rod:
             gs.raise_exception(f"Only solid (tetrahedral) entities can carry an embedded {kind}.")
@@ -618,6 +662,10 @@ class MochiSoftEntity(Entity):
         return self._idx_in_solver
 
     @property
+    def idx_local(self):
+        return self._idx_in_solver
+
+    @property
     def is_shell(self):
         return self._is_shell
 
@@ -718,5 +766,8 @@ class MochiSoftEntity(Entity):
         if self._is_rod:
             return self.material.resolve(self.rod_radius)["linear_density"] * self.length
         if self._is_shell:
-            return self.material.areal_density * self.area
+            if self._shell_density is None:
+                return self.material.areal_density * self.area
+            a, b, c = self.init_positions[self.elems].transpose(1, 0, 2)
+            return float(self._shell_density @ np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2)
         return self.material.rho * self.volume

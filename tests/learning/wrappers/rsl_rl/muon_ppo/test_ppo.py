@@ -6,15 +6,12 @@ import pytest
 import torch
 from tensordict import TensorDict
 
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version
 from tests.support.simba import NUM_ACTIONS, group_obs, runner_dict, simba_models
-
-pytestmark = pytest.mark.skipif(detect_rsl_rl_major_version() < 5, reason="MuonPPO needs rsl-rl-lib >= 5")
 
 
 def _muon_ppo(obs: TensorDict, num_steps: int = 4, **alg_overrides):
     from rsl_rl.storage import RolloutStorage
-    from tests.support.rsl_rl import resolve_class
+    from rsl_rl.utils import resolve_class
 
     actor, critic = simba_models(obs)
     alg_cls, alg_kwargs = resolve_class({**runner_dict()["algorithm"], **alg_overrides})
@@ -34,7 +31,7 @@ def _collect(alg, obs: TensorDict, num_steps: int = 4) -> None:
 
 
 def test_the_option_class_name_resolves_to_the_algorithm():
-    from tests.support.rsl_rl import resolve_class
+    from rsl_rl.utils import resolve_class
 
     from eden.learning.wrappers.rsl_rl.muon_ppo.ppo import MUON_PPO_CLASS_NAME, MuonPPO
 
@@ -69,7 +66,8 @@ def test_a_ppo_update_moves_both_optimizers_parameters_and_logs_explained_varian
     alg = _muon_ppo(obs, num_mini_batches=2, num_learning_epochs=1)
     before = {n: p.detach().clone() for n, p in [*alg.actor.named_parameters(), *alg.critic.named_parameters()]}
     _collect(alg, obs)
-    losses = alg.update()
+    losses, stats = alg.update()
+    assert isinstance(stats, dict)
     assert {"value", "surrogate", "entropy", "explained_variance"} <= set(losses)
     after = dict([*alg.actor.named_parameters(), *alg.critic.named_parameters()])
     moved = {n for n, p in after.items() if not torch.equal(p.detach(), before[n])}

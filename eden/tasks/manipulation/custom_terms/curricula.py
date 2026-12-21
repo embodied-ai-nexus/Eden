@@ -63,6 +63,9 @@ class GoalRangeCurriculum(CurriculumTerm):
     easy_center: tuple[float, float, float] | None = None
 
     _BASE_NUM_ENVS = 4096
+    #: The command's goal axes, each sampled from ``<axis>_range``: :meth:`_apply_level` writes and
+    #: :meth:`controlled_fields` declares from this one list.
+    _AXES = ("x", "y", "z")
 
     @classmethod
     def configure(cls, **kwargs) -> CurriculumTermOptions:
@@ -82,7 +85,7 @@ class GoalRangeCurriculum(CurriculumTerm):
         self._cmd = self._env.command_manager.get_term(self.command_name)
         self._obj = self._env.entities[self.object_name]
         # Configured ranges are the full targets to expand toward.
-        self._full = (tuple(self._cmd.x_range), tuple(self._cmd.y_range), tuple(self._cmd.z_range))
+        self._full = tuple(tuple(getattr(self._cmd, f"{axis}_range")) for axis in self._AXES)
         self._reached = torch.zeros(n, dtype=torch.bool, device=dev)
         self._goal_ema = torch.tensor(0.0, device=dev)
         self._level = torch.tensor(float(self.level_init), device=dev)
@@ -90,12 +93,13 @@ class GoalRangeCurriculum(CurriculumTerm):
         self._win = max(1.0, self.ema_window * n / self._BASE_NUM_ENVS)
         self._apply_level(float(self._level))
 
+    def controlled_fields(self) -> frozenset[tuple[str, str, str]]:
+        """The command's x/y/z goal sampling ranges, which the level interpolates."""
+        return frozenset(("command", self.command_name, f"{axis}_range") for axis in self._AXES)
+
     def _apply_level(self, level: float) -> None:
-        (fx, fy, fz) = self._full
-        (cx, cy, cz) = self.easy_center
-        self._cmd.x_range = (cx + (fx[0] - cx) * level, cx + (fx[1] - cx) * level)
-        self._cmd.y_range = (cy + (fy[0] - cy) * level, cy + (fy[1] - cy) * level)
-        self._cmd.z_range = (cz + (fz[0] - cz) * level, cz + (fz[1] - cz) * level)
+        for axis, (low, high), center in zip(self._AXES, self._full, self.easy_center):
+            setattr(self._cmd, f"{axis}_range", (center + (low - center) * level, center + (high - center) * level))
 
     def compute(self, *args, **kwargs) -> dict:
         env = self._env
@@ -104,22 +108,21 @@ class GoalRangeCurriculum(CurriculumTerm):
         done = env.episode_length_buf == 0
         # On the device throughout, every step, as `torch.where` over "did any episode end": gating on
         # `done.any()`, gathering the ended envs through the mask or reading the EMA back would each be a
-        # GPU->CPU sync. The float64 casts reproduce the rounding of the same update computed with
-        # Python floats (float32 where it touches the tensors).
+        # GPU->CPU sync. Keep everything in float32 (exact for counts up to 2**24 and supported on MPS).
         n_done = done.sum()
         has_done = n_done > 0
-        succ_mean = (self._reached & done).sum().to(torch.float32) / n_done.clamp(min=1).to(torch.float32)
-        w = (n_done.double() / self._win).clamp(max=1.0).float()
+        n_done_f = n_done.to(torch.float32)
+        succ_mean = (self._reached & done).sum().to(torch.float32) / n_done_f.clamp(min=1.0)
+        w = (n_done_f / self._win).clamp(max=1.0)
         self._goal_ema = torch.where(has_done, torch.lerp(self._goal_ema, succ_mean, w), self._goal_ema)
         self._primed = self._primed | has_done
-        frac = n_done.double() / float(env.num_envs)
-        ema = self._goal_ema.double()
-        up = (self._level + (self.step_up * frac).float()).clamp(max=1.0)
-        down = (self._level - (self.step_down * frac).float()).clamp(min=0.0)
+        frac = n_done_f / float(env.num_envs)
+        up = (self._level + self.step_up * frac).clamp(max=1.0)
+        down = (self._level - self.step_down * frac).clamp(min=0.0)
         self._level = torch.where(
-            has_done & (ema > self.advance_thresh),
+            has_done & (self._goal_ema > self.advance_thresh),
             up,
-            torch.where(has_done & (ema < self.retreat_thresh), down, self._level),
+            torch.where(has_done & (self._goal_ema < self.retreat_thresh), down, self._level),
         )
         # The one sync left: the command samples from Python-float ranges.
         self._apply_level(float(self._level))

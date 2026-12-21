@@ -16,10 +16,10 @@ from genesis.engine.solvers.rigid.abd.forward_kinematics import (
     func_COM_root,
     func_forward_kinematics_root,
     func_forward_velocity_root,
-    func_update_geom_aabbs,
     func_update_geoms_root,
 )
-from genesis.utils import array_class
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.utils.data import eoa
 
 
 @qd.func
@@ -44,9 +44,9 @@ def func_joint_q_end(q_start, joint_type):
 @qd.func
 def func_forward_kinematics_env(
     i_b: int,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
     with_velocity: qd.template(),
 ):
@@ -67,11 +67,42 @@ def func_forward_kinematics_env(
         )
 
 
+@qd.func
+def func_update_geom_aabbs(
+    geoms_init_AABB: qd.Tensor, dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()
+):
+    """Fit the world-frame axis-aligned bounding box (AABB) of every geom in every environment.
+
+    A geom of a heterogeneous variant that the environment does not carry gets an empty box, which overlaps nothing and
+    drops out of any union of boxes. Genesis fits each box as it places its geom since
+    https://github.com/Genesis-Embodied-AI/genesis-world/pull/3773, which `func_update_geoms_root` does for the movable
+    geoms alone; this refits every geom at once, as Genesis' own `func_update_geom_aabbs` did until then.
+    """
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.aabb_min))):
+        i_l = dyn_info.geoms.link_idx[i_g]
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        is_carried = dyn_info.links.geom_start[I_l] <= i_g < dyn_info.links.geom_end[I_l]
+
+        lower = gu.qd_vec3(qd.math.inf)
+        upper = gu.qd_vec3(-qd.math.inf)
+        if is_carried:
+            g_pos = dyn_state.geoms.pos[i_g, i_b]
+            g_quat = dyn_state.geoms.quat[i_g, i_b]
+            for i_corner in qd.static(range(8)):
+                corner_pos = gu.qd_transform_by_trans_quat(geoms_init_AABB[i_g, i_corner], g_pos, g_quat)
+                lower = qd.min(lower, corner_pos)
+                upper = qd.max(upper, corner_pos)
+
+        dyn_state.geoms.aabb_min[i_g, i_b] = lower
+        dyn_state.geoms.aabb_max[i_g, i_b] = upper
+
+
 @qd.kernel(fastcache=True)
 def kernel_update_geom_aabbs(
-    geoms_init_AABB: array_class.GeomsInitAABB,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    geoms_init_AABB: qd.Tensor,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
     func_update_geom_aabbs(geoms_init_AABB, dyn_state, dyn_info, rigid_config)
@@ -80,10 +111,10 @@ def kernel_update_geom_aabbs(
 @qd.kernel
 def kernel_update_kinematics(
     envs_idx: qd.types.ndarray(),
-    geoms_init_AABB: array_class.GeomsInitAABB,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    geoms_init_AABB: qd.Tensor,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
     for i_b_ in range(envs_idx.shape[0]):
@@ -96,42 +127,31 @@ def kernel_update_kinematics(
 def func_update_kinematics(
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    geoms_init_AABB: array_class.GeomsInitAABB,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
     with_velocity: qd.template(),
 ):
     """Link poses, motion subspaces, geom poses and bounds of the environments of a list (joint-space velocities on
-    request); one thread per environment for the kinematic chain, one per geom for the bounds.
+    request), one thread per environment.
+
+    Genesis fits the bounding box of every geom it moves as it places it (genesis-world#3773), and a fixed geom does
+    not move within a step, so no refit follows (:func:`func_update_geom_aabbs` refits every geom after a pose is set
+    from outside the step).
     """
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_slot in range(n_envs[None]):
         i_b = envs[i_slot]
         func_forward_kinematics_env(i_b, dyn_state, dyn_info, rigid_info, rigid_config, with_velocity)
-    n_geoms = dyn_state.geoms.pos.shape[0]
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g, i_slot in qd.ndrange(n_geoms, n_envs[None]):
-        i_b = envs[i_slot]
-        g_pos = dyn_state.geoms.pos[i_g, i_b]
-        g_quat = dyn_state.geoms.quat[i_g, i_b]
-        lower = gu.qd_vec3(qd.math.inf)
-        upper = gu.qd_vec3(-qd.math.inf)
-        for i_corner in qd.static(range(8)):
-            corner_pos = gu.qd_transform_by_trans_quat(geoms_init_AABB[i_g, i_corner], g_pos, g_quat)
-            lower = qd.min(lower, corner_pos)
-            upper = qd.max(upper, corner_pos)
-        dyn_state.geoms.aabb_min[i_g, i_b] = lower
-        dyn_state.geoms.aabb_max[i_g, i_b] = upper
 
 
 @qd.kernel(fastcache=True)
 def kernel_update_geoms(
     envs_idx: qd.types.ndarray(),
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
     force_update_all_geoms: qd.template(),
 ):

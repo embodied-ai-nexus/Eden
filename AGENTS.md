@@ -9,6 +9,7 @@ Robotics RL simulation framework built on Genesis. Vectorized environments for r
 - Use `uv run` for all Python execution (scripts, tests, linting).
 - Always use absolute imports in non-`__init__.py` modules (`from eden.managers.reward_manager import ...`, not relative). Relative imports are fine in `__init__.py` for package re-exports.
 - Circular imports are broken with `TYPE_CHECKING` guards, and managers import lazily inside `_load_managers()` — keep both patterns when adding a manager or a heavy import.
+- **Preflight first**: before debugging env, version, renderer, GPU, or offline-asset failures, run `uv run eden doctor [--task <name>] [--renderer <name>] [--offline] [--cpu] --json` (read-only, never initializes Genesis or downloads). Pass `--result-json [PATH]` to `eden list`, `smoke`, `audit`, `doctor`, or `examples list/smoke` for a uniform JSON envelope with `status`, `reason_code`, and `next_actions` (logs stay on `stderr`).
 - **Testing**: tests mirror `eden/` (`tests/<path>/test_<module>.py`) and are Detroit style — real options, managers, entities and built envs, test doubles only at hardware/network/clock boundaries → `docs/guides/testing.md`. Run per-file: `uv run pytest tests/<path>/test_X.py`.
 - **Geometry / quaternion / frame math**: import the helpers, never re-implement them at the call site. Prefer a `genesis.utils.geom` function with an exact torch equivalent; `eden.utils.geom` re-exports that quaternion/pose-transform family as the same objects and adds the rest (`quat_mul`, `subtract_frame_transforms`, …). If an op is missing from both, add it to `eden.utils.geom` and pin it in `tests/utils/test_geom.py` — do not inline a one-off. `genesis.utils.geom`'s numba/numpy-only converters are not torch drop-ins.
 
@@ -48,6 +49,8 @@ export LD_LIBRARY_PATH="$(ls -d .venv/lib/python*/site-packages/nvidia/*/lib | p
 # Assets download on first use into ~/.cache/eden/assets, which on a cluster is often a small home quota or a
 # node-local disk (every node then fetches its own copy). Site-specific: a shared filesystem with tens of GB free.
 export EDEN_ASSETS_DIR=/shared/$USER/eden_assets
+# torch.compile's caches default to /tmp, which each node has to itself. Site-specific: a shared filesystem.
+export TORCHINDUCTOR_CACHE_DIR=/shared/$USER/torch_compile/inductor TRITON_CACHE_DIR=/shared/$USER/torch_compile/triton
 
 # Several nodes: node 0 hosts the rendezvous store, on a port below the ephemeral range derived from the job id.
 export RDZV_ENDPOINT="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1):$((20000 + SLURM_JOB_ID % 10000))"
@@ -88,7 +91,7 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Training runs, checkpoints, custom RL algorithms and where they live (`eden/learning/wrappers/<library>/<algorithm>`, never `examples/`), console log theme | `docs/guides/training-runs.md` |
 | Training with another RL library — `gym.make_vec("Eden/<task>")`, the SB3 / skrl wrappers (one shared `VecEnvMixin`), CleanRL | `docs/guides/rl-libraries.md` |
 | Porting a frozen policy from another stack | `docs/guides/policy-porting.md` |
-| Exporting a trained policy for a runtime outside Eden (`eden export`: ONNX / TorchScript + `policy_spec.json`) | `docs/guides/policy-export.md` |
+| Exporting a trained policy for a runtime outside Eden (`eden export`: ONNX + `policy_spec.json`) | `docs/guides/policy-export.md` |
 | Genesis sensors upstream doesn't ship (`eden/engine/`), and where a non-upstream solver goes instead | `docs/guides/engine-addons.md` |
 | Scripted, demo-like demonstration datasets (`eden datagen`, OCBench port) | `docs/guides/scripted-demos.md` |
 | Multi-GPU training / deployment (hardware and MuJoCo sim-to-sim) | `docs/guides/ddp.md`, `docs/guides/deployment.md` (per-robot setup: `docs/guides/deployment-hardware.md`) |
@@ -104,11 +107,17 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Camera recording contract | `Camera.start_recording` in `eden/entities/camera.py` |
 | Painting task state the scene doesn't render (ink, marks) onto a camera's frames | module docstring of `eden/entities/camera_overlays.py` |
 | Writing and running examples | `examples/AGENTS.md` |
+| Preflight diagnostics (`eden doctor`) and uniform `--result-json` CLI envelopes | `eden/utils/doctor.py`, `eden/utils/cli/result.py` |
+| Checking a robot, object, or composite rig for physics problems (`eden audit [--assembled]`: mass, armature fill, limits, welds, covers, self-contact, settle, hold) | `docs/reference/cli.md` ("eden audit"), `eden/utils/asset_audit.py` |
+| Headless 2-frame Nyx moving-image smoke probe (subprocess stage capture, blank/static frame detection) | `eden/utils/nyx_smoke.py`, `examples/recipes/rendering/minimal_nyx.py` |
+| Named-entity stage contact-pair diagnostics and counterfactual replay (`StageDiagnosticRecorder`, `replay_visual`, `reexecute_stage`) | `eden/utils/stage_replay.py` |
+| Auditable episode provenance linked from `run.json` (`EpisodeProvenanceTracker`, `evaluate_unassisted_claim`, `write_episode_record`) | `eden/utils/episode_provenance.py`, `eden/utils/run_manifest.py` |
+| Robot workflows as agent skills: staged iteration, RL task authoring, scripted manipulation, MuJoCo sim-to-sim gate, hardware bring-up, asset audit | `.agents/skills/eden-{iterate,rl-task,manipulation,sim2sim,hardware-bringup,asset-audit}/SKILL.md` (plain Markdown; any agent can read them) |
 
 Three facts worth having before you open any of them:
 
 - **Config ↔ env pairing.** `EdenConfig`→`EnvBase`, `EdenRLConfig`→`RLEnvBase`, `EdenMimicConfig`→`MimicRLEnvBase`, and the leaf must match — a mismatch raises `TypeError` (e.g. `RLEnvBase.from_config(mimic_cfg)` would otherwise build with no motion reference). Construct with `from_config` (not `from_cfg`); use `env_class_for_config(cfg).from_config(cfg)` when the class isn't statically known. The env classes **construct only** — call `build()` and `reset()` yourself; the training wrappers (`RslRlVecEnvWrapper`, `RlGamesVecEnvWrapper`) build and reset inside `from_config`. → `docs/guides/environments.md`
-- **Task configs** follow `eden/tasks/benchmark/reacher/config.py`. Tasks self-register with `@TASK_REGISTRY.register()` at the definition site; there is no central index to update.
+- **Task configs** follow `eden/tasks/benchmark/reacher/config.py`. Tasks self-register with `@TASK_REGISTRY.register()` at the definition site; there is no central index to update. A built-in task passes `tags=` (keys of `TASK_TAGS`) and gets a row in a family table of `docs/tasks/index.md` matching one of its tags; `tests/tasks/test_init.py` checks both.
 - **Terms are resolved by registry key, never by object identity.** A class term that was never `@REGISTRY.register()`-ed configures fine, then fails to build. The key is always `to_snake_case(__name__)`, so a term registry's `register()` takes no `name=` — rename the term to change its key. (Asset/robot/task registries are looked up only by key, so `name=` there is a normal alias.)
 
 ## Critical Invariants
@@ -126,7 +135,7 @@ One line each — follow the link before acting on any of them.
 - **`ParticleEntity.set_pos()` / `set_quat()` raise** (MPM/SPH/PBD), as does `FEMEntity.set_quat()` — bake the pose into the morph at creation time.
 - **Genesis' URDF parser crashes on `<inertial><density>`** (no explicit `<mass>`/`<inertia>`). Use an asset with explicit mass and inertia.
 - **Fetch an entity's or policy's file through its owner — `options.fetch_asset(file)`, `MyPolicy.fetch_asset(file)` — never `get_asset_path(..., local_dir=options.local_dir)`** — an unset `local_dir` means the family's `assets_subdir` under `get_assets_dir()`, resolved at load time, so the raw `None` silently fetches into the asset root instead. A new asset family sets `assets_subdir`, never a `local_dir` default; a policy's `registry`/`dataset`/`local_dir` are class constants, not options. Two source scans in `tests/options/test_entities.py` refuse both mistakes. → `docs/guides/entities.md`
-- **Auto-reset runs before observation.** In `RLEnvBase.step()` resets happen after reward/termination, so the returned observations for done envs reflect the fresh post-reset state. → `docs/guides/environments.md`
+- **Auto-reset runs before observation.** In `RLEnvBase.step()` resets happen after reward/termination, so the returned observations for done envs reflect the fresh post-reset state; until their next step those envs read no contacts and zero forces and accelerations (`eden/entities/step_outputs.py`). → `docs/guides/environments.md`
 - **Grading state goes in `post_physics_refresh`, not `_update_command`** — the reward reads at phase 9 and `_update_command` publishes at 17, so state written there is a step late and state cleared there is never read; a `reward_*` shadow buffer is the smell. Deployment never runs `post_physics_refresh`. → `docs/guides/terms.md`
 - **Observation `compute()` is a read, not a tick** — it runs at build, reset, several step phases and from `get_observations()`, so a counter advanced inside it is silently wrong. Per-step state advances in `ObservationTerm.post_physics_refresh()` (phase 7); function terms are stateless by construction. → `docs/guides/terms.md`
 - **A Mochi scene is all-Mochi.** The MochiSolver (Eden-hosted on stock Genesis: `eden/engine/solvers/mochi`, installed per scene on its first Mochi entity) assembles every body into one Newton system, so every entity — ground plane included — takes a `Mochi*MaterialOptions`; `SceneOptions` rejects the mix. It needs `en.init(precision="64")` at the default 1e9 Pa/m contact stiffness, refuses `requires_grad`, and rejects `default_dofs_frictionloss` / `default_dofs_force_limits` / sol params / support surfaces at validation. Per-env DOF info is `MochiOptions.batch_dofs_info`. → `docs/guides/entities.md`
@@ -135,5 +144,6 @@ One line each — follow the link before acting on any of them.
 - **`load_from_file`'s subclass rule is not task identity** (`ManipulationLiftBoxRGBConfig` is a `ManipulationLiftBoxConfig`) — compare by exact class when a saved config has to *be* a named task's. → `docs/guides/task-mods.md`
 - **`import eden` imports no term and no options namespace** — they re-export lazily, and each registry names the modules that fill it (`Registry(populated_by=...)`). A new term registry must list **every** module its terms are defined in (`TERMINATION_TERM_REGISTRY` also names `terms.metrics`), or a lookup reads as "no such term". `eden.utils.*` ↔ `eden.options.*` is an import cycle in both directions: a utils module may import `eden.options` at module scope only if nothing in `eden.options` imports *it* at module scope; defer the options→utils edge (see the `default_factory` in `eden/options/managers/recorders.py`).
 - **`eden/entities/support_mixin.py` cannot use `from __future__ import annotations`** — its `@qd.kernel` annotations must stay real objects.
-- **A checkpoint's `.pt` layout belongs to `rsl-rl-lib`, not to Eden** — 3.x and 4.x/5.x differ and the pin admits both, so a checkpoint may not replay under the same Eden. → `docs/guides/training-runs.md`
+- **A checkpoint's `.pt` layout belongs to `rsl-rl-lib`, not to Eden** — Eden requires `rsl-rl-lib >= 6.1` (split `actor_state_dict` / `critic_state_dict`) and automatically migrates legacy 3.x MLP checkpoints on load. → `docs/guides/training-runs.md`
+- **Before writing, changing or running code that commands real hardware**, read and follow [.agents/rules/hardware-safety.md](.agents/rules/hardware-safety.md) and the Safety section of [the deployment guide](docs/guides/deployment.md). Rehearse the exact deployment command with `--mujoco` and report the result. Before each motion command, including retries, describe the motion and wait for the user to confirm an operator is present, the workspace is clear and the e-stop is within reach. Never run motion commands unattended, in the background, from a loop or through a subagent.
 - **Bit-exact obs/action parity does not mean a ported policy is correct** — mismatched dynamics (armature, gains, friction, control rate) diverge the trajectory; audit the *built* robot. → `docs/guides/policy-porting.md`

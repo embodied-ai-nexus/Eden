@@ -7,12 +7,12 @@ that teacher checkpoint and resumes from its own. The depth renderer is the conf
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import torch
 
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
-from eden.learning.wrappers.rsl_rl import MIN_RSL_RL_VERSION
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_version
 from eden.tasks import TASK_REGISTRY
 from eden.utils.assets import model_checkpoints
 from tests.support.envs import build_env
@@ -20,7 +20,6 @@ from tests.support.envs import build_env
 pytestmark = [
     pytest.mark.requires_genesis,
     pytest.mark.slow,
-    pytest.mark.skipif(detect_rsl_rl_version() < MIN_RSL_RL_VERSION, reason="the RMA stack needs rsl-rl-lib >= 5.5.1"),
 ]
 
 STEPS_PER_ITERATION = 5  # one depth-refresh window
@@ -87,9 +86,14 @@ def test_the_student_distills_the_teacher_and_resumes_from_its_own_checkpoint(
     runner.learn(num_learning_iterations=2, init_at_random_ep_len=True)
     student_checkpoint = _latest(tmp_path)
     assert any(not torch.equal(alg.depth_actor.state_dict()[k], v) for k, v in alg.teacher.net.state_dict().items())
+    # EDEN_RUNNER_MIXINS wrap the student's own loop and checkpoint format, which sit in a base class below them.
+    assert json.loads((tmp_path / "progress.json").read_text())["status"] == "completed"
+    reached = wrapper.unwrapped.common_step_counter
+    wrapper.unwrapped.common_step_counter = 0  # what the resumed run's freshly built env starts from
 
     resumed = make_rsl_rl_runner(wrapper, checkpoint=student_checkpoint, log_dir=str(tmp_path / "resumed"))
     assert resumed.current_learning_iteration == 1
+    assert wrapper.unwrapped.common_step_counter == reached
     for key, value in alg.depth_encoder.state_dict().items():
         assert torch.equal(resumed.alg.depth_encoder.state_dict()[key], value), key
     actions = resumed.get_inference_policy(device=wrapper.device)(wrapper.get_observations())
@@ -137,5 +141,5 @@ def test_the_student_loop_spreads_episode_clocks_and_checks_for_nan(
         return obs, torch.full_like(rewards, float("nan")), dones, extras
 
     monkeypatch.setattr(wrapper, "step", nan_rewards)
-    with pytest.raises(ValueError, match=r"rewards returned by the environment contain NaN"):
+    with pytest.raises(ValueError, match=r"rewards returned by the environment contained NaN"):
         runner.learn(num_learning_iterations=1)

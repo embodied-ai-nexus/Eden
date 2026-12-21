@@ -3,7 +3,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from genesis.typing import UnitVec4FType, Vec3FType
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
@@ -59,13 +59,14 @@ class PCDOptions(ConfigurableOptions):
     quat: array-like[float, float, float, float]
         Rotation of the pcd (w, x, y, z).
     multiplier: float
-        Per-splat radiance scale. Maps to ``LightFieldAsset.multiplier`` on
-        the Nyx backend; ignored by the gsplat backend (``SplatOptions``).
+        Per-splat radiance scale. The Nyx backend multiplies it into
+        ``LightFieldAsset.tint``, since no gs-nyx release has a
+        ``multiplier``; ignored by the gsplat backend (``SplatOptions``).
         ``1.0`` leaves the splat unchanged, ``>1`` brightens, ``<1`` darkens.
     tint: array-like[float, float, float]
         Per-channel multiplicative tint applied on top of ``multiplier``.
-        Maps to ``LightFieldAsset.tint`` on the Nyx backend; ignored by the
-        gsplat backend.
+        The Nyx backend sets ``LightFieldAsset.tint`` to ``multiplier * tint``;
+        ignored by the gsplat backend.
     attach_entity: str | None
         Name of the entity whose pose drives this splat. Requires
         ``SplatOptions(per_env_gaussians=True)``: when set, the splat is treated
@@ -154,7 +155,7 @@ class SplatOptions(DynamicConfigurableOptions):
     camera_mode: SplatCameraMode = "auto"
 
     if TYPE_CHECKING:
-        pcds: dict[str, PCDOptions]
+        pcds: dict[str, PCDOptions] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_camera_mode(self):
@@ -235,7 +236,7 @@ class NyxSplatOptions(DynamicConfigurableOptions):
     exposure_compensation: float = 0.0
 
     if TYPE_CHECKING:
-        pcds: dict[str, PCDOptions]
+        pcds: dict[str, PCDOptions] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _reject_path_depth(self):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from eden.options.learning.clip_actions import ClipActions
 from eden.options.learning.rsl_rl.rnd import RslRlRndOptions
@@ -212,6 +212,12 @@ class RslRlPpoAlgorithmOptions(ConfigurableOptions):
     clip_param: float = 0.2
     normalize_advantage_per_mini_batch: bool = False
     share_cnn_encoders: bool = False
+    #: Whether to use bfloat16 autocast during PPO updates (rsl-rl-lib >= 6).
+    use_mixed_precision: bool = False
+    #: Whether to run PPO ``act()`` and minibatch ``update()`` via Eden's CUDA-graphed,
+    #: sync-free :class:`~eden.learning.wrappers.rsl_rl.ppo.ppo.PPO` (rsl-rl-lib >= 6).
+    #: Checkpoints stay layout-identical to stock ``rsl_rl`` PPO.
+    use_cuda_graph: bool = False
     rnd_cfg: RslRlRndOptions | None = None
     symmetry_cfg: RslRlSymmetryOptions | None = None
 
@@ -267,6 +273,12 @@ class RslRlBaseRunnerOptions(ConfigurableOptions):
         The checkpoint file to load.
     """
 
+    #: Whether these options are a config of an rsl_rl runner. ``True``: the env wrapper translates them for the
+    #: installed rsl-rl-lib and a checkpoint loads through the rsl-rl-lib layout handling. An options class of a
+    #: runner that is not built on an rsl_rl algorithm (named by ``class_name`` as an import path) sets ``False``:
+    #: the runner gets the options as a plain dict and its own ``load`` reads the checkpoint.
+    translates_to_rsl_rl: ClassVar[bool] = True
+
     seed: Seed = 7100
     # "auto" resolves to ``str(gs.device)`` at runner construction time, so the
     # default tracks whatever backend Genesis was initialised with (CUDA, MPS,
@@ -280,6 +292,7 @@ class RslRlBaseRunnerOptions(ConfigurableOptions):
     save_interval: int = 500
     keep_last_checkpoints: int | None = 1
     check_for_nan: bool = True
+    torch_compile_mode: Literal["default", "max-autotune-no-cudagraphs"] | None = None
     experiment_name: str = ""
     run_name: str = ""
     logger: Literal["tensorboard", "neptune", "wandb"] = "wandb"

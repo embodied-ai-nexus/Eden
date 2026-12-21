@@ -21,7 +21,9 @@ from eden.managers.modifiers.observations import ExponentialMovingAverage, Obser
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY
 from eden.options import (
     BoxOptions,
+    CapsuleOptions,
     CylinderOptions,
+    EllipsoidOptions,
     EnvOptions,
     GroupedEntityOptions,
     ObservationGroupOptions,
@@ -38,6 +40,7 @@ from eden.options.managers.events import EventManagerOptions, EventTermOptions
 from eden.options.managers.metrics import MetricManagerOptions, MetricTermOptions
 from eden.options.managers.observations import NoiseOptions, ObservationManagerOptions
 from eden.options.managers.rewards import RewardGroupOptions, RewardManagerOptions, RewardTermOptions
+from eden.options.materials import SPHLiquidMaterialOptions
 from eden.options.options import ConfigurableOptions
 from eden.options.sensors import SensorOptions
 from eden.utils.configs import (
@@ -53,6 +56,7 @@ from eden.utils.configs import (
     is_full_config,
     overrides_from_str,
     read_config_file,
+    same_config_class,
     saved_config_qualname,
     serialize_obj_with_metadata,
     to_options,
@@ -205,6 +209,167 @@ def test_load_fails_fast_on_a_corrupt_field_or_an_unknown_key(tmp_path):
         RoundtripConfig.load_from_file(stale)
     with pytest.raises(ValidationError, match="extra_forbidden"):
         EdenConfig(unknown_field="value")
+
+
+def test_load_refuses_a_genesis_option_field_the_installed_genesis_lacks(tmp_path):
+    """A save from before a Genesis upgrade carries the fields it retired, at their defaults too: the physics they set
+    are gone, so the load must not drop them and run something else. A retired field says what became of it, and the
+    error says where it sits and which Genesis saved the file.
+    """
+    config = RoundtripConfig(
+        env_options=EnvOptions(
+            num_envs=1, fem_options=gs.options.FEMOptions(), coupler_options=gs.options.SAPCouplerOptions()
+        )
+    )
+
+    def from_release(raw):  # saved under an older Genesis release
+        raw["_meta"]["genesis"] = {"version": "0.0.1", "commit": None}
+        raw["config"]["env_options"]["fem_options"].update(enable_vertex_constraints=False)
+
+    retired = _saved(tmp_path, config, name="retired.json")
+    _rewrite(retired, from_release)
+    renamed = _saved(tmp_path, config, name="renamed.json")
+    _rewrite(
+        renamed,
+        lambda raw: raw["config"]["env_options"]["coupler_options"].update(
+            enable_fem_self_tet_contact=True, rigid_rigid_contact_type="tet", fem_floor_contact_type="tet"
+        ),
+    )
+    typo = _saved(tmp_path, config, name="typo.json")
+    _rewrite(typo, lambda raw: raw["config"]["env_options"]["fem_options"].update(dampng=0.1))
+
+    with pytest.raises(ValueError, match=r"Retired \['enable_vertex_constraints'\] of FEMOptions: .*always available"):
+        RoundtripConfig.load_from_file(retired)
+    with pytest.raises(ValueError) as retired_error:
+        RoundtripConfig.load_from_file(retired)
+    (note,) = retired_error.value.__notes__
+    assert f"Raised loading {retired}, at 'env_options.fem_options'." in note
+    assert "Genesis saved 0.0.1, running " in note  # the upgrade that most likely retired the field
+    # Removing it is no replay: the note offers both real choices, and keeps the run's own file as its record
+    assert "to reproduce the run, use the Eden and Genesis that saved it" in note
+    assert f"pass it with --config and the --task it was saved from, keeping {retired} as the record" in note
+    assert "Retired fields across" not in note  # one option holds them all, and the error names it
+    # The load stops at the first option it fails on, and the note lists every one, so the copy is fixed in one pass
+    _rewrite(retired, lambda raw: raw["config"]["env_options"]["coupler_options"].update(point_contact_stiffness=1e8))
+    with pytest.raises(ValueError) as both_error:
+        RoundtripConfig.load_from_file(retired)
+    assert (
+        f"Retired fields across {retired}: env_options.coupler_options (point_contact_stiffness); "
+        "env_options.fem_options (enable_vertex_constraints)." in both_error.value.__notes__[0]
+    )
+    with pytest.raises(ValueError, match="renamed 'enable_fem_self_collision'.*; set that instead") as renamed_error:
+        RoundtripConfig.load_from_file(renamed)
+    # Fields retired for one reason share its note, and the valid fields are listed once
+    message = str(renamed_error.value)
+    assert "Retired ['rigid_rigid_contact_type', 'fem_floor_contact_type'] of SAPCouplerOptions" in message
+    assert message.count("Valid fields") == 1
+    with pytest.raises(
+        ValueError, match="'dampng' is not a field of FEMOptions. Did you mean 'damping'?"
+    ) as typo_error:
+        RoundtripConfig.load_from_file(typo)
+    assert "reproduce the run" not in typo_error.value.__notes__[0]  # a typo retired nothing
+    loaded = RoundtripConfig.load_from_file(_saved(tmp_path, config, name="current.json"))
+    assert loaded.env_options.fem_options == config.env_options.fem_options
+
+
+def test_an_untagged_genesis_option_in_an_override_refuses_a_key_its_field_type_lacks(tmp_path):
+    """An override's keys are what the user just typed: one the field's declared class lacks raises, saying how to name
+    the subclass, rather than leave a bare ``BaseCouplerOptions`` that fails only at scene build.
+    """
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1))
+    with pytest.raises(ValueError, match="'dampng' is not a field of FEMOptions. Did you mean 'damping'?") as typo:
+        base.with_overrides_from_dict({"env_options": {"fem_options": {"dampng": 0.1}}})
+    assert typo.value.__notes__ == ["Raised applying an override to RoundtripConfig, at 'env_options.fem_options'."]
+    assert "class tags" not in str(typo.value)  # FEMOptions has no subclass: the tags could not help
+    sap = {"n_sap_iterations": 50}
+    tags = "'_option_module_': 'genesis.options.solvers', '_option_class_': 'SAPCouplerOptions'"
+    with pytest.raises(ValueError, match=f"read as BaseCouplerOptions, .* add {tags} next to it"):
+        base.with_overrides_from_dict({"env_options": {"coupler_options": sap}})
+
+    partial = tmp_path / "partial.yaml"
+    partial.write_text("env_options:\n  fem_options:\n    dampng: 0.1\n")
+    with pytest.raises(ValueError) as from_file:
+        base.with_overrides_from_file(str(partial))
+    assert from_file.value.__notes__ == [f"Raised applying {partial} to RoundtripConfig, at 'env_options.fem_options'."]
+
+    tagged = {"_option_module_": "genesis.options.solvers", "_option_class_": "SAPCouplerOptions", **sap}
+    coupler = base.with_overrides_from_dict({"env_options": {"coupler_options": tagged}}).env_options.coupler_options
+    assert isinstance(coupler, gs.options.SAPCouplerOptions) and coupler.n_sap_iterations == 50
+
+
+def test_an_untagged_option_is_told_what_its_subclasses_make_of_a_key_none_declares():
+    """Read as the bare ``BaseCouplerOptions`` (no fields), a retired or misspelled SAP key still gets its migration or
+    the field meant; a subclass its tags could not name (defined here, in a function) is no candidate.
+    """
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1))
+
+    def coupler(**keys):
+        return {"env_options": {"coupler_options": keys}}
+
+    with pytest.raises(ValueError, match="'SAPCouplerOptions' retired 'enable_fem_self_tet_contact': renamed"):
+        base.with_overrides_from_dict(coupler(enable_fem_self_tet_contact=True))
+    with pytest.raises(ValueError, match="'n_sap_iteration' may be 'n_sap_iterations' of 'SAPCouplerOptions'"):
+        base.with_overrides_from_dict(coupler(n_sap_iteration=5))
+
+    class LocalFEM(gs.options.FEMOptions):
+        stiffness_scale: float = 1.0
+
+    with pytest.raises(ValueError) as local:
+        base.with_overrides_from_dict({"env_options": {"fem_options": {"stiffness_scale": 2.0}}})
+    assert "LocalFEM" not in str(local.value) and "class tags" not in str(local.value)
+
+
+def test_an_override_naming_a_retired_field_gets_its_note_but_no_replay_advice():
+    """Replay advice is for a saved file; an override's retired key is the user's to drop."""
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1, coupler_options=gs.options.SAPCouplerOptions()))
+    with pytest.raises(ValueError, match="Retired \\['point_contact_stiffness'\\]") as error:
+        base.with_overrides_from_dict({"env_options": {"coupler_options": {"point_contact_stiffness": 1e8}}})
+    assert "reproduce the run" not in error.value.__notes__[0]
+
+
+def test_an_old_sph_liquid_in_a_saved_config_fails_with_the_replay_choices(tmp_path):
+    """The Eden-option path (validated by pydantic) flags retired fields as the Genesis path does, but only when its
+    error tells them as retired: next to another error, pydantic's own message stands and the advice would point at
+    nothing it names.
+    """
+    config = RoundtripConfig(
+        scene_options=SceneOptions(water=BoxOptions(size=(0.1, 0.1, 0.1), material=SPHLiquidMaterialOptions()))
+    )
+    old = _saved(tmp_path, config, name="old.json")
+    _rewrite(old, lambda raw: raw["config"]["scene_options"]["water"]["material"].update(stiffness=5e4, gamma=0.01))
+    with pytest.raises(ValidationError, match=r"Retired \['stiffness'\] of SPHLiquidMaterialOptions") as error:
+        RoundtripConfig.load_from_file(old)
+    (note,) = error.value.__notes__
+    assert f"Raised loading {old}, at 'scene_options.water.material'." in note and "reproduce the run" in note
+
+    mixed = _saved(tmp_path, config, name="mixed.json")
+    _rewrite(mixed, lambda raw: raw["config"]["scene_options"]["water"]["material"].update(stiffness=5e4, rho="x"))
+    with pytest.raises(ValidationError) as mixed_error:
+        RoundtripConfig.load_from_file(mixed)
+    assert "reproduce the run" not in mixed_error.value.__notes__[0]
+
+
+@pytest.mark.parametrize("key", [1, True, None])
+def test_a_non_string_override_key_is_told_not_crashed_on(key):
+    """Inline YAML keys a mapping by ``1``, ``on`` or ``null``: building the message must not raise in its place."""
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1))
+    with pytest.raises(ValueError, match=f"'{key}' is not a field of FEMOptions"):
+        base.with_overrides_from_dict({"env_options": {"fem_options": {key: 2}}})
+    with pytest.raises(ImportError) as error:
+        base.with_overrides_from_dict({key: {"_option_module_": "no_such_module", "_option_class_": "Nope"}})
+    assert error.value.__notes__ == [f"Raised applying an override to RoundtripConfig, at '{key}'."]
+
+
+class _GroupedConfig(RoundtripConfig):
+    fems: list[gs.options.FEMOptions] = []
+
+
+def test_a_load_error_names_the_list_index_of_the_offending_value(tmp_path):
+    path = _saved(tmp_path, _GroupedConfig(fems=[gs.options.FEMOptions(), gs.options.FEMOptions()]), name="list.json")
+    _rewrite(path, lambda raw: raw["config"]["fems"][1].update(bogus=1))
+    with pytest.raises(ValueError) as error:
+        _GroupedConfig.load_from_file(path)
+    assert error.value.__notes__[0].startswith(f"Raised loading {path}, at 'fems[1]'.")
 
 
 # ---------------------------------------------------------------------------
@@ -383,39 +548,58 @@ def test_genesis_options_round_trip_to_their_concrete_classes(tmp_path):
             plane=PlaneOptions(surface=gs.surfaces.Plastic()),
             box=BoxOptions(size=(0.2, 0.3, 0.4)),
             group=GroupedEntityOptions(
-                grouped_entities=[SphereOptions(radius=0.2), CylinderOptions(radius=0.2, height=0.3)]
+                grouped_entities=[
+                    SphereOptions(radius=0.2),
+                    CylinderOptions(radius=0.2, height=0.3),
+                    CapsuleOptions(radius=0.05, height=0.25),
+                    EllipsoidOptions(radii=(0.1, 0.2, 0.3)),
+                ]
             ),
+        ),
+        cameras_options=CamerasOptions(
+            fisheye=CameraOptions(lens=gs.options.FisheyeLens.equidistant((64, 48), 180.0)),
         ),
     )
     path = _saved(tmp_path, config)
 
     surface = json.loads(open(path).read())["config"]["scene_options"]["plane"]["surface"]
     assert (surface["_option_module_"], surface["_option_class_"]) == ("genesis.options.surfaces", "Plastic")
-    loaded = EdenConfig.load_from_file(path).scene_options
+    loaded_cfg = EdenConfig.load_from_file(path)
+    loaded = loaded_cfg.scene_options
     assert type(loaded.plane.surface) is gs.surfaces.Plastic
     assert tuple(loaded.box.size) == (0.2, 0.3, 0.4)
-    sphere, cylinder = loaded.group.grouped_entities
+    sphere, cylinder, capsule, ellipsoid = loaded.group.grouped_entities
     assert (type(sphere), sphere.radius) == (SphereOptions, 0.2)
     assert (type(cylinder), cylinder.height) == (CylinderOptions, 0.3)
+    assert (type(capsule), capsule.radius, capsule.height) == (CapsuleOptions, 0.05, 0.25)
+    assert (type(ellipsoid), tuple(ellipsoid.radii)) == (EllipsoidOptions, (0.1, 0.2, 0.3))
+    fisheye = loaded_cfg.cameras_options.fisheye
+    assert fisheye.model == "fisheye" and type(fisheye.lens) is gs.options.FisheyeLens
     with pytest.raises(gs.GenesisException, match="colour"):  # Genesis' own validation is intact
         gs.surfaces.Plastic(colour=(1.0, 0.0, 0.0))
 
 
-def test_a_genesis_surface_saved_without_class_metadata_rebuilds_from_the_field_type(tmp_path):
+def test_a_genesis_surface_saved_without_its_class_raises_naming_the_tags_to_add(tmp_path):
+    """Read as its field's declared ``Surface``, a ``Default``'s own fields would drop and the plane render otherwise;
+    the error names the subclasses that declare them and the tags that pick one.
+    """
     path = _saved(
         tmp_path,
         EdenConfig(scene_options=SceneOptions(plane=PlaneOptions(surface=gs.surfaces.Default(double_sided=True)))),
     )
     _rewrite(path, lambda raw: _without_class_tags(raw["config"]["scene_options"]["plane"]["surface"]))
 
-    surface = EdenConfig.load_from_file(path).scene_options.plane.surface
-
-    assert isinstance(surface, gs.surfaces.Surface) and surface.double_sided is True
+    with pytest.raises(ValueError, match="read as Surface.* '_option_module_': 'genesis.options.surfaces'") as error:
+        EdenConfig.load_from_file(path)
+    assert (
+        "'Default'" in str(error.value).split("'_option_class_':")[1]
+    )  # among the candidates, whatever others Genesis adds
+    assert error.value.__notes__[0].startswith(f"Raised loading {path}, at 'scene_options.plane.surface'.")
 
 
 @pytest.mark.requires_genesis
 def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path):
-    """``TemperatureGrid``'s NamedTuple dict values and ``track_link_names`` resolution."""
+    """``TemperatureGrid``'s NamedTuple field and ``track_link_names`` resolution."""
     from genesis.options.sensors.options import TemperatureGrid, TemperatureProperties
 
     config = EdenConfig(
@@ -426,12 +610,7 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
         sensors_options=SensorsOptions(
             temp_grid=SensorOptions(
                 sensor=TemperatureGrid(
-                    entity_idx=0,
-                    link_idx_local=0,
-                    properties_dict={
-                        -1: TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85),
-                        0: TemperatureProperties(45.0, 200.0, 3000.0, 1000.0, 0.4),
-                    },
+                    default_properties=TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85),
                     grid_size=(1, 1, 1),
                     ambient_temperature=22.0,
                     convection_coefficient=0.0,
@@ -440,9 +619,7 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
                 attach_link_name="box_baselink",
             ),
             surface_distance=SensorOptions(
-                sensor=gs.sensors.SurfaceDistanceProbe(
-                    probe_local_pos=[(0.0, 0.0, 0.0)], probe_radius=1.0, track_link_idx=(0, 0)
-                ),
+                sensor=gs.sensors.SurfaceDistanceProbe(probe_local_pos=[(0.0, 0.0, 0.0)], probe_radius=1.0),
                 attach_entity_name="box",
                 attach_link_name="box_baselink",
                 track_link_names=["sphere1", "sphere2"],
@@ -452,12 +629,12 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
     path = tmp_path / "sensors.yaml"
     config.save_as_yaml(str(path), lock_config=False)
 
-    raw = yaml.safe_load(path.read_text())["config"]["sensors_options"]["temp_grid"]["sensor"]["properties_dict"]
-    assert raw[-1] == [22.0, 150.0, 2000.0, 500.0, 0.85]
+    raw = yaml.safe_load(path.read_text())["config"]["sensors_options"]["temp_grid"]["sensor"]["default_properties"]
+    assert raw == [22.0, 150.0, 2000.0, 500.0, 0.85]
     loaded = EdenConfig.load_from_file(str(path))
-    props = loaded.sensors_options.temp_grid.sensor.properties_dict
-    assert props[-1] == TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85)
-    assert type(props[0]) is TemperatureProperties and props[0].conductivity == 200.0
+    grid = loaded.sensors_options.temp_grid.sensor
+    assert type(grid.default_properties) is TemperatureProperties
+    assert grid.default_properties == TemperatureProperties(22.0, 150.0, 2000.0, 500.0, 0.85)
     assert loaded.sensors_options.surface_distance.track_link_names == ["sphere1", "sphere2"]
 
     built = []
@@ -466,6 +643,33 @@ def test_genesis_sensor_options_survive_yaml_and_build_the_same_sensor(tmp_path)
         env.build()
         built.append(env.sensors["surface_distance"]._options.sensor.track_link_idx)
     assert built[0] == built[1]
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.xfail(
+    strict=True,
+    raises=TypeError,
+    reason="genesis-world keys TemperatureGrid.properties_dict by gs.indices selectors (a raw link index is coerced to "
+    "one), and pydantic cannot dump a model as a dict key, Genesis' own model_dump included",
+)
+def test_a_temperature_grid_with_per_link_properties_saves(tmp_path):
+    """Pins the limitation, so that a Genesis fix shows as an XPASS at the next pin bump."""
+    from genesis.options.sensors.options import TemperatureGrid, TemperatureProperties
+
+    config = EdenConfig(
+        scene_options=SceneOptions(box=BoxOptions(size=(0.2, 0.2, 0.2))),
+        sensors_options=SensorsOptions(
+            temp_grid=SensorOptions(
+                sensor=TemperatureGrid(
+                    properties_dict={
+                        gs.indices.Entity.named("box"): TemperatureProperties(45.0, 200.0, 3000.0, 1000.0, 0.4)
+                    }
+                ),
+                attach_entity_name="box",
+            )
+        ),
+    )
+    config.save_as_yaml(str(tmp_path / "sensors.yaml"), lock_config=False)
 
 
 def test_a_morph_kwargs_dict_round_trips_verbatim(tmp_path):
@@ -816,3 +1020,18 @@ def test_a_declared_rec_camera_loaded_from_a_saved_config_keeps_the_tasks_overla
     config.lock()  # as ``save_as_json`` leaves it
     config.add_recording_camera()
     assert "leaves out" not in eden_caplog.text
+
+
+@pytest.mark.parametrize(
+    ("saved", "current", "same"),
+    [
+        ("pkg.tasks.MyConfig", "pkg.tasks.MyConfig", True),
+        ("__main__.MyConfig", "pkg.tasks.MyConfig", True),  # the script ran directly; this run imported it
+        ("pkg.tasks.MyConfig", "__main__.MyConfig", True),
+        ("__main__.MyConfig", "__main__.OtherConfig", False),
+        ("pkg.tasks.MyConfig", "pkg.other.MyConfig", False),  # two modules, neither a script run directly
+        ("pkg.tasks.MyConfig", "pkg.tasks.MyRGBConfig", False),  # a subclass task is another task
+    ],
+)
+def test_same_config_class_matches_a_class_by_name_across_main_only(saved, current, same):
+    assert same_config_class(saved, current) is same

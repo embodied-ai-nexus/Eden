@@ -50,7 +50,7 @@ creates the virtual environment and installs Eden into it in editable mode:
 ```bash
 git clone https://github.com/embodied-ai-nexus/Eden.git
 cd Eden
-uv sync                              # the core, plus the dev tools (ruff, pre-commit, pytest)
+uv sync                              # the core, plus the dev tools (ruff, ty, pre-commit, pytest)
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 ```
 
@@ -79,6 +79,15 @@ uv sync --inexact --extra vis
 With plain pip in a clone, `pip install -e ".[vis]"` works for most extras, but pip ignores the
 `[tool.uv]` settings in `pyproject.toml`, so the `soma-retargeter` extra cannot be installed that way.
 
+!!! note "`main` may run on an unreleased Genesis commit"
+    Between Genesis releases, `main` may pin `genesis-world` to a commit of its `main` branch, through
+    `[tool.uv.sources]` in `pyproject.toml`. uv installs that commit wherever it builds Eden from source: `uv sync`
+    in the clone, `uv pip install -e .`, and another project that depends on Eden by path or git. pip ignores the
+    table (as does uv given `--no-sources`) and installs the release the requirement names, on which `import eden`
+    raises with the `pip install` command that installs the commit.
+
+    A release of Eden on PyPI always names a released Genesis, so `pip install eden-world` needs nothing more.
+
 ### Running `eden`
 
 Inside an activated virtual environment, `eden` is on your `PATH`. Without activating it, prefix every command with
@@ -93,7 +102,7 @@ The rest of these docs write commands as `eden <command>`.
 
 ## Optional extras
 
-The core install covers building tasks, training with rsl_rl, inference, export to TorchScript and the asset
+The core install covers building tasks, training with rsl_rl, inference and the asset
 cache. Everything else is an extra. Each row gives the packages it adds, read from
 `[project.optional-dependencies]` in `pyproject.toml`.
 
@@ -107,7 +116,7 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 | `rl-games` | rl-games | Training tasks whose `runner_options` select rl_games |
 | `sb3` | stable-baselines3 | Stable-Baselines3 through the gymnasium vector-env wrapper |
 | `skrl` | skrl | skrl through the gymnasium vector-env wrapper |
-| `flashsac` | rsl-rl-lib >= 5.4.2, rsl-rl-flashsac (git) | The FlashSAC off-policy learner |
+| `flashsac` | rsl-rl-lib >= 6.1, rsl-rl-flashsac (git) | The FlashSAC off-policy learner |
 | `policy-client` | pyzmq, msgpack, msgpack-numpy, websockets, json-numpy, pillow | Clients for server-backed policies (VLAs) |
 | `pose` | eden-gvhmr | Motion from video: `eden pose gvhmr` |
 | `soma-retargeter` | eden-soma-retargeter, py-soma-x | `eden retarget soma`; **uv in a clone only** |

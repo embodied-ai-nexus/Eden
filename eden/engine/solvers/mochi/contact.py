@@ -12,7 +12,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import numpy as np
 import quadrants as qd
-from genesis.utils import array_class
+from genesis.engine.solvers.rigid.data import DynInfo, DynState
+from genesis.utils.sdf import SDFInfo
 
 from eden.engine.solvers.mochi.colliders import query_collider, query_collider_lower_bound
 from eden.engine.solvers.mochi.contact_utils import collision_response, func_mat3_to_sym6, func_sym6_to_mat3
@@ -33,6 +34,8 @@ from eden.engine.solvers.mochi.newton import func_is_env_active
 # Barycentric coordinates and reference weights (integrating to 1/2, the reference triangle area) of the triangle
 # quadrature rules placing the contact samples: centroid, degree-2 and degree-4 (Dunavant) rules.
 TRIANGLE_QUADRATURES = {
+    # Degree-one vertex quadrature catches corners that interior samples miss against planes.
+    "vertex": (np.eye(3), np.full(3, 1 / 6)),
     "P1Q1": (np.array([[1 / 3, 1 / 3, 1 / 3]]), np.array([0.5])),
     "P1Q3": (
         np.array([[2 / 3, 1 / 6, 1 / 6], [1 / 6, 2 / 3, 1 / 6], [1 / 6, 1 / 6, 2 / 3]]),
@@ -173,7 +176,7 @@ def func_zero_assembly(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
+    dyn_state: DynState,
     mochi_state: MochiState,
     contact_state: MochiContactState,
     hit_readback: MochiHitReadback,
@@ -214,7 +217,7 @@ def func_zero_assembly(
             if assem_dres:
                 mochi_state.H_diag[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 6, 6)
             if qd.static(record):
-                dyn_state.links.contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                mochi_state.links_contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(record):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_h, i_slot in qd.ndrange(max_hits, n_envs[None]) if qd.static(not per_env) else qd.ndrange(max_hits, 1):
@@ -225,7 +228,7 @@ def func_zero_assembly(
 
 @qd.kernel
 def kernel_zero_assembly(
-    dyn_state: array_class.DynState,
+    dyn_state: DynState,
     mochi_state: MochiState,
     contact_state: MochiContactState,
     hit_readback: MochiHitReadback,
@@ -260,8 +263,8 @@ def func_conservative_bounds(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -314,8 +317,8 @@ def func_conservative_bounds(
 
 @qd.kernel
 def kernel_conservative_bounds(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -341,8 +344,8 @@ def func_broadphase_pairs(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -406,8 +409,8 @@ def func_broadphase_pairs(
 
 @qd.kernel
 def kernel_broadphase_pairs(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -437,9 +440,9 @@ def func_contact_eval_sample(
     i_la,
     i_lb,
     i_gb,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    sdf_info: array_class.SDFInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -547,8 +550,8 @@ def func_contact_eval_sample(
         if qd.static(record):
             R_g = gu.qd_quat_to_R(quat_g, EPS)
             force = R_g @ force_geom
-            qd.atomic_add(dyn_state.links.contact_force[i_la, i_b], w * force)
-            qd.atomic_add(dyn_state.links.contact_force[i_lb, i_b], -w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_la, i_b], w * force)
+            qd.atomic_add(mochi_state.links_contact_force[i_lb, i_b], -w * force)
             i_h = qd.atomic_add(hit_readback.n_hits_total[i_b], 1)
             if i_h < max_hits:
                 hit_readback.hit_link_a[i_h, i_b] = i_la
@@ -573,9 +576,9 @@ def func_contact_eval(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    sdf_info: array_class.SDFInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -693,9 +696,9 @@ def func_contact_eval(
 
 @qd.kernel
 def kernel_contact_eval(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    sdf_info: array_class.SDFInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -734,8 +737,8 @@ def func_pairs_to_blocks(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -817,8 +820,8 @@ def func_pairs_to_blocks(
 
 @qd.kernel
 def kernel_pairs_to_blocks(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,

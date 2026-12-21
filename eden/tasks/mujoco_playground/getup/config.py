@@ -37,7 +37,7 @@ from eden.utils.configs import (
     EventManagerOptions,
     ActionManagerOptions,
 )
-from eden.options import ObservationGroupOptions, SceneOptions
+from eden.options import CudaGraphOptions, ObservationGroupOptions, SceneOptions
 from eden.options.learning.rsl_rl import (
     RslRlOnPolicyRunnerOptions,
     RslRlActorOptions,
@@ -152,7 +152,7 @@ _GO1 = en.robots.Go1()
 _DT = 0.02  # ctrl_dt
 
 
-@TASK_REGISTRY.register()
+@TASK_REGISTRY.register(tags=("locomotion",))
 class MujocoPlaygroundGetupConfig(EdenRLConfig):
     """Go1 fall recovery (getup) task configuration."""
 
@@ -167,6 +167,7 @@ class MujocoPlaygroundGetupConfig(EdenRLConfig):
         use_gjk_collision=False,
         batch_dofs_info=False,
         enable_multi_contact=False,
+        cuda_graph_options=CudaGraphOptions(require_cuda=False),
     )
 
     observation_options: ObservationManagerOptions = ObservationManagerOptions(

@@ -4,6 +4,8 @@ Each test builds a real scene. The private Genesis attributes ``hosting`` writes
 ``Simulator._entities``, ``Scene._desc``) are not read here: what they make the scene do is.
 """
 
+import pickle
+
 import genesis as gs
 import numpy as np
 import pytest
@@ -12,6 +14,8 @@ from genesis.engine.scene import SCENE_FORMAT
 
 from eden.engine.solvers.mochi import (
     MochiOptions,
+    MochiRigidSpec,
+    MochiSoftSpec,
     MochiSolver,
     add_mochi_entity,
     create_mochi_scene,
@@ -53,6 +57,33 @@ def test_an_installed_scene_hands_every_mochi_material_to_the_mochi_solver():
     np.testing.assert_allclose(solver._options.gravity, SIM_OPTIONS["gravity"])
 
 
+def test_a_mochi_spec_reaches_the_mochi_solver_and_a_genesis_spec_of_a_mochi_material_is_refused():
+    """The simulator dispatches a spec along the MRO of its class: a `MochiRigidSpec` is a `gs.entities.Rigid`, which
+    would otherwise reach the RigidSolver.
+    """
+    scene = _scene()
+    plane = scene.add_entity(spec=MochiRigidSpec(morph=gs.morphs.Plane()))
+    cube = scene.add_entity(
+        spec=MochiSoftSpec(
+            morph=gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 0.5)), material=mochi_materials.Elastic()
+        )
+    )
+    assert plane in scene.mochi_solver.entities and cube in scene.mochi_solver.soft_entities
+    assert cube.surface.vis_mode is None and not scene.sim.rigid_solver.entities
+
+    with pytest.raises(gs.GenesisException, match="Pass a spec of `eden.engine.solvers.mochi.specs` instead"):
+        scene.add_entity(spec=gs.entities.Rigid(morph=gs.morphs.Plane(), material=mochi_materials.Rigid()))
+    with pytest.raises(gs.GenesisException, match="contact parameters of its bodies from their material"):
+        MochiRigidSpec(morph=gs.morphs.Plane()).select(gs.indices.Link.named("*"))
+    with pytest.raises(gs.GenesisException, match="never both"):
+        scene.add_entity(gs.morphs.Plane(), spec=MochiRigidSpec(morph=gs.morphs.Plane()))
+    # Heterogeneous entities are refused with the name of the Mochi spec, a sequence of one morph included
+    box = gs.morphs.Box(size=(0.1, 0.1, 0.1))
+    for morphs, material in (([box, box], mochi_materials.Rigid()), ([box], mochi_materials.Elastic())):
+        with pytest.raises(gs.GenesisException, match=r"pass Mochi(Rigid|Soft)Spec one morph, not a sequence of"):
+            scene.add_entity(morphs, material=material)
+
+
 def test_a_mochi_entity_gets_the_surface_defaults_of_its_kind():
     scene = _scene()
     box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 0.5)), material=mochi_materials.Rigid())
@@ -60,11 +91,15 @@ def test_a_mochi_entity_gets_the_surface_defaults_of_its_kind():
         gs.morphs.Box(size=(0.4, 0.4, 0.01), pos=(0.0, 0.0, 1.0)), material=mochi_materials.Shell()
     )
 
-    assert box.surface.vis_mode == "visual" and box.surface.smooth is False and box.surface.double_sided is False
+    assert box.surface.vis_mode is None and box.surface.smooth is False and box.surface.double_sided is False
     assert sheet.surface.double_sided is True
-    with pytest.raises(gs.GenesisException, match="Unsupported `surface.vis_mode`.*Expected one of: \\['visual'\\]"):
+    # The MochiSolver draws no debug representation, so a deprecated `vis_mode` naming one would draw the body nowhere
+    for material in (mochi_materials.Elastic(), mochi_materials.Rigid()):
+        with pytest.raises(gs.GenesisException, match="`vis_mode='collision'` on a .* would be drawn by nothing"):
+            scene.add_entity(gs.morphs.Sphere(radius=0.1, pos=(1.0, 0.0, 0.5)), material=material, vis_mode="collision")
+    with pytest.raises(gs.GenesisException, match="is visual only and has no debug representation"):
         scene.add_entity(
-            gs.morphs.Sphere(radius=0.1, pos=(1.0, 0.0, 0.5)), material=mochi_materials.Elastic(), vis_mode="collision"
+            spec=MochiRigidSpec(morph=gs.morphs.Plane(), vis=gs.options.EntityVisOptions(debug=True)),
         )
 
 
@@ -89,10 +124,18 @@ def test_the_hosting_refuses_what_it_cannot_honour(tmp_path):
         _scene(renderer=gs.renderers.BatchRenderer())
 
     scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
-    # `gs.Scene.load` would rebuild it without the solver.
-    with pytest.raises(gs.GenesisException, match="hosts Eden's MochiSolver"):
+    # Genesis would rebuild it from any of these without the solver.
+    with pytest.raises(gs.GenesisException, match="Cannot export .*hosts Eden's MochiSolver"):
         scene.export(tmp_path / f"mochi{SCENE_FORMAT}")
+    with pytest.raises(
+        gs.GenesisException, match="Cannot record a trajectory to .*mochi.gstraj.*hosts Eden's MochiSolver"
+    ):
+        scene.start_recording(gs.recorders.TrajectoryFile(filename=str(tmp_path / "mochi.gstraj")))
     scene.build()
+    with pytest.raises(gs.GenesisException, match="Cannot save a checkpoint to .*hosts Eden's MochiSolver"):
+        scene.save_checkpoint(tmp_path / "mochi.gstraj")
+    with pytest.raises(gs.GenesisException, match="Cannot pickle it: this scene hosts Eden's MochiSolver"):
+        pickle.dumps(scene)
     with pytest.raises(gs.GenesisException, match="before the scene is built"):
         install_mochi_solver(scene)
 
@@ -103,7 +146,6 @@ def test_a_scene_without_the_solver_runs_the_upstream_code():
     assert not hasattr(scene, "mochi_solver")
     # Nothing is bound on the instance: these resolve to the classes' own methods.
     assert "add_entity" not in vars(scene) and "reset" not in vars(scene.sim)
-    assert "on_fem" not in vars(scene.visualizer.context)
 
 
 def test_a_rigid_scene_loads_back_with_the_upstream_rigid_material(tmp_path):
@@ -144,8 +186,36 @@ def test_the_rasterizer_draws_the_rigid_and_the_deformable_bodies():
     assert np.argwhere(red).mean(axis=0)[0] > np.argwhere(red_start).mean(axis=0)[0]
 
 
+def test_a_frame_drawn_after_a_setter_shows_the_body_where_the_setter_put_it():
+    """A setter between two steps makes the solver's shapes stale in the render context, which a forced frame
+    refreshes as it reads them.
+    """
+    scene = _scene()
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    ball = scene.add_entity(
+        gs.morphs.Sphere(radius=0.15, pos=(0.0, 0.0, 0.3)),
+        material=mochi_materials.Rigid(),
+        surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0)),
+    )
+    camera = scene.add_camera(res=(160, 120), pos=(1.5, -1.5, 1.0), lookat=(0.0, 0.0, 0.2), GUI=False)
+    scene.build()
+    scene.step()
+
+    def n_red() -> int:
+        # The render context tracks solver staleness through the change log, so a second render in the same step
+        # re-syncs after the setter.
+        rgb = np.asarray(camera.render()[0])
+        return int(((rgb[..., 0] > 150) & (rgb[..., 1] < 80) & (rgb[..., 2] < 80)).sum())
+
+    assert n_red() > 50
+    ball.set_pos(torch.tensor([50.0, 0.0, 0.3], dtype=gs.tc_float, device=gs.device))
+    assert n_red() == 0
+
+
 def test_a_reset_restores_a_scene_of_deformable_bodies_alone():
-    """``Simulator.reset`` skips a solver that holds no kinematic entity; the installed reset does not."""
+    """``Simulator.reset`` restores the solver's state, deformable vertices included, from the arrays its ``data``
+    declares.
+    """
     scene = _scene()
     cube = scene.add_entity(
         gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 0.5)), material=mochi_materials.Elastic(E=1e5)
@@ -160,6 +230,76 @@ def test_a_reset_restores_a_scene_of_deformable_bodies_alone():
     torch.testing.assert_close(cube.get_state().pos, start, rtol=0.0, atol=0.0)
 
 
+def test_a_saved_state_restores_the_mochi_bodies_of_the_environments_it_is_given():
+    """The scene's state holds the MochiSolver's under its class name, as it holds every other solver's."""
+    scene = _scene()
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 0.5)), material=mochi_materials.Rigid())
+    scene.build(n_envs=2)
+    for _ in range(3):
+        scene.step()
+    state = scene.get_state()
+    assert type(scene.mochi_solver).__name__ in state.solvers
+    saved = box.get_pos().clone()
+    for _ in range(5):
+        scene.step()
+    moved = box.get_pos().clone()
+    assert float((moved - saved).abs().max()) > 1e-4
+
+    scene.reset(state, envs_idx=[1])
+    torch.testing.assert_close(box.get_pos(), torch.stack((moved[0], saved[1])), rtol=0.0, atol=0.0)
+
+
+@pytest.mark.parametrize("step_kernel", ["monolith", "pipeline", "graph"])
+def test_the_visual_geoms_follow_the_links_after_a_step_of_every_kernel(step_kernel):
+    """The render context places the visual geoms on the link poses the step leaves, whichever kernel ran it: the
+    single-kernel steps write the poses with Mochi's own kinematics. A geom left behind would draw the body frozen where
+    it was built.
+    """
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(**SIM_OPTIONS, substeps=2),
+        mochi_options=MochiOptions(n_newton_iterations=8, step_kernel=step_kernel),
+        show_viewer=False,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 0.5)), material=mochi_materials.Rigid())
+    scene.build(n_envs=2)
+    for _ in range(3):
+        scene.step()
+    for vgeom in box.vgeoms:
+        torch.testing.assert_close(vgeom.get_pos(relative=False), box.get_pos(), rtol=0.0, atol=1e-5)
+    assert float(box.get_pos()[:, 2].max()) < 0.5 - 1e-3  # it fell: the check is not of the build pose
+
+
+def test_a_partial_reset_resumes_the_environment_as_an_uninterrupted_run_would():
+    """BDF2 extrapolates from the history of the step, which a reset of an env restores with its state. The reset's own
+    notification marks the env as changed from outside, which `set_state` must clear once the history is back, or the
+    next step would rebuild it and start a backward-Euler step instead.
+    """
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(**SIM_OPTIONS),
+        mochi_options=MochiOptions(n_newton_iterations=8, integrator="bdf2"),
+        show_viewer=False,
+    )
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 2.0)), material=mochi_materials.Rigid())
+    scene.build(n_envs=2)
+    box.set_dofs_velocity(torch.tensor([[0.0, 0.0, 0.0, 1.0, 2.0, 0.0]] * 2, device=gs.device))
+    for _ in range(3):
+        scene.step()
+    state = scene.get_state()
+    for _ in range(4):
+        scene.step()
+    reference = (box.get_pos().clone(), box.get_quat().clone())
+    for _ in range(2):
+        scene.step()
+
+    scene.reset(state, envs_idx=[1])
+    for _ in range(4):
+        scene.step()
+    torch.testing.assert_close(box.get_pos()[1], reference[0][1], rtol=0.0, atol=1e-6)
+    torch.testing.assert_close(box.get_quat()[1], reference[1][1], rtol=0.0, atol=1e-6)
+
+
 def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
     """The simulator raises the MochiSolver's errors as it raises the rigid solver's, at the start of the step after the
     one that flagged them, and a reset or a setter of an environment clears that environment's.
@@ -171,12 +311,10 @@ def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
     solver = scene.mochi_solver
     diverged = np.array([0, int(MochiErrorCode.MOCHI_DIVERGED)], dtype=np.int32)
 
-    # The error field is the only way to make the solver report an error on demand. The step latches what was flagged
-    # once it is over, which the mask reads, and a later step raises it: the next one, or the one after on a device
-    # whose check does not wait for it (see `Solver.check_errno`).
+    # The error field is the only way to make the solver report an error on demand. It is sticky, so the mask reads
+    # what was flagged right away, and a later step raises it: the next one, or the one after on a device whose check
+    # does not wait for it (see `ErrnoMixin.check_errno`).
     solver._errno.from_numpy(diverged)
-    assert solver.get_error_envs_mask().tolist() == [False, False]
-    scene.step()
     assert solver.get_error_envs_mask().tolist() == [False, True]
     with pytest.raises(gs.GenesisException, match="MochiSolver diverged"):
         for _ in range(2):
@@ -189,7 +327,7 @@ def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
         lambda: box.set_qpos(box.get_qpos(), envs_idx=torch.tensor([False, True], device=gs.device)),
     ):
         solver._errno.from_numpy(diverged)
-        solver.update_errno()  # what the end of a step does
+        assert solver.get_error_envs_mask().tolist() == [False, True]
         clear()
         assert solver.get_error_envs_mask().tolist() == [False, False]
     for _ in range(10):
@@ -197,7 +335,9 @@ def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():
 
 
 def test_the_arrays_of_the_solver_are_freed_with_its_scene():
-    """``Simulator.destroy`` frees the arrays of the solvers whose ``data`` it can list, which this solver refuses."""
+    """``Simulator.destroy`` frees the arrays of the solvers whose ``data`` lists them, this one's own structs and the
+    collision arrays it puts in the kinematic tree included.
+    """
     if not gs.use_ndarray:
         pytest.skip("only ndarrays are freed with their scene; fields go with `qd.reset`")
     scene = _scene()
@@ -220,4 +360,3 @@ def test_the_arrays_of_the_solver_are_freed_with_its_scene():
 
     scene.destroy()
     assert all(array._unwrap().arr is None for array in arrays)
-    solver.destroy_arrays()  # an array already freed is left alone

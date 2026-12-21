@@ -30,7 +30,7 @@ is late for real). See :class:`~eden.extensions.deployment.utils.realtime_physic
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -45,6 +45,7 @@ from eden.extensions.deployment.utils.mujoco_scene import (
     kinematic_markers,
     marker_poses,
     read_floor,
+    robot_asset,
     say_floor_caveat,
 )
 from eden.extensions.deployment.utils.mujoco_sim import (
@@ -280,7 +281,7 @@ class MujocoDeployment(DeploymentBase):
     # -- lifecycle ---------------------------------------------------------
 
     def _eden_asset(self) -> str:
-        return self.robot_options.fetch_asset()
+        return robot_asset(self.robot_options)
 
     def _resolve_asset(self) -> str:
         """Pick the MuJoCo model file per ``mjcf_path`` / ``mjcf_source`` (see class docstring)."""
@@ -388,7 +389,7 @@ class MujocoDeployment(DeploymentBase):
         return PDCommand.hold(self.default_dof_pos, self.default_dof_kp, self.default_dof_kd)
 
     @contextmanager
-    def _sim_exclusive(self) -> Iterator[None]:
+    def _sim_exclusive(self) -> Generator[None, None, None]:
         """Touch the simulator outside a command: excludes the asynchronous physics thread, if any.
 
         Lockstep physics steps only inside :meth:`send_payload`, on this thread, so there is

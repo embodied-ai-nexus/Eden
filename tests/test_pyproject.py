@@ -24,42 +24,34 @@ def test_nyx_is_an_extra_not_a_dependency():
 
 
 def test_nyx_extra_is_platform_gated():
-    """No macOS wheels exist. Asserted by evaluating the marker, not by its formatting."""
+    """gs-nyx's macOS wheels need macOS 26, and the extra is untried on macOS. Asserted by evaluating the marker."""
     for name, req in _nyx_requirements().items():
         assert not req.marker.evaluate({"platform_system": "Darwin"}), name
         assert req.marker.evaluate({"platform_system": "Linux"}), name
 
 
-def test_nyx_extra_excludes_the_renderers_that_overlight_from_an_environment_map():
-    """0.1.4 and 0.1.5 reflect more environment light than a surface receives; 0.1.3 predates the bridge fixes.
-
-    Those releases cap no Genesis version, so an unfloored extra resolves to them happily.
-    """
-    nyx = _nyx_requirements()["gs-nyx"].specifier
-    for broken in ("0.1.3", "0.1.4", "0.1.5"):
-        assert not nyx.contains(broken), broken
-    assert nyx.contains("0.1.6")
-
-
 def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_pinned_genesis():
-    """Every plugin up to 0.1.6 declares `genesis-world < 1.4.0`, while the pin is 1.4.
+    """Every plugin before 0.1.13 declares `genesis-world < 1.6.0`.
 
     uv resolves ONE universal lockfile, so one of those makes `uv sync` fail for every user rather than only for the
-    ones who asked for the extra. 0.1.7 admits `genesis-world >= 1.4.0, < 1.5.0`.
+    ones who asked for the extra. 0.1.13 declares `genesis-world ~= 1.6.0`, and `examples/recipes/mochi/_nyx.py`
+    patches its internals by name.
     """
     plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.6")
+    assert not plugin.contains("0.1.12")
+    assert plugin.contains("0.1.13")
 
 
-def test_nyx_extra_floors_the_bridge_plugin_at_the_buffer_names_the_mochi_recipes_fill():
-    """0.1.10 renamed `_deformable_{uvs,indices}_cuda` to `_deformable_{uvs,indices}_backend`.
+def test_nyx_extra_floors_the_renderer_at_the_one_the_plugin_pins():
+    """gs-nyx-plugin 0.1.12 pins `gs-nyx==0.1.12`; every earlier renderer pairs only with a plugin capped below 1.5.
 
-    `examples/recipes/mochi/_nyx.py` fills the new names, so under an older plugin the Mochi recipes stop with an
-    `AttributeError` on their first render.
+    0.1.4 and 0.1.5 also reflect more environment light than a surface receives, so an unfloored extra would resolve
+    to a renderer that washes out every scene with an environment map should the plugin ever loosen its pin.
     """
-    plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.9")
-    assert plugin.contains("0.1.10")
+    nyx = _nyx_requirements()["gs-nyx"].specifier
+    for old in ("0.1.4", "0.1.5", "0.1.9", "0.1.11"):
+        assert not nyx.contains(old), old
+    assert nyx.contains("0.1.12")
 
 
 def test_nyx_extra_is_capped_below_the_next_minor():
@@ -130,6 +122,110 @@ def test_the_published_metadata_holds_no_direct_reference():
     """
     direct = {req.name for req in _published_requirements() if req.url}
     assert direct == set()
+
+
+def test_the_genesis_source_init_names_is_the_one_a_checkout_installs():
+    """`eden.init` names `GENESIS_SOURCE` when the installed genesis-world predates Eden's; a checkout's `uv sync`
+    installs `[tool.uv.sources]`. Both go together once a genesis-world release holds the commit.
+    """
+    from eden.utils.distribution import GENESIS_SOURCE
+
+    assert GENESIS_SOURCE == _genesis_source()
+    # The commit the source names still calls itself the release the requirement pins (see pyproject.toml), which is
+    # what lets uv substitute it: a moved pin and a stale requirement would fail to resolve.
+    (genesis,) = (req for req in _published_requirements() if req.name == "genesis-world")
+    assert str(genesis.specifier).startswith("==")
+    # The docs that tell a pip user which Genesis to install name the same source
+    written = {
+        (path.relative_to(REPO_ROOT).as_posix(), url)
+        for path in _doc_sources()
+        for url in re.findall(
+            r"https://github\.com/Genesis-Embodied-AI/genesis-world/archive/[^\s\"'`)]+", path.read_text()
+        )
+    }
+    assert {url for _, url in written} <= {GENESIS_SOURCE}, sorted(written)
+
+
+def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not():
+    """`.github/scripts/swapped_requirements.py`, which `release.yml` runs before building: a source of a requirement
+    the wheel publishes would leave the wheel installing what the checkout never ran.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "swapped", REPO_ROOT / ".github" / "scripts" / "swapped_requirements.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pyproject = {
+        "project": {"dependencies": ["Genesis_World==1.4.6"], "optional-dependencies": {"x": ["foo>=1"]}},
+        "dependency-groups": {"dev": ["bar"]},
+        "tool": {"uv": {"sources": {"genesis-world": {"url": "u"}, "foo": {"git": "g"}, "bar": {"path": "p"}}}},
+    }
+    assert module.swapped_requirements(pyproject) == ["foo ([tool.uv.sources])", "genesis-world ([tool.uv.sources])"]
+    # An index source installs the same release from another index (torch from a CUDA index)
+    pyproject["tool"]["uv"]["sources"] = {"foo": [{"index": "cu128", "marker": "sys_platform == 'linux'"}]}
+    assert module.swapped_requirements(pyproject) == []
+    assert module.swapped_requirements({"project": {"dependencies": ["a"]}}) == []
+    # A direct reference in an override or a constraint, published or transitive (`quadrants` comes with Genesis);
+    # a version bound there resolves from the index, as the wheel does
+    pyproject["tool"]["uv"]["override-dependencies"] = [
+        "trimesh[easy]>=5,<6",
+        "Genesis-World @ https://example.com/g.tgz",
+    ]
+    pyproject["tool"]["uv"]["constraint-dependencies"] = ["quadrants @ git+https://example.com/q", "numpy<3"]
+    assert module.swapped_requirements(pyproject) == [
+        "Genesis-World ([tool.uv] override-dependencies)",
+        "quadrants ([tool.uv] constraint-dependencies)",
+    ]
+    # An override replaces the requirement the wheel publishes, at any version; a constraint only narrows it
+    pyproject["tool"]["uv"]["override-dependencies"] = ["genesis-world==1.5.0", "trimesh<6"]
+    pyproject["tool"]["uv"]["constraint-dependencies"] = ["foo<2"]
+    assert module.swapped_requirements(pyproject) == ["genesis-world ([tool.uv] override-dependencies)"]
+    # A direct reference to a published requirement in a group: `uv sync` installs the `dev` group by default. One to
+    # a package the wheel does not name is left alone (the `*-git` groups), and so is an included group's entry
+    del pyproject["tool"]["uv"]["override-dependencies"]
+    pyproject["dependency-groups"] = {
+        "dev": ["pytest", {"include-group": "x-git"}, "genesis-world @ https://example.com/g.tgz"],
+        "x-git": ["televuer @ git+https://example.com/t"],
+    }
+    pyproject["tool"]["uv"]["dev-dependencies"] = ["foo @ file:///foo"]
+    assert module.swapped_requirements(pyproject) == [
+        "foo ([tool.uv] dev-dependencies)",
+        "genesis-world (group 'dev')",
+    ]
+    # Today's pin: only intentional genesis-world source/override entries (if any) are allowed.
+    real_pyproject = _load_pyproject()
+    expected = []
+    if _genesis_source():
+        expected.append("genesis-world ([tool.uv.sources])")
+    pinned_genesis = next(
+        Requirement(req)
+        for req in real_pyproject["project"]["dependencies"]
+        if Requirement(req).name.lower().replace("_", "-") == "genesis-world"
+    )
+    genesis_overrides = [
+        Requirement(req)
+        for req in real_pyproject.get("tool", {}).get("uv", {}).get("override-dependencies", ())
+        if Requirement(req).name.lower().replace("_", "-") == "genesis-world"
+    ]
+    if genesis_overrides:
+        assert len(genesis_overrides) == 1
+        assert genesis_overrides[0].url is None
+        assert genesis_overrides[0].specifier == pinned_genesis.specifier
+        expected.append("genesis-world ([tool.uv] override-dependencies)")
+    assert module.swapped_requirements(real_pyproject) == sorted(expected)
+
+
+def _genesis_source() -> str | None:
+    source = _load_pyproject().get("tool", {}).get("uv", {}).get("sources", {}).get("genesis-world")
+    if source is None:
+        return None
+    assert isinstance(source, dict) and "url" in source, (
+        f"The genesis-world source in pyproject.toml is {source!r}; these tests and "
+        "eden.utils.distribution.GENESIS_SOURCE expect one archive `url`. Update both for the new shape."
+    )
+    return source["url"]
 
 
 def test_each_unpublished_requirement_is_the_pin_its_extras_git_group_installs():

@@ -22,6 +22,8 @@ explicit under every integrator.
 
 from __future__ import annotations
 
+import itertools
+import math
 import weakref
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -32,26 +34,31 @@ import genesis.utils.geom as gu
 import numpy as np
 import torch
 from genesis.typing import UnitVec4FType, Vec2FType, Vec3FType
+from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 import eden as en
 from eden.utils.contacts import aggregate_grouped_contacts, resolve_local_link_idx
 from eden.entities.base import Entity
-from eden.entities.dofs_default_mixin import DofDefaultsMixin
-from eden.entities.support_mixin import SupportSurfaceMixin
+from eden.entities.dofs_default_mixin import DofDefaultsMixin, DofSelection
+from eden.entities.support_mixin import PLACEMENT_MARGIN, SupportSurfaceMixin, _kernel_broad_phase
 from eden.options.actuators import ActuatorSpecOptions
-from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES, RIGID_CONSTRAINT_FIELD_NAMES
+from eden.options.entities import RESOLVED_DOF_TENSOR_FIELD_NAMES, RIGID_CONSTRAINT_FIELD_NAMES, normalize_sol_params
 from eden.utils.misc import (
     DofPermutation,
     DofRuns,
     as_genesis_control_index,
     as_genesis_index,
+    assert_built,
+    assert_unbuilt,
     env_indices,
     is_env_mask,
     sanitize_envs_idx,
 )
-from eden.utils.string import resolve_matching_names, resolve_matching_names_values
+from eden.utils.string import key_selects, resolve_matching_names, resolve_matching_names_values
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from genesis.engine.entities.rigid_entity import RigidGeom, RigidJoint
 
 # Config-level names for the per-link reference frames Genesis accepts on velocity reads and
@@ -385,8 +392,6 @@ def _dofs_pos_plan(entity: RigidEntity, dofs_idx_local) -> _DofsPosPlan:
 def _qpos0(solver) -> torch.Tensor:
     qpos0 = _QPOS0.get(solver)
     if qpos0 is None:
-        from genesis.utils.misc import qd_to_torch
-
         qpos0 = _QPOS0[solver] = qd_to_torch(solver.qpos0, transpose=True, copy=not gs.use_zerocopy)
     return qpos0
 
@@ -403,9 +408,9 @@ def _device_index(solver, indices: tuple[int, ...], device: torch.device) -> tor
 class StagedStateWrite:
     """Several rigid entities' state writes on one ``envs_idx``, applied as one Genesis call per kind.
 
-    **Why.** Every Genesis state setter resets the selected envs' collider and constraint state and,
-    unless told to skip it, runs forward kinematics over every link of those envs, whichever entity it
-    wrote. N entities written one by one pay N of each where one would do.
+    **Why.** Every Genesis state setter is a call of its own, with its own index sanitising and its own
+    write, so N entities written one by one pay N of each where one would do. (The link poses are not part
+    of the cost: Genesis refreshes them once, when they are next read, however many setters ran before.)
 
     **What.** ``set_dofs_pos`` / ``set_dofs_vel`` / ``set_qpos`` stand in for the
     :class:`RigidEntity` setters of the same names: each only records its entity's values, and
@@ -416,8 +421,8 @@ class StagedStateWrite:
 
     **Order.** :meth:`apply` writes per solver (a kinematic-material entity lives in its own):
 
-    1. velocities, ``skip_forward=True``, so the forward pass after them sees the fresh ones;
-    2. positions, as one qpos write and its forward pass. A staged DOF position becomes the qpos
+    1. velocities;
+    2. positions, as one qpos write. A staged DOF position becomes the qpos
        Genesis ``set_dofs_position`` would make of it (``qpos0 + value`` for a hinge or slide, the
        quaternion of a free or ball joint's Euler angles), placed before the staged qpos, so a qpos
        staged on the same coordinate wins.
@@ -476,7 +481,7 @@ class StagedStateWrite:
             stage.dofs_qpos.append((qs, gu.xyz_to_quat(_select(position, columns))))
 
     def set_dofs_vel(self, entity: RigidEntity, velocity: torch.Tensor, dofs_idx_local) -> None:
-        """Stage :meth:`RigidEntity.set_dofs_vel` for ``entity``; :meth:`apply` skips its forward pass."""
+        """Stage :meth:`RigidEntity.set_dofs_vel` for ``entity``."""
         self._stage_of(entity).dofs_vel.append((_global_indices(entity.dof_start, dofs_idx_local), velocity))
 
     def set_qpos(self, entity: RigidEntity, qpos: torch.Tensor, qs_idx_local) -> None:
@@ -495,7 +500,7 @@ class StagedStateWrite:
                 selection = _genesis_selection(dofs_idx)
                 on_device = isinstance(selection, range) and _solver_takes_every_row(solver)
                 velocity, envs = _mask_rows(velocity, envs_idx, on_device=on_device)
-                solver.set_dofs_velocity(velocity, selection, envs, skip_forward=True)
+                solver.set_dofs_velocity(velocity, selection, envs)
             positions = [*stage.dofs_qpos, *stage.qpos]
             if stage.dofs_pos:
                 offsets, qs_idx = self._join(solver, stage.dofs_pos)
@@ -513,7 +518,7 @@ class StagedStateWrite:
                 selection = _genesis_selection(qs_idx)
                 on_device = isinstance(selection, range) and _solver_takes_every_row(solver)
                 qpos, envs = _mask_rows(qpos, envs_idx, on_device=on_device)
-                solver.set_qpos(qpos, selection, envs, skip_forward=False)
+                solver.set_qpos(qpos, selection, envs)
         self._stages.clear()
 
     @staticmethod
@@ -601,6 +606,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     default_geoms_friction: dict[str, float] = {}
     default_geoms_friction_torsional: dict[str, float] = {}
     default_geoms_friction_rolling: dict[str, float] = {}
+    collision_link_patterns: list[str] | None = None
 
     is_articulated: bool = False
     is_actuated: bool = False
@@ -632,7 +638,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     # ----------------------------------- post_build -------------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @assert_built
     def _parse_dofs_info(
         self,
         dofs_info: dict[str, float | Vec2FType],
@@ -650,7 +656,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         return info.to(self.device)
 
-    @gs.assert_built
+    @assert_built
     def _init_dofs_property(
         self,
         attr_name: str,
@@ -660,6 +666,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         apply_to_sim: bool = True,
         force_broadcast: bool = False,
         variant_default_info: torch.Tensor | None = None,
+        write_default: bool = False,
     ) -> torch.Tensor:
         """Initialize a DOF property: parse user dict, store as tensor, optionally apply to sim.
 
@@ -686,6 +693,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Heterogeneous only: ``default_info`` per present variant, ``(n_variants, ...)``, for a property
             whose sim default can differ between variants (each variant's initial DOF positions, its default
             armature).
+        write_default : bool
+            Write ``default_info`` to the sim even when the user dict is unset: it no longer is what the sim
+            holds (an actuator spec's value replaced the asset's).
         """
         if attr_name in self._variant_fields or variant_default_info is not None:
             return self._init_variant_dofs_property(
@@ -695,11 +705,15 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 variant_default_info,
                 apply_to_sim=apply_to_sim,
                 force_broadcast=force_broadcast,
+                write_default=write_default,
             )
         user_dict = getattr(self, attr_name)
-        if user_dict:
-            parsed = self._parse_dofs_info(user_dict, default_info=default_info).unsqueeze(0)
-            self._warn_zero_gain_fallthrough(attr_name, user_dict, parsed[0])
+        if user_dict or write_default:
+            if user_dict:
+                parsed = self._parse_dofs_info(user_dict, default_info=default_info).unsqueeze(0)
+                self._warn_zero_gain_fallthrough(attr_name, user_dict, parsed[0])
+            else:
+                parsed = default_info.unsqueeze(0).to(self.device)
 
             if force_broadcast:
                 broadcast = parsed.repeat(self._env.num_envs, *([1] * (parsed.ndim - 1)))
@@ -724,6 +738,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         *,
         apply_to_sim: bool,
         force_broadcast: bool,
+        write_default: bool = False,
     ) -> torch.Tensor:
         """``_init_dofs_property`` for a heterogeneous entity: one row per variant, then one per env.
 
@@ -747,19 +762,19 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 row = row_default.to(self.device)
             rows.append(row)
         rows = torch.stack(rows)
-        writes = apply_to_sim and setter_name is not None
+        writes = apply_to_sim and setter_name is not None and (any(user_dicts) or write_default)
 
         if bool((rows == rows[:1]).all()):
             value = rows[:1]
             if force_broadcast:
                 value = value.repeat(self._env.num_envs, *([1] * (value.ndim - 1)))
-            if writes and any(user_dicts):
+            if writes:
                 getattr(self, setter_name)(value if force_broadcast else value[0])
             return value
 
         value = rows[self._env_variant_idx]
         # As above, and as for an ungrouped entity: the sim already holds each variant's own default.
-        if writes and any(user_dicts):
+        if writes:
             if not force_broadcast:
                 self._require_batched_dofs_info(attr_name)
             getattr(self, setter_name)(value)
@@ -832,13 +847,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     def _downgrade_kinematic_collision_vis_mode(self) -> None:
         """Render a kinematic entity's visual mesh when collision geometry was asked for.
 
-        Genesis' rasterizer walks the kinematic solver's entities together with the rigid
-        solver's and reads ``entity.geoms`` for every non-``"visual"`` vis mode
-        (``rasterizer_context.on_rigid``), so a kinematic entity set to ``"collision"`` /
-        ``"sdf"`` aborts ``scene.build()`` with ``AttributeError: 'KinematicEntity' object
-        has no attribute 'geoms'``. That is a rasterizer blind spot, not a rejected config:
-        ``Scene.add_entity`` accepts both modes for a kinematic material, and the raytracer
-        guards the same access with an ``isinstance(entity, RigidEntity)`` check.
+        A kinematic entity has no collision geometry, so ``"collision"`` / ``"sdf"`` has nothing
+        to draw. Genesis 1.5 drops such a mode itself, with a warning that names neither the
+        entity nor the mode it fell back to; this one names both.
 
         Collision-vis tooling sweeps *whole* scenes (``eden view --collision``,
         ``examples/recipes/rendering/pickup.py``) and scenes legitimately mix rigid bodies
@@ -922,55 +933,136 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             )
 
     def _apply_collision_link_mask(self) -> None:
-        """Restrict collision to geoms on links matching ``collision_link_patterns``.
+        """Disable collision on every geom outside the links ``collision_link_patterns`` keeps.
 
-        Runs after the entity is added to the scene but before ``scene.build()``,
-        because Genesis bakes the collision-pair candidate list from per-geom
-        ``contype``/``conaffinity`` at build time. Geoms on matching links keep
-        collision (``contype = conaffinity = 1``, optionally with
-        ``collision_friction``); every other link's geoms are disabled
-        (``contype = conaffinity = 0``).
+        Runs after the entity is added to the scene but before ``scene.build()``, because Genesis bakes the
+        collision-pair candidate list from per-geom ``contype``/``conaffinity`` at build time and offers no setter
+        for them. So the geom's description is written, which ``RigidGeom.contype``/``conaffinity`` return and the
+        collider and the solver read at build. Geoms on kept links keep their own bits; the others get
+        ``contype = conaffinity = 0``.
 
-        Genesis defaults ``is_local_collision_mask=True`` for MJCF entities, which
-        makes ``contype``/``conaffinity`` a *local self-collision* mask only — so
-        zeroing them would NOT stop collisions with other entities (e.g. a grasped
-        cube). We set it ``False`` so the mask filters cross-entity pairs (see
-        ``collider.py``: ``con_skip = (same_entity | ~has_local_mask) & (con_match == 0)``).
+        Genesis gives an MJCF or USD entity a local collision mask, which filters pairs within the entity only, so
+        zeroing the bits would not stop a collision with a grasped cube. Clearing the private
+        ``_is_local_collision_mask`` (Genesis has no setter) makes the mask filter cross-entity pairs too, except
+        against an entity that keeps a local mask (:meth:`_collision_mask_peers`). Genesis recomputes the flag from
+        the morph when it loads a scene description, so a description Genesis exports keeps the zeroed bits but not
+        the cross-entity filter.
         """
-        patterns = getattr(self._options, "collision_link_patterns", None)
-        if not patterns:
-            return
         if self.is_kinematic:
-            en.logger.warning(
-                f"collision_link_patterns {patterns} ignored on kinematic entity '{self.name}': "
-                f"kinematic entities have no collision geometry to mask."
-            )
+            if self.collision_link_patterns:
+                en.logger.warning(
+                    f"collision_link_patterns {self.collision_link_patterns} ignored on kinematic entity "
+                    f"'{self.name}': kinematic entities have no collision geometry to mask."
+                )
             return
-        geoms = self._entity.geoms
-        unique_links = sorted({g.link.name for g in geoms})
-        _, matched = resolve_matching_names(patterns, unique_links, preserve_order=True)
-        keep_links = set(matched)
-        if not keep_links:
-            en.logger.warning(
-                f"collision_link_patterns {patterns} matched no links on '{self.name}' "
-                f"(links: {unique_links}); leaving collision unchanged."
-            )
+        if not self.collision_link_patterns:
             return
-        # Treat contype/conaffinity as a global (cross-entity) filter, not a local one.
+        kept = {
+            geom.link.name
+            for pattern in self.collision_link_patterns
+            for geom in self._match_geoms("collision_link_patterns", pattern)
+        }
         self._entity._is_local_collision_mask = False
-        fric = self._options.collision_friction
-        for g in geoms:
-            if g.link.name in keep_links:
-                g._contype = 1
-                g._conaffinity = 1
-                if fric is not None:
-                    g.set_friction(fric)
-            else:
-                g._contype = 0
-                g._conaffinity = 0
-        en.logger.info(
-            f"[collision mask] '{self.name}': only links {sorted(keep_links)} collide "
-            f"({len(keep_links)}/{len(unique_links)} links)."
+        for geom in self.geoms:
+            if geom.link.name not in kept:
+                geom.desc.contype = geom.desc.conaffinity = 0
+
+    def _collision_mask_peers(self) -> list[str]:
+        """The rigid entities with collision geoms that the links masked out can still pair with.
+
+        Genesis' collider skips a cross-entity pair whose bits do not match only when neither entity has a local
+        mask (``con_skip = (same_entity | ~has_local_mask) & (con_match == 0)``), and every MJCF or USD entity has
+        one unless it sets ``collision_link_patterns`` itself. The collider's other filters (fixed pairs, welds)
+        still apply, so a listed entity is a candidate partner rather than a certain contact.
+        """
+        return [
+            name
+            for name, entity in self._env.entities.items()
+            if entity is not self
+            and isinstance(entity, RigidEntity)
+            and not entity.is_kinematic
+            and entity.geoms
+            and entity.entity.is_local_collision_mask
+        ]
+
+    @property
+    def collisionless_links_name(self) -> set[str]:
+        """The links with collision geoms whose ``contype`` and ``conaffinity`` are all zero.
+
+        On an MJCF, URDF or USD entity these are the links ``collision_link_patterns`` disabled: those parsers build an
+        asset geom with zero bits as a visual geom. A mesh-file entity configured with ``contype = conaffinity = 0``
+        lists all its links (a primitive so configured builds no collision geom). Such a geom pairs only with an MJCF
+        or USD entity that keeps a local mask (:meth:`_collision_mask_peers`). Empty on a kinematic entity, which has
+        no collision geoms.
+        """
+        if self.is_kinematic:
+            return set()
+        colliding = {geom.link.name for geom in self.geoms if geom.contype or geom.conaffinity}
+        return {geom.link.name for geom in self.geoms} - colliding
+
+    def _report_collision_mask(self) -> None:
+        """Log which links collide, and warn when a peer the masked-out links still pair with can move into them.
+
+        A peer with DOFs of its own outside this entity's attachment tree (an object to grasp, a door's handle) is what
+        the mask exists to keep off the masked links. Static scenery (a robosuite pedestal, a bin) and the entities
+        this one is welded into (a Droid's arm) are peers on every build of their scene, so they alone stay at info.
+        """
+        if not self.collision_link_patterns or self.is_kinematic:
+            return
+        links = {geom.link.name for geom in self.geoms}
+        masked = self.collisionless_links_name
+        if not masked:
+            en.logger.info(
+                f"[collision mask] '{self.name}': collision_link_patterns keeps every link with geoms, so nothing is "
+                f"masked; the geoms' own bits now filter pairs with other entities too."
+            )
+            return
+        kept = links - masked
+        message = f"[collision mask] '{self.name}': only links {sorted(kept)} collide ({len(kept)}/{len(links)} links)"
+        peers = self._collision_mask_peers()
+        if peers:
+            message += f"; the other links can still pair with {peers} (MJCF / USD, with no collision_link_patterns)"
+
+        def tree_root(entity: Entity) -> Entity:
+            while getattr(entity, "attachment_parent", None) is not None:
+                entity = entity.attachment_parent
+            return entity
+
+        # A tree moves if any entity in it has DOFs: a jointless body welded to another robot's flange moves too.
+        roots = {name: tree_root(entity) for name, entity in self._env.entities.items()}
+        moving_roots = {
+            id(roots[name])
+            for name, entity in self._env.entities.items()
+            if isinstance(entity, RigidEntity) and not entity.is_kinematic and entity.n_dofs > 0
+        }
+        own_root = tree_root(self)
+        movers = [name for name in peers if roots[name] is not own_root and id(roots[name]) in moving_roots]
+        if not movers:
+            en.logger.info(message + ".")
+            return
+        en.logger.warning(
+            f"{message}. {movers} can move into the masked links. Fix: {self._collision_mask_fix(movers)}"
+        )
+
+    def _collision_mask_fix(self, movers: list[str]) -> str:
+        """How to make ``movers`` stop pairing with the masked links, as config the caller can type."""
+        from eden.options.entities import BaseEntityOptions
+
+        scene = self._env.config.scene_options
+        # A composite's parts are entities of their own, but their options sit inside the composite's entry, which
+        # is no entity's options (its primary part shares its name).
+        top = [name for name in movers if isinstance(getattr(scene, name, None), BaseEntityOptions)]
+        parts = [name for name in movers if name not in top]
+        ways = []
+        if top:
+            entries = ", ".join(f"{name}: {{collision_link_patterns: ['.*']}}" for name in top)
+            ways.append(f'for {top}, --override "scene_options: {{{entries}}}"')
+        if parts:
+            ways.append(f"for the composite parts {parts}, the same field on each part's options inside its rig")
+        return (
+            f"give them collision_link_patterns=['.*'], a mask that keeps every link and makes their MJCF / USD bits "
+            f"filter pairs across entities ({'; '.join(ways)}), or load them from a URDF or mesh file. Setting their "
+            f"contype / conaffinity does not do it: Genesis reads an MJCF / USD entity's bits as a self-collision mask."
         )
 
     @property
@@ -991,7 +1083,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         """
         return self._env.rigid_solver._integrator == gs.integrator.Euler
 
-    @gs.assert_built
+    @assert_built
     def post_build(self) -> None:
         # First: every step below branches on ``is_fixed_base``, so a declaration the asset
         # contradicts must stop the build before any of them runs on the wrong branch.
@@ -1004,6 +1096,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         self._apply_dofs_spring_ref(is_kinematic)
         self._apply_constraint_sol_params()
         self._apply_variant_densities()
+        self._report_collision_mask()
 
         # Set initial root pose. Skipped for a welded child: ``attach`` already consumed its
         # ``default_root_pos``/``_quat`` as the mounting transform and made its world pose FK
@@ -1138,26 +1231,38 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             def default_at(env: int) -> torch.Tensor:
                 return self._parse_dofs_info(spec_values, default_info=getter(envs_idx=env).squeeze(0))
 
+            # A spec value replaces what the asset gave the solver, so it is written like an option value:
+            # otherwise the property would report the spec's value while the solver simulates the asset's.
             return self._init_dofs_property(
                 attr_name,
                 setter_name,
                 default_info=default_at(0),
                 force_broadcast=batch_info,
                 variant_default_info=self._variant_rows(default_at),
+                write_default=bool(spec_values),
             )
 
-        specs = self.dofs_spec.items()
+        def spec_values(field: str) -> dict:
+            """Each spec's ``field`` by DOF pattern, leaving out the specs that keep the asset's (``None``)."""
+            return {k: v for k, s in self.dofs_spec.items() if (v := getattr(s, field)) is not None}
+
         self.default_dofs_stiffness = init_dynamics(
-            "default_dofs_stiffness", "set_dofs_stiffness", self.get_dofs_stiffness, {k: s.STIFFNESS for k, s in specs}
+            "default_dofs_stiffness", "set_dofs_stiffness", self.get_dofs_stiffness, spec_values("STIFFNESS")
         )
         self.default_dofs_damping = init_dynamics(
-            "default_dofs_damping", "set_dofs_damping", self.get_dofs_damping, {k: s.DAMPING for k, s in specs}
+            "default_dofs_damping", "set_dofs_damping", self.get_dofs_damping, spec_values("DAMPING")
         )
         self.default_dofs_armature = init_dynamics(
-            "default_dofs_armature", "set_dofs_armature", self.get_dofs_armature, {k: s.ARMATURE() for k, s in specs}
+            "default_dofs_armature",
+            "set_dofs_armature",
+            self.get_dofs_armature,
+            {k: s.ARMATURE() for k, s in self.dofs_spec.items()},
         )
         self.default_dofs_frictionloss = init_dynamics(
-            "default_dofs_frictionloss", "set_dofs_frictionloss", self.get_dofs_frictionloss, {}
+            "default_dofs_frictionloss",
+            "set_dofs_frictionloss",
+            self.get_dofs_frictionloss,
+            spec_values("FRICTIONLOSS"),
         )
 
     def _init_soft_pos_limits(self) -> None:
@@ -1493,8 +1598,12 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                     f"Entity '{self.name}': `default_equalities_sol_params` is set but the entity "
                     "has no equality constraints."
                 )
+            # Re-normalize at build: options do not ``validate_assignment`` (and ``updated()`` /
+            # ``model_copy(update=...)`` skip field validators), so a 2-tuple written after
+            # construction arrives here unexpanded.
+            sol_params = normalize_sol_params(self.default_equalities_sol_params)
             for equality in equalities:
-                equality.set_sol_params(self.default_equalities_sol_params)
+                equality.set_sol_params(sol_params)
 
         # A heterogeneous entity's variants may each have their own material friction, which Genesis could not
         # build (it takes one material per entity); written first, so the per-link coefficients below win, as
@@ -1504,7 +1613,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         for patterns, geoms, scope in self._geom_field_targets("default_geoms_sol_params"):
             for pattern, sol_params in patterns.items():
                 matched = self._match_geoms("default_geoms_sol_params", pattern, geoms, scope)
-                self._env.set_sol_params(sol_params, geoms_idx=[geom.idx for geom in matched])
+                self._env.set_sol_params(normalize_sol_params(sol_params), geoms_idx=[geom.idx for geom in matched])
 
         # The three per-geom friction coefficients: sliding (unitless), plus the opt-in torsional and
         # rolling ones (in meters, and only read by the solver when the matching EnvOptions switch is
@@ -1518,19 +1627,27 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     def _match_geoms(
         self, option_name: str, pattern: str, geoms: list[RigidGeom] | None = None, scope: str = ""
     ) -> list[RigidGeom]:
-        """Collision geoms among ``geoms`` (default: all) on the links matching ``pattern``; raises if none carry geoms.
+        """Collision geoms among ``geoms`` (default: all) on the links ``pattern`` selects; raises if there are none.
 
-        ``scope`` names the variants ``geoms`` belong to, for the error.
+        ``scope`` names the variants ``geoms`` belong to, for the error. It reads only the entity's links and geoms, so
+        the collision mask calls it before the build too. A pattern selects links with :func:`key_selects`, as
+        :meth:`find_named_links_idx_local` does.
         """
         geoms = self.geoms if geoms is None else geoms
-        link_names, _ = self.find_named_links_idx_local(pattern)
-        matched_links = set(link_names)
+        every_link_name = [link.name for link in self._entity.links]
+        link_name_set = set(every_link_name)
+        matched_links = {name for name in every_link_name if key_selects(pattern, name, link_name_set)}
+        if not matched_links:
+            raise ValueError(
+                f"Entity '{self.name}': `{option_name}` pattern '{pattern}' matches no link; links: "
+                f"{every_link_name}. Fix: correct the pattern to name one of those links, or remove it."
+            )
         matched = [g for g in geoms if g.link.name in matched_links]
         if not matched:
             raise ValueError(
-                f"Entity '{self.name}': `{option_name}` pattern '{pattern}' matches "
-                f"links {sorted(matched_links)} but none carry collision geoms{scope}; links with geoms: "
-                f"{sorted({g.link.name for g in geoms})}."
+                f"Entity '{self.name}': `{option_name}` pattern '{pattern}' matches links {sorted(matched_links)} but "
+                f"none carry collision geoms{scope}; links with geoms: {sorted({g.link.name for g in geoms})}. Fix: "
+                f"name one of the links with geoms, or remove the pattern."
             )
         return matched
 
@@ -1718,7 +1835,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     # ------------------------------------ attach ----------------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_unbuilt
+    @assert_unbuilt
     def attach_to(
         self,
         entity: Entity,
@@ -1907,7 +2024,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
     # ------------------------------- find named indices ---------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @assert_built
     def find_named_dofs_idx_local(
         self,
         dofs_name: list[str] | str,
@@ -1956,7 +2073,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         return res_dofs_name, res_dofs_idx
 
-    @gs.assert_built
+    @assert_built
     def find_free_base_dofs_idx_local(self, joint_name: str | None = None) -> list[int]:
         """Find the six local DOF indices of the floating base's free joint.
 
@@ -1998,7 +2115,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             f"Pass None to auto-detect the free base joint by type."
         )
 
-    @gs.assert_built
+    @assert_built
     def find_named_links_idx_local(
         self,
         links_name: list[str] | str,
@@ -2105,8 +2222,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Defaults to ``[True, True, True]``.
         max_step_size: float, optional
             Maximum joint update applied per iteration. Defaults to 0.5.
-        dofs_idx_local: array_like, optional
-            Local indices of the DOFs the solver is allowed to move. If None, all DOFs are used. Defaults to None.
+        dofs_idx_local: None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local indices of the DOFs the solver is
+            allowed to move. If None, all DOFs are used. Defaults to None.
         return_error: bool, optional
             If True, also return the final residual error alongside the solution. Defaults to False.
         envs_idx: array_like, optional
@@ -2120,6 +2238,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Pose error ``[pos_x, pos_y, pos_z, rot_x, rot_y, rot_z]`` per target; returned only when
             ``return_error`` is True.
         """
+        if isinstance(dofs_idx_local, DofSelection):
+            self._check_dof_selection(dofs_idx_local, "inverse_kinematics")
+            dofs_idx_local = dofs_idx_local.dofs_idx_local
         if isinstance(links_name, str):
             return self._entity.inverse_kinematics(
                 link=self.get_link(links_name),
@@ -2161,12 +2282,25 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 envs_idx=envs_idx,
             )
 
-    def get_jacobian(self, link, local_point=None):
+    def _resolve_dofs_idx_local(self, dofs_idx_local, *, control: bool = False, caller: str = ""):
+        """Normalize a DOF selector (``None``, :class:`DofSelection`, or local indices) for Genesis."""
+        if dofs_idx_local is None:
+            return self._genesis_dofs_idx
+        if isinstance(dofs_idx_local, DofSelection):
+            self._check_dof_selection(dofs_idx_local, caller or "DOF access")
+            dofs_idx_local = dofs_idx_local.dofs_idx_local
+        return _genesis_selection(dofs_idx_local, control=control)
+
+    def get_jacobian(self, link, local_point=None, *, dofs: DofSelection | str | Sequence[str] | None = None):
         """
         Get the spatial Jacobian for a point on a target link.
 
         Columns are returned in ``dofs_name`` order (matching ``set_qpos`` /
-        ``get_dofs_limit``), **not** the Genesis kinematic-tree order.
+        ``get_dofs_limit``), **not** the Genesis kinematic-tree order. On a floating base,
+        the full Jacobian (``dofs=None``) prefixes 6 free-base columns ahead of the joints;
+        pass ``dofs`` (a :class:`DofSelection` from :meth:`find_named_dofs`, or joint
+        name/pattern(s)) to slice directly to those joints without computing the base offset
+        manually.
 
         Parameters
         ----------
@@ -2175,15 +2309,29 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         local_point : torch.Tensor or None, shape (3,)
             Coordinates of the point in the link's *local* frame.
             If None, the link origin is used.
+        dofs : DofSelection | str | Sequence[str] | None, optional
+            Controlled DOFs to select from the Jacobian. When given, returns only those
+            columns in the selection's order (handling the 6-column floating-base prefix
+            automatically). Defaults to None (full Jacobian).
 
         Returns
         -------
         jacobian : torch.Tensor
-            The Jacobian matrix of shape (n_envs, 6, entity.n_dofs) or (6, entity.n_dofs) if n_envs == 0.
+            The Jacobian matrix of shape ``(n_envs, 6, n_cols)`` (or ``(6, n_cols)`` if ``n_envs == 0``),
+            where ``n_cols`` is ``len(dofs)`` when ``dofs`` is given, else ``entity.n_dofs``.
         """
         J = self._entity.get_jacobian(link, local_point)
         if self._jac_perm is not None:
             J = J[..., self._jac_perm]
+        if dofs is not None:
+            sel = dofs if isinstance(dofs, DofSelection) else self.find_named_dofs(dofs)
+            self._check_dof_selection(sel, "get_jacobian")
+            jac_cols = (
+                sel.jacobian_columns
+                if sel.jacobian_columns is not None
+                else sel.columns + (0 if self.has_immobile_base else 6)
+            )
+            J = J[..., jac_cols.to(J.device)]
         return J
 
     # ------------------------------------------------------------------------------------
@@ -2240,12 +2388,14 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         This is the actuator/PD contribution only, already clipped to the force range —
         use :meth:`get_dofs_force` for the total internal force. A target set since that step
-        shows in the force of the next one.
+        shows in the force of the next one. An env whose configuration was written since that step (a reset, a
+        teleport) reads zero until its next step (:mod:`eden.entities.step_outputs`).
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2254,21 +2404,23 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         force : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
             The control force on the entity's dofs.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
-        return _row_major_selection(
-            self._entity.get_dofs_control_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), dofs_idx_local
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="get_dofs_control_force")
+        force = self._read_step_output(
+            lambda: self._entity.get_dofs_control_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), envs_idx
         )
+        return _row_major_selection(force, dofs_idx_local)
 
     def get_dofs_force(self, dofs_idx_local=None, envs_idx=None):
-        """Get the total internal force acting on the entity's dofs.
+        """Get the total internal force acting on the entity's dofs over the last physics step.
+
+        An env whose configuration was written since that step (a reset, a teleport) reads zero until its next step
+        (:mod:`eden.entities.step_outputs`).
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2277,13 +2429,11 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         force : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
             The total force on the entity's dofs.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
-        return _row_major_selection(
-            self._entity.get_dofs_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), dofs_idx_local
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="get_dofs_force")
+        force = self._read_step_output(
+            lambda: self._entity.get_dofs_force(dofs_idx_local=dofs_idx_local, envs_idx=envs_idx), envs_idx
         )
+        return _row_major_selection(force, dofs_idx_local)
 
     def get_dofs_vel(self, dofs_idx_local=None, envs_idx=None):
         """
@@ -2291,8 +2441,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2301,10 +2452,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         velocity : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
             The entity's dofs' velocity.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="get_dofs_vel")
         return _row_major_selection(self._entity.get_dofs_velocity(dofs_idx_local, envs_idx), dofs_idx_local)
 
     def get_dofs_pos(self, dofs_idx_local=None, envs_idx=None):
@@ -2313,8 +2461,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
 
@@ -2323,10 +2472,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         position : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
             The entity's dofs' position.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="get_dofs_pos")
         return _row_major_selection(self._entity.get_dofs_position(dofs_idx_local, envs_idx), dofs_idx_local)
 
     @property
@@ -2365,7 +2511,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         """
         return _solver_takes_every_row(self.solver)
 
-    def _get_dofs_info(self, getter, dofs_idx_local, envs_idx):
+    def _get_dofs_info(self, getter, dofs_idx_local, envs_idx, *, caller: str | None = None):
         """Read a per-DOF *info* field, always with a leading environment dimension.
 
         Genesis stores DOF info unbatched unless :attr:`has_batched_dofs_info`, and then
@@ -2379,10 +2525,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The Genesis entity getter to read, e.g. ``self._entity.get_dofs_armature``.
             May return a tuple of tensors (``get_dofs_limit`` / ``get_dofs_force_range``),
             in which case every element is normalized.
-        dofs_idx_local : None | array_like
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order.
+        dofs_idx_local : None | DofSelection | array_like
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order.
         envs_idx : None | int | slice | array_like | torch.Tensor
             The environment indices. If None, all environments are considered.
+        caller : str | None, optional
+            Public method name for cross-entity error messages. Defaults to ``getter.__name__``.
 
         Returns
         -------
@@ -2390,10 +2539,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The requested field, shaped ``(n_envs, n_dofs, ...)`` and row-major in either mode.
             Never a live view into the solver.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(
+            dofs_idx_local, caller=caller or getattr(getter, "__name__", "get_dofs_info")
+        )
         envs_idx = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
         if self.has_batched_dofs_info:
             # Row-major, as `_row_major_selection` gives the state getters: a `range` selection (the
@@ -2416,8 +2564,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2437,8 +2586,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2449,7 +2599,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The velocity gain of the entity's dofs. Carries the environment axis in either
             ``batch_dofs_info`` mode — see the class ``Batching`` note.
         """
-        return self._get_dofs_info(self._entity.get_dofs_kv, dofs_idx_local, envs_idx)
+        return self._get_dofs_info(self._entity.get_dofs_kv, dofs_idx_local, envs_idx, caller="get_dofs_kd")
 
     def get_dofs_force_range(self, dofs_idx_local=None, envs_idx=None) -> tuple[torch.Tensor, torch.Tensor]:
         """
@@ -2457,8 +2607,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2481,8 +2632,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2539,8 +2691,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2558,8 +2711,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2581,8 +2735,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2600,8 +2755,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2619,8 +2775,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
 
         Parameters
         ----------
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | int | slice | array_like | torch.Tensor, optional
             The environment indices (int / slice / index tensor / bool mask). If None, all
             environments will be considered. Defaults to None.
@@ -2653,6 +2810,66 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The base-link position.
         """
         return self._entity.get_pos(envs_idx=envs_idx, relative=relative)
+
+    def get_base_pose_in_state(self, state, envs_idx=None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the fixed base link's pose in a ``scene.get_state()`` snapshot, such as ``env.reset_state``.
+
+        The solver frame of ``get_pos()`` / ``get_quat()``. A snapshot holds the pose of each fixed root link of a
+        solver (``dyn_state.fixed_roots``, laid out ``(n_fixed_roots, n_envs, ...)`` in the order of the links), and
+        no link pose Genesis derives from the state: a moving base's pose is its free joint's coordinates.
+
+        Parameters
+        ----------
+        state : genesis SimState
+            A snapshot of the scene that holds this entity.
+        envs_idx : None | array_like, optional
+            The environment indices. If None, all environments are considered. Defaults to None.
+
+        Returns
+        -------
+        pos, quat : torch.Tensor, shapes (n_envs, 3) and (n_envs, 4)
+            The base-link position and wxyz quaternion, in Genesis' float dtype. Copies: writing into them leaves
+            ``state`` as it was.
+        """
+        if state.scene is not self.entity.scene:
+            raise ValueError(
+                f"RigidEntity.get_base_pose_in_state: the state was taken from another scene than the one that holds "
+                f"entity '{self.name}', so its link rows belong to other bodies. Fix: pass a scene.get_state() of "
+                f"the env that built '{self.name}', such as that env's env.reset_state."
+            )
+        # Genesis' own numbering of the fixed roots (`KinematicSolver.build`), -1 for a link that is not one
+        fixed_root_idx = getattr(self.solver, "_links_fixed_root_idx", None)
+        if fixed_root_idx is None:
+            raise RuntimeError(
+                f"RigidEntity.get_base_pose_in_state: {type(self.solver).__name__} has no `_links_fixed_root_idx` "
+                "(each link's row among the fixed roots of a snapshot) any more. Genesis renamed or restructured it: "
+                "update get_base_pose_in_state in eden/entities/rigid.py to how Genesis' KinematicSolver now numbers "
+                "its fixed roots."
+            )
+        i_r = int(fixed_root_idx[self.entity.base_link_idx])
+        if i_r < 0:
+            raise ValueError(
+                f"RigidEntity.get_base_pose_in_state: entity '{self.name}' has a moving base, whose pose a snapshot "
+                "holds as its free joint's coordinates, not as a link pose. Only a fixed base's pose is read here; "
+                f"read a moving base's from '{self.name}'.get_pos() / get_quat() after restoring the state."
+            )
+        solver_name = type(self.solver).__name__
+        keys = ("dyn_state.fixed_roots.pos", "dyn_state.fixed_roots.quat")
+        arrays = state.solvers[solver_name].arrays if solver_name in state.solvers else {}
+        missing = [key for key in keys if key not in arrays]
+        if missing:
+            raise RuntimeError(
+                f"RigidEntity.get_base_pose_in_state: entity '{self.name}' is in solver {solver_name}, but the state "
+                f"holds no {missing} for it (solvers in the state: {list(state.solvers)}). Genesis' checkpoint format "
+                "has changed. Fix: update get_base_pose_in_state in eden/entities/rigid.py to the arrays that "
+                "Genesis' Solver.data now names for the fixed root poses."
+            )
+        rows = sanitize_envs_idx(envs_idx, self._env.num_envs)
+        # A copy: the snapshot's own rows are what every later reset restores.
+        pos, quat = (
+            torch.as_tensor(arrays[key][i_r], device=self.device)[rows].to(gs.tc_float, copy=True) for key in keys
+        )
+        return pos, quat
 
     def get_quat(self, envs_idx=None, *, relative: bool = False):
         """Return the quaternion of the entity's base link.
@@ -2814,8 +3031,11 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         acc : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The link linear accelerations.
         """
-        acc = self._entity.get_links_acc(
-            links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx, relative=relative
+        acc = self._read_step_output(
+            lambda: self._entity.get_links_acc(
+                links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx, relative=relative
+            ),
+            envs_idx,
         )
         return _row_major_selection(acc, ls_idx_local)
 
@@ -2834,7 +3054,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         acc_ang : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The link angular accelerations, in rad/s^2.
         """
-        acc_ang = self._entity.get_links_acc_ang(links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx)
+        acc_ang = self._read_step_output(
+            lambda: self._entity.get_links_acc_ang(links_idx_local=_genesis_selection(ls_idx_local), envs_idx=envs_idx),
+            envs_idx,
+        )
         return _row_major_selection(acc_ang, ls_idx_local)
 
     def get_links_inertial_mass(self, ls_idx_local=None, envs_idx=None) -> torch.Tensor:
@@ -2909,7 +3132,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         """Return the net contact force on each of the entity's links, in world coordinates.
 
         Covers direct external contacts only — constraint and actuator forces are not
-        included. Values come from the most recent ``scene.step()``. Unlike the other
+        included. Values come from the most recent ``scene.step()``; an env whose configuration was written
+        since (a reset, a teleport) reads zero until its next step (:mod:`eden.entities.step_outputs`). Unlike the other
         link accessors this one takes no indices: it always returns every link, for
         every environment.
 
@@ -2918,10 +3142,15 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         force : torch.Tensor, shape (n_links, 3) or (n_envs, n_links, 3)
             The net contact force on each link, in N.
         """
-        return self._entity.get_links_net_contact_force()
+        return self._read_step_output(self._entity.get_links_net_contact_force)
 
     def get_contacts(
-        self, with_entity: Entity | None = None, exclude_self_contact: bool = False, *, is_padded: bool = False
+        self,
+        with_entity: Entity | None = None,
+        exclude_self_contact: bool = False,
+        *,
+        is_padded: bool = False,
+        envs_idx=None,
     ):
         """Return contact information computed during the most recent ``scene.step()``.
 
@@ -2942,6 +3171,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         - 'position'   : The contact position in world frame.
         - 'force_a'    : The contact force applied to geom A.
         - 'force_b'    : The contact force applied to geom B.
+        - 'torque_a'   : The contact torque from torsional and rolling friction applied to geom A
+                        (present when torsional friction is enabled).
+        - 'torque_b'   : The contact torque from torsional and rolling friction applied to geom B
+                        (present when torsional friction is enabled).
         - 'valid_mask' : A boolean mask indicating whether the contact information is valid.
                         (Only when scene is parallelized)
 
@@ -2963,6 +3196,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             :meth:`~eden.entities.base.Entity._query_contacts`): a reader that respects ``valid_mask`` (which
             every reader must, the trimmed form masking out other entities' contacts too) gets the same
             contacts. Defaults to False.
+        envs_idx : array-like[int] | None, optional
+            The environments to read, all of them if None. Defaults to None.
 
         Returns
         -------
@@ -2973,9 +3208,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             with_entity = with_entity._entity
         return self._query_contacts(
             lambda padded: self._entity.get_contacts(
-                with_entity=with_entity, exclude_self_contact=exclude_self_contact, is_padded=padded
+                with_entity=with_entity,
+                exclude_self_contact=exclude_self_contact,
+                is_padded=padded,
+                envs_idx=envs_idx,
             ),
             is_padded,
+            envs_idx=envs_idx,
         )
 
     def get_grouped_contacts(
@@ -3043,6 +3282,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         Requires a parallelised scene (``num_envs >= 1``); the
         non-parallelised path is not implemented since the only consumers
         — RL reward / observation terms — always run parallelised.
+
+        Reads the padded contact form (``get_contacts(..., is_padded=True)``),
+        so a call does not sync the GPU with the host; the aggregation is sized
+        by the solver's contact capacity rather than by the live contact count.
         """
         if not isinstance(other_entity, RigidEntity):
             raise TypeError(f"other_entity must be a RigidEntity, got {type(other_entity).__name__}")
@@ -3051,7 +3294,10 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
                 "get_grouped_contacts does not support self-contact; use get_contacts(with_entity=self) directly."
             )
 
-        contacts = self.get_contacts(with_entity=other_entity)
+        # Padded: the per-step reward and observation terms call this several times a step, and each trimmed query
+        # reads the contact count back to the host. The aggregation selects through `valid_mask`, so the padded
+        # slots contribute nothing.
+        contacts = self.get_contacts(with_entity=other_entity, is_padded=True)
         if "valid_mask" not in contacts:
             raise NotImplementedError(
                 "get_grouped_contacts requires the env-leading contact layout "
@@ -3076,9 +3322,136 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             b_global=b_global,
         )
 
-    def detect_collision(self, env_idx=0):
-        """Detect collision for the entity. This only supports a single environment."""
-        return self._entity.detect_collision(env_idx=env_idx)
+    def detect_collision(
+        self,
+        envs_idx=None,
+        with_entity=None,
+        exclude_self_contact: bool = False,
+        is_padded: bool = False,
+    ) -> torch.Tensor:
+        """Detect collisions involving this entity and return colliding ``(geom_a, geom_b)`` pairs.
+
+        Returns a tensor of shape ``(B, n_contacts, 2)`` (with ``-1`` in invalid/unused slots), where ``B`` is the
+        number of selected environments (``B = 1`` even when ``envs_idx`` is a scalar ``int``).
+        """
+        gs_other = getattr(with_entity, "_entity", with_entity)
+        return self._entity.detect_collision(
+            envs_idx=envs_idx,
+            with_entity=gs_other,
+            exclude_self_contact=exclude_self_contact,
+            is_padded=is_padded,
+        )
+
+    def plan_path(
+        self,
+        qpos_goal=None,
+        qpos_start=None,
+        num_waypoints: int | None = None,
+        max_retry: int = 4,
+        safety_margin: float = 0.0,
+        ignore_collision: bool = False,
+        envs_idx=None,
+        *,
+        goal_link=None,
+        goal_pos=None,
+        goal_quat=None,
+        ee_link_name: str | None = None,
+        with_entity=None,
+        attach_held_entities: bool = True,
+        seed: int | None = None,
+    ):
+        """Plan a collision-free, time-parametrized path using Genesis's batched motion planner.
+
+        Accepts either a joint-space goal (``qpos_goal``) or a Cartesian goal (``goal_link`` as a link name or
+        ``RigidLink``, with ``goal_pos`` and/or ``goal_quat`` in world frame, wxyz). Leaves scene state untouched.
+
+        ``qpos_goal``, ``qpos_start``, and the returned ``qpos`` / ``dofs_vel`` / ``dofs_acc`` use the entity's
+        configured DOF column order (matching :meth:`get_qpos` and :meth:`set_qpos`). Passing a scalar ``int`` for
+        ``envs_idx`` still returns a batched trajectory with ``B = 1``.
+
+        Returns
+        -------
+        path : genesis.engine.solvers.rigid.planner.PlannerPath
+            Planned trajectory carrying ``qpos``, ``dofs_vel``, ``dofs_acc`` of shape ``(N, B, n_cols)``, per-env
+            spacing ``dt`` of shape ``(B,)``, and certification mask ``is_valid`` of shape ``(B,)``.
+        """
+        if num_waypoints is not None and (
+            isinstance(num_waypoints, bool) or not isinstance(num_waypoints, int) or num_waypoints < 2
+        ):
+            raise ValueError(f"num_waypoints must be an integer >= 2 or None, got {num_waypoints!r}.")
+
+        idx = self.qs_idx_local
+        n_gs_qs = self._entity.n_qs
+        needs_remap = idx is not None and (
+            idx.numel() != n_gs_qs or not torch.equal(idx, torch.arange(n_gs_qs, device=idx.device, dtype=idx.dtype))
+        )
+        expected_cols = idx.numel() if idx is not None else n_gs_qs
+
+        def _to_genesis_qpos(qpos, param_name: str):
+            if qpos is None:
+                return None
+            q = torch.as_tensor(qpos, dtype=gs.tc_float, device=self.device)
+            if q.ndim not in (1, 2) or q.shape[-1] != expected_cols:
+                raise ValueError(
+                    f"`{param_name}` must have shape ({expected_cols},) or (B, {expected_cols}) matching this "
+                    f"entity's configured DOF columns, got {tuple(q.shape)}."
+                )
+            if not needs_remap:
+                return q
+            idx_long = idx.to(device=q.device, dtype=torch.long)
+            if idx_long.numel() == n_gs_qs:
+                full = torch.empty_like(q)
+                full[..., idx_long] = q
+                return full
+            # Configured DOFs are a subset of Genesis's qs: preserve unconfigured (e.g. passive) coordinates from live state.
+            base = self._entity.get_qpos(envs_idx=envs_idx).to(device=q.device, dtype=q.dtype).clone()
+            if q.ndim == 1:
+                if base.ndim == 2 and base.shape[0] == 1:
+                    full = base[0]
+                    full[idx_long] = q
+                    return full
+                base[..., idx_long] = q
+                return base
+            if base.ndim == 1:
+                base = base.unsqueeze(0)
+            if base.shape[0] != q.shape[0]:
+                raise ValueError(
+                    f"`{param_name}` batch size ({q.shape[0]}) does not match the selected environments ({base.shape[0]})."
+                )
+            base[:, idx_long] = q
+            return base
+
+        gs_qpos_goal = _to_genesis_qpos(qpos_goal, "qpos_goal")
+        gs_qpos_start = _to_genesis_qpos(qpos_start, "qpos_start")
+        gs_goal_link = self.get_link(goal_link) if isinstance(goal_link, str) else goal_link
+        gs_with_entity = getattr(with_entity, "_entity", with_entity)
+        path = self._entity.plan_path(
+            qpos_goal=gs_qpos_goal,
+            qpos_start=gs_qpos_start,
+            num_waypoints=num_waypoints,
+            max_retry=max_retry,
+            safety_margin=safety_margin,
+            ignore_collision=ignore_collision,
+            envs_idx=envs_idx,
+            goal_link=gs_goal_link,
+            goal_pos=goal_pos,
+            goal_quat=goal_quat,
+            ee_link_name=ee_link_name,
+            with_entity=gs_with_entity,
+            attach_held_entities=attach_held_entities,
+            seed=seed,
+        )
+        if not needs_remap:
+            return path
+        from dataclasses import replace
+
+        idx_out = idx.to(device=path.qpos.device, dtype=torch.long)
+        return replace(
+            path,
+            qpos=path.qpos.index_select(-1, idx_out),
+            dofs_vel=path.dofs_vel.index_select(-1, idx_out),
+            dofs_acc=path.dofs_acc.index_select(-1, idx_out),
+        )
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------ setters --------------------------------------
@@ -3103,6 +3476,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             Whether ``pos`` is expressed in Genesis's user frame, with the morph pose offset and inertial alignment
             applied to reach the solver/world frame. Defaults to False: ``pos`` is the solver/world-frame position.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_pos", envs_idx)
         self._entity.set_pos(
             pos,
             envs_idx=envs_idx,
@@ -3128,6 +3503,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             If True, ``quat`` is composed with the morph pose offset in Genesis's user frame. If False, ``quat`` is
             written directly in the solver/world frame. Defaults to True.
         """
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_quat", envs_idx)
         self._entity.set_quat(
             quat,
             envs_idx=envs_idx,
@@ -3141,7 +3518,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         envs_idx=None,
         *,
         zero_velocity=True,
-        skip_forward=False,
     ) -> None:
         """Teleport the entity by setting its generalized coordinates.
 
@@ -3159,9 +3535,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         zero_velocity : bool, optional
             Whether to zero the entity's velocities after the write, so the teleport does
             not leave stale momentum behind. Defaults to True.
-        skip_forward : bool, optional
-            Whether to skip the forward-kinematics pass that refreshes link poses. Set True
-            only when a later setter in the same reset will trigger it anyway. Defaults to False.
         """
         if qs_idx_local is None:
             qs_idx_local = self._genesis_qs_idx
@@ -3170,25 +3543,46 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         qpos, envs_idx = _mask_rows(
             qpos, envs_idx, on_device=isinstance(qs_idx_local, range) and self.setters_take_every_row
         )
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_qpos", envs_idx)
         self._entity.set_qpos(
             qpos,
             qs_idx_local,
             envs_idx=envs_idx,
             zero_velocity=zero_velocity,
-            skip_forward=skip_forward,
         )
 
-    def set_friction(self, friction: float) -> None:
-        """Set the friction coefficient for all of the entity's geoms.
+    def set_friction(self, friction: float | torch.Tensor) -> None:
+        """Set the sliding friction coefficient for all of the entity's geoms.
 
         The friction coefficient must be in range [1e-2, 5.0] for simulation stability.
 
         Parameters
         ----------
-        friction : float
-            The friction coefficient to set for all the entity's links.
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set for all the entity's geoms.
         """
         self._entity.set_friction(friction)
+
+    def set_friction_torsional(self, friction_torsional: float | torch.Tensor) -> None:
+        """Set the torsional friction coefficient for all of the entity's geoms.
+
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            Non-negative torsional friction coefficient to set for all the entity's geoms.
+        """
+        self._entity.set_friction_torsional(friction_torsional)
+
+    def set_friction_rolling(self, friction_rolling: float | torch.Tensor) -> None:
+        """Set the rolling friction coefficient for all of the entity's geoms.
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            Non-negative rolling friction coefficient to set for all the entity's geoms.
+        """
+        self._entity.set_friction_rolling(friction_rolling)
 
     def set_friction_ratio(self, friction_ratio, ls_idx_local, envs_idx=None) -> None:
         """Set per-link friction ratio (Genesis).
@@ -3371,17 +3765,34 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         recovers the per-link ratio.
         """
         # Memoized per resolved selection: reading an index tensor back with `.tolist()` and uploading the
-        # geom ids would be a GPU->CPU sync each, every step a privileged observation reads friction.
+        # geom ids would be a GPU->CPU sync each, every step a privileged observation reads friction. A range
+        # is keyed by its bounds and an index tensor by identity and version; an inference tensor has no version
+        # and is read back on every call.
         selection = range(self.num_links) if ls_idx_local is None else _genesis_selection(ls_idx_local)
-        key = (selection.start, selection.stop, selection.step) if isinstance(selection, range) else None
         cache = self.__dict__.setdefault("_first_geom_idx_cache", {})
-        if key is not None and key in cache:
+        if isinstance(selection, range):
+            key = (selection.start, selection.stop, selection.step)
+            if key not in cache:
+                cache[key] = self._links_geom_start(selection)
             return cache[key]
-        local = selection if key is not None else torch.as_tensor(selection).reshape(-1).tolist()
-        geoms = torch.tensor([self.links[int(i)].geom_start for i in local], dtype=torch.long, device=self.device)
-        if key is not None:
-            cache[key] = geoms
+        try:
+            version = selection._version if isinstance(selection, torch.Tensor) else None
+        except RuntimeError:
+            version = None
+        if version is None:
+            return self._links_geom_start(torch.as_tensor(selection).reshape(-1).tolist())
+        key = id(selection)
+        cached = cache.get(key)
+        if cached is not None and cached[0]() is selection and cached[1] == version:
+            return cached[2]
+        geoms = self._links_geom_start(selection.reshape(-1).tolist())
+        # Held weakly, so the entry goes with the tensor and a recycled id never serves another selection.
+        cache[key] = (weakref.ref(selection, lambda _, key=key, cache=cache: cache.pop(key, None)), version, geoms)
         return geoms
+
+    def _links_geom_start(self, ls_idx_local) -> torch.Tensor:
+        """Global index of the first geom of each of the local links ``ls_idx_local`` (host integers)."""
+        return torch.tensor([self.links[int(i)].geom_start for i in ls_idx_local], dtype=torch.long, device=self.device)
 
     def get_mass_shift(self, ls_idx_local=None, envs_idx=None) -> torch.Tensor:
         """Per-env link mass shift (kg) vs the nominal (unrandomized) mass; 0 if none.
@@ -3466,15 +3877,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The lower force limit, ordered to match ``dofs_idx_local``.
         upper : array_like
             The upper force limit, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_force_range")
         self._entity.set_dofs_force_range(lower, upper, dofs_idx_local, envs_idx)
 
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3484,15 +3893,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         stiffness : array_like
             The spring stiffness, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_stiffness")
         self._entity.set_dofs_stiffness(stiffness, dofs_idx_local, envs_idx)
 
     def set_dofs_armature(self, armature, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3506,15 +3913,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         armature : array_like
             The armature, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_armature")
         self._entity.set_dofs_armature(armature, dofs_idx_local, envs_idx)
 
     def set_dofs_damping(self, damping, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3524,15 +3929,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         damping : array_like
             The damping, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_damping")
         self._entity.set_dofs_damping(damping, dofs_idx_local, envs_idx)
 
     def set_dofs_kp(self, kp, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3542,15 +3945,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         kp : array_like
             The positional gain, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_kp")
         self._entity.set_dofs_kp(kp, dofs_idx_local, envs_idx)
 
     def set_dofs_kd(self, kd, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3562,15 +3963,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         kd : array_like
             The velocity gain, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_kd")
         self._entity.set_dofs_kv(kd, dofs_idx_local, envs_idx)
 
     def set_dofs_vel(
@@ -3578,8 +3977,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         velocity=None,
         dofs_idx_local=None,
         envs_idx=None,
-        *,
-        skip_forward=False,
     ) -> None:
         """Set the entity's dofs' velocity.
 
@@ -3589,22 +3986,19 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The velocity to write, ordered to match ``dofs_idx_local``. If None, zero.
             With a bool-mask ``envs_idx``, every env's row is accepted too (see :meth:`set_qpos`).
             Defaults to None.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
-        skip_forward : bool, optional
-            Whether to skip the forward pass that propagates the new velocities. Set True
-            only when a later setter in the same reset will trigger it anyway. Defaults to False.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_dofs_vel", envs_idx)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_vel")
         velocity, envs_idx = _mask_rows(
             velocity, envs_idx, on_device=isinstance(dofs_idx_local, range) and self.setters_take_every_row
         )
-        self._entity.set_dofs_velocity(velocity, dofs_idx_local, envs_idx, skip_forward=skip_forward)
+        self._entity.set_dofs_velocity(velocity, dofs_idx_local, envs_idx)
 
     def set_dofs_frictionloss(self, frictionloss, dofs_idx_local=None, envs_idx=None) -> None:
         """Set the dry-friction loss (stick band) of the entity's dofs.
@@ -3613,15 +4007,13 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         frictionloss : array_like
             The dry-friction loss, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_frictionloss")
         self._entity.set_dofs_frictionloss(frictionloss, dofs_idx_local, envs_idx)
 
     def set_dofs_pos(
@@ -3643,8 +4035,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             The positions to write, ordered to match ``dofs_idx_local``. With a bool-mask
             ``envs_idx``, every env's row ``(num_envs, n_dofs)`` is accepted too, and the mask picks
             which are written — with :attr:`setters_take_every_row`, the sync-free form for a reset.
-        dofs_idx_local : None | array_like, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. Defaults to None.
+        dofs_idx_local : None | DofSelection | array_like, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         zero_velocity : bool, optional
@@ -3658,10 +4051,9 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         free or ball joint's DOFs goes through Genesis ``set_dofs_position``. Either way the entity's
         DOF positions read back as ``position``.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local)
+        if (hook := getattr(self, "_state_write_hook", None)) is not None:
+            hook(self.name, "set_dofs_pos", envs_idx)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, caller="set_dofs_pos")
         qs = self._hinge_qs(dofs_idx_local) if self.setters_take_every_row else None
         if qs is None:
             # Genesis' kernel takes the selected rows only.
@@ -3693,18 +4085,16 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         force : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The force to command, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like | DofRuns, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+        dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local, control=True)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, control=True, caller="control_dofs_force")
         _control_dofs(self._entity.control_dofs_force, force, dofs_idx_local, envs_idx)
 
     def control_dofs_vel(self, velocity, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3717,18 +4107,16 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         velocity : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The velocity target, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like | DofRuns, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+        dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local, control=True)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, control=True, caller="control_dofs_vel")
         _control_dofs(self._entity.control_dofs_velocity, velocity, dofs_idx_local, envs_idx)
 
     def control_dofs_pos(self, position, dofs_idx_local=None, envs_idx=None) -> None:
@@ -3742,32 +4130,27 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ----------
         position : array_like, shape (n_dofs,) or (len(envs_idx), n_dofs)
             The position target, ordered to match ``dofs_idx_local``.
-        dofs_idx_local : None | array_like | DofRuns, optional
-            Local DOF indices. If None, all of the entity's dofs in dofs_name order. A
+        dofs_idx_local : None | DofSelection | array_like | DofRuns, optional
+            A :class:`DofSelection` from :meth:`find_named_dofs`, or local DOF indices.
+            If None, all of the entity's dofs in dofs_name order. A
             :class:`~eden.utils.misc.DofPermutation` or :class:`~eden.utils.misc.DofRuns`
             (``as_genesis_control_index``) writes a reordered or gapped selection through ``range`` s,
             sync-free; an index tensor or list is resolved to one of those itself. Defaults to None.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if dofs_idx_local is None:
-            dofs_idx_local = self._genesis_dofs_idx
-        else:
-            dofs_idx_local = _genesis_selection(dofs_idx_local, control=True)
+        dofs_idx_local = self._resolve_dofs_idx_local(dofs_idx_local, control=True, caller="control_dofs_pos")
         _control_dofs(self._entity.control_dofs_position, position, dofs_idx_local, envs_idx)
 
-    def zero_all_dofs_velocity(self, envs_idx=None, *, skip_forward: bool = False) -> None:
+    def zero_all_dofs_velocity(self, envs_idx=None) -> None:
         """Zero the velocity of every one of the entity's dofs, including a floating base.
 
         Parameters
         ----------
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
-        skip_forward : bool, optional
-            Skip the forward-kinematics pass. Only when a later write to the same envs runs one (for example a
-            ``set_dofs_pos``) before anything reads link state. Defaults to False.
         """
-        self._entity.zero_all_dofs_velocity(envs_idx, skip_forward=skip_forward)
+        self._entity.zero_all_dofs_velocity(envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ---------------------------- support surface related -------------------------------
@@ -3780,15 +4163,11 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         ``collider_config``, ``_errno``). Isolated here so a Genesis collider refactor breaks
         this one named method rather than the body of :meth:`place_on_to`. The argument list
         mirrors the ``func_broad_phase`` call in Genesis' ``func_detection``; the kernel that wraps it
-        lives in :func:`eden.entities.support_mixin._broad_phase_kernel`.
+        lives in :func:`eden.entities.support_mixin._kernel_broad_phase`.
         """
-        from eden.entities.support_mixin import _broad_phase_kernel
-
-        _broad_phase_kernel()(
-            self.solver.geoms_init_AABB,
+        _kernel_broad_phase(
             self.solver.dyn_state,
             self.solver.collider.collider_state,
-            self.solver.constraint_solver.constraint_state,
             self.solver.dyn_info,
             self.solver.rigid_info,
             self.solver.collider.collider_info,
@@ -3829,41 +4208,83 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         )
         # NOTE: force to update collision state
         entity.solver.collider.clear()
-        # NOTE: update slightly bigger AABBs
-        entity._kernel_update_aabbs(
-            self.solver.dyn_state.geoms.pos,
-            self.solver.dyn_state.geoms.quat,
-            self.solver.geoms_init_AABB,
-            self.solver.dyn_state.geoms.aabb_min,
-            self.solver.dyn_state.geoms.aabb_max,
-        )
-        # NOTE: use broad phase to check the occupied space on the support surface
-        self._run_broad_phase()
-        tensor = torch.zeros(
-            (self._env.num_envs, self.solver.n_entities, 2, 3),
-            dtype=gs.tc_float,
-            device=self.device,
-        )
-        tensor[..., 0, :] = torch.inf
-        tensor[..., 1, :] = -torch.inf
-        valid_mask = torch.zeros(
-            (self._env.num_envs, self.solver.n_entities),
-            dtype=gs.tc_int,
-            device=self.device,
-        )
-        # NOTE: get set of AABBs that is already occupied
-        entity._kernel_filter_detection(
-            tensor,
-            valid_mask,
-            self.solver.collider.collider_state.n_broad_pairs,
-            self.solver.collider.collider_state.broad_collision_pairs,
-            self.solver.dyn_info.geoms.link_idx,
-            self.solver.dyn_info.links.entity_idx,
-            self.solver.dyn_info.entities.geom_start,
-            self.solver.dyn_info.entities.geom_end,
-            self.solver.dyn_state.geoms.aabb_min,
-            self.solver.dyn_state.geoms.aabb_max,
-        )
+        # The query inflates every box the broad phase reads (see `_kernel_broad_phase`): the rest-pose boxes of the
+        # geoms and of the links, which nothing refits, and the live geom boxes, which the solver refits only as it
+        # places a movable geom. They are put back once it is done, with the error flags the query may set.
+        geoms_state, rigid_info = self.solver.dyn_state.geoms, self.solver.rigid_info
+        collider_info = self.solver.collider.collider_info
+        saved = [
+            (array, qd_to_torch(array, copy=True))
+            for array in (
+                rigid_info.geoms_AABB0,
+                collider_info.links_aabb0_min,
+                collider_info.links_aabb0_max,
+                geoms_state.aabb_min,
+                geoms_state.aabb_max,
+                self.solver._errno,
+            )
+        ]
+        try:
+            # NOTE: update slightly bigger AABBs
+            corners, links_min, links_max = (values for _, values in saved[:3])
+            lower, upper = corners.amin(dim=1) - PLACEMENT_MARGIN, corners.amax(dim=1) + PLACEMENT_MARGIN
+            # Corner 0 is the lower one and corner 7 the upper one, which the oriented-box test reads
+            is_upper = torch.tensor(list(itertools.product((False, True), repeat=3)), device=corners.device)
+            qd_from_torch(rigid_info.geoms_AABB0, torch.where(is_upper, upper[:, None], lower[:, None]))
+            # A geom box inflated in its own frame reaches up to sqrt(3) margins further in its link's
+            qd_from_torch(collider_info.links_aabb0_min, links_min - math.sqrt(3.0) * PLACEMENT_MARGIN)
+            qd_from_torch(collider_info.links_aabb0_max, links_max + math.sqrt(3.0) * PLACEMENT_MARGIN)
+            if gs.backend == gs.metal:  # a torch write must land before the next kernel reads it (see `qd_from_torch`)
+                torch.mps.synchronize()
+            entity._kernel_update_aabbs(
+                self.solver.dyn_state.geoms.pos,
+                self.solver.dyn_state.geoms.quat,
+                self.solver.rigid_info.geoms_AABB0,
+                self.solver.dyn_state.geoms.aabb_min,
+                self.solver.dyn_state.geoms.aabb_max,
+            )
+            # NOTE: use broad phase to check the occupied space on the support surface
+            self._run_broad_phase()
+            n_broad_pairs = qd_to_torch(self.solver.collider.collider_state.n_broad_pairs)[envs_idx]
+            capacity = self.solver.collider.collider_state.broad_pairs_idx.shape[0]
+            if (n_broad_pairs > capacity).any():
+                raise RuntimeError(
+                    f"Cannot place '{self.name}' on '{entity.name}': the broad phase found "
+                    f"{int(n_broad_pairs.max())} candidate geom pairs within {PLACEMENT_MARGIN} m of each other in an "
+                    f"env, over its capacity of {capacity}, so the free space on the support is unknown. Raise "
+                    "EnvOptions.multiplier_collision_broad_phase (or max_collision_pairs): the capacity is their "
+                    "product, capped at the number of geom pairs that can collide."
+                )
+            tensor = torch.zeros(
+                (self._env.num_envs, self.solver.n_entities, 2, 3),
+                dtype=gs.tc_float,
+                device=self.device,
+            )
+            tensor[..., 0, :] = torch.inf
+            tensor[..., 1, :] = -torch.inf
+            valid_mask = torch.zeros(
+                (self._env.num_envs, self.solver.n_entities),
+                dtype=gs.tc_int,
+                device=self.device,
+            )
+            # NOTE: get set of AABBs that is already occupied
+            entity._kernel_filter_detection(
+                tensor,
+                valid_mask,
+                self.solver.collider.collider_state.n_broad_pairs,
+                self.solver.collider.collider_state.broad_pairs_idx,
+                self.solver.dyn_info.geoms.link_idx,
+                self.solver.dyn_info.links.entity_idx,
+                self.solver.dyn_info.entities.geom_start,
+                self.solver.dyn_info.entities.geom_end,
+                self.solver.dyn_state.geoms.aabb_min,
+                self.solver.dyn_state.geoms.aabb_max,
+            )
+        finally:
+            for array, values in saved:
+                qd_from_torch(array, values)
+            if gs.backend == gs.metal:  # a torch write must land before the next kernel reads it (see `qd_from_torch`)
+                torch.mps.synchronize()
         AABBs = tensor[:, (valid_mask == 1).any(dim=0)]
         AABBs = AABBs[envs_idx]
 

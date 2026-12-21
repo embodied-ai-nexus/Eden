@@ -14,8 +14,11 @@ import json
 import math
 import os
 import pathlib
+import re
+import socket
 import stat
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from typing import ClassVar
@@ -32,7 +35,6 @@ from eden.extensions.policies.base import PolicyBase
 from eden.extensions.policies.beyondmimic_moves.policy import BeyondMimicMovesPolicy
 from eden.extensions.policies.holosoma.policy import HolosomaLocomotionPolicy, holosoma_g1_robot
 from eden.extensions.policies.sonic.policy import SonicPolicy
-from eden.learning.wrappers.rsl_rl import MIN_RSL_RL_VERSION
 from eden.managers import COMMAND_TERM_REGISTRY
 from eden.managers.terms.commands.velocity import UniformVelocityCommand
 from eden.managers.terms.events import domain_rand
@@ -44,7 +46,7 @@ from eden.options import (
     ObservationManagerOptions,
     SceneOptions,
 )
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_version
+from eden.options.robots.composite.oli_wuji import OliWuji
 from eden.options.robots.unitree_g1 import G1Dofs23, G1Dofs29
 from eden.options.robots.unitree_go1 import Go1
 from eden.tasks import TASK_REGISTRY
@@ -80,6 +82,7 @@ from eden.utils.cli.tasks import (
 from eden.utils.configs import EdenConfig, EdenRLConfig
 from eden.utils.warning import warn_once
 
+from eden.extensions.deployment import DeployStop
 from eden.extensions.deployment.utils.operator_input import CMD_START
 from tests.support.deploy import (
     FirmwareGainsLoopbackDeployment,
@@ -240,8 +243,7 @@ def reacher_registered_with_hard_default():
         TASK_REGISTRY.get("reacher"), name=name, modifiers=(ReacherDifficultyMod(difficulty="hard"),)
     )
     yield name
-    TASK_REGISTRY._registry.pop(name, None)
-    TASK_REGISTRY._modifiers.pop(name, None)
+    TASK_REGISTRY._unregister(name)
 
 
 def test_a_mod_flag_is_explicit_only_away_from_the_registered_default(reacher_registered_with_hard_default):
@@ -447,32 +449,36 @@ def test_resume_and_checkpoint_are_mutually_exclusive():
 
 
 def test_export_writes_the_graph_and_its_spec_beside_the_checkpoint(trained_reacher, monkeypatch, restore_run_globals):
+    pytest.importorskip("onnx", exc_type=ImportError)
+    pytest.importorskip("onnxruntime", exc_type=ImportError)
     cwd, log_dir, _, _ = trained_reacher
     monkeypatch.chdir(cwd)
     checkpoint = sorted(log_dir.glob("model_*.pt"))[-1]
 
-    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "jit"])
+    tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint)])
 
     out = log_dir / "exported" / checkpoint.stem
-    assert sorted(path.name for path in out.iterdir()) == ["policy.pt", "policy_spec.json"]
+    assert sorted(path.name for path in out.iterdir()) == ["policy.onnx", "policy_spec.json"]
     spec = json.loads((out / "policy_spec.json").read_text())
-    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", ["jit"])
+    assert (spec["provenance"]["task"], list(spec["model"])) == ("reacher", ["onnx"])
     assert spec["actions"]["terms"][0]["dofs_name"] == [f"joint{i}" for i in range(1, 7)]
 
 
-def test_export_refuses_an_unknown_format_before_building_anything(tmp_path, capsys):
+@pytest.mark.parametrize("fmt", ["jit", "tflite"])
+def test_export_refuses_an_unknown_format_before_building_anything(tmp_path, capsys, fmt):
     checkpoint = tmp_path / "model_0.pt"
     checkpoint.touch()
 
     with pytest.raises(SystemExit):
-        tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", "onnx,tflite"])
+        tasks.export_task(["--task", "reacher", "--cpu", "--checkpoint", str(checkpoint), "--format", f"onnx,{fmt}"])
 
-    assert "--format 'onnx,tflite' names ['tflite']; choose from onnx, jit" in capsys.readouterr().err
+    assert f"--format 'onnx,{fmt}' names ['{fmt}']; choose from onnx" in capsys.readouterr().err
 
 
 def test_export_names_a_missing_onnxruntime_before_building_anything(tmp_path, capsys, monkeypatch):
     checkpoint = tmp_path / "model_0.pt"
     checkpoint.touch()  # never loaded: the check comes first
+    monkeypatch.setitem(sys.modules, "onnx", object())
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
 
     with pytest.raises(SystemExit):
@@ -1313,14 +1319,54 @@ def test_every_key_deploy_stripped_before_is_still_stripped(task):
 
 @pytest.mark.requires_genesis
 def test_eden_deploy_strips_the_task_config_before_building(tmp_path, monkeypatch, restore_run_globals):
+    """Stripped inside ``_run_deploy``, so a Python caller of it gets the same config as ``eden deploy``."""
     monkeypatch.chdir(tmp_path)
     deployed = []
-    monkeypatch.setattr(tasks, "_run_deploy", lambda config, **_: deployed.append(config))
 
-    tasks.deploy_task(["--task", "velocity_tracking_flat", "--cpu", "--checkpoint", str(tmp_path / "model_0.pt")])
+    class _Built(Exception):
+        pass
+
+    def build(config, *args, **kwargs):
+        deployed.append(config)
+        raise _Built
+
+    monkeypatch.setattr(tasks, "_build_deploy_env", build)
+
+    argv = ["--task", "velocity_tracking_flat", "--cpu", "--checkpoint", str(tmp_path / "model_0.pt")]
+    with pytest.raises(_Built):
+        tasks.deploy_task(argv)
 
     (config,) = deployed
     assert not _KEYS_DEPLOY_STRIPPED_BY_NAME & set(config.event_options.term_keys())
+    assert (config.env_options.num_envs, config.env_options.episode_length_s) == (1, 1e9)
+
+
+@pytest.mark.requires_genesis
+def test_run_deploy_called_from_python_strips_the_task_config_too(tmp_path, monkeypatch, restore_run_globals):
+    en.init(debug=True, initialize_genesis=False, log_root_path=str(tmp_path))
+    config = TASK_REGISTRY.build("velocity_tracking_flat")
+    assert _KEYS_DEPLOY_STRIPPED_BY_NAME & set(config.event_options.term_keys())
+
+    class _Built(Exception):
+        pass
+
+    def build(*args, **kwargs):
+        raise _Built
+
+    monkeypatch.setattr(tasks, "_build_deploy_env", build)
+
+    with pytest.raises(_Built):
+        tasks._run_deploy(
+            config,
+            checkpoints=[str(tmp_path / "model_0.pt")],
+            show_viewer=False,
+            entity_name="robot",
+            deploy_kp_kd_scale=1.0,
+            control_loop=lambda *args, **kwargs: None,
+        )
+
+    assert not _KEYS_DEPLOY_STRIPPED_BY_NAME & set(config.event_options.term_keys())
+    assert config.env_options.num_envs == 1
 
 
 @pytest.mark.requires_genesis
@@ -1428,6 +1474,119 @@ def test_the_slot_switched_in_acts_first_on_observations_restarted_after_the_swi
     assert all(obs is not dep.restarted[0] for obs in seen[sonic.label])
 
 
+# ---------------------------------------------------------------------------
+# a safety stop ends the run; _run_deploy takes the backend class and the loop
+# ---------------------------------------------------------------------------
+
+
+class _StoppingDeployment(OperatorLoopbackDeployment):
+    """An operator who presses START at boot, and a backend whose guard stops the run on the third control step."""
+
+    def __init__(self, env, options) -> None:
+        super().__init__(env, options)
+        self.ticks = 0
+        self.closed = 0
+
+    def reset(self):
+        obs = super().reset()
+        self.operator.press(CMD_START)
+        return obs
+
+    def _before_step(self) -> None:
+        super()._before_step()
+        self.ticks += 1
+        if self.ticks == 3:
+            raise DeployStop("hand feedback lost: feed stale")
+
+    def close(self) -> None:
+        self.closed += 1
+        super().close()
+
+
+def test_a_safety_stop_ends_the_run_with_its_message_after_the_deployment_closes(g1_env, eden_caplog):
+    with deployments(g1_env) as make:
+        dep = make(_StoppingDeployment, gain_ramp_steps=0)
+        slot = _knee_slot(g1_env, dep, "extension:knees", None)
+
+        with pytest.raises(DeployStop, match="feed stale"):
+            tasks._deploy_control_loop(g1_env, dep, [slot], "robot", False)
+
+        assert dep.closed == 1
+        assert len(dep.sent) == 2, "nothing is sent on the tick that stopped"
+        assert "[deploy] Stopped: hand feedback lost: feed stale -- closing the deployment." in eden_caplog.text
+
+
+def test_run_deploy_runs_the_given_backend_class_through_the_given_loop(tmp_path, monkeypatch, restore_run_globals):
+    en.init(debug=True, initialize_genesis=False, log_root_path=str(tmp_path))
+    monkeypatch.setattr(tasks, "_resolve_extension_policy", lambda name: _policy("Knees"))
+    looped = []
+
+    def loop(env, dep, slots, entity_name, show_viewer, *, operator=None):
+        looped.append((env, dep, [slot.label for slot in slots], entity_name))
+
+    tasks._run_deploy(
+        None,
+        checkpoints=[],
+        show_viewer=False,
+        entity_name="robot",
+        deploy_kp_kd_scale=1.0,
+        extension_policies=["knees"],
+        robot_name="G1Dofs29",
+        deployment_cls=LoopbackDeployment,
+        control_loop=loop,
+    )
+
+    try:
+        ((_, dep, labels, entity_name),) = looped
+        assert type(dep) is LoopbackDeployment
+        assert (labels, entity_name) == (["extension:knees"], "robot")
+        assert dep.sent == [], "eden deploy's own loop would have stepped the deployment"
+    finally:
+        for env, dep, *_ in looped:
+            dep.close()
+            env.destroy()
+
+
+def test_run_deploy_refuses_a_backend_class_under_mujoco():
+    """``--mujoco`` picks its own backend, so a given class would be dropped without a word."""
+    with pytest.raises(ValueError, match="deployment_cls=LoopbackDeployment and mujoco=True"):
+        tasks._run_deploy(
+            None,
+            checkpoints=[],
+            show_viewer=False,
+            entity_name="robot",
+            deploy_kp_kd_scale=1.0,
+            mujoco=True,
+            deployment_cls=LoopbackDeployment,
+        )
+
+
+@pytest.mark.parametrize("given", ["loopback_deployment", dict])
+def test_run_deploy_refuses_a_backend_that_is_not_a_deployment_class(given):
+    """A registry key, or a class that is not a deployment, is refused before anything is built."""
+    with pytest.raises(TypeError, match=r"takes a DeploymentBase subclass.*DEPLOYMENT_REGISTRY\.get\(key\)"):
+        tasks._run_deploy(
+            None,
+            checkpoints=[],
+            show_viewer=False,
+            entity_name="robot",
+            deploy_kp_kd_scale=1.0,
+            deployment_cls=given,
+        )
+
+
+def test_a_single_robot_backend_is_refused_for_a_composite_rig():
+    from eden.extensions.deployment.composite import CompositeDeployment
+    from eden.options.robots import FrankaXHand
+
+    with pytest.raises(
+        ValueError, match=r"deployment_cls=LoopbackDeployment for 'robot', a composite rig \(FrankaXHand\)"
+    ):
+        tasks._check_rig_backend(LoopbackDeployment, FrankaXHand(), "robot")
+    tasks._check_rig_backend(CompositeDeployment, FrankaXHand(), "robot")
+    tasks._check_rig_backend(LoopbackDeployment, G1Dofs29(), "robot")
+
+
 def test_a_pinned_gain_map_that_leaves_out_a_joint_is_refused_before_any_deployment_exists():
     """No deployment is passed: the refusal lands before the entity swap and before a device is opened."""
     partial = G1Dofs29(default_dofs_kp={"*_hip_pitch_joint": 200.0})
@@ -1489,6 +1648,50 @@ def test_under_a_task_each_policy_trained_at_other_gains_than_the_task_robot_is_
     assert [w.split("'")[1] for w in warnings] == ["extension:sonic", "extension:sonic"]
     assert "--task robot's kp," in warnings[0] and "--task robot's kd," in warnings[1]
     assert all("left_hip_pitch_joint (own" in w and "task " in w and "without --task" in w for w in warnings)
+
+
+def _checkpoint(tmp_path, run: str, robot) -> str:
+    """A checkpoint path in ``run``, with a ``config.json`` beside it saving ``robot``, or none for ``None``."""
+    run_dir = tmp_path / run
+    run_dir.mkdir()
+    if robot is not None:
+        config = _config()
+        config.scene_options.robot = robot
+        config.save_as_json(str(run_dir / "config.json"), lock_config=False)
+    return str(run_dir / "model_100.pt")
+
+
+def test_each_checkpoint_trained_at_other_gains_than_the_deployed_robot_is_named(g1_env, eden_caplog, tmp_path):
+    """Its own config.json is silent; one trained with stiffer knees is named; one without a config is flagged."""
+    stiff = G1Dofs29(default_dofs_kp={**G1Dofs29().default_dofs_kp, "*_knee_joint": 300.0})
+    checkpoints = [
+        _checkpoint(tmp_path, r, robot) for r, robot in (("own", G1Dofs29()), ("stiff", stiff), ("loose", None))
+    ]
+    trained = tasks._checkpoint_trained_robots(checkpoints, "robot", G1Dofs29())
+    with deployments(g1_env) as make:
+        tasks._warn_on_checkpoint_gains(make(LoopbackDeployment), trained)
+
+    warnings = [r.message for r in eden_caplog.records if r.levelname == "WARNING" and "[deploy]" in r.message]
+    assert len(warnings) == 2
+    assert checkpoints[1] in warnings[0] and "--task robot's kp," in warnings[0]
+    assert f"left_knee_joint (own 300.00, deployed {G1Dofs29().default_dofs_kp['*_knee_joint']:.2f})" in warnings[0]
+    assert checkpoints[2] in warnings[1] and "no config.json beside it" in warnings[1]
+
+
+def test_a_checkpoint_config_that_does_not_load_is_reported_not_fatal(g1_env, eden_caplog, tmp_path):
+    """The comparison is a diagnostic: a config.json from a retired layout must not stop the deploy."""
+    ckpt = _checkpoint(tmp_path, "retired", None)
+    pathlib.Path(ckpt).with_name("config.json").write_text('{"not": "an eden config"}')
+    ((_, why),) = tasks._checkpoint_trained_robots([ckpt], "robot", G1Dofs29())
+    with deployments(g1_env) as make:
+        tasks._warn_on_checkpoint_gains(make(LoopbackDeployment), [(ckpt, why)])
+
+    (warning,) = [r.message for r in eden_caplog.records if r.levelname == "WARNING" and ckpt in r.message]
+    assert "has a config.json, but" in warning and "did not load (" in warning and "unknown" in warning
+
+
+def test_a_composite_rig_reads_no_checkpoint_gains(tmp_path):
+    assert tasks._checkpoint_trained_robots([_checkpoint(tmp_path, "rig", None)], "robot", OliWuji()) == []
 
 
 def _gain_slots(dep):
@@ -2090,10 +2293,6 @@ def test_clone_obs_decouples_the_buffers_it_is_handed():
 # `eden train`'s pre-build runner check and `eden deploy`'s custom-runner refusal
 # ---------------------------------------------------------------------------
 
-_needs_rsl_rl_5 = pytest.mark.skipif(
-    detect_rsl_rl_version() < MIN_RSL_RL_VERSION, reason="the custom runners and algorithms need rsl-rl-lib >= 5.5.1"
-)
-
 
 @pytest.fixture
 def distributed_launch(monkeypatch):
@@ -2102,7 +2301,6 @@ def distributed_launch(monkeypatch):
     monkeypatch.setattr(distributed, "is_distributed", lambda: True)
 
 
-@_needs_rsl_rl_5
 def test_the_depth_student_exits_without_a_checkpoint_and_starts_with_one():
     config = TASK_REGISTRY.build("extreme_parkour_student")
     with pytest.raises(SystemExit, match=r"Depth distillation needs a teacher: pass --checkpoint"):
@@ -2110,20 +2308,17 @@ def test_the_depth_student_exits_without_a_checkpoint_and_starts_with_one():
     _check_rsl_rl_runner(config, checkpoint="teacher/model_100.pt")
 
 
-@_needs_rsl_rl_5
 def test_a_single_gpu_algorithm_exits_under_torchrun_before_the_build(distributed_launch):
     with pytest.raises(SystemExit, match=r"RmaPPO trains on one GPU.*without torchrun"):
         _check_rsl_rl_runner(TASK_REGISTRY.build("extreme_parkour_teacher"), checkpoint=None)
 
 
-@_needs_rsl_rl_5
 def test_a_runner_without_the_ddp_mixin_is_refused_under_torchrun(distributed_launch):
     pytest.importorskip("rsl_rl_contrack")
     with pytest.raises(ValueError, match=r"ContrackOnPolicyRunner does not compose .*DDPRunnerMixin"):
         _check_rsl_rl_runner(TASK_REGISTRY.build("contrack"), checkpoint=None)
 
 
-@_needs_rsl_rl_5
 def test_changing_class_name_alone_is_refused_naming_the_fields_and_the_options_class():
     husky = TASK_REGISTRY.build("husky")
     husky.runner_options.algorithm.class_name = "PPO"
@@ -2136,7 +2331,6 @@ def test_changing_class_name_alone_is_refused_naming_the_fields_and_the_options_
         _check_rsl_rl_runner(reacher, checkpoint=None)
 
 
-@_needs_rsl_rl_5
 def test_a_model_import_path_that_names_nothing_is_refused_before_the_build():
     config = TASK_REGISTRY.build("reacher")
     config.runner_options.actor.class_name = "eden.learning.wrappers.rsl_rl.rma.model:NoSuchModel"
@@ -2148,7 +2342,6 @@ def test_a_model_import_path_that_names_nothing_is_refused_before_the_build():
 _RUNNER_BACKENDS = {"contrack": "rsl_rl_contrack"}
 
 
-@_needs_rsl_rl_5
 @pytest.mark.parametrize("task", TASK_REGISTRY.list_tasks())
 def test_every_registered_task_passes_the_pre_build_runner_check(task):
     """The check `eden train` runs before the build accepts every shipped task's own runner and algorithm.
@@ -2182,3 +2375,161 @@ def test_deploy_refuses_a_task_whose_runner_is_named_by_import_path():
     ):
         _check_deployable_runner(TASK_REGISTRY.build("contrack"))
     _check_deployable_runner(TASK_REGISTRY.build("husky"))  # a stock runner (its AMP algorithm replays as PPO)
+    with pytest.raises(SystemExit, match=r"SuperMimicConfig trains with runner_options\.class_name="):
+        _check_deployable_runner(TASK_REGISTRY.build("supermimic"))
+
+
+def test_export_refuses_a_runner_that_says_its_policy_cannot_be_exported():
+    from eden.utils.cli.tasks import _check_exportable_runner
+
+    with pytest.raises(SystemExit, match=r"eden export does not support the SuperMimic runner.*Nothing was built"):
+        _check_exportable_runner(TASK_REGISTRY.build("supermimic"))
+    _check_exportable_runner(TASK_REGISTRY.build("husky"))  # a stock runner
+
+
+def test_the_supermimic_runner_is_checked_before_the_build_like_any_runner_named_by_import_path(monkeypatch):
+    import eden as en
+    from eden.envs.wrappers.rsl_rl_env import rsl_rl_runner_class
+    from eden.learning.wrappers.rsl_rl.supermimic.runner import SuperMimicRunner
+
+    config = TASK_REGISTRY.build("supermimic")
+    assert rsl_rl_runner_class(config.runner_options.class_name) is SuperMimicRunner
+    _check_rsl_rl_runner(config, checkpoint=None)
+    monkeypatch.setattr(en.distributed, "is_distributed", lambda: True)
+    with pytest.raises(ValueError, match=r"cannot train under a distributed launch: SuperMimicRunner"):
+        _check_rsl_rl_runner(config, checkpoint=None)
+
+
+# ---------------------------------------------------------------------------
+# ``eden inference --live_rewards``
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def reward_env():
+    from eden.options import BoxOptions, RewardManagerOptions, RewardTermOptions, SceneOptions
+    from eden.options.managers.terminations import TerminationManagerOptions, TerminationTermOptions
+    from eden.utils.configs import EnvOptions
+    from tests.support.envs import build_env
+
+    env = build_env(
+        EdenRLConfig(
+            env_options=EnvOptions(num_envs=2, sim_dt=0.01, decimation=2, episode_length_s=1.0),
+            scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0, 0, 1))),
+            reward_options=RewardManagerOptions(
+                height=RewardTermOptions(
+                    name="base_height_l2", weight=-1, params={"entity_name": "box", "target_height": 0}
+                )
+            ),
+            termination_options=TerminationManagerOptions(
+                timeout=TerminationTermOptions(name="time_out", time_out=True)
+            ),
+        ),
+        reset=True,
+        eval_mode=True,
+    )
+    yield env
+    env.destroy()
+
+
+@pytest.fixture
+def reward_viewers(monkeypatch):
+    pytest.importorskip("viser", minversion="1.1.0")
+    from eden.extensions.visualization.reward_viewer import RewardViewer
+
+    opened = SimpleNamespace(viewers=[], play_after=0.0)
+    setup_gui = RewardViewer._setup_gui
+
+    def _setup_gui(self):
+        setup_gui(self)
+        opened.viewers.append(self)
+        threading.Timer(opened.play_after, setattr, (self.playing, "value", True)).start()
+
+    monkeypatch.setattr(RewardViewer, "_setup_gui", _setup_gui)
+    return opened
+
+
+def test_reward_plots_require_a_task(capsys):
+    with pytest.raises(SystemExit):
+        tasks.inference_task(["--policy", "sonic", "--live_rewards"])
+    assert "--live_rewards requires --task" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("port", ["70000", "http"])
+def test_the_reward_viewer_port_must_be_a_tcp_port(capsys, port):
+    with pytest.raises(SystemExit):
+        tasks.inference_task(["--policy", "sonic", "--live-rewards", port])
+    assert f"{port!r} is not a TCP port; give an integer from 0 to 65535" in capsys.readouterr().err
+
+
+def test_the_reward_viewer_host_needs_the_reward_viewer(capsys):
+    with pytest.raises(SystemExit):
+        tasks.inference_task(["--policy", "sonic", "--task", "reacher", "--live_rewards_host", "0.0.0.0"])
+    assert "--live_rewards_host only applies to the --live_rewards viewer" in capsys.readouterr().err
+
+
+def test_a_config_without_an_active_reward_term_names_why():
+    from eden.options import RewardManagerOptions, RewardTermOptions
+    from eden.options.managers.rewards import RewardGroupOptions
+
+    def height(weight):
+        return RewardTermOptions(name="base_height_l2", weight=weight, params={"entity_name": "box"})
+
+    assert tasks._no_active_reward_terms(EdenConfig()) == "EdenConfig has no reward_options"
+    assert tasks._no_active_reward_terms(EdenRLConfig(reward_options=None)) == "EdenRLConfig has no reward_options"
+    assert tasks._no_active_reward_terms(EdenRLConfig(reward_options=RewardManagerOptions())) == (
+        "reward_options declares no term"
+    )
+    inert = RewardManagerOptions(height=height(0.0), task=RewardGroupOptions(height=height(0.0)))
+    assert tasks._no_active_reward_terms(EdenRLConfig(reward_options=inert)) == (
+        "every reward term has weight 0.0, and a weight-0 term is not built"
+    )
+    grouped = RewardManagerOptions(height=height(0.0), task=RewardGroupOptions(height=height(-1.0)))
+    assert tasks._no_active_reward_terms(EdenRLConfig(reward_options=grouped)) is None
+
+
+def test_reward_plots_without_viser_name_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "viser", None)
+    monkeypatch.delitem(sys.modules, "eden.extensions.visualization.reward_viewer", raising=False)
+    monkeypatch.delitem(sys.modules, "eden.extensions.visualization.viser", raising=False)
+    with (
+        pytest.raises(ImportError, match=r"--live_rewards requires Viser\. Install it with .*vis"),
+        tasks._inference_step(None, tasks._LiveRewards(port=0)),
+    ):
+        pass
+
+
+def test_the_eval_loop_steps_through_the_reward_viewer_on_the_given_host_and_port(reward_env, reward_viewers):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    live_rewards = tasks._LiveRewards(port=port, host="127.0.0.1")
+    tasks._run_eval_loop(reward_env, lambda obs: None, max_steps=2, reward_plots=live_rewards)
+    (viewer,) = reward_viewers.viewers
+    # The requested address, not server.get_port(): Viser moves to the next port when another process took this one.
+    assert (viewer.host, viewer.port) == ("127.0.0.1", port)
+    assert len(viewer._history) == 2
+
+
+def test_pausing_and_drawing_the_reward_viewer_count_as_neither_compute_nor_wall_time(
+    reward_env, reward_viewers, eden_caplog, monkeypatch
+):
+    from eden.extensions.visualization.reward_viewer import RewardViewer
+
+    # Each draw takes five control periods (dt = 0.02 s). Counted as compute, it would put the mean step compute
+    # above 100 ms and the real-time factor near 0.2; the bounds below leave the box's own step that much room.
+    update = RewardViewer.update
+
+    def slow_update(self):
+        time.sleep(0.1)
+        return update(self)
+
+    monkeypatch.setattr(RewardViewer, "update", slow_update)
+    reward_viewers.play_after = 0.5
+    _run_sim2sim_loop(reward_env, lambda obs: None, max_steps=3, reward_plots=tasks._LiveRewards(port=0))
+    assert reward_viewers.viewers[0].viewer_time >= 0.4 + 3 * 0.1
+    assert "waiting for Play" in eden_caplog.text
+    mean_step_compute_ms = float(re.search(r"mean step compute ([\d.]+) ms", eden_caplog.text)[1])
+    assert mean_step_compute_ms < 100
+    real_time_factor = float(re.search(r"real-time factor ([\d.]+)x", eden_caplog.text)[1])
+    assert real_time_factor > 0.5

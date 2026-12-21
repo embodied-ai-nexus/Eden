@@ -18,13 +18,11 @@ _UNSUPPORTED: dict[str, object] = {
 class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
     """PPO options for OpenHomie's HIMLoco learner.
 
-    Built by rsl-rl-lib's own ``OnPolicyRunner`` on any major Eden supports (3, 4, 5), so ``eden train``
-    and ``eden inference`` need nothing algorithm-specific; :meth:`adapt_runner_dict` routes the
-    construction for the installed major. The task supplies the two things that tie
-    HIMPPO to an observation layout:
+    Built by rsl-rl-lib's own ``OnPolicyRunner``, so ``eden train`` and ``eden inference`` need nothing
+    algorithm-specific. The task supplies the two things that tie HIMPPO to an observation layout:
 
     - the observation groups: ``obs_groups["actor"]`` one group of stacked frames,
-      ``obs_groups["critic"]`` one group of a single frame + the true base linear velocity (3, last);
+      ``obs_groups["critic"]`` one group of a single frame followed by the privileged regression target;
     - the mirror, ``data_augmentation_func``.
 
     Parameters
@@ -72,30 +70,3 @@ class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
         if self.target_dim < 1:
             raise ValueError(f"target_dim must be >= 1, got {self.target_dim!r}.")
         return self
-
-    def adapt_runner_dict(self, runner_dict: dict, major: int) -> dict:
-        """Point the version-translated runner dict at HIM's constructors for rsl-rl-lib ``major``.
-
-        4 and 5 build the algorithm through ``class_name`` → ``construct_algorithm``, which reads the
-        translated dict as it is. 3 builds the model from ``policy.class_name`` and calls the algorithm
-        class with it, so both go to HIM's v3 factories, and the model gets ``target_skip_dim``.
-
-        Parameters
-        ----------
-        runner_dict: dict
-            The dict :func:`~eden.options.learning.rsl_rl.translate.translate_runner_dict` produced for ``major``.
-        major: int
-            The installed rsl-rl-lib major version.
-
-        Returns
-        -------
-        dict
-            ``runner_dict``, adapted in place.
-        """
-        if major == 3:
-            module = "eden.learning.wrappers.rsl_rl.him"
-            runner_dict["policy"]["class_name"] = f"{module}.actor_critic:HIMActorCritic.from_rsl_rl_v3"
-            runner_dict["policy"]["target_skip_dim"] = self.target_skip_dim
-            runner_dict["policy"]["target_dim"] = self.target_dim
-            runner_dict["algorithm"]["class_name"] = f"{module}.ppo:HIMPPO.from_rsl_rl_v3"
-        return runner_dict

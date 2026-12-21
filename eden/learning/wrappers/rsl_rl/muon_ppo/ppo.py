@@ -26,16 +26,7 @@ from typing import Any
 
 import torch
 import torch.nn as nn
-
-from eden.options.learning.rsl_rl.translate import detect_rsl_rl_major_version
-
-if detect_rsl_rl_major_version() < 5:
-    raise ImportError(
-        "eden.learning.wrappers.rsl_rl.muon_ppo.ppo needs rsl-rl-lib >= 5 (PPO over separate actor/critic models); the "
-        f"installed major version is {detect_rsl_rl_major_version()}. Upgrade with `uv pip install 'rsl-rl-lib>=5'`."
-    )
-
-from rsl_rl.algorithms import PPO  # noqa: E402  (after the version guard, on purpose)
+from rsl_rl.algorithms import PPO
 
 #: ``class_name`` string rsl_rl resolves to :class:`MuonPPO`.
 MUON_PPO_CLASS_NAME = "eden.learning.wrappers.rsl_rl.muon_ppo.ppo:MuonPPO"
@@ -162,18 +153,18 @@ class MuonPPO(PPO):
             muon_weight_decay=muon_weight_decay,
         )
 
-    def update(self) -> dict[str, float]:
+    def update(self) -> tuple[dict[str, float], dict[str, float]]:
         """Run the stock PPO update, and log the value function's explained variance (Weave's extra metric).
 
         Returns
         -------
-        dict[str, float]
-            rsl_rl's loss dict plus ``explained_variance``.
+        tuple[dict[str, float], dict[str, float]]
+            ``(loss_dict, stats_dict)`` from rsl_rl's PPO, with ``explained_variance`` added to ``loss_dict``.
         """
         with torch.no_grad():
             values = self.storage.values.flatten()
             returns = self.storage.returns.flatten()
             explained_variance = (1.0 - (returns - values).var() / (returns.var() + 1e-8)).item()
-        loss_dict = super().update()
+        loss_dict, stats_dict = super().update()
         loss_dict["explained_variance"] = explained_variance
-        return loss_dict
+        return loss_dict, stats_dict

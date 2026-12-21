@@ -15,7 +15,7 @@ from eden.utils.configs import (
     ActionManagerOptions,
 )
 import eden as en
-from eden.options import ObservationGroupOptions
+from eden.options import CudaGraphOptions, ObservationGroupOptions
 from eden.options.learning.rl_games import (
     RlGamesNetworkOptions,
     RlGamesPpoRunnerOptions,
@@ -235,7 +235,9 @@ class MoveForwardRunnerMod(TaskMod):
 _GO2 = en.robots.Go2()
 
 
-@TASK_REGISTRY.register(modifiers=(MoveForwardRobotMod, MoveForwardControllerMod, MoveForwardRunnerMod))
+@TASK_REGISTRY.register(
+    modifiers=(MoveForwardRobotMod, MoveForwardControllerMod, MoveForwardRunnerMod), tags=("locomotion",)
+)
 class MoveForwardConfig(EdenRLConfig):
     env_options: EnvOptions = EnvOptions(
         num_envs=4096,
@@ -247,6 +249,7 @@ class MoveForwardConfig(EdenRLConfig):
         use_gjk_collision=False,
         batch_dofs_info=False,
         enable_multi_contact=False,
+        cuda_graph_options=CudaGraphOptions(require_cuda=False),
     )
 
     observation_options: ObservationManagerOptions = ObservationManagerOptions(
@@ -276,7 +279,7 @@ class MoveForwardConfig(EdenRLConfig):
         )
     )
 
-    runner_options: RslRlOnPolicyRunnerOptions = RslRlOnPolicyRunnerOptions(
+    runner_options: RslRlOnPolicyRunnerOptions | RlGamesPpoRunnerOptions = RslRlOnPolicyRunnerOptions(
         experiment_name="move_forward_go2",
         max_iterations=101,
         num_steps_per_env=24,

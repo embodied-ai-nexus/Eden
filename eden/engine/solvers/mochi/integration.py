@@ -12,7 +12,7 @@ configuration.
 import genesis as gs
 import genesis.utils.geom as gu
 import quadrants as qd
-from genesis.utils import array_class
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 
 from eden.engine.solvers.mochi.data import INTEGRATOR, N_HISTORY, SOLVE_STATUS, MochiInfo, MochiIslandState, MochiState
 from eden.engine.solvers.mochi.kinematics import func_joint_q_end
@@ -56,9 +56,9 @@ def func_step_start(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     island_state: MochiIslandState,
@@ -177,9 +177,9 @@ def func_step_start(
 
 @qd.kernel
 def kernel_step_start(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     island_state: MochiIslandState,
@@ -208,7 +208,7 @@ def func_store_stage_start_poses(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
+    dyn_state: DynState,
     mochi_state: MochiState,
     rigid_config: qd.template(),
 ):
@@ -232,7 +232,7 @@ def func_store_stage_start_poses(
 
 @qd.kernel
 def kernel_store_stage_start_poses(
-    dyn_state: array_class.DynState,
+    dyn_state: DynState,
     mochi_state: MochiState,
     rigid_config: qd.template(),
 ):
@@ -253,17 +253,22 @@ def func_post_stage(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
+    island_state: MochiIslandState,
     rigid_config: qd.template(),
+    mochi_config: qd.template(),
 ):
     """Recover the velocities by finite differences over the stage: per degree of freedom (in the tangent space of
     its joint, so that the kinematic solver's velocity conventions hold), and per link (the angular velocity is the
     antisymmetric part of (R - R_start)/h R^T and the symmetric part is kept so the next step extrapolates the same
-    rotation increment). A diverged environment is reset to its previous configuration at rest.
+    rotation increment). A diverged environment is reset to its previous configuration at rest. A sleeping body
+    keeps its pose, and its velocities are set to zero: the finite difference of its unchanged pose cancels only up to
+    rounding, because conj(q) q for a quaternion q leaves a residue whose size depends on the backend and on fast-math
+    code generation.
     """
     n_joints = dyn_info.joints.type.shape[0]
     n_links = dyn_state.links.pos.shape[0]
@@ -286,6 +291,12 @@ def func_post_stage(
             for i_d in range(dof_start, dyn_info.joints.dof_end[I_j]):
                 dyn_state.dofs.vel[i_d, i_b] = 0.0
             continue
+        if qd.static(mochi_config.use_sleeping):  # noqa: SIM102
+            # dof_start is a DOF of this joint: fixed joints, the only ones without any, were skipped above.
+            if island_state.nodes_is_asleep[island_state.dofs_node[dof_start], i_b]:
+                for i_d in range(dof_start, dyn_info.joints.dof_end[I_j]):
+                    dyn_state.dofs.vel[i_d, i_b] = 0.0
+                continue
         h = mochi_state.dt_stage[i_b]
         if joint_type == gs.JOINT_TYPE.FREE or joint_type == gs.JOINT_TYPE.SPHERICAL:
             rot_offset = 0
@@ -319,7 +330,10 @@ def func_post_stage(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         if not mochi_info.links.is_dynamic[i_l]:
             continue
-        if mochi_state.status[i_b] == SOLVE_STATUS.DIVERGED:
+        is_at_rest = mochi_state.status[i_b] == SOLVE_STATUS.DIVERGED
+        if qd.static(mochi_config.use_sleeping):
+            is_at_rest = is_at_rest or mochi_state.links_is_asleep[i_l, i_b]
+        if is_at_rest:
             mochi_state.links_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
             mochi_state.links_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
             mochi_state.links_vsym[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -343,12 +357,14 @@ def func_post_stage(
 
 @qd.kernel
 def kernel_post_stage(
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    rigid_info: array_class.RigidInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
+    island_state: MochiIslandState,
     rigid_config: qd.template(),
+    mochi_config: qd.template(),
 ):
     func_post_stage(
         0,
@@ -360,15 +376,17 @@ def kernel_post_stage(
         rigid_info,
         mochi_info,
         mochi_state,
+        island_state,
         rigid_config,
+        mochi_config,
     )
 
 
 @qd.kernel
 def kernel_reset_history(
     envs_idx: qd.types.ndarray(),
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     rigid_config: qd.template(),
@@ -393,7 +411,7 @@ def kernel_reset_history(
         S = qd.Matrix.zero(gs.qd_float, 3, 3)
         if mochi_info.links.is_dynamic[i_l]:
             ang = dyn_state.links.cd_ang[i_l, i_b]
-            vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(dyn_state.links.i_pos[i_l, i_b])
+            vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(dyn_state.links.inertial_pos[i_l, i_b])
             S = vsym_from_omega(ang, dt, EPS)
         mochi_state.links_vel[i_l, i_b] = vel
         mochi_state.links_ang[i_l, i_b] = ang

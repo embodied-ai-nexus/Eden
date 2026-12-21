@@ -4,9 +4,8 @@
 # (http://www.apache.org/licenses/LICENSE-2.0). Modified by the Eden authors: ported from C++ to Python
 # (quadrants) and hosted on Genesis.
 # SPDX-License-Identifier: Apache-2.0
-import dataclasses
 import math
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 import genesis as gs
@@ -16,14 +15,14 @@ import numpy as np
 import quadrants as qd
 import torch
 from genesis.constants import link_ref_frame
-from genesis.engine.solvers.base_solver import GravityMixin, Solver, StateChange, Subscriber, TimeBasedMixin, mutates
-from genesis.engine.solvers.kinematic_solver import KinematicSolver
+from genesis.engine.render_context import ArrayRef, DynamicMesh, Shape, ShapeRoles
+from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
+from genesis.engine.solvers.kinematic_solver import KinematicScopedRenderContext, KinematicSolver
 from genesis.engine.solvers.rigid.abd.accessor import (
     kernel_control_dofs_force,
     kernel_control_dofs_position,
     kernel_control_dofs_position_velocity,
     kernel_control_dofs_velocity,
-    kernel_get_kinematic_state,
     kernel_set_dofs_armature,
     kernel_set_dofs_damping,
     kernel_set_dofs_kp,
@@ -38,14 +37,23 @@ from genesis.engine.solvers.rigid.abd.misc import (
     kernel_init_link_dynamics,
     kernel_init_vert_fields,
 )
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.state_change import StateChange, Subscriber, mutates
+from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.options.morphs import Morph
-from genesis.utils import array_class
-from genesis.utils.data import namespace, opt_in
-from genesis.utils.misc import get_gpu_shared_tile_sizes, qd_destroy_data, qd_to_numpy, qd_to_torch, tensor_to_array
-from genesis.utils.sdf import SDF
+from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
+from genesis.utils.misc import (
+    get_gpu_shared_tile_sizes,
+    qd_to_numpy,
+    qd_to_torch,
+    sanitize_index,
+    tensor_to_array,
+)
+from genesis.utils.sdf import SDF, SDFInfo
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.engine.solvers.mochi import specs as mochi_specs
 from eden.engine.solvers.mochi.articulated import (
     kernel_assemble_joints,
     kernel_project_links_residual,
@@ -73,13 +81,12 @@ from eden.engine.solvers.mochi.data import (
     INTEGRATOR,
     LINEAR_TOLERANCE,
     LINESEARCH,
-    N_HISTORY,
-    V,
     V_VEC,
     MochiCollisionData,
+    MochiConfig,
     MochiInfo,
     MochiState,
-    MochiStaticConfig,
+    V,
     get_mochi_contact_state,
     get_mochi_hit_readback,
     get_mochi_info,
@@ -102,7 +109,11 @@ from eden.engine.solvers.mochi.integration import (
     kernel_store_stage_start_poses,
 )
 from eden.engine.solvers.mochi.islands import kernel_build_islands, kernel_cholesky_solve_islands
-from eden.engine.solvers.mochi.kinematics import kernel_update_geom_aabbs, kernel_update_geoms, kernel_update_kinematics
+from eden.engine.solvers.mochi.kinematics import (
+    kernel_update_geom_aabbs,
+    kernel_update_geoms,
+    kernel_update_kinematics,
+)
 from eden.engine.solvers.mochi.linear_solver import (
     kernel_condense_dense,
     kernel_pcg_any_active,
@@ -111,7 +122,7 @@ from eden.engine.solvers.mochi.linear_solver import (
 )
 from eden.engine.solvers.mochi.linear_solver_tiled import kernel_cholesky_solve_tiled
 from eden.engine.solvers.mochi.mochi_entity import MochiEntity
-from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity
+from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity, MochiSoftEntityDescription
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.engine.solvers.mochi.newton import (
     kernel_any_active,
@@ -150,7 +161,11 @@ from eden.engine.solvers.mochi.soft import (
     kernel_rod_step_start,
     kernel_rod_store_ls_ref,
     kernel_rod_update_conv_weights,
+    kernel_shell_air_load,
     kernel_shell_assemble,
+    kernel_shell_expand_bounds_air,
+    kernel_shell_failure_flags,
+    kernel_shell_restart,
     kernel_shell_stage_start,
     kernel_soft_apply_increment,
     kernel_soft_assemble_elements,
@@ -161,7 +176,6 @@ from eden.engine.solvers.mochi.soft import (
     kernel_soft_contact_eval,
     kernel_soft_dirichlet,
     kernel_soft_get_entity_state,
-    kernel_soft_get_state,
     kernel_soft_get_state_render,
     kernel_soft_get_vertices_field,
     kernel_soft_init_render,
@@ -170,7 +184,6 @@ from eden.engine.solvers.mochi.soft import (
     kernel_soft_set_entity_contact_params,
     kernel_soft_set_links_pair_enabled,
     kernel_soft_set_pair_enabled,
-    kernel_soft_set_state,
     kernel_soft_set_vertices_fixed,
     kernel_soft_set_vertices_positions,
     kernel_soft_set_vertices_target,
@@ -182,14 +195,16 @@ from eden.engine.solvers.mochi.soft import (
     kernel_tet_tree_refit,
 )
 from eden.engine.solvers.mochi.soft_materials import ELASTIC_MODEL_BY_NAME
-from eden.engine.solvers.mochi.states import MochiSolverState
 from eden.engine.solvers.mochi.step_graph import kernel_step_graph
 from eden.engine.solvers.mochi.step_monolith import kernel_step_monolith
 from eden.engine.solvers.mochi.tet_tree import build_tet_tree
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
+    from genesis.engine.entities.base_entity import EntityDescription
+    from genesis.engine.entities.rigid_entity import RigidGeom
+    from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
     from genesis.engine.simulator import Simulator
+    from genesis.options.surfaces import Surface
 
 # Conjugate gradient iterations between two host-side checks of the per-environment convergence flags.
 PCG_CHECK_PERIOD = 8
@@ -215,25 +230,28 @@ _AUTO_COLLIDER_TYPE_BY_GEOM_TYPE = {
 
 
 # The KinematicSolver members this solver overrides or relies on beyond its imports (see eden.engine._surface), and
-# the fields of the kinematic tree `_create_data_manager` puts the collision arrays in: written through
-# `object.__setattr__`, a renamed one would only add an attribute no kernel reads.
+# the fields of the kinematic tree `_create_data_manager` puts the collision arrays and the geom rest boxes in: written
+# through `object.__setattr__`, a renamed one would only add an attribute no kernel reads.
 require_members(
     __name__,
     {
-        array_class.DynInfo: ("edges", "faces", "geoms", "verts"),
-        array_class.DynState: ("fixed_verts", "free_verts", "geoms"),
+        DynInfo: ("edges", "faces", "geoms", "verts"),
+        DynState: ("fixed_verts", "free_verts", "geoms"),
+        RigidInfo: ("geoms_AABB0",),
         KinematicSolver: (
-            "_build_static_config",
+            "_build_config",
             "_create_data_manager",
             "_init_entity_fields",
             "_init_link_fields",
+            "_sanitize_io_variables",
             "add_entity",
             "clear_errno",
+            "destroy",
             "register_errors",
+            "set_base_links_pos",
+            "set_base_links_quat",
             "set_dofs_position",
             "set_qpos",
-            "set_state",
-            "update_vgeoms",
         ),
     },
 )
@@ -274,25 +292,30 @@ def _next_power_of_two(n):
     return 1 << max(0, int(n) - 1).bit_length()
 
 
-def _iter_ndarrays(values: Iterable, seen: set[int]) -> Iterator[qd.Ndarray]:
-    """The Quadrants ndarrays among `values`, and in the dataclasses, lists, tuples and dicts among them, once each.
-
-    A `qd.Tensor` is a wrapper, and two of them can wrap one ndarray, so each is unwrapped before it is counted.
-    """
-    for value in values:
-        if isinstance(value, qd.Tensor):
-            value = value._unwrap()
-        if id(value) in seen:
-            continue
-        seen.add(id(value))
-        if isinstance(value, qd.Ndarray):
-            yield value
-        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-            yield from _iter_ndarrays((getattr(value, field.name) for field in dataclasses.fields(value)), seen)
-        elif isinstance(value, (list, tuple)):
-            yield from _iter_ndarrays(value, seen)
-        elif isinstance(value, dict):
-            yield from _iter_ndarrays(value.values(), seen)
+# The attributes of the solver holding its structs, whose fields carry their kinds (see `MochiSolver.data`). The soft
+# structs are None in a scene without deformable bodies.
+_STRUCTS = (
+    "mochi_info",
+    "mochi_state",
+    "contact_state",
+    "island_state",
+    "eq_info",
+    "eq_state",
+    "hit_readback",
+    "sdf_info",
+    "soft_info",
+    "soft_state",
+)
+_CONSTANT_ARRAYS = (
+    "_soft_vverts_vert_idx",
+    "_soft_vverts_elem",
+    "_soft_vverts_bary",
+    "_rod_vverts_vvert",
+    "_rod_vverts_node",
+    "_rod_vverts_elem",
+    "_rod_vverts_offset",
+)
+_SCRATCH_ARRAYS = ("_soft_vverts_render", "_newton_counter", "_round_counter", "_pcg_counter")
 
 
 class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
@@ -306,13 +329,30 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     line search; contact is re-detected at every iterate.
     """
 
-    material_cls = mochi_materials.Base
+    # Both spec classes reach this solver once it is installed (see `eden.engine.solvers.mochi.hosting`); the simulator
+    # reads this one at its construction alone, before any MochiSolver exists.
+    entity_spec_cls = mochi_specs.MochiRigidSpec
     _entity_classes = ((Morph, MochiEntity),)
+    # Its `data` declares every array it holds with its kind (see `eden.engine.solvers.mochi.data`), so the simulator
+    # saves, restores, records and frees it as it does the rigid solver.
+    is_checkpointable = True
 
-    def __init__(self, scene: "Scene", sim: "Simulator", options: MochiOptions) -> None:
-        super().__init__(scene, sim, options)
+    def __init__(self, sim: "Simulator", options: MochiOptions) -> None:
+        super().__init__(sim, options)
         self._options: MochiOptions = options
-        self.sdf_info: array_class.SDFInfo | None = None
+        self.aero = None
+        self._air_load = None
+        self._air_surfaces = ()
+        # The collision structure of the entities added so far, which `add_entity` keeps up to date as the RigidSolver
+        # does its own: the KinematicSolver tracks the links, joints and visual geoms alone.
+        self._geoms: list[RigidGeom] = gs.List()
+        self._equalities: list[RigidEquality] = gs.List()
+        self._n_verts = 0
+        self._n_free_verts = 0
+        self._n_fixed_verts = 0
+        self._n_faces = 0
+        self._n_edges = 0
+        self.sdf_info: SDFInfo | None = None
         self._is_contacts_recorded = False
         # Environments whose kinematic state was changed from outside the solver; their multistep history is rebuilt
         # at the start of the next step. Allocated at build, once the batch size is known.
@@ -335,21 +375,35 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # ----------------------------------- add_entity -------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def add_entity(self, idx, material, morph, surface, visualize_contact=False, name=None, desc=None):
-        morphs = desc.morphs if desc is not None else ((morph,) if isinstance(morph, Morph) else tuple(morph))
-        if len(morphs) > 1:
-            gs.raise_exception("Heterogeneous morphs are not supported by the MochiSolver.")
-        if isinstance(morphs[0], (gs.morphs.Terrain, gs.morphs.USD, gs.morphs.Drone)):
-            gs.raise_exception(f"Morph {type(morphs[0]).__name__} is not supported by the MochiSolver.")
+    def add_entity(
+        self,
+        idx: int,
+        surface: "Surface",
+        spec: "mochi_specs.MochiRigidSpec | mochi_specs.MochiSoftSpec | None",
+        desc: "EntityDescription | None" = None,
+    ) -> "MochiEntity | MochiSoftEntity":
+        if desc is not None:
+            spec = desc.spec
+        morph = spec.morphs[0]
+        if isinstance(morph, (gs.morphs.Terrain, gs.morphs.USD, gs.morphs.Drone)):
+            gs.raise_exception(f"Morph {type(morph).__name__} is not supported by the MochiSolver.")
 
-        if isinstance(material, (mochi_materials.Elastic, mochi_materials.Shell, mochi_materials.Rod)):
-            is_rod = isinstance(material, mochi_materials.Rod)
+        if isinstance(spec, mochi_specs.MochiSoftSpec):
+            is_rod = isinstance(spec.material, mochi_materials.Rod)
             if not is_rod and not isinstance(
-                morph, (gs.morphs.Box, gs.morphs.Sphere, gs.morphs.Cylinder, gs.morphs.Mesh)
+                morph,
+                (
+                    gs.morphs.Box,
+                    gs.morphs.Sphere,
+                    gs.morphs.Cylinder,
+                    gs.morphs.Capsule,
+                    gs.morphs.Ellipsoid,
+                    gs.morphs.Mesh,
+                ),
             ):
                 gs.raise_exception(
                     f"Morph {type(morph).__name__} is not supported for deformable Mochi bodies (Box, Sphere, "
-                    "Cylinder or Mesh expected)."
+                    "Cylinder, Capsule, Ellipsoid or Mesh expected)."
                 )
             if is_rod and not isinstance(morph, Rod):
                 gs.raise_exception(
@@ -357,22 +411,40 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     "(eden.engine.solvers.mochi.morphs)."
                 )
             entity = MochiSoftEntity(
-                scene=self._scene,
+                scene=self._sim.scene,
                 solver=self,
-                material=material,
-                morph=morph,
-                surface=surface,
+                desc=desc if desc is not None else MochiSoftEntityDescription(spec, surface),
                 idx=idx,
                 idx_in_solver=self.n_soft_entities,
                 v_start=self.n_soft_verts,
                 vvert_start=self.n_soft_vverts,
                 vface_start=self.n_soft_vfaces,
-                name=name,
             )
             self._soft_entities.append(entity)
             return entity
 
-        return super().add_entity(idx, material, morph, surface, visualize_contact, name, desc)
+        if not isinstance(spec, mochi_specs.MochiRigidSpec):
+            gs.raise_exception(
+                "The MochiSolver simulates the entities of `MochiRigidSpec` and `MochiSoftSpec` "
+                f"(eden.engine.solvers.mochi.specs), got {type(spec).__name__}."
+            )
+        entity = super().add_entity(idx, surface, spec, desc)
+        # As `RigidSolver.add_entity` does
+        self._geoms.extend(entity.geoms)
+        self._equalities.extend(entity.equalities)
+        self._n_verts += entity.n_verts
+        self._n_faces += entity.n_faces
+        self._n_edges += entity.n_edges
+        # The vertices of a link the world carries are stored once for every environment (see 'batch_fixed_verts').
+        # The entity comes last, so its vertices end both pools, wherever an attachment restored above moved them.
+        n_free_verts, n_fixed_verts = entity._free_verts_state_start, entity._fixed_verts_state_start
+        for link in entity.links:
+            if link.is_fixed and not entity._batch_fixed_verts:
+                n_fixed_verts += link.n_verts
+            else:
+                n_free_verts += link.n_verts
+        self._n_free_verts, self._n_fixed_verts = n_free_verts, n_fixed_verts
+        return entity
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------ build -----------------------------------------
@@ -383,29 +455,77 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Number of rigid-deformable vertex attachments registered on the deformable entities."""
         return sum(len(att["verts_idx"]) for entity in self._soft_entities for att in entity.attachments)
 
-    def _build_static_config(self):
-        super()._build_static_config()
+    def bind_rigid_air(self, surfaces):
+        """Opt in to air-only interaction with native rigid links before scene.build().
+
+        Register all (link, local points, local normals) triples in one call. No
+        direct contact or attachment constraints exist between the two solvers.
+        """
+        if self.sim.scene.is_built or self._air_surfaces:
+            raise ValueError("Bind all rigid air surfaces together once before scene.build().")
+        if self._options.aero is None:
+            raise ValueError("Set MochiOptions(aero=AeroOptions()) before calling bind_rigid_air.")
+        from eden.engine.solvers.aero.rigid import validate_rigid_surfaces
+
+        self._air_surfaces = validate_rigid_surfaces(self.sim.scene, surfaces)
+
+    def _build_config(self):
+        super()._build_config()
         # The kinematic kernels run at the level this solver resolves, which may exceed the scene's (see below). Static
-        # configs are immutable, since kernels key their compiled instances on them, so the config is rebuilt.
-        self.rigid_config = type(self.rigid_config)(
-            **{**vars(self.rigid_config), "para_level": self._resolve_para_level()}
-        )
+        # configs are immutable and cached via OwnedCache (Genesis 1.6.0 #4071), so keep the cached instance when the
+        # level already matches and strip private Quadrants attributes (`_qd_nd_paths`) when rebuilding.
+        para_level = self._resolve_para_level()
+        if para_level != self.rigid_config.para_level:
+            fields = {k: v for k, v in vars(self.rigid_config).items() if not k.startswith("_")}
+            self.rigid_config = type(self.rigid_config)(**{**fields, "para_level": para_level})
 
     def _resolve_para_level(self):
         # On a CPU backend initialized with more than one quadrants thread (QD_NUM_THREADS), the solver's item loops
         # run in parallel even at one environment. The scene-global level and the other solvers are unaffected: this
         # solver builds its own static configs.
         if gs.backend == gs.cpu and cpu_threads_effective() > 1:
-            return max(self.sim._para_level, gs.PARA_LEVEL.PARTIAL)
-        return self.sim._para_level
+            return max(self.sim.para_level, gs.PARA_LEVEL.PARTIAL)
+        return self.sim.para_level
 
-    def build(self):
+    def build(self, n_envs: int) -> None:
+        # A link the world carries holds None where its asset states nothing, which the RigidSolver zeroes as it builds
+        # (see 'RigidLinkDescription'): the solver stores a value for every link, and such a link never moves.
+        for link in self.links:
+            if link.is_fixed:
+                desc = link.desc
+                if desc.mass is None:
+                    desc.mass = 0.0
+                if desc.inertial_pos is None:
+                    desc.inertial_pos = gu.zero_pos()
+                if desc.inertial_quat is None:
+                    desc.inertial_quat = gu.identity_quat()
+                if desc.inertia is None:
+                    desc.inertia = np.zeros((3, 3), dtype=gs.np_float)
+
+        if self._air_surfaces and not self._soft_entities:
+            raise ValueError("Mixed AERO needs at least one Mochi shell. Use SharedRigidAero for rigid-only scenes.")
+        if self._options.aero is not None and not self.is_active:
+            raise ValueError(
+                "MochiOptions(aero=...) requires at least one Mochi shell. "
+                "Add a Mochi shell entity, or use SharedRigidAero for rigid-only scenes."
+            )
         if self.is_active:
             other_solvers = [
                 solver
                 for solver in self.sim.solvers
                 if solver is not self and solver.is_active and type(solver) is not KinematicSolver
             ]
+            if self._air_surfaces:
+                from genesis.engine.couplers import LegacyCoupler
+
+                from eden.engine.solvers.aero.rigid import validate_rigid_solver_for_aero
+
+                if self._entities or any(not e.is_shell for e in self._soft_entities):
+                    raise ValueError("Mixed AERO requires Mochi shells only. Add rigid bodies through native Genesis.")
+                if not isinstance(self.sim.coupler, LegacyCoupler):
+                    raise ValueError("Mixed AERO requires the default Genesis LegacyCoupler.")
+                validate_rigid_solver_for_aero(self.sim.scene, allow_hibernation=False)
+                other_solvers = [solver for solver in other_solvers if solver is not self.sim.rigid_solver]
             if other_solvers:
                 gs.raise_exception(
                     "MochiSolver cannot run alongside other physics solvers: "
@@ -414,14 +534,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self.sim.requires_grad:
                 gs.raise_exception("MochiSolver does not support differentiable simulation.")
 
-        self._n_geoms = self.n_geoms
-        self._n_verts = self.n_verts
-        self._n_free_verts = self.n_free_verts
-        self._n_fixed_verts = self.n_fixed_verts
-        self._n_faces = self.n_faces
-        self._n_edges = self.n_edges
-        self._geoms = self.geoms
-
         self.n_geoms_ = max(1, self.n_geoms)
         self.n_verts_ = max(1, self.n_verts)
         self.n_faces_ = max(1, self.n_faces)
@@ -429,9 +541,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.n_free_verts_ = max(1, self.n_free_verts)
         self.n_fixed_verts_ = max(1, self.n_fixed_verts)
 
-        super().build()
+        super().build(n_envs)
         self._init_default_armature()
-        self._external_state_dirty_mask = np.zeros((self._B,), dtype=bool)
+        self._external_state_dirty_mask = np.zeros((self.n_envs_,), dtype=bool)
         # Which of the two linear arms have environments to solve; refreshed at every substep by _select_linear_arms.
         self._has_dense_envs = False
         self._has_pcg_envs = False
@@ -458,32 +570,61 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         self._init_vert_fields()
         self._init_geom_fields()
-        kernel_update_geoms(
-            self._scene._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, True
-        )
+        kernel_update_geoms(self._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, True)
         self._init_mochi()
-        # The base solver latches these flags at the end of each step and raises them at the start of the next, and a
-        # setter of the state of some envs clears theirs (see Solver.register_errors)
+        # The base solver latches these flags at the end of each step and raises them at the start of the next, with the
+        # message the report of the first one returns, and a setter of the state of some envs clears theirs (see
+        # ErrnoMixin.register_errors)
         self.register_errors(
             self.data_manager.errno,
             {
-                MochiErrorCode.OVERFLOW_MOCHI_CONTACT_PAIRS: (
+                MochiErrorCode.OVERFLOW_MOCHI_CONTACT_PAIRS: lambda: (
                     f"Exceeding max number of contact pairs ({self._max_pairs}). Please increase the value of "
                     "MochiSolver's option 'max_contact_pairs_per_env'."
                 ),
-                MochiErrorCode.OVERFLOW_MOCHI_CONTACTS: (
+                MochiErrorCode.OVERFLOW_MOCHI_CONTACTS: lambda: (
                     "Exceeding the capacity of a contact list: increase MochiSolver's option "
                     "'max_soft_hits_per_sample', 'max_deformable_collider_hits_per_query' or "
                     "'max_point_cloud_hits_per_query' (see `get_contact_capacity_usage()`). With "
                     "record_contacts=True the rigid contact record (2 slots per sample, not configurable) can fill too."
                 ),
-                MochiErrorCode.MOCHI_DIVERGED: (
+                MochiErrorCode.MOCHI_DIVERGED: lambda: (
                     "MochiSolver diverged: the residual of the implicit solve blew up. Reduce the time step or the "
                     "contact stiffness, or increase 'n_newton_iterations'."
                 ),
             },
         )
         self._init_soft()
+        if self._options.aero is not None:
+            from eden.engine.solvers.aero.aero_solver import AeroSolver
+
+            if self._options.aero.coupling == "strong":
+                non_shells = [type(e.material).__name__ for e in self._soft_entities if not e.is_shell]
+                if self.n_dofs or non_shells:
+                    details = []
+                    if self.n_dofs:
+                        details.append(f"{self.n_dofs} Mochi rigid DOF(s)")
+                    if non_shells:
+                        details.append(f"non-shell soft material(s) {non_shells}")
+                    raise ValueError(
+                        f"Strong AERO requires Mochi shells and fixed colliders only, but found {' and '.join(details)}. "
+                        "Bind moving rigid links through native Genesis."
+                    )
+                if self._options.step_kernel not in ("auto", "pipeline"):
+                    raise ValueError(
+                        f"Strong AERO requires `step_kernel` to be 'auto' or 'pipeline', got {self._options.step_kernel!r}."
+                    )
+            self.aero = AeroSolver(
+                self._options.aero,
+                [e for e in self._soft_entities if e.is_shell],
+                self.n_envs_,
+                device=gs.device,
+                dtype=gs.tc_float,
+            )
+            if self._air_surfaces:
+                from eden.engine.solvers.aero.rigid import RigidBoundaries
+
+                self.aero.rigid = RigidBoundaries(self.sim.scene, self._air_surfaces, self.aero.grid)
         self._step_kernel = self._resolve_step_kernel()
         # loop counters of the graph step kernel (the same physical arrays every launch)
         self._newton_counter = qd.ndarray(qd.i32, shape=())
@@ -493,6 +634,21 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.hit_readback = get_mochi_hit_readback(self, 1, 1, 1, 1)
         self._is_hit_readback_allocated = False
         self._links_entity_idx = np.array([link.entity.idx for link in self.links] or [-1], dtype=gs.np_int)
+        # Host copies the base-pose setters read: whether the kinematic subtree a move of a link carries (the links of
+        # an entity attached below it included) holds a fixed link with collision geoms, which the step never places,
+        # and whether the link takes one pose in every environment (see `_check_pose_shared_by_envs`).
+        self._links_moves_fixed_geoms = np.zeros(self.n_links, dtype=bool)
+        for link in self.links:
+            if link.is_fixed and link.geoms:
+                i_l = link.idx
+                while i_l >= 0:
+                    self._links_moves_fixed_geoms[i_l] = True
+                    i_l = self._links_parent_idx[i_l]
+        self._links_has_shared_pose = np.array(
+            [link.is_fixed and bool(link.geoms) and not link.entity._batch_fixed_verts for link in self.links],
+            dtype=bool,
+        )
+        self._base_links_idx_host = tensor_to_array(self._base_links_idx)
         self._geoms_link_idx = np.array([geom.link.idx for geom in self.geoms] or [-1], dtype=gs.np_int)
         self._soft_entities_idx = np.array([entity.idx for entity in self._soft_entities] or [-1], dtype=gs.np_int)
         links_node, dofs_node = self._island_nodes()
@@ -502,20 +658,28 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             n_nodes = len(self._entities) + len(self._soft_entities)
             self._nodes_idx = torch.arange(n_nodes, dtype=gs.tc_int, device=gs.device)
         self._init_sdf()
-        self.subscribe(self._external_state_subscriber)
+        self.changelog.subscribe(self._external_state_subscriber)
         kernel_reset_history(
-            self._scene._envs_idx, self.dyn_state, self.dyn_info, self.mochi_info, self.mochi_state, self.rigid_config
+            self._envs_idx, self.dyn_state, self.dyn_info, self.mochi_info, self.mochi_state, self.rigid_config
         )
         self._forward_kinematics()
+        # The base solver built the entities of the kinematic tree; the deformable ones read the arrays of `_init_soft`
+        for entity in self._soft_entities:
+            entity._build()
+        # The base solver tracked the arrays of the kinematic tree as it built them; the solver's own structs exist only
+        # now. Those already tracked are skipped (see `ChangeLog.register_arrays`).
+        self.changelog.register_arrays(self.data)
 
     def _create_data_manager(self):
         super()._create_data_manager()
-        # The kinematic data manager leaves the collision geoms and vertices as 0-d placeholders; the contact model
-        # needs the real ones (see MochiCollisionData). The structs are frozen dataclasses, which `Data` itself fills
-        # through `object.__setattr__`.
+        # The kinematic data manager leaves the collision geoms and vertices, and the rest boxes of the geoms, as 0-d
+        # placeholders; the contact model needs the real ones (see MochiCollisionData), and Genesis' geom kernels read
+        # and write `rigid_info.geoms_AABB0`. The structs are frozen dataclasses, which `Data` itself fills through
+        # `object.__setattr__`.
+        self.geoms_init_AABB = V_VEC(3, dtype=gs.qd_float, shape=(self.n_geoms_, 8))
         collision = MochiCollisionData(
             sizes=dict(
-                envs=self._B,
+                envs=self.n_envs_,
                 geoms=self.n_geoms_,
                 verts=self.n_verts_,
                 faces=self.n_faces_,
@@ -532,9 +696,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             (self.dyn_state, "geoms", collision.geoms_state),
             (self.dyn_state, "free_verts", collision.free_verts_state),
             (self.dyn_state, "fixed_verts", collision.fixed_verts_state),
+            (self.rigid_info, "geoms_AABB0", self.geoms_init_AABB),
+            # The kinematic data manager leaves the dynamics of the dofs as 0-d placeholders too; the
+            # solver records the control force each step applied.
+            (self.dyn_state.dofs, "qf_applied", V(dtype=gs.qd_float, shape=(self.n_dofs_, self.n_envs_))),
         ):
             object.__setattr__(struct, name, array)
-        self.geoms_init_AABB = V_VEC(3, dtype=gs.qd_float, shape=(self.n_geoms_, 8))
 
     def _init_default_armature(self):
         """Fill in the default rotor inertia of the rotor joints whose armature the model leaves unset.
@@ -629,10 +796,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             np.array([geom.coup_friction for geom in geoms], dtype=gs.np_float),
             np.array([geom.coup_restitution for geom in geoms], dtype=gs.np_float),
             np.array([geom.is_fixed for geom in geoms], dtype=gs.np_bool),
-            np.zeros(self.n_geoms, dtype=gs.np_bool),
-            self.geoms_init_AABB,
             self.dyn_state,
             self.dyn_info,
+            self.rigid_info,
             self.rigid_config,
         )
 
@@ -799,7 +965,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self._n_pcg_iterations = min(max(1, self.n_dofs_total), 500)
 
         self._resolve_soft_collider_flags()
-        self.mochi_config = MochiStaticConfig(
+        self.mochi_config = MochiConfig(
             backend=gs.backend,
             para_level=self._resolve_para_level(),
             integrator=INTEGRATOR.BDF2 if options.integrator == "bdf2" else INTEGRATOR.BACKWARD_EULER,
@@ -837,9 +1003,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.mochi_info = get_mochi_info(self)
         self._build_gravity(self.mochi_info.gravity)
         self.mochi_state = get_mochi_state(self, self._max_pairs, has_dense)
-        self.mochi_state.all_envs.from_numpy(np.arange(self._B, dtype=gs.np_int))
+        self.mochi_state.all_envs.from_numpy(np.arange(self.n_envs_, dtype=gs.np_int))
         self.contact_state = get_mochi_contact_state(self, self._max_pairs)
-        self.eq_info = get_mochi_equalities_info(self, self._equalities)
+        self.eq_info = get_mochi_equalities_info(self._equalities)
         self.eq_state = get_mochi_equalities_state(self, len(self._equalities))
 
         kernel_init_mochi_fields(
@@ -881,7 +1047,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Rest data, contact samples and material parameters of the deformable bodies."""
         options = self._options
         entities = self._soft_entities
-        _B = self._B
+        _B = self.n_envs_
 
         if self.has_soft:
             verts_rest = np.concatenate([entity.init_positions for entity in entities]).astype(gs.np_float)
@@ -1125,6 +1291,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.soft_info.entities_queries_tets.from_numpy(queries_tets)
         self.soft_info.entities_queries_spheres.from_numpy(queries_spheres)
         if self.n_shell_elems > 0:
+            self.soft_info.shell_elems_density.from_numpy(np.concatenate([entity.shell_density for entity in shells]))
             kernel_init_shell_fields(
                 shell_elems_v, shell_elems_hinge, shell_elems_entity_idx, self.soft_info, self.rigid_config
             )
@@ -1207,7 +1374,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._rod_vverts_elem,
                 self._rod_vverts_offset,
             )
-        self._envs_offset = np.asarray(self._scene.envs_offset, dtype=gs.np_float).reshape((_B, 3))
         if self.n_attachments > 0:
             self._init_attachments(verts_rest)
 
@@ -1476,13 +1642,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             params = material.resolve(entity.rod_radius)
             return (params["flexural_stiffness"], params["flexural_stiffness"], 0.0, 0.0, entity.rod_radius)
         if entity.is_shell:
-            return (
-                material.membrane_mu,
-                material.membrane_lambda,
-                material.bending_alpha,
-                material.bending_beta,
-                material.collider_radius,
-            )
+            return (*material.stiffness, material.collider_radius)
         return (0.0, 0.0, 0.0, 0.0, 0.0)
 
     def _build_soft_sdf_grid(self, entity):
@@ -1617,7 +1777,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_layer = np.array(
                 [self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int
             )
-            links_entity = np.array([link._entity_idx_in_solver for link in links], dtype=int)
+            links_entity = np.array([link.entity.idx_local for link in links], dtype=int)
             enabled[: self.n_soft_entities, : self.n_links] = self._layers_pair_enabled[
                 entities_layer[:, None], links_layer[None, :]
             ]
@@ -1631,16 +1791,24 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # never read.
         with namespace("mochi"):
             if self._has_grid_colliders:
-                opt_in(array_class.SDFInfo)
+                opt_in(SDFInfo)
                 self.sdf_info = SDF(self).sdf_info
             else:
-                self.sdf_info = array_class.SDFInfo(sizes=dict(geoms=self.n_geoms, sdf_cells=0, sdf_coarse_cells=0))
+                self.sdf_info = SDFInfo(
+                    sizes=dict(
+                        geoms=self.n_geoms,
+                        sdf_tile_idx=0,
+                        sdf_tiles=0,
+                        sdf_tile_cells=0,
+                        sdf_coarse_cells=0,
+                    )
+                )
 
     def _compute_links_pair_enabled(self):
         """Link pair filter: layers, entity pairs, and never a link against itself or another link of its entity."""
         links = self.links
         links_layer = np.array([self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int)
-        links_entity = np.array([link._entity_idx_in_solver for link in links], dtype=int)
+        links_entity = np.array([link.entity.idx_local for link in links], dtype=int)
         enabled = self._layers_pair_enabled[links_layer[:, None], links_layer[None, :]]
         enabled &= self._entities_pair_enabled[links_entity[:, None], links_entity[None, :]]
         enabled &= links_entity[:, None] != links_entity[None, :]
@@ -1655,16 +1823,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         kinematic state is final (the Newton iterates never read them).
         """
         if with_velocity:
-            kernel_forward_kinematics(
-                self._scene._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
-            )
+            kernel_forward_kinematics(self._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
             kernel_update_geoms(
-                self._scene._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, False
+                self._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, False
             )
             kernel_update_geom_aabbs(self.geoms_init_AABB, self.dyn_state, self.dyn_info, self.rigid_config)
         else:
             kernel_update_kinematics(
-                self._scene._envs_idx,
+                self._envs_idx,
                 self.geoms_init_AABB,
                 self.dyn_state,
                 self.dyn_info,
@@ -1672,8 +1838,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
             )
 
-    def _on_external_state_change(self, change, envs_idx):
-        self._mark_external_state_dirty(self._scene._sanitize_envs_idx(envs_idx))
+    def _on_external_state_change(self, change, envs_idx=None):
+        self._mark_external_state_dirty(self._sim.sanitize_envs_idx(envs_idx))
 
     def _mark_external_state_dirty(self, envs_idx):
         """Record the environments whose state was set from outside the solver, from an already sanitized index."""
@@ -1685,9 +1851,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # environment leaves the trajectories of the others unchanged.
         if self._external_state_dirty_mask.any():
             envs_idx = (
-                self._scene._envs_idx
+                self._envs_idx
                 if self._external_state_dirty_mask.all()
-                else self._scene._sanitize_envs_idx(np.nonzero(self._external_state_dirty_mask)[0])
+                else self._sim.sanitize_envs_idx(np.nonzero(self._external_state_dirty_mask)[0])
             )
             kernel_reset_history(
                 envs_idx,
@@ -1723,6 +1889,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         GPUs without device-side graph conditionals it replays its loop bodies from the host and runs at the
         pipeline's speed, while compiling as one module several times slower than the pipeline's kernels.
         """
+        if self.aero is not None and self.aero.strong:
+            return "pipeline"
         step_kernel = self._options.step_kernel
         if step_kernel != "auto":
             return step_kernel
@@ -1739,7 +1907,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return "monolith"
         return "pipeline"
 
-    def substep_pre_coupling(self, f):
+    def substep_pre_coupling(self):
         if not self.is_active:
             return
         self._sync_external_state()
@@ -1757,7 +1925,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_info,
                 self.rigid_info,
                 self.sdf_info,
-                self.geoms_init_AABB,
                 self.mochi_info,
                 self.mochi_state,
                 self.contact_state,
@@ -1781,8 +1948,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._max_samples_per_soft_entity,
                 self._errno,
             )
-            self._is_forward_pos_updated = True
-            self._is_forward_vel_updated = True
             self._is_contacts_recorded = False
             return
         if self._step_kernel == "monolith":
@@ -1795,7 +1960,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_info,
                 self.rigid_info,
                 self.sdf_info,
-                self.geoms_init_AABB,
                 self.mochi_info,
                 self.mochi_state,
                 self.contact_state,
@@ -1817,8 +1981,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._max_samples_per_soft_entity,
                 self._errno,
             )
-            self._is_forward_pos_updated = True
-            self._is_forward_vel_updated = True
             self._is_contacts_recorded = False
             return
 
@@ -1902,12 +2064,26 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.mochi_config.use_sleeping,
         )
         self._select_linear_arms()
+        if self.aero is not None and self.aero.strong:
+            # Native link predictors are available in the post-coupling hook.
+            return
         self._newton_solve()
+        self._finish_stage()
+
+    def _finish_stage(self, *, soft_post_stage: bool = True):
         kernel_post_stage(
-            self.dyn_state, self.dyn_info, self.rigid_info, self.mochi_info, self.mochi_state, self.rigid_config
+            self.dyn_state,
+            self.dyn_info,
+            self.rigid_info,
+            self.mochi_info,
+            self.mochi_state,
+            self.island_state,
+            self.rigid_config,
+            self.mochi_config,
         )
         if self.has_soft:
-            kernel_soft_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
+            if soft_post_stage:
+                kernel_soft_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
             if self.n_rod_elems > 0:
                 kernel_rod_post_stage(self.mochi_state, self.soft_info, self.soft_state, self.rigid_config)
         if self.mochi_config.use_sleeping:
@@ -1924,8 +2100,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.has_soft,
             )
         self._forward_kinematics()
-        self._is_forward_pos_updated = True
-        self._is_forward_vel_updated = True
         self._is_contacts_recorded = False
 
     def _assemble(self, *, assem_res, assem_dres, skip_ls_done, record=False):
@@ -2126,6 +2300,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     assem_dres,
                     skip_ls_done,
                 )
+                if self._air_load is not None:
+                    kernel_shell_air_load(
+                        self._air_load,
+                        self.mochi_state,
+                        self.soft_info,
+                        self.soft_state,
+                        self.rigid_config,
+                        assem_obj,
+                        assem_res,
+                        skip_ls_done,
+                    )
             if self.n_rod_elems > 0:
                 kernel_rod_assemble(
                     self.mochi_info,
@@ -2293,7 +2478,84 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.mochi_info, self.mochi_state, self.island_state, self.rigid_config, True, self._errno
             )
 
-    def substep_post_coupling(self, f):
+    def _solve_strong_air(self):
+        state = self.soft_state
+        fixed = qd_to_torch(state.verts_is_fixed, transpose=True, copy=True).bool()
+
+        def solve_shell(load, active):
+            self._air_load = load.contiguous()
+            kernel_reset_newton(self.mochi_state, self.rigid_config)
+            if self.n_geoms > 0:
+                kernel_soft_conservative_bounds(
+                    self.mochi_state, self.mochi_info, self.soft_info, state, self.rigid_config
+                )
+                kernel_shell_expand_bounds_air(
+                    self._air_load, self.mochi_info, self.soft_info, state, self.rigid_config
+                )
+                kernel_soft_broadphase(
+                    self.dyn_state,
+                    self.dyn_info,
+                    self.mochi_info,
+                    self.mochi_state,
+                    self.contact_state,
+                    self.soft_info,
+                    state,
+                    self.rigid_config,
+                    self._errno,
+                )
+            kernel_shell_restart(active.int(), self.mochi_state, state, self.rigid_config, False)
+            self._newton_solve()
+            failure = kernel_shell_failure_flags(self.mochi_state, self.rigid_config)
+            if failure:
+                reasons = []
+                if failure & 2:
+                    reasons.append("diverged")
+                if failure & 1:
+                    reasons.append(f"exhausted n_newton_iterations={self._options.n_newton_iterations}")
+                raise RuntimeError(
+                    f"Mochi Newton solve failed during strong AERO coupling ({' and '.join(reasons)}). "
+                    "Check `n_newton_iterations`, `newton_abs_tol`, precision, and timestep."
+                )
+            kernel_soft_post_stage(self.mochi_state, self.soft_info, state, self.rigid_config)
+            return (
+                qd_to_torch(state.verts_pos, transpose=True, copy=True),
+                qd_to_torch(state.verts_vel, transpose=True, copy=True),
+            )
+
+        try:
+            self.aero.solve_strong(self.substep_dt, fixed, solve_shell)
+        except Exception:
+            kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, self.rigid_config, True)
+            self.clear_errno()
+            raise
+        finally:
+            self._air_load = None
+        self._finish_stage(soft_post_stage=False)
+
+    def _project_air(self):
+        shells = self.aero.shells
+
+        def gather(field):
+            batch = qd_to_torch(field, transpose=True, copy=True)
+            return torch.cat([batch[:, e.v_start : e.v_end] for e in shells], dim=1)
+
+        velocity = self.aero.step(
+            self.substep_dt,
+            gather(self.soft_state.verts_pos),
+            gather(self.soft_state.verts_vel),
+            gather(self.soft_state.verts_is_fixed).bool(),
+        )
+        for e, v in zip(shells, velocity.split([s.n_vertices for s in shells], dim=1)):
+            kernel_soft_set_vertices_velocities(
+                self._envs_idx, e.v_start, v.contiguous(), self.soft_state, self.rigid_config
+            )
+
+    def substep_post_coupling(self):
+        if self.aero is not None:
+            if self.aero.strong:
+                self._solve_strong_air()
+            else:
+                self._project_air()
         if self.is_active and self.n_dofs > 0:
             kernel_record_dofs_control_force(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
@@ -2301,18 +2563,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # ------------------------------------ render ----------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def get_soft_state_render(self, f):
-        """Environment-offset render vertex positions of the deformable surfaces, shape (n_vverts, B), as (positions,
-        None, None) (UVs and faces are read from the visual geoms).
+    def _update_soft_render(self):
+        """Write the render vertices of the deformable surfaces (`_soft_vverts_render`, shape (n_vverts, B)) from the
+        simulated ones, in the frame of each environment: the renderers place each at its offset.
         """
-        if not self.has_soft or self.n_soft_vverts == 0:
-            return None, None, None
         kernel_soft_get_state_render(
             self._soft_vverts_render,
             self._soft_vverts_vert_idx,
             self._soft_vverts_elem,
             self._soft_vverts_bary,
-            self._envs_offset,
             self.soft_info,
             self.soft_state,
             self.rigid_config,
@@ -2324,99 +2583,101 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._rod_vverts_node,
                 self._rod_vverts_elem,
                 self._rod_vverts_offset,
-                self._envs_offset,
                 self.soft_info,
                 self.soft_state,
                 self.rigid_config,
             )
-        return self._soft_vverts_render, None, None
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- state get/set -------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def get_state(self, f=None):
-        if not self.is_active:
-            return None
-        state = MochiSolverState(self, self.sim.cur_step_global)
-        kernel_get_kinematic_state(
-            state.qpos,
-            state.dofs_vel,
-            state.links_pos,
-            state.links_quat,
-            self.dyn_state,
-            self.rigid_info,
-            self.rigid_config,
-        )
-        state.qpos_prev = qd_to_torch(self.mochi_state.qpos_prev, copy=True).permute((2, 0, 1)).contiguous()
-        state.dofs_vel_prev = qd_to_torch(self.mochi_state.dofs_vel_prev, copy=True).permute((2, 0, 1)).contiguous()
-        state.links_vel = qd_to_torch(self.mochi_state.links_vel, copy=True).permute((1, 0, 2)).contiguous()
-        state.links_ang = qd_to_torch(self.mochi_state.links_ang, copy=True).permute((1, 0, 2)).contiguous()
-        state.links_vsym = qd_to_torch(self.mochi_state.links_vsym, copy=True).permute((1, 0, 2, 3)).contiguous()
-        state.links_vel_prev = (
-            qd_to_torch(self.mochi_state.links_vel_prev, copy=True).permute((2, 0, 1, 3)).contiguous()
-        )
-        state.links_ang_prev = (
-            qd_to_torch(self.mochi_state.links_ang_prev, copy=True).permute((2, 0, 1, 3)).contiguous()
-        )
-        state.links_vsym_prev = (
-            qd_to_torch(self.mochi_state.links_vsym_prev, copy=True).permute((2, 0, 1, 3, 4)).contiguous()
-        )
-        state.n_hist = qd_to_torch(self.mochi_state.n_hist, copy=True)
-        if self.has_soft:
-            kernel_soft_get_state(
-                state.soft_pos,
-                state.soft_vel,
-                state.soft_pos_prev,
-                state.soft_vel_prev,
-                self.soft_state,
-                self.rigid_config,
-            )
-        return state
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        """Yield the arrays of the kinematic tree, then every array of the solver's own structs under its kind.
 
-    def set_state(self, f, state, envs_idx=None, *, partial: bool = False) -> None:
-        if not self.is_active:
-            return
-        # The kinematic state is restored (and subscribers notified) by the base class; the integration history is
-        # restored on top, leaving nothing for the external-state sync of the next step to rebuild.
-        super().set_state(f, state, envs_idx, partial=False)
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
-        _kernel_set_history(
-            envs_idx,
-            state.qpos_prev,
-            state.dofs_vel_prev,
-            state.links_vel,
-            state.links_ang,
-            state.links_vsym,
-            state.links_vel_prev,
-            state.links_ang_prev,
-            state.links_vsym_prev,
-            state.n_hist,
-            self.mochi_state,
-            self.rigid_config,
-        )
-        kernel_update_geoms(
-            self._scene._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, False
-        )
-        kernel_update_geom_aabbs(self.geoms_init_AABB, self.dyn_state, self.dyn_info, self.rigid_config)
-        if self.has_soft:
-            kernel_soft_set_state(
-                envs_idx,
-                state.soft_pos,
-                state.soft_vel,
-                state.soft_pos_prev,
-                state.soft_vel_prev,
-                self.soft_state,
-                self.rigid_config,
+        A test walks the attributes of a built solver and fails on an array this leaves out, so a new array is declared
+        here or in its struct (see `tests/engine/solvers/mochi/test_checkpoint.py`). The kinematic build registers
+        the data in the change log before the solver's own structs exist (see `build`), so a struct not built yet is
+        skipped.
+        """
+        yield from super().data
+        if getattr(self, "aero", None) is not None:
+            yield ArrayItem("aero.grid.origin", DataKind.STATE, self.aero.grid._origin, envs_axis=None)
+            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
+            if self.aero.grid.maps is not None:
+                for name, field in zip(("displacement", "reference", "deposit", "age"), self.aero.grid.maps.state):
+                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
+            if self.aero.strong:
+                yield ArrayItem("aero.sweeps", DataKind.STATE, self.aero.sweeps, envs_axis=0)
+                yield ArrayItem("aero.residual", DataKind.STATE, self.aero.residual, envs_axis=0)
+            if self.aero.rigid is not None:
+                yield ArrayItem(
+                    "aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse.movedim(0, -1), envs_axis=-1
+                )
+                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip.movedim(0, -1), envs_axis=-1)
+        if getattr(self, "mochi_config", None) is not None:
+            yield from iter_data(self, "mochi_config")
+        for name in _STRUCTS:
+            struct = getattr(self, name, None)
+            if struct is not None:
+                is_state_struct = name in ("mochi_state", "soft_state", "island_state", "contact_state", "hit_readback")
+                for item in iter_data(self, name, getattr(type(struct), "kind", None)):
+                    if isinstance(item, ArrayItem) and len(item.array.shape) > 0:
+                        if item.name in ("mochi_state.H_dense", "mochi_info.gravity"):
+                            item = item._replace(envs_axis=0)
+                        elif (
+                            is_state_struct and item.kind != DataKind.CONSTANT and item.array.shape[-1] == self.n_envs_
+                        ):
+                            # Non-negative axis: `array.shape` omits vector/matrix element dims that the torch view appends.
+                            item = item._replace(envs_axis=len(item.array.shape) - 1)
+                    yield item
+        # The render maps of the deformable surfaces, and the scratch of the render and of the graph step kernel
+        for name in _CONSTANT_ARRAYS:
+            if getattr(self, name, None) is not None:
+                yield from iter_data(self, name, DataKind.CONSTANT)
+        for name in _SCRATCH_ARRAYS:
+            if getattr(self, name, None) is not None:
+                yield from iter_data(self, name, DataKind.SCRATCH)
+
+    def set_state(self, state: SolverCheckpoint, envs_idx=None) -> None:
+        """Restore the state `get_state` returned, in the given environments (all of them if None).
+
+        The kinematic solver restores the arrays of kind STATE and runs the forward kinematics, which notifies the
+        subscribers, this solver among them (`_on_external_state_change`). The multistep history is part of that state,
+        so the environments are marked in sync again, or the next step would rebuild their history and take a
+        backward-Euler step instead.
+        """
+        super().set_state(state, envs_idx)
+        self._resume(self._sim.sanitize_envs_idx(envs_idx))
+
+    def __setstate__(self, state: SolverCheckpoint) -> None:
+        super().__setstate__(state)
+        self._resume(self._envs_idx)
+
+    def _resume(self, envs_idx) -> None:
+        """Bring what a step reads before writing it up to date with a restored state, in the given environments."""
+        # Every geom, the fixed ones included, since the state may hold a fixed link moved since (see
+        # `_set_base_links_pose`); their boxes are fitted along. In every environment, as `_set_base_links_pose` does.
+        kernel_update_geoms(self._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, True)
+        if getattr(self, "aero", None) is not None:
+            grid = self.aero.grid
+            origin: tuple[float, float, float] = (
+                float(grid._origin[0].item()),
+                float(grid._origin[1].item()),
+                float(grid._origin[2].item()),
             )
+            if origin != grid.options.origin:
+                grid.options = grid.options.model_copy(update={"origin": origin})
+            if grid.maps is not None:
+                grid.maps.pending = None
         self._external_state_dirty_mask[tensor_to_array(envs_idx)] = False
         self._is_contacts_recorded = False
-        # A restored environment starts over: whatever error it raised (a diverged solve) is cleared, as the rigid
-        # solver clears its own, so that resetting the environments `get_error_envs_mask` names lets the others go on.
-        self.clear_errno(envs_idx)
 
-    def set_qpos(self, qpos, qs_idx=None, envs_idx=None, *, skip_forward=False):
-        super().set_qpos(qpos, qs_idx, envs_idx, skip_forward=skip_forward)
+    def set_qpos(self, qpos, qs_idx=None, envs_idx=None):
+        super().set_qpos(qpos, qs_idx, envs_idx)
         # Setting the configuration of an environment clears its error, as restoring its state does.
         self.clear_errno(envs_idx)
 
@@ -2424,23 +2685,110 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         super().set_dofs_position(position, dofs_idx, envs_idx)
         self.clear_errno(envs_idx)
 
-    # A checkpoint or a trajectory frame is refused: the arrays of the kinematic tree leave out the deformable vertices,
-    # the integration history and the contact state of the solver, so a scene restored from them would silently resume
-    # from another state. The base solver's `data` raises that, and `Simulator.destroy` skips a solver whose `data` is
-    # the base one, where it would otherwise gather the arrays to free from it.
-    data = Solver.data
+    # The base-pose setters are tagged themselves so that the subscribers are notified once the geoms are placed.
+    @mutates
+    def set_base_links_pos(self, pos, links_idx=None, envs_idx=None, *, relative=False):
+        self._set_base_links_pose(super().set_base_links_pos, "pos", pos, links_idx, envs_idx, relative)
 
-    def destroy_arrays(self) -> None:
-        """Free the ndarrays of the solver right away, as `Simulator.destroy` frees those of the other solvers.
+    @mutates
+    def set_base_links_quat(self, quat, links_idx=None, envs_idx=None, *, relative=False):
+        self._set_base_links_pose(super().set_base_links_quat, "quat", quat, links_idx, envs_idx, relative)
 
-        `Simulator.destroy` gathers the arrays to free from `data`, which this solver refuses, so the destroy of its
-        scene calls this instead, after it (see `eden.engine.solvers.mochi.hosting`). They are those its attributes
-        hold, alone or in the structs (dataclasses) and the containers they hold. One already freed — by an earlier
-        call, or by `Simulator.destroy` as the array of another solver — is left alone; a field is freed by `qd.reset`.
+    def _set_base_links_pose(self, set_pose, kind, value, links_idx, envs_idx, relative):
+        """Set the position (`kind` "pos") or orientation ("quat") of base links with the parent setter `set_pose`, and
+        place the fixed geoms the move carries.
+
+        Genesis' forward kinematics places no collision geom, and this solver's step places only those of movable
+        links, so the geoms of a fixed link moved by `set_pos` or `set_quat`, or attached below one, would otherwise go
+        on colliding where they were. Placing them reads the link poses, which Genesis refreshes first from the pose
+        just written. Every geom of the moved environments is placed then, the movable ones included; after a setter
+        that moves no fixed geom, the movable geoms follow at the next step, as the step places them.
         """
-        for array in _iter_ndarrays(vars(self).values(), set()):
-            if array.arr is not None:
-                qd_destroy_data(array)
+        if links_idx is None:
+            targeted_links_idx = self._base_links_idx_host
+        else:
+            targeted_links_idx = tensor_to_array(sanitize_index(links_idx, -1, self.n_links, 0, "links_idx"))
+        self._check_pose_shared_by_envs(targeted_links_idx, kind, value, envs_idx)
+        set_pose(value, links_idx, envs_idx, relative=relative)
+        if self._links_moves_fixed_geoms[targeted_links_idx].any():
+            # Every environment, though only some moved: Genesis counts the geoms computed by the latest launch writing
+            # them, and a launch over some environments leaves them unreadable in the others (see `ChangeLog.is_fresh`).
+            kernel_update_geoms(self._envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, True)
+            # The contacts read back before the move were found against the geoms where they were
+            self._is_contacts_recorded = False
+
+    def _check_pose_shared_by_envs(self, targeted_links_idx, kind, value, envs_idx):
+        """Raise when a targeted fixed link with collision geoms, of an entity built without `batch_fixed_verts=True`,
+        would get a pose of its own in some environments, the links Genesis' rigid solver refuses to pose so.
+
+        Genesis stores the vertices of such a link once for every environment. Nothing the MochiSolver runs reads them,
+        and its contact reads the geoms of each environment, so it would follow the pose; the refusal keeps a scene
+        that raises on the rigid solver from passing here. It accepts two calls the rigid solver refuses, both of which
+        keep every such link at one pose: q and -q in different environments, and a free body moved per environment in
+        the same call (only the values of such links must agree). It compares every environment with the first rather
+        than with the one before, so values that drift by less than `gs.EPS` from one environment to the next, but more
+        overall, raise here only. The value is compared as given: `relative` composes it with the link's offset and
+        current orientation, the same in every environment for such a link unless a partial state restore gave it
+        another pose.
+        """
+        if not self._links_has_shared_pose[targeted_links_idx].any():
+            return
+        value_size = 3 if kind == "pos" else 4
+        value, links_idx, envs_idx = self._sanitize_io_variables(
+            value, targeted_links_idx, self.n_links, "links_idx", envs_idx, (value_size,), skip_allocation=True
+        )
+        # The sanitized links, a repeated one dropped, are the columns of the sanitized value.
+        links_idx = tensor_to_array(links_idx)
+        has_shared_pose = self._links_has_shared_pose[links_idx]
+        if self.n_envs == 0:
+            value = value[None]
+        value = value[:, torch.as_tensor(np.flatnonzero(has_shared_pose), device=value.device)]
+        is_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
+        delta = (value - value[:1]).abs().amax(dim=-1)
+        if kind == "quat":
+            # q and -q are one orientation
+            delta = torch.minimum(delta, (value + value[:1]).abs().amax(dim=-1))
+        is_differing = delta >= gs.EPS
+        if is_all_envs and not bool(is_differing.any()):
+            return
+
+        quantity = "position" if kind == "pos" else "orientation"
+        name = f"`set_{kind}` (`set_base_links_{kind}`)"
+        envs = tensor_to_array(envs_idx).tolist()
+        shared_links_idx = links_idx[has_shared_pose]
+        if is_all_envs:
+            i_differing = int(np.flatnonzero(tensor_to_array(is_differing.any(dim=0)))[0])
+            i_env = int(np.flatnonzero(tensor_to_array(is_differing[:, i_differing]))[0])
+            shared_links_idx = shared_links_idx[[i_differing]]
+        names = [f"'{name_}'" for name_ in sorted({self.links[i_l].entity.name for i_l in shared_links_idx})]
+        if len(names) == 1:
+            what = f"the fixed entity {names[0]}, which carries collision geoms and was built"
+            whose, fix_on = "it has one pose", names[0]
+        else:
+            what = f"the fixed entities {', '.join(names)}, which carry collision geoms and were built"
+            whose, fix_on = "each has one pose", "each"
+        why = (
+            f"{what} without `batch_fixed_verts=True`, so {whose} in every environment. Fix: set "
+            f"`batch_fixed_verts=True` on {fix_on} (in its entity options or morph) to pose it per environment"
+        )
+        if not is_all_envs:
+            shown = ", ".join(map(str, envs[:8])) + (", ..." if len(envs) > 8 else "")
+            gs.raise_exception(
+                f"{name} was called on {len(envs)} of the {self.n_envs} environments (envs_idx [{shown}]) for {why}. "
+                "Calling it with `envs_idx=None` instead moves it in every environment, the running ones included."
+            )
+        # In full: the values may differ by little more than gs.EPS
+        first, other = (tensor_to_array(value[i_b, i_differing]).tolist() for i_b in (0, i_env))
+        gs.raise_exception(
+            f"{name} was given a different {quantity} in different environments ({first} in env {envs[0]}, {other} "
+            f"in env {envs[i_env]}) for {why}, or pass one {quantity} for every environment."
+        )
+
+    def destroy(self) -> None:
+        """Destroy the entities, the deformable ones included. `Simulator.destroy` frees the arrays `data` yields."""
+        super().destroy()
+        for entity in self._soft_entities:
+            entity._destroy()
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- contact API ------------------------------------
@@ -2467,15 +2815,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         per-environment count; shorter environments carry -1 indices and zeros in their unused slots.
         """
         self._record_contacts()
-        n_contacts = torch.zeros((self._B,), dtype=gs.tc_int, device=gs.device)
+        n_contacts = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
         kernel_count_contact_records(self.hit_readback, self.soft_state, n_contacts, self.rigid_config, self.has_soft)
         n_max = max(1, int(n_contacts.max()))
 
         def ints(*shape):
-            return torch.full((self._B, n_max, *shape), -1, dtype=gs.tc_int, device=gs.device)
+            return torch.full((self.n_envs_, n_max, *shape), -1, dtype=gs.tc_int, device=gs.device)
 
         def floats(*shape):
-            return torch.zeros((self._B, n_max, *shape), dtype=gs.tc_float, device=gs.device)
+            return torch.zeros((self.n_envs_, n_max, *shape), dtype=gs.tc_float, device=gs.device)
 
         contact_data = {
             "entity_a": ints(),
@@ -2538,7 +2886,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         -------
         (distances, gradients, is_valid) : tuple of arrays of shape (n_points,), (n_points, 3), (n_points,)
         """
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
+        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         points = torch.as_tensor(points_world, dtype=gs.tc_float, device=gs.device).reshape((-1, 3)).contiguous()
         distances = torch.zeros((points.shape[0],), dtype=gs.tc_float, device=gs.device)
         gradients = torch.zeros((points.shape[0], 3), dtype=gs.tc_float, device=gs.device)
@@ -2587,7 +2935,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # ------------------------------------ control ---------------------------------------
     # ------------------------------------------------------------------------------------
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def _set_dofs_info(self, tensor_list, dofs_idx, name, envs_idx=None):
         tensor_list = list(tensor_list)
         for j, tensor in enumerate(tensor_list):
@@ -2597,7 +2945,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.n_dofs,
                 "dofs_idx",
                 envs_idx,
-                batched=self._options.batch_dofs_info,
+                is_batched=self._options.batch_dofs_info,
                 skip_allocation=True,
             )
             if self.n_envs == 0 and self._options.batch_dofs_info:
@@ -2617,9 +2965,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_set_dofs_limit(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
-        self._wake_nodes(
-            dofs_idx, self._dofs_node, envs_idx_ if self._options.batch_dofs_info else self._scene._envs_idx
-        )
+        self._wake_nodes(dofs_idx, self._dofs_node, envs_idx_ if self._options.batch_dofs_info else self._envs_idx)
 
     def set_dofs_kp(self, kp, dofs_idx=None, envs_idx=None):
         self._set_dofs_info([kp], dofs_idx, "kp", envs_idx)
@@ -2665,12 +3011,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if ref_frame == link_ref_frame.root_COM:
             tensor = qd_to_torch(self.dyn_state.links.root_COM, envs_idx, links_idx, transpose=True, copy=True)
         elif ref_frame == link_ref_frame.link_COM:
-            i_pos = qd_to_torch(self.dyn_state.links.i_pos, envs_idx, links_idx, transpose=True)
+            i_pos = qd_to_torch(self.dyn_state.links.inertial_pos, envs_idx, links_idx, transpose=True)
             root_COM = qd_to_torch(self.dyn_state.links.root_COM, envs_idx, links_idx, transpose=True)
             tensor = i_pos + root_COM
         else:
             return super().get_links_pos(links_idx, envs_idx, relative=relative)
         return tensor[0] if self.n_envs == 0 else tensor
+
+    def get_links_net_contact_force(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
+        """Net contact force on each link from the last step, matching ``RigidSolver.get_links_net_contact_force``."""
+        tensor = qd_to_torch(self.mochi_state.links_contact_force, envs_idx, links_idx, transpose=True, copy=copy)
+        return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
     def get_links_vel(
         self, links_idx=None, envs_idx=None, *, ref: link_ref_frame = link_ref_frame.link_origin, relative=False
@@ -2681,7 +3032,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return super().get_links_vel(links_idx, envs_idx, relative=relative)
         cd_vel = qd_to_torch(self.dyn_state.links.cd_vel, envs_idx, links_idx, transpose=True, copy=True)
         cd_ang = qd_to_torch(self.dyn_state.links.cd_ang, envs_idx, links_idx, transpose=True)
-        i_pos = qd_to_torch(self.dyn_state.links.i_pos, envs_idx, links_idx, transpose=True)
+        i_pos = qd_to_torch(self.dyn_state.links.inertial_pos, envs_idx, links_idx, transpose=True)
         tensor = cd_vel + cd_ang.cross(i_pos, dim=-1)
         return tensor[0] if self.n_envs == 0 else tensor
 
@@ -2791,24 +3142,28 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._wake_nodes(dofs_idx, self._dofs_node, envs_idx_)
 
     def get_dofs_control_force(self, dofs_idx=None, envs_idx=None):
-        """The control force the last step applied, as the rigid solver reports it (see `substep_post_coupling`)."""
+        """The control force the last step applied, as the rigid solver reports it (see `substep_post_coupling`), None
+        after a change of the state or of the model until the next step computes it.
+        """
         tensor = self._read_data(self.dyn_state.dofs.qf_applied, envs_idx, dofs_idx, copy=True)
-        return tensor[0] if self.n_envs == 0 else tensor
+        return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_links_contact_params(self, links_idx, **params):
         links_idx = tensor_to_array(links_idx).reshape((-1,))
+        links = self.links  # a copy on every access
         geoms_idx = np.concatenate(
-            [np.arange(self.links[i_l].geom_start, self.links[i_l].geom_end) for i_l in links_idx], dtype=gs.np_int
+            [np.arange(links[i_l].geom_start, links[i_l].geom_end) for i_l in links_idx], dtype=gs.np_int
         )
         for name, value in params.items():
             if value is None:
                 continue
             field = self.mochi_info.geoms.__getattribute__(name)
-            values = qd_to_numpy(field)
+            # A copy: genesis-world 1.5 hands out its zero-copy numpy views read-only; the array is written back whole
+            values = qd_to_numpy(field, copy=True)
             values[geoms_idx] = value
             field.from_numpy(values)
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._envs_idx)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
     @property
     def is_links_info_batched(self) -> bool:
@@ -2851,21 +3206,21 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def set_links_COM(self, com, links_idx=None, envs_idx=None):
         gs.raise_exception("`set_links_COM` is not supported by the MochiSolver: link inertials are fixed at build.")
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_links_has_gravity(self, links_idx, has_gravity):
         links_idx = tensor_to_array(links_idx).reshape((-1,))
         values = qd_to_numpy(self.mochi_info.links.has_gravity)
         values[links_idx] = has_gravity
         self.mochi_info.links.has_gravity.from_numpy(values)
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._envs_idx)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
     def set_gravity(self, gravity, envs_idx=None):
         """Set the gravity acting on the bodies of this solver, in m/s^2, and wake the environments it reaches."""
         super().set_gravity(gravity, envs_idx)
         if self.mochi_config.use_sleeping:
-            self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._sanitize_envs_idx(envs_idx))
+            self._wake_nodes(self._nodes_idx, self._nodes_idx, self._sim.sanitize_envs_idx(envs_idx))
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def enable_layer_contact(self, layer_a: str, layer_b: str, is_enabled: bool = True):
         """Enable or disable contact between two contact layers (symmetric)."""
         i_a, i_b = self._layers.index(layer_a), self._layers.index(layer_b)
@@ -2876,14 +3231,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._compute_soft_links_pair_enabled(), self.soft_info, self.rigid_config
             )
             kernel_soft_set_pair_enabled(self._compute_soft_pair_enabled(), self.soft_info, self.rigid_config)
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._envs_idx)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def enable_entity_contact(self, entity_a, entity_b, is_enabled: bool = True):
         """Enable or disable contact between two entities (symmetric)."""
         is_soft_a = isinstance(entity_a, MochiSoftEntity)
         is_soft_b = isinstance(entity_b, MochiSoftEntity)
-        i_a, i_b = entity_a._idx_in_solver, entity_b._idx_in_solver
+        i_a, i_b = entity_a.idx_local, entity_b.idx_local
         if is_soft_a and is_soft_b:
             self._soft_entities_pair_enabled[i_a, i_b] = self._soft_entities_pair_enabled[i_b, i_a] = is_enabled
         elif is_soft_a:
@@ -2898,59 +3253,49 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._compute_soft_links_pair_enabled(), self.soft_info, self.rigid_config
             )
             kernel_soft_set_pair_enabled(self._compute_soft_pair_enabled(), self.soft_info, self.rigid_config)
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._envs_idx)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
 
     @property
-    def n_geoms(self):
-        if self.is_built:
-            return self._n_geoms
-        return len(self.geoms)
+    def n_geoms(self) -> int:
+        return len(self._geoms)
 
     @property
-    def n_verts(self):
-        if self.is_built:
-            return self._n_verts
-        return sum(entity.n_verts for entity in self._entities)
+    def n_verts(self) -> int:
+        return self._n_verts
 
     @property
-    def n_free_verts(self):
-        if self.is_built:
-            return self._n_free_verts
-        return sum(link.n_verts if not link.is_fixed or link.entity._batch_fixed_verts else 0 for link in self.links)
+    def n_free_verts(self) -> int:
+        return self._n_free_verts
 
     @property
-    def n_fixed_verts(self):
-        if self.is_built:
-            return self._n_fixed_verts
-        return sum(link.n_verts if link.is_fixed and not link.entity._batch_fixed_verts else 0 for link in self.links)
+    def n_fixed_verts(self) -> int:
+        return self._n_fixed_verts
 
     @property
-    def n_faces(self):
-        if self.is_built:
-            return self._n_faces
-        return sum(entity.n_faces for entity in self._entities)
+    def n_faces(self) -> int:
+        return self._n_faces
 
     @property
-    def n_edges(self):
-        if self.is_built:
-            return self._n_edges
-        return sum(entity.n_edges for entity in self._entities)
+    def n_edges(self) -> int:
+        return self._n_edges
 
     @property
-    def n_equalities(self):
-        if self.is_built:
-            return len(self._equalities)
-        return sum(entity.n_equalities for entity in self._entities)
+    def n_equalities(self) -> int:
+        return len(self._equalities)
 
     @property
-    def equalities(self):
-        if self.is_built:
-            return self._equalities
-        return gs.List(equality for entity in self._entities for equality in entity.equalities)
+    def geoms(self) -> "gs.List[RigidGeom]":
+        """The collision geoms of the solver, as a copy."""
+        return gs.List(self._geoms)
+
+    @property
+    def equalities(self) -> "gs.List[RigidEquality]":
+        """The equality constraints of the solver, as a copy."""
+        return gs.List(self._equalities)
 
     @property
     def n_samples(self):
@@ -3012,13 +3357,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return self.n_dofs + 3 * self.n_soft_verts + self.n_rod_elems
 
     def _soft_field_of_entity(self, entity, field, envs_idx):
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
+        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         out = torch.empty((len(envs_idx), entity.n_vertices, 3), dtype=gs.tc_float, device=gs.device)
         kernel_soft_get_vertices_field(envs_idx, entity.v_start, out, field, self.rigid_config)
         return out[0] if self.n_envs == 0 else out
 
     def _soft_values_of_entity(self, entity, values, envs_idx):
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
+        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         values = torch.as_tensor(values, dtype=gs.tc_float, device=gs.device)
         if values.ndim == 2:
             values = values[None].expand(len(envs_idx), -1, -1)
@@ -3069,7 +3414,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return verts_idx.contiguous()
 
     def set_soft_vertices_fixed(self, entity, verts_idx, is_fixed, envs_idx=None):
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
+        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         verts_idx = self._per_env_vertices(verts_idx, envs_idx)
         kernel_soft_set_vertices_fixed(
             envs_idx, verts_idx, entity.v_start, int(bool(is_fixed)), self.soft_state, self.rigid_config
@@ -3077,7 +3422,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._mark_external_state_dirty(envs_idx)
 
     def set_soft_vertices_target(self, entity, verts_idx, pos, envs_idx=None):
-        envs_idx = self._scene._sanitize_envs_idx(envs_idx)
+        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         is_shared = verts_idx.ndim == 1
         verts_idx = self._per_env_vertices(verts_idx, envs_idx)
         n_verts = verts_idx.shape[1]
@@ -3098,7 +3443,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             i_n = len(self._entities) + entity.idx_in_solver
             self._wake_nodes(self._nodes_idx[i_n : i_n + 1], self._nodes_idx, envs_idx)
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_soft_entity_contact_params(self, entity, **params):
         material = entity.material
         keys = (
@@ -3110,19 +3455,73 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "viscous_friction",
             "normal_viscous_damping",
         )
+        updates = {}
         values = []
         for key in keys:
             value = params.get(key)
             if value is None:
                 value = getattr(material, key)
             else:
-                setattr(material, key, value)
+                updates[key] = value
             values.append(float(value))
+        if updates:
+            # Materials are frozen in Genesis 1.5.1 (#3859): validate an updated copy and rebind the entity's spec.
+            updated_material = type(material).model_validate({**material.model_dump(), **updates})
+            entity._spec = entity._spec._held_copy(update={"material": updated_material})
+            entity._desc.spec = entity._spec
         kernel_soft_set_entity_contact_params(
             entity.idx_in_solver, self._pc_hash_cell, np.array(values, dtype=gs.np_float), self.soft_info
         )
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._scene._envs_idx)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
         self._is_contacts_recorded = False
+
+
+class MochiScopedRenderContext(KinematicScopedRenderContext):
+    """The visual geoms of the MochiSolver's rigid bodies, posed by their link as a kinematic solver's are, and the
+    surfaces of its deformable bodies.
+
+    Each render vertex of a deformable surface is written from the simulated vertices by `_update_soft_render`, as the
+    surface is read after its vertices moved: a step, or a setter of them.
+    """
+
+    owner: MochiSolver
+
+    def build(self) -> None:
+        super().build()
+        solver = self.owner
+        self._has_soft_shapes = solver.is_active and solver.has_soft and solver.n_soft_vverts > 0
+        if not self._has_soft_shapes:
+            return
+        # Every surface views the render vertices of the whole solver, so that a renderer reads them once for all
+        verts = ArrayRef(solver._soft_vverts_render)
+        soft_shapes = []
+        for entity in solver.soft_entities:
+            for vgeom in entity.vgeoms:
+                surface = vgeom.surface
+                if any(isinstance(texture, gs.textures.DynamicTexture) for _, texture in surface):
+                    gs.raise_exception(
+                        f"Deformable Mochi entity '{entity.name}' declares a gs.textures.DynamicTexture on its "
+                        "surface, which the MochiSolver does not draw. Give it a static texture or a color instead."
+                    )
+                soft_shapes.append(
+                    DynamicMesh(
+                        vgeom.vmesh.faces,
+                        surface,
+                        verts,
+                        vgeom.uvs,
+                        vgeom.seg_keys,
+                        verts_idx=torch.arange(vgeom.vvert_start, vgeom.vvert_end, dtype=gs.tc_int, device=gs.device),
+                        roles=ShapeRoles.of(entity.idx, is_looks=True, is_debug=False),
+                        invalidated_by={solver: (StateChange.GEOMETRY,)},
+                    )
+                )
+        self._shapes = (*self._shapes, *soft_shapes)
+
+    def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
+        # The render vertices of every environment are written at once, as the kinematic solver places its visual geoms
+        if envs_idx is not None and self._has_soft_shapes:
+            self.owner._update_soft_render()
+        return super().update_shapes(envs_idx, view)
 
 
 @qd.kernel
@@ -3134,52 +3533,6 @@ def _kernel_activate_all_envs(mochi_state: MochiState, rigid_config: qd.template
 
 
 @qd.kernel
-def _kernel_set_history(
-    envs_idx: qd.types.ndarray(),
-    qpos_prev: qd.types.ndarray(),
-    dofs_vel_prev: qd.types.ndarray(),
-    links_vel: qd.types.ndarray(),
-    links_ang: qd.types.ndarray(),
-    links_vsym: qd.types.ndarray(),
-    links_vel_prev: qd.types.ndarray(),
-    links_ang_prev: qd.types.ndarray(),
-    links_vsym_prev: qd.types.ndarray(),
-    n_hist: qd.types.ndarray(),
-    mochi_state: MochiState,
-    rigid_config: qd.template(),
-):
-    n_qs = mochi_state.qpos_prev.shape[1]
-    n_dofs = mochi_state.dofs_vel_prev.shape[1]
-    n_links = mochi_state.links_vsym.shape[0]
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-    for i_b_ in range(envs_idx.shape[0]):
-        mochi_state.n_hist[envs_idx[i_b_]] = n_hist[envs_idx[i_b_]]
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_q, i_b_ in qd.ndrange(n_qs, envs_idx.shape[0]):
-        i_b = envs_idx[i_b_]
-        for k in qd.static(range(N_HISTORY)):
-            mochi_state.qpos_prev[k, i_q, i_b] = qpos_prev[i_b, k, i_q]
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_d, i_b_ in qd.ndrange(n_dofs, envs_idx.shape[0]):
-        i_b = envs_idx[i_b_]
-        for k in qd.static(range(N_HISTORY)):
-            mochi_state.dofs_vel_prev[k, i_d, i_b] = dofs_vel_prev[i_b, k, i_d]
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l, i_b_ in qd.ndrange(n_links, envs_idx.shape[0]):
-        i_b = envs_idx[i_b_]
-        for j in qd.static(range(3)):
-            mochi_state.links_vel[i_l, i_b][j] = links_vel[i_b, i_l, j]
-            mochi_state.links_ang[i_l, i_b][j] = links_ang[i_b, i_l, j]
-            for k in qd.static(range(N_HISTORY)):
-                mochi_state.links_vel_prev[k, i_l, i_b][j] = links_vel_prev[i_b, k, i_l, j]
-                mochi_state.links_ang_prev[k, i_l, i_b][j] = links_ang_prev[i_b, k, i_l, j]
-        for j, l in qd.static(qd.ndrange(3, 3)):
-            mochi_state.links_vsym[i_l, i_b][j, l] = links_vsym[i_b, i_l, j, l]
-            for k in qd.static(range(N_HISTORY)):
-                mochi_state.links_vsym_prev[k, i_l, i_b][j, l] = links_vsym_prev[i_b, k, i_l, j, l]
-
-
-@qd.kernel
 def _kernel_get_collider_distances(
     geom_idx: qd.i32,
     env_idx: qd.i32,
@@ -3187,9 +3540,9 @@ def _kernel_get_collider_distances(
     distances: qd.types.ndarray(),
     gradients: qd.types.ndarray(),
     is_valid: qd.types.ndarray(),
-    dyn_state: array_class.DynState,
-    dyn_info: array_class.DynInfo,
-    sdf_info: array_class.SDFInfo,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
     mochi_info: MochiInfo,
     mochi_config: qd.template(),
 ):

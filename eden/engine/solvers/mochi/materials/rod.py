@@ -1,13 +1,14 @@
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
+from genesis.constants import STRUCTURE
 from genesis.typing import NonNegativeFloat, PositiveFloat, ValidFloat
 from pydantic import Field, StrictBool
 
 from eden.engine.solvers.mochi.materials.base import Base
 
 if TYPE_CHECKING:
-    pass
+    from eden.engine.solvers.mochi.mochi_soft_entity import MochiSoftEntity  # noqa: F401
 
 RodColliderType = Literal["auto", "point_cloud", "none"]
 
@@ -59,6 +60,9 @@ class Rod(Base["MochiSoftEntity"]):
         distance to the second-nearest vertices must exceed this range plus the contact band. Must be larger than 1.
         Default is 1.5.
     """
+
+    # Drawn as a mesh the simulated vertices move, whose connectivity never changes (see `Material.structure`)
+    structure: ClassVar[STRUCTURE] = STRUCTURE.DEFORMABLE
 
     E: PositiveFloat = 1e7
     nu: Annotated[ValidFloat, Field(gt=-1.0, lt=0.5)] = 0.3
