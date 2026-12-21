@@ -2523,11 +2523,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
 
         try:
-            surfaces: tuple[torch.Tensor, ...] = ()
-            if self.aero.grid.tree is not None:
-                verts = qd_to_torch(state.verts_pos, transpose=True, copy=True)
-                surfaces = tuple(verts[:, e.v_start : e.v_end] for e in self.aero.shells)
-            self.aero.solve_strong(self.substep_dt, fixed, solve_shell, surfaces)
+            self.aero.solve_strong(self.substep_dt, fixed, solve_shell)
         except Exception:
             kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, self.rigid_config, True)
             self.clear_errno()

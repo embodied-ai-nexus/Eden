@@ -70,14 +70,6 @@ class AeroOptions(BaseModel):
     """
     map_steps: int = Field(default=3, ge=2, le=4)
     """Rebase the map after this many CFL steps to stay inside the periodic halo."""
-    octree_depth: int = Field(default=0, ge=0, le=6)
-    """Maximum dyadic subdivision depth for adaptive finite-volume pressure. Zero disables it.
-
-    Positive depths rebuild per-environment leaf topology with host syncs (not sync-free or
-    CUDA-graph-compatible) and require bounded open/wall `boundaries` without `sources`.
-    """
-    octree_threshold: PositiveFloat = 0.03
-    """Refine where the local velocity range exceeds this value in m/s."""
     shell_sampling: Literal["vertex", "centroid"] = "vertex"
     """Enforce free slip at shell vertices or at each triangle centroid."""
     interface_kernel: Literal["linear", "peskin3"] = "linear"
@@ -111,22 +103,6 @@ class AeroOptions(BaseModel):
             raise ValueError(
                 f"`map_steps={self.map_steps}` only applies to `transport='flowmap'`, got `transport={self.transport!r}`."
             )
-        if self.octree_depth:
-            if self.boundaries is None:
-                raise ValueError(
-                    f"Octree projection (`octree_depth={self.octree_depth}`) requires finite open/wall `boundaries`, "
-                    "got `boundaries=None` (periodic grid)."
-                )
-            if "inlet" in self.boundaries:
-                raise ValueError(
-                    f"Octree projection (`octree_depth={self.octree_depth}`) does not support 'inlet' boundaries, "
-                    f"got `boundaries={self.boundaries}`."
-                )
-            if self.sources:
-                raise ValueError(
-                    f"Octree projection (`octree_depth={self.octree_depth}`) does not support `sources` "
-                    f"(got {len(self.sources)} source(s))."
-                )
         if self.boundaries is None:
             if any(self.inlet_velocity):
                 raise ValueError(

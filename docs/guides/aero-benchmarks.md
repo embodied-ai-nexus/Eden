@@ -279,14 +279,13 @@ The airplane reached 52.5° peak pitch against STRING’s 53°. Triangle samplin
 
 Triangle sampling cut the square release error by 76%. Both cards were transient at 0.5 s and fluttered by 0.8 s with triangle sampling. The square still did not tumble. The wide card’s initial acceleration improved slightly while its pitch moved farther from the reference. Both landing runs used the same 20 mm spacing. Triangle sampling gave 0.113 mm minimum clearance but landed 61 ms early. Eden detects the first force and STRING reports the first contact pair.
 
-## Persistent flow maps and octree pressure
+## Persistent flow maps
 
 Run the four cases with the same triangle constraints and grid spacings
-as the particle comparison. Omit `--octree-depth 3` for the uniform
-flow-map control. These options are independent of the moving outer patch.
+as the particle comparison. This option is independent of the moving outer patch.
 
 ```bash
-uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport flowmap --sampling centroid --octree-depth 3 --video
+uv run python examples/recipes/physics/aero_benchmarks.py --case all --transport flowmap --sampling centroid --video
 ```
 
 ### Material history
@@ -308,35 +307,6 @@ Mochi checkpoints include displacement, reference momentum, the last
 deposit and the clock for each environment. A moving window shifts
 the histories with their reference lattice and clears newly exposed cells.
 
-### Adaptive pressure
-
-A positive `octree_depth` enables a forest of dyadic cubes in a finite
-box with open or wall faces and no sources. Each step starts with the
-finest MAC cells. Eight siblings can merge if the range of each velocity
-component over their faces is below `octree_threshold` (default 0.03 m/s)
-and the merge preserves 2:1 balance. Partial groups at box boundaries
-remain subdivided. The octree also retains fine cells inside the bounding
-boxes of the shell and rigid samples plus a four-cell margin. This protects
-pressure transfer even at release, when the air is nearly still.
-
-Depth 3 permits widths of 1, 2, 4 and 8 fine cells.
-Depth is capped by the shortest axis. The tree is rebuilt on every air
-stage, so a returning wake can split previously merged regions.
-
-The finite-volume solve uses one pressure unknown per leaf. An interface
-uses the smaller face area and the normal distance between cell centers.
-Both sides see the same integrated flux with opposite signs. The solver
-reconstructs internal normal velocities from opposite face averages
-and preserves individual hanging faces. A final MAC projection removes
-remaining subcell divergence before the shell solve. The NPZ records
-`octree_leaves` at the end of each physics step.
-
-This implementation retains dense arrays for particle transfer, the
-finest-grid correction and shell coupling. It does not reduce the
-finest spacing below the benchmark grid or implement STRING's sparse
-particle storage, wall-crossing logic or multigrid pressure solver.
-The additional pressure solve costs time even when the tree has few leaves.
-
 ### Flow-map accuracy
 
 On Babel, the same translating vortex with three-step maps gave 1.006%
@@ -350,30 +320,15 @@ three-step window throughout.
 
 ### Coupled results on Babel
 
-Each configuration uses triangle sampling and FP64. The octree runs
-preserve the original interface and strong coupling tolerances. For
-the octree landing the interface iteration cap increases from 120 to
-320 and the strong coupling cap from 180 to 480. The largest measured
-count was 270 strong sweeps. A separate trial with ten times finer
-velocity sensitivity (0.003 m/s) reached contact at 0.5075 s.
+Each configuration uses triangle sampling and FP64 with the original
+interface and strong coupling tolerances.
 
-| Metric | #109 particles | Uniform flow maps | Flow maps + octree | STRING |
-| --- | ---: | ---: | ---: | ---: |
-| Airplane glide ratio | 0.862 | 0.870 | 0.892 | 0.809 |
-| Airplane peak pitch | 52.5° | 52.3° | 51.7° | 53° |
-| Square release ratio | 0.8792 | 0.8792 | 0.8787 | 0.8827 |
-| Square pitch at 0.5 s | −19.9° | −21.1° | −19.9° | +276° |
-| Wide release ratio | 0.8671 | 0.8671 | 0.8664 | 0.8388 |
-| Wide pitch at 0.5 s | −10.3° | −10.3° | −10.3° | +17.4° |
-| Landing time | 0.5025 s | 0.5075 s | 0.5100 s | 0.56372 s |
-
-Both octree cards were transient at 0.5 s and fluttered by 0.8 s. The square
-did not tumble. The octree landing maintained 0.111 mm minimum clearance.
-Eden records the first contact force and STRING reports the first pair.
-
-| Case | Mean pressure leaves | Fine cells | Leaf fraction |
+| Metric | #109 particles | Uniform flow maps | STRING |
 | --- | ---: | ---: | ---: |
-| Plane | 40,026 | 73,728 | 54.3% |
-| Card | 58,059 | 129,024 | 45.0% |
-| Flutter | 112,728 | 193,536 | 58.2% |
-| Landing | 9,292 | 19,992 | 46.5% |
+| Airplane glide ratio | 0.862 | 0.870 | 0.809 |
+| Airplane peak pitch | 52.5° | 52.3° | 53° |
+| Square release ratio | 0.8792 | 0.8792 | 0.8827 |
+| Square pitch at 0.5 s | −19.9° | −21.1° | +276° |
+| Wide release ratio | 0.8671 | 0.8671 | 0.8388 |
+| Wide pitch at 0.5 s | −10.3° | −10.3° | +17.4° |
+| Landing time | 0.5025 s | 0.5075 s | 0.56372 s |
