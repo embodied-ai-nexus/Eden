@@ -248,20 +248,43 @@ def _get_kernels() -> dict[str, Any]:
         zero = qd.cast(0.0, fp_t)
         half = qd.cast(0.5, fp_t)
         one = qd.cast(1.0, fp_t)
-        limit = qd.cast(1e7, fp_t)
+        limit = qd.cast(1e15 if qd.static(use_f64) else 8e6, fp_t)
+        max_fin = qd.cast(1e300 if qd.static(use_f64) else 1e37, fp_t)
 
-        bx_f = qd.floor(dx) if qd.abs(dx) < limit else zero
-        by_f = qd.floor(dy) if qd.abs(dy) < limit else zero
-        bz_f = qd.floor(dz) if qd.abs(dz) < limit else zero
-        fx = dx - bx_f
-        fy = dy - by_f
-        fz = dz - bz_f
+        in_range_x = qd.abs(dx) < limit
+        in_range_y = qd.abs(dy) < limit
+        in_range_z = qd.abs(dz) < limit
+        finite_x = qd.abs(dx) <= max_fin
+        finite_y = qd.abs(dy) <= max_fin
+        finite_z = qd.abs(dz) <= max_fin
+        fin_all = finite_x and finite_y and finite_z
+
+        # Floats with |d| >= limit (2^23 in FP32, 2^52 in FP64) are exact integers:
+        # keep frac=0 so finite huge displacements never produce negative trilinear weights,
+        # while NaN/+-Inf keep fx=dx so nonfinite values propagate cleanly to the caller.
+        bx_f = qd.floor(dx) if in_range_x else zero
+        by_f = qd.floor(dy) if in_range_y else zero
+        bz_f = qd.floor(dz) if in_range_z else zero
+        fx = (dx - bx_f) if in_range_x else (zero if finite_x else dx)
+        fy = (dy - by_f) if in_range_y else (zero if finite_y else dy)
+        fz = (dz - bz_f) if in_range_z else (zero if finite_z else dz)
         wx0 = one - qd.abs(fx)
         wx1 = one - qd.abs(one - fx)
         wy0 = one - qd.abs(fy)
         wy1 = one - qd.abs(one - fy)
         wz0 = one - qd.abs(fz)
         wz1 = one - qd.abs(one - fz)
+        if qd.static(not periodic):
+            # Finite huge displacements exit a bounded grid cleanly with zero mass.
+            if finite_x and not in_range_x:
+                wx0 = zero
+                wx1 = zero
+            if finite_y and not in_range_y:
+                wy0 = zero
+                wy1 = zero
+            if finite_z and not in_range_z:
+                wz0 = zero
+                wz1 = zero
 
         v0 = v - half * (gx * fx + gy * fy + gz * fz)
         hx = half * gx
@@ -287,7 +310,7 @@ def _get_kernels() -> dict[str, Any]:
                         zz = z0 if qd.static(cz == 0) else z1
                         w = wxy * (wz0 if qd.static(cz == 0) else wz1)
                         val = vxy if qd.static(cz == 0) else (vxy + hz)
-                        if w != zero:
+                        if (w != zero) or (not fin_all):
                             qd.atomic_add(mass[b, xx, yy, zz], w)
                             qd.atomic_add(mom[b, xx, yy, zz], w * val)
         else:
@@ -309,7 +332,7 @@ def _get_kernels() -> dict[str, Any]:
                                 if 0 <= rz < nz:
                                     w = wxy * (wz0 if qd.static(cz == 0) else wz1)
                                     val = vxy if qd.static(cz == 0) else (vxy + hz)
-                                    if w != zero:
+                                    if (w != zero) or (not fin_all):
                                         qd.atomic_add(mass[b, rx, ry, rz], w)
                                         qd.atomic_add(mom[b, rx, ry, rz], w * val)
 

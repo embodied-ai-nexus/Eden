@@ -315,13 +315,11 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
     assert g.particles is not None
     f = g.particles.component(g.velocity, 0)
     n = f[0].numel()
-    # Huge finite displacements (> 2^23 in FP32) plus NaN/+-Inf must never trigger out-of-bounds memory access.
+    # Huge finite displacements (> 2^23 in FP32) must stay non-negative (0 mass on open exit, conserved on periodic).
     delta = torch.zeros((2, n, 3), device=device, dtype=dtype)
     delta[0, 0, :] = 1e10
     delta[0, 1, :] = -1e10
-    delta[1, 0, :] = float("nan")
-    delta[1, 1, :] = float("inf")
-    mass, mom = qd_deposit(
+    mass_fin, mom_fin = qd_deposit(
         f,
         delta,
         periodic=boundaries is None,
@@ -330,7 +328,26 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
     )
     if device == "cuda":
         torch.cuda.synchronize()
-    assert mass.shape == f.shape and mom.shape == f.shape
+    assert mass_fin.shape == f.shape and mom_fin.shape == f.shape
+    assert torch.isfinite(mass_fin).all() and (mass_fin >= 0).all()
+    if boundaries is None:
+        torch.testing.assert_close(mass_fin[0].sum(), mass_fin.new_tensor(float(n)))
+    else:
+        torch.testing.assert_close(mass_fin[0].sum(), mass_fin.new_tensor(float(n - 2)))
+    # NaN / +-Inf displacements must propagate nonfinite values without triggering out-of-bounds memory access.
+    delta_bad = torch.zeros((2, n, 3), device=device, dtype=dtype)
+    delta_bad[1, 0, :] = float("nan")
+    delta_bad[1, 1, :] = float("inf")
+    mass_bad, _ = qd_deposit(
+        f,
+        delta_bad,
+        periodic=boundaries is None,
+        inlet_flags=g.particles._inlet_flags,
+        inlet_val=0.0,
+    )
+    if device == "cuda":
+        torch.cuda.synchronize()
+    assert not torch.isfinite(mass_bad[1]).all()
     with pytest.raises(ValueError, match="points shape"):
         qd_sample_scalar(f, torch.zeros((2, 3, 3), device=device, dtype=dtype), 0, periodic=boundaries is None)
     with pytest.raises(ValueError, match="delta shape"):
@@ -364,3 +381,37 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
         g.velocity[0, 0, 1, 1, 1] = bad
         with pytest.raises(FloatingPointError, match="Nonfinite"):
             g.advance(0.002)
+
+
+@pytest.mark.parametrize("boundaries", [None, ("open",) * 6])
+@pytest.mark.parametrize("centroid", [False, True])
+def test_exchange_mixed_dtype_and_autograd(boundaries, centroid):
+    # 1. Mixed dtype: FP32 air grid with FP64 shell inputs must promote cleanly without scatter_add_ mismatch.
+    g32 = MACGrid(
+        AeroOptions(resolution=(8, 8, 8), origin=(0, 0, 0), spacing=0.1, boundaries=boundaries, tolerance=1e-5),
+        1,
+        device="cpu",
+        dtype=torch.float32,
+    )
+    faces = torch.tensor([[0, 1, 2], [1, 2, 3]]) if centroid else None
+    p64 = torch.tensor([[[0.3, 0.4, 0.4], [0.5, 0.5, 0.4]]], dtype=torch.float64)
+    n64 = torch.tensor([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]], dtype=torch.float64)
+    v64 = torch.zeros((1, 4 if centroid else 2, 3), dtype=torch.float64)
+    v64[..., 2] = 0.5
+    inv64 = torch.ones((1, 4 if centroid else 2), dtype=torch.float64)
+    air, w, impulse, slip = exchange(g32, g32.velocity, p64, v64, n64, inv64, faces)
+    assert air.dtype == torch.float64 and w.dtype == torch.float64 and impulse.dtype == torch.float64
+    assert slip.abs().max() < 1e-5
+
+    # 2. Autograd: standalone exchange() must preserve gradients through shell velocity.
+    g64 = MACGrid(
+        AeroOptions(resolution=(8, 8, 8), origin=(0, 0, 0), spacing=0.1, boundaries=boundaries, tolerance=1e-8),
+        1,
+        device="cpu",
+        dtype=torch.float64,
+    )
+    v_req = v64.clone().requires_grad_(True)
+    air_g, w_g, impulse_g, _ = exchange(g64, g64.velocity, p64, v_req, n64, inv64, faces)
+    loss = air_g.square().sum() + w_g.square().sum() + impulse_g.square().sum()
+    loss.backward()
+    assert v_req.grad is not None and torch.isfinite(v_req.grad).all() and v_req.grad.abs().max() > 0

@@ -67,7 +67,10 @@ class Interface:
         return out.zero_().flatten(2).scatter_add_(2, self.idx, values).view(self.shape)
 
     def spread(self, impulse: torch.Tensor) -> torch.Tensor:
-        return self.spread_into(impulse, impulse.new_empty(self.shape))
+        values = (self.weights * impulse[:, None, :, None]).flatten(2)
+        if torch.is_grad_enabled() and values.requires_grad:
+            return values.new_zeros(self.shape).flatten(2).scatter_add(2, self.idx, values).view(self.shape)
+        return values.new_zeros(self.shape).flatten(2).scatter_add_(2, self.idx, values).view(self.shape)
 
 
 class ShellMap:
@@ -94,15 +97,25 @@ class ShellMap:
         return out
 
     def impulse(self, x: torch.Tensor) -> torch.Tensor:
+        traction = x.unsqueeze(-1) * self.normals
         if self.faces is None:
-            return x.unsqueeze(-1) * self.normals
-        return self._impulse_into(x, x.new_empty((*self.inverse_mass.shape, 3)))
+            return traction
+        assert self._flat_faces is not None
+        if torch.is_grad_enabled() and traction.requires_grad:
+            base = traction.new_zeros((*self.inverse_mass.shape, 3))
+            return base.index_add(1, self._flat_faces, traction.repeat(1, 3, 1), alpha=1 / 3)
+        return self._impulse_into(x, traction.new_empty((*self.inverse_mass.shape, 3)))
 
     def mobility(self, x: torch.Tensor) -> torch.Tensor:
         if self.faces is None:
             return self.inverse_mass * x
-        if self._vert_buf is None:
-            self._vert_buf = x.new_empty((*self.inverse_mass.shape, 3))
+        if torch.is_grad_enabled() and (
+            x.requires_grad or self.normals.requires_grad or self.inverse_mass.requires_grad
+        ):
+            return self.speed(self.inverse_mass.unsqueeze(-1) * self.impulse(x))
+        out_dtype = torch.promote_types(x.dtype, self.normals.dtype)
+        if self._vert_buf is None or self._vert_buf.dtype != out_dtype:
+            self._vert_buf = x.new_empty((*self.inverse_mass.shape, 3), dtype=out_dtype)
         buf = self._impulse_into(x, self._vert_buf)
         buf.mul_(self.inverse_mass.unsqueeze(-1))
         return self.speed(buf)
@@ -166,16 +179,25 @@ def _project_interface(
     rhs = mapping.sample(air) - normal_speed
     inv_cell_mass = 1.0 / grid.cell_mass
     inv_diagonal = 1.0 / (mobility_diagonal + mapping.weights.square().sum((1, 3)) * inv_cell_mass)
-    spread_buf = air.new_empty(mapping.shape)
+    need_grad = torch.is_grad_enabled() and (
+        rhs.requires_grad or inv_diagonal.requires_grad or mapping.weights.requires_grad
+    )
+    if need_grad:
 
-    def fluid(y: torch.Tensor) -> torch.Tensor:
-        # Returns the shared `spread_buf` scratch grid in-place; callers must consume it before the next `fluid()` call.
-        return grid._project_linear_inplace(mapping.spread_into(y * inv_cell_mass, spread_buf))
+        def fluid(y: torch.Tensor) -> torch.Tensor:
+            return grid.project(mapping.spread(y * inv_cell_mass))
+    else:
+        spread_dtype = torch.promote_types(mapping.weights.dtype, rhs.dtype)
+        spread_buf = air.new_empty(mapping.shape, dtype=spread_dtype)
+
+        def fluid(y: torch.Tensor) -> torch.Tensor:
+            # Returns the shared `spread_buf` scratch grid in-place; callers must consume it before the next call.
+            return grid._project_linear_inplace(mapping.spread_into(y * inv_cell_mass, spread_buf))
 
     x = torch.zeros_like(rhs)
     r = rhs
     z = r * inv_diagonal
-    p = z.clone()
+    p = z if need_grad else z.clone()
     rz = (r * z).sum(-1, keepdim=True)
     tiny = torch.finfo(r.dtype).tiny
     # Re-evaluating the true slip from projected velocities adds roundoff.
@@ -188,12 +210,20 @@ def _project_interface(
         ap = mobility(p) + mapping.sample(fluid(p))
         denom = (p * ap).sum(-1, keepdim=True)
         alpha = torch.where(active, rz / denom.clamp_min(tiny), 0)
-        x.addcmul_(alpha, p)
-        r.addcmul_(alpha, ap, value=-1.0)
-        torch.mul(r, inv_diagonal, out=z)
-        new = (r * z).sum(-1, keepdim=True)
-        beta = torch.where(active, new / rz.clamp_min(tiny), 0)
-        p.mul_(beta).add_(z)
+        if need_grad:
+            x = x + alpha * p
+            r = r - alpha * ap
+            z = r * inv_diagonal
+            new = (r * z).sum(-1, keepdim=True)
+            beta = torch.where(active, new / rz.clamp_min(tiny), 0)
+            p = z + beta * p
+        else:
+            x.addcmul_(alpha, p)
+            r.addcmul_(alpha, ap, value=-1.0)
+            torch.mul(r, inv_diagonal, out=z)
+            new = (r * z).sum(-1, keepdim=True)
+            beta = torch.where(active, new / rz.clamp_min(tiny), 0)
+            p.mul_(beta).add_(z)
         rz = new
     updated = air - fluid(x)
     return updated, x, mapping.sample(updated), mapping.in_bounds

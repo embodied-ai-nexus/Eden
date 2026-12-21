@@ -169,6 +169,15 @@ class MACGrid:
         """Linear projection of impulses. Prescribed velocities have zero increment."""
         if self.box is not None:
             return self.box.project(velocity)
+        if torch.is_grad_enabled() and velocity.requires_grad:
+            dims = (-3, -2, -1)
+            ux, uy, uz = velocity.unbind(1)
+            raw_div = (ux.roll(-1, 1) - ux) + (uy.roll(-1, 2) - uy) + (uz.roll(-1, 3) - uz)
+            potential = torch.fft.irfftn(
+                torch.fft.rfftn(raw_div, dim=dims) * self._inv_laplacian, s=self.options.resolution, dim=dims
+            )
+            gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
+            return velocity - gradient
         return self._project_periodic_inplace(velocity.clone())
 
     def commit(self, velocity: torch.Tensor) -> None:

@@ -69,22 +69,30 @@ class OpenBox:
     def divergence(self, u: torch.Tensor) -> torch.Tensor:
         return self._raw_divergence(u) / self.dx
 
-    def _apply_pressure_inplace(self, result: torch.Tensor, target: torch.Tensor | float | None) -> torch.Tensor:
+    def _solve_pressure(self, result: torch.Tensor, target: torch.Tensor | float | None) -> torch.Tensor:
         p = self._raw_divergence(result)
         if target is not None and not (isinstance(target, (int, float)) and target == 0):
             p = p - target * self.dx
         b, nx, ny, nz = p.shape
         q0, q1, q2 = self.basis
         q0_t, q1_t, q2_t = self.basis_t
+        inv_spectrum = self.inv_spectrum
+        if q0.dtype != p.dtype:
+            q0, q1, q2 = q0.to(p.dtype), q1.to(p.dtype), q2.to(p.dtype)
+            q0_t, q1_t, q2_t = q0_t.to(p.dtype), q1_t.to(p.dtype), q2_t.to(p.dtype)
+            inv_spectrum = inv_spectrum.to(p.dtype)
         # Zero-transpose contiguous batched GEMMs across all three axes;
         # the factors of dx in divergence and gradient cancel dx**2 in inverse.
         p = p @ q2
         p = q1_t @ p
         p = (q0_t @ p.reshape(b, nx, -1)).view(b, nx, ny, nz)
-        p.mul_(self.inv_spectrum)
+        p = p * inv_spectrum if (torch.is_grad_enabled() and p.requires_grad) else p.mul_(inv_spectrum)
         p = (q0 @ p.reshape(b, nx, -1)).view(b, nx, ny, nz)
         p = q1 @ p
-        p = p @ q2_t
+        return p @ q2_t
+
+    def _apply_pressure_inplace(self, result: torch.Tensor, target: torch.Tensor | float | None) -> torch.Tensor:
+        p = self._solve_pressure(result, target)
         # Add discrete pressure gradient directly on free faces (no prepend/append copies).
         c0 = self.component(result, 0)
         c0[:, 1:-1].add_(p[:, 1:] - p[:, :-1])
@@ -115,7 +123,15 @@ class OpenBox:
         # target=None is the linear, homogeneous impulse operator used by PCG.
         result = torch.where(self.free, u, 0)
         if target is not None:
-            result.add_(self.fixed)
+            result = result + self.fixed
+        if torch.is_grad_enabled() and result.requires_grad:
+            p = self._solve_pressure(result, target)
+            grad = torch.zeros_like(result)
+            for i in range(3):
+                edge = torch.zeros_like(p.narrow(i + 1, 0, 1))
+                g = torch.diff(p, dim=i + 1, prepend=edge, append=edge) * self.component(self.free, i)
+                self.component(grad, i).copy_(g)
+            return result + grad
         return self._apply_pressure_inplace(result, target)
 
     def transport(self, u: torch.Tensor, nu: float) -> torch.Tensor:
