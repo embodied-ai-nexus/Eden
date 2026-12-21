@@ -58,8 +58,6 @@ class MACGrid:
         kx, ky, kz = torch.meshgrid(*frequencies, indexing="ij")
         laplacian = -4 * (torch.sin(math.pi * kx) ** 2 + torch.sin(math.pi * ky) ** 2 + torch.sin(math.pi * kz) ** 2)
         laplacian[0, 0, 0] = 1
-        self.inverse = self.dx**2 / laplacian
-        self.inverse[0, 0, 0] = 0
         self._inv_laplacian = 1.0 / laplacian
         self._inv_laplacian[0, 0, 0] = 0
 

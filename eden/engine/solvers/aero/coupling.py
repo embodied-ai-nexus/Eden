@@ -79,7 +79,7 @@ class ShellMap:
         self.faces = faces
         self.diagonal = inverse_mass if faces is None else inverse_mass[:, faces].sum(-1) / 9
         self._flat_faces: torch.Tensor | None = faces.T.reshape(-1) if faces is not None else None
-        self._vert_buf: torch.Tensor | None = normals.new_empty((*inverse_mass.shape, 3)) if faces is not None else None
+        self._vert_buf: torch.Tensor | None = None
 
     def speed(self, v: torch.Tensor) -> torch.Tensor:
         if self.faces is not None:
@@ -101,7 +101,8 @@ class ShellMap:
     def mobility(self, x: torch.Tensor) -> torch.Tensor:
         if self.faces is None:
             return self.inverse_mass * x
-        assert self._vert_buf is not None
+        if self._vert_buf is None:
+            self._vert_buf = x.new_empty((*self.inverse_mass.shape, 3))
         buf = self._impulse_into(x, self._vert_buf)
         buf.mul_(self.inverse_mass.unsqueeze(-1))
         return self.speed(buf)
@@ -168,6 +169,7 @@ def _project_interface(
     spread_buf = air.new_empty(mapping.shape)
 
     def fluid(y: torch.Tensor) -> torch.Tensor:
+        # Returns the shared `spread_buf` scratch grid in-place; callers must consume it before the next `fluid()` call.
         return grid._project_linear_inplace(mapping.spread_into(y * inv_cell_mass, spread_buf))
 
     x = torch.zeros_like(rhs)

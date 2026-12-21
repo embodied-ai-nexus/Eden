@@ -5,14 +5,14 @@ Every kernel is algebraically identical to the pure-PyTorch reference path in
 and eliminates large transient scatter/stencil buffers on CUDA devices.
 """
 
+import importlib
 from typing import Any
 
 import torch
 
 try:
-    import triton  # ty: ignore[import-not-found]
-    import triton.language as tl  # ty: ignore[import-not-found]
-
+    triton: Any = importlib.import_module("triton")
+    tl: Any = importlib.import_module("triton.language")
     HAS_TRITON = True
 except ImportError:
     triton = None
@@ -33,6 +33,73 @@ if HAS_TRITON:
         return tl.where(bwd * fwd > 0.0, tl.maximum(tl.minimum(centered, bound), -bound), 0.0)
 
     @triton.jit
+    def _mod_pos(idx, n):
+        """Euclidean modulo into [0, n) for any int64 index."""
+        r = idx % n
+        return tl.where(r < 0, r + n, r)
+
+    @triton.jit
+    def _load_6_neighbors(
+        field_ptr,
+        base_b,
+        ix,
+        iy,
+        iz,
+        nx,
+        ny,
+        nz,
+        sf_x,
+        sf_y,
+        sf_z,
+        inlet_v,
+        mask,
+        PERIODIC: tl.constexpr,
+        INLET_X0: tl.constexpr,
+        INLET_X1: tl.constexpr,
+        INLET_Y0: tl.constexpr,
+        INLET_Y1: tl.constexpr,
+        INLET_Z0: tl.constexpr,
+        INLET_Z1: tl.constexpr,
+    ):
+        if PERIODIC:
+            ix_lo = tl.where(ix == 0, nx - 1, ix - 1)
+            ix_hi = tl.where(ix == nx - 1, 0, ix + 1)
+            iy_lo = tl.where(iy == 0, ny - 1, iy - 1)
+            iy_hi = tl.where(iy == ny - 1, 0, iy + 1)
+            iz_lo = tl.where(iz == 0, nz - 1, iz - 1)
+            iz_hi = tl.where(iz == nz - 1, 0, iz + 1)
+        else:
+            ix_lo = tl.maximum(ix - 1, 0)
+            ix_hi = tl.minimum(ix + 1, nx - 1)
+            iy_lo = tl.maximum(iy - 1, 0)
+            iy_hi = tl.minimum(iy + 1, ny - 1)
+            iz_lo = tl.maximum(iz - 1, 0)
+            iz_hi = tl.minimum(iz + 1, nz - 1)
+
+        vx_lo = tl.load(field_ptr + base_b + ix_lo * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
+        vx_hi = tl.load(field_ptr + base_b + ix_hi * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
+        vy_lo = tl.load(field_ptr + base_b + ix * sf_x + iy_lo * sf_y + iz * sf_z, mask=mask, other=0.0)
+        vy_hi = tl.load(field_ptr + base_b + ix * sf_x + iy_hi * sf_y + iz * sf_z, mask=mask, other=0.0)
+        vz_lo = tl.load(field_ptr + base_b + ix * sf_x + iy * sf_y + iz_lo * sf_z, mask=mask, other=0.0)
+        vz_hi = tl.load(field_ptr + base_b + ix * sf_x + iy * sf_y + iz_hi * sf_z, mask=mask, other=0.0)
+
+        if not PERIODIC:
+            if INLET_X0:
+                vx_lo = tl.where(ix == 0, inlet_v, vx_lo)
+            if INLET_X1:
+                vx_hi = tl.where(ix == nx - 1, inlet_v, vx_hi)
+            if INLET_Y0:
+                vy_lo = tl.where(iy == 0, inlet_v, vy_lo)
+            if INLET_Y1:
+                vy_hi = tl.where(iy == ny - 1, inlet_v, vy_hi)
+            if INLET_Z0:
+                vz_lo = tl.where(iz == 0, inlet_v, vz_lo)
+            if INLET_Z1:
+                vz_hi = tl.where(iz == nz - 1, inlet_v, vz_hi)
+
+        return vx_lo, vx_hi, vy_lo, vy_hi, vz_lo, vz_hi
+
+    @triton.jit
     def _trilinear_sample(
         u_ptr,
         base_c,
@@ -49,7 +116,8 @@ if HAS_TRITON:
         PERIODIC: tl.constexpr,
     ):
         """Trilinear sample of one staggered component at continuous lattice coords (qx, qy, qz)."""
-        fin = (tl.abs(qx) < 1e30) & (tl.abs(qy) < 1e30) & (tl.abs(qz) < 1e30)
+        # Keep float->int64 conversion exact and overflow-free (even for huge finite floats).
+        fin = (tl.abs(qx) < 1e7) & (tl.abs(qy) < 1e7) & (tl.abs(qz) < 1e7)
         sx = tl.where(fin, qx, 0.0)
         sy = tl.where(fin, qy, 0.0)
         sz = tl.where(fin, qz, 0.0)
@@ -60,15 +128,9 @@ if HAS_TRITON:
             fx = sx - bx_f
             fy = sy - by_f
             fz = sz - bz_f
-            nx_f = tl.full((), nx_c, bx_f.dtype)
-            ny_f = tl.full((), ny_c, by_f.dtype)
-            nz_f = tl.full((), nz_c, bz_f.dtype)
-            x0 = (bx_f - tl.floor(bx_f / nx_f) * nx_f).to(tl.int32)
-            y0 = (by_f - tl.floor(by_f / ny_f) * ny_f).to(tl.int32)
-            z0 = (bz_f - tl.floor(bz_f / nz_f) * nz_f).to(tl.int32)
-            x0 = tl.where(x0 >= nx_c, x0 - nx_c, tl.where(x0 < 0, x0 + nx_c, x0))
-            y0 = tl.where(y0 >= ny_c, y0 - ny_c, tl.where(y0 < 0, y0 + ny_c, y0))
-            z0 = tl.where(z0 >= nz_c, z0 - nz_c, tl.where(z0 < 0, z0 + nz_c, z0))
+            x0 = _mod_pos(bx_f.to(tl.int64), nx_c)
+            y0 = _mod_pos(by_f.to(tl.int64), ny_c)
+            z0 = _mod_pos(bz_f.to(tl.int64), nz_c)
             x1 = tl.where(x0 + 1 == nx_c, 0, x0 + 1)
             y1 = tl.where(y0 + 1 == ny_c, 0, y0 + 1)
             z1 = tl.where(z0 + 1 == nz_c, 0, z0 + 1)
@@ -85,9 +147,9 @@ if HAS_TRITON:
             fx = cx - bx_f
             fy = cy - by_f
             fz = cz - bz_f
-            x0 = bx_f.to(tl.int32)
-            y0 = by_f.to(tl.int32)
-            z0 = bz_f.to(tl.int32)
+            x0 = bx_f.to(tl.int64)
+            y0 = by_f.to(tl.int64)
+            z0 = bz_f.to(tl.int64)
             x1 = tl.minimum(x0 + 1, nx_c - 1)
             y1 = tl.minimum(y0 + 1, ny_c - 1)
             z1 = tl.minimum(z0 + 1, nz_c - 1)
@@ -116,6 +178,99 @@ if HAS_TRITON:
         return tl.where(fin, val, qx + qy + qz)
 
     @triton.jit
+    def _scatter_affine(
+        mass_ptr,
+        mom_ptr,
+        b_off,
+        ix,
+        iy,
+        iz,
+        nx,
+        ny,
+        nz,
+        v,
+        gx,
+        gy,
+        gz,
+        dx,
+        dy,
+        dz,
+        mask,
+        PERIODIC: tl.constexpr,
+    ):
+        """Scatter a particle's affine velocity profile onto up to 8 surrounding MAC faces."""
+        # Sanitize floor before int64 cast; |d| < 1e7 is False for NaN, +-Inf, and blown-up floats.
+        bx_f = tl.where(tl.abs(dx) < 1e7, tl.floor(dx), 0.0)
+        by_f = tl.where(tl.abs(dy) < 1e7, tl.floor(dy), 0.0)
+        bz_f = tl.where(tl.abs(dz) < 1e7, tl.floor(dz), 0.0)
+
+        fx = dx - bx_f
+        fy = dy - by_f
+        fz = dz - bz_f
+
+        wx0 = 1.0 - tl.abs(fx)
+        wx1 = 1.0 - tl.abs(1.0 - fx)
+        wy0 = 1.0 - tl.abs(fy)
+        wy1 = 1.0 - tl.abs(1.0 - fy)
+        wz0 = 1.0 - tl.abs(fz)
+        wz1 = 1.0 - tl.abs(1.0 - fz)
+
+        if PERIODIC:
+            x0 = _mod_pos(ix + bx_f.to(tl.int64), nx)
+            y0 = _mod_pos(iy + by_f.to(tl.int64), ny)
+            z0 = _mod_pos(iz + bz_f.to(tl.int64), nz)
+            x1 = tl.where(x0 + 1 == nx, 0, x0 + 1)
+            y1 = tl.where(y0 + 1 == ny, 0, y0 + 1)
+            z1 = tl.where(z0 + 1 == nz, 0, z0 + 1)
+        else:
+            nx_f = tl.full((), nx, bx_f.dtype)
+            ny_f = tl.full((), ny, by_f.dtype)
+            nz_f = tl.full((), nz, bz_f.dtype)
+            rx0 = ix + tl.maximum(tl.minimum(bx_f, nx_f), -nx_f - 1.0).to(tl.int64)
+            ry0 = iy + tl.maximum(tl.minimum(by_f, ny_f), -ny_f - 1.0).to(tl.int64)
+            rz0 = iz + tl.maximum(tl.minimum(bz_f, nz_f), -nz_f - 1.0).to(tl.int64)
+            rx1 = rx0 + 1
+            ry1 = ry0 + 1
+            rz1 = rz0 + 1
+            wx0 = tl.where((rx0 >= 0) & (rx0 < nx), wx0, 0.0)
+            wx1 = tl.where((rx1 >= 0) & (rx1 < nx), wx1, 0.0)
+            wy0 = tl.where((ry0 >= 0) & (ry0 < ny), wy0, 0.0)
+            wy1 = tl.where((ry1 >= 0) & (ry1 < ny), wy1, 0.0)
+            wz0 = tl.where((rz0 >= 0) & (rz0 < nz), wz0, 0.0)
+            wz1 = tl.where((rz1 >= 0) & (rz1 < nz), wz1, 0.0)
+            x0 = tl.maximum(tl.minimum(rx0, nx - 1), 0)
+            x1 = tl.maximum(tl.minimum(rx1, nx - 1), 0)
+            y0 = tl.maximum(tl.minimum(ry0, ny - 1), 0)
+            y1 = tl.maximum(tl.minimum(ry1, ny - 1), 0)
+            z0 = tl.maximum(tl.minimum(rz0, nz - 1), 0)
+            z1 = tl.maximum(tl.minimum(rz1, nz - 1), 0)
+
+        v0 = v - 0.5 * (gx * fx + gy * fy + gz * fz)
+        hx = 0.5 * gx
+        hy = 0.5 * gy
+        hz = 0.5 * gz
+        n_yz = ny * nz
+
+        for cx in tl.static_range(2):
+            xx = x0 if cx == 0 else x1
+            wx = wx0 if cx == 0 else wx1
+            vx = v0 if cx == 0 else v0 + hx
+            ox = b_off + xx * n_yz
+            for cy in tl.static_range(2):
+                yy = y0 if cy == 0 else y1
+                wxy = wx * (wy0 if cy == 0 else wy1)
+                vxy = vx if cy == 0 else vx + hy
+                oxy = ox + yy * nz
+                for cz in tl.static_range(2):
+                    zz = z0 if cz == 0 else z1
+                    w = wxy * (wz0 if cz == 0 else wz1)
+                    val = vxy if cz == 0 else vxy + hz
+                    off = oxy + zz
+                    m_c = mask & (w != 0.0)
+                    tl.atomic_add(mass_ptr + off, w, mask=m_c)
+                    tl.atomic_add(mom_ptr + off, w * val, mask=m_c)
+
+    @triton.jit
     def _sample_vec3_kernel(
         u_ptr,
         pts_ptr,
@@ -136,7 +291,7 @@ if HAS_TRITON:
         PERIODIC: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
     ):
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         b = pid // n_pts
         m = pid - b * n_pts
@@ -181,7 +336,7 @@ if HAS_TRITON:
         PERIODIC: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
     ):
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         b = pid // n_pts
         m = pid - b * n_pts
@@ -222,7 +377,7 @@ if HAS_TRITON:
         BLOCK_SIZE: tl.constexpr,
     ):
         """Fused midpoint trace + 6-neighbor limited slope + 8-corner trilinear affine scatter."""
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         lx = nx if PERIODIC else nx + (1 if COMP == 0 else 0)
         ly = ny if PERIODIC else ny + (1 if COMP == 1 else 0)
@@ -283,127 +438,33 @@ if HAS_TRITON:
             u_ptr, base_b + 2 * su_c, mx - 0.5, my - 0.5, mz, nx, ny, nz2, su_x, su_y, su_z, mask, PERIODIC
         )
 
-        # 6-neighbor limited slopes in registers.
-        if PERIODIC:
-            ix_lo = tl.where(ix == 0, lx - 1, ix - 1)
-            ix_hi = tl.where(ix == lx - 1, 0, ix + 1)
-            iy_lo = tl.where(iy == 0, ly - 1, iy - 1)
-            iy_hi = tl.where(iy == ly - 1, 0, iy + 1)
-            iz_lo = tl.where(iz == 0, lz - 1, iz - 1)
-            iz_hi = tl.where(iz == lz - 1, 0, iz + 1)
-        else:
-            ix_lo = tl.maximum(ix - 1, 0)
-            ix_hi = tl.minimum(ix + 1, lx - 1)
-            iy_lo = tl.maximum(iy - 1, 0)
-            iy_hi = tl.minimum(iy + 1, ly - 1)
-            iz_lo = tl.maximum(iz - 1, 0)
-            iz_hi = tl.minimum(iz + 1, lz - 1)
-
-        vx_lo = tl.load(u_ptr + base_f + ix_lo * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-        vx_hi = tl.load(u_ptr + base_f + ix_hi * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-        vy_lo = tl.load(u_ptr + base_f + ix * su_x + iy_lo * su_y + iz * su_z, mask=mask, other=0.0)
-        vy_hi = tl.load(u_ptr + base_f + ix * su_x + iy_hi * su_y + iz * su_z, mask=mask, other=0.0)
-        vz_lo = tl.load(u_ptr + base_f + ix * su_x + iy * su_y + iz_lo * su_z, mask=mask, other=0.0)
-        vz_hi = tl.load(u_ptr + base_f + ix * su_x + iy * su_y + iz_hi * su_z, mask=mask, other=0.0)
-
         inlet_v = tl.full((), inlet_val, v.dtype)
-        if not PERIODIC:
-            if INLET_X0:
-                vx_lo = tl.where(ix == 0, inlet_v, vx_lo)
-            if INLET_X1:
-                vx_hi = tl.where(ix == lx - 1, inlet_v, vx_hi)
-            if INLET_Y0:
-                vy_lo = tl.where(iy == 0, inlet_v, vy_lo)
-            if INLET_Y1:
-                vy_hi = tl.where(iy == ly - 1, inlet_v, vy_hi)
-            if INLET_Z0:
-                vz_lo = tl.where(iz == 0, inlet_v, vz_lo)
-            if INLET_Z1:
-                vz_hi = tl.where(iz == lz - 1, inlet_v, vz_hi)
-
+        vx_lo, vx_hi, vy_lo, vy_hi, vz_lo, vz_hi = _load_6_neighbors(
+            u_ptr,
+            base_f,
+            ix,
+            iy,
+            iz,
+            lx,
+            ly,
+            lz,
+            su_x,
+            su_y,
+            su_z,
+            inlet_v,
+            mask,
+            PERIODIC,
+            INLET_X0,
+            INLET_X1,
+            INLET_Y0,
+            INLET_Y1,
+            INLET_Z0,
+            INLET_Z1,
+        )
         gx = _limited_slope(v - vx_lo, vx_hi - v)
         gy = _limited_slope(v - vy_lo, vy_hi - v)
         gz = _limited_slope(v - vz_lo, vz_hi - v)
-
-        bx_f = tl.where(tl.abs(dx) < 1e30, tl.floor(dx), 0.0)
-        by_f = tl.where(tl.abs(dy) < 1e30, tl.floor(dy), 0.0)
-        bz_f = tl.where(tl.abs(dz) < 1e30, tl.floor(dz), 0.0)
-
-        fx = dx - bx_f
-        fy = dy - by_f
-        fz = dz - bz_f
-
-        wx0 = 1.0 - tl.abs(fx)
-        wx1 = 1.0 - tl.abs(1.0 - fx)
-        wy0 = 1.0 - tl.abs(fy)
-        wy1 = 1.0 - tl.abs(1.0 - fy)
-        wz0 = 1.0 - tl.abs(fz)
-        wz1 = 1.0 - tl.abs(1.0 - fz)
-
-        lx_f = tl.full((), lx, bx_f.dtype)
-        ly_f = tl.full((), ly, by_f.dtype)
-        lz_f = tl.full((), lz, bz_f.dtype)
-
-        if PERIODIC:
-            wx_i = (bx_f - tl.floor(bx_f / lx_f) * lx_f).to(tl.int32)
-            wy_i = (by_f - tl.floor(by_f / ly_f) * ly_f).to(tl.int32)
-            wz_i = (bz_f - tl.floor(bz_f / lz_f) * lz_f).to(tl.int32)
-            x0 = ix + wx_i
-            x0 = tl.where(x0 >= lx, x0 - lx, tl.where(x0 < 0, x0 + lx, x0))
-            x1 = tl.where(x0 + 1 == lx, 0, x0 + 1)
-            y0 = iy + wy_i
-            y0 = tl.where(y0 >= ly, y0 - ly, tl.where(y0 < 0, y0 + ly, y0))
-            y1 = tl.where(y0 + 1 == ly, 0, y0 + 1)
-            z0 = iz + wz_i
-            z0 = tl.where(z0 >= lz, z0 - lz, tl.where(z0 < 0, z0 + lz, z0))
-            z1 = tl.where(z0 + 1 == lz, 0, z0 + 1)
-        else:
-            bx_c = tl.maximum(tl.minimum(bx_f, lx_f), -lx_f - 1.0).to(tl.int32)
-            by_c = tl.maximum(tl.minimum(by_f, ly_f), -ly_f - 1.0).to(tl.int32)
-            bz_c = tl.maximum(tl.minimum(bz_f, lz_f), -lz_f - 1.0).to(tl.int32)
-            rx0 = ix + bx_c
-            rx1 = rx0 + 1
-            ry0 = iy + by_c
-            ry1 = ry0 + 1
-            rz0 = iz + bz_c
-            rz1 = rz0 + 1
-            wx0 = tl.where((rx0 >= 0) & (rx0 < lx), wx0, 0.0)
-            wx1 = tl.where((rx1 >= 0) & (rx1 < lx), wx1, 0.0)
-            wy0 = tl.where((ry0 >= 0) & (ry0 < ly), wy0, 0.0)
-            wy1 = tl.where((ry1 >= 0) & (ry1 < ly), wy1, 0.0)
-            wz0 = tl.where((rz0 >= 0) & (rz0 < lz), wz0, 0.0)
-            wz1 = tl.where((rz1 >= 0) & (rz1 < lz), wz1, 0.0)
-            x0 = tl.maximum(tl.minimum(rx0, lx - 1), 0)
-            x1 = tl.maximum(tl.minimum(rx1, lx - 1), 0)
-            y0 = tl.maximum(tl.minimum(ry0, ly - 1), 0)
-            y1 = tl.maximum(tl.minimum(ry1, ly - 1), 0)
-            z0 = tl.maximum(tl.minimum(rz0, lz - 1), 0)
-            z1 = tl.maximum(tl.minimum(rz1, lz - 1), 0)
-
-        v0 = v - 0.5 * (gx * fx + gy * fy + gz * fz)
-        hx = 0.5 * gx
-        hy = 0.5 * gy
-        hz = 0.5 * gz
-        b_off = b * l_xyz
-
-        for cx in tl.static_range(2):
-            xx = x0 if cx == 0 else x1
-            wx = wx0 if cx == 0 else wx1
-            vx = v0 if cx == 0 else v0 + hx
-            ox = b_off + xx * l_yz
-            for cy in tl.static_range(2):
-                yy = y0 if cy == 0 else y1
-                wxy = wx * (wy0 if cy == 0 else wy1)
-                vxy = vx if cy == 0 else vx + hy
-                oxy = ox + yy * lz
-                for cz in tl.static_range(2):
-                    zz = z0 if cz == 0 else z1
-                    w = wxy * (wz0 if cz == 0 else wz1)
-                    val = vxy if cz == 0 else vxy + hz
-                    off = oxy + zz
-                    m_c = mask & (w != 0.0)
-                    tl.atomic_add(mass_ptr + off, w, mask=m_c)
-                    tl.atomic_add(mom_ptr + off, w * val, mask=m_c)
+        _scatter_affine(mass_ptr, mom_ptr, b * l_xyz, ix, iy, iz, lx, ly, lz, v, gx, gy, gz, dx, dy, dz, mask, PERIODIC)
 
     @triton.jit
     def _deposit_kernel(
@@ -432,7 +493,7 @@ if HAS_TRITON:
         INLET_Z1: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
     ):
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         n_yz = ny * nz
         n_xyz = nx * n_yz
@@ -443,47 +504,31 @@ if HAS_TRITON:
         iy = rem2 // nz
         iz = rem2 - iy * nz
 
-        base_f = b * sf_b + ix * sf_x + iy * sf_y + iz * sf_z
-        v = tl.load(field_ptr + base_f, mask=mask, other=0.0)
-
-        # 6-neighbor limited slopes in registers (zero roll buffers).
-        if PERIODIC:
-            ix_lo = tl.where(ix == 0, nx - 1, ix - 1)
-            ix_hi = tl.where(ix == nx - 1, 0, ix + 1)
-            iy_lo = tl.where(iy == 0, ny - 1, iy - 1)
-            iy_hi = tl.where(iy == ny - 1, 0, iy + 1)
-            iz_lo = tl.where(iz == 0, nz - 1, iz - 1)
-            iz_hi = tl.where(iz == nz - 1, 0, iz + 1)
-        else:
-            ix_lo = tl.maximum(ix - 1, 0)
-            ix_hi = tl.minimum(ix + 1, nx - 1)
-            iy_lo = tl.maximum(iy - 1, 0)
-            iy_hi = tl.minimum(iy + 1, ny - 1)
-            iz_lo = tl.maximum(iz - 1, 0)
-            iz_hi = tl.minimum(iz + 1, nz - 1)
-
-        vx_lo = tl.load(field_ptr + b * sf_b + ix_lo * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vx_hi = tl.load(field_ptr + b * sf_b + ix_hi * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vy_lo = tl.load(field_ptr + b * sf_b + ix * sf_x + iy_lo * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vy_hi = tl.load(field_ptr + b * sf_b + ix * sf_x + iy_hi * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vz_lo = tl.load(field_ptr + b * sf_b + ix * sf_x + iy * sf_y + iz_lo * sf_z, mask=mask, other=0.0)
-        vz_hi = tl.load(field_ptr + b * sf_b + ix * sf_x + iy * sf_y + iz_hi * sf_z, mask=mask, other=0.0)
-
+        base_b = b * sf_b
+        v = tl.load(field_ptr + base_b + ix * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
         inlet_v = tl.full((), inlet_val, v.dtype)
-        if not PERIODIC:
-            if INLET_X0:
-                vx_lo = tl.where(ix == 0, inlet_v, vx_lo)
-            if INLET_X1:
-                vx_hi = tl.where(ix == nx - 1, inlet_v, vx_hi)
-            if INLET_Y0:
-                vy_lo = tl.where(iy == 0, inlet_v, vy_lo)
-            if INLET_Y1:
-                vy_hi = tl.where(iy == ny - 1, inlet_v, vy_hi)
-            if INLET_Z0:
-                vz_lo = tl.where(iz == 0, inlet_v, vz_lo)
-            if INLET_Z1:
-                vz_hi = tl.where(iz == nz - 1, inlet_v, vz_hi)
-
+        vx_lo, vx_hi, vy_lo, vy_hi, vz_lo, vz_hi = _load_6_neighbors(
+            field_ptr,
+            base_b,
+            ix,
+            iy,
+            iz,
+            nx,
+            ny,
+            nz,
+            sf_x,
+            sf_y,
+            sf_z,
+            inlet_v,
+            mask,
+            PERIODIC,
+            INLET_X0,
+            INLET_X1,
+            INLET_Y0,
+            INLET_Y1,
+            INLET_Z0,
+            INLET_Z1,
+        )
         gx = _limited_slope(v - vx_lo, vx_hi - v)
         gy = _limited_slope(v - vy_lo, vy_hi - v)
         gz = _limited_slope(v - vz_lo, vz_hi - v)
@@ -492,88 +537,7 @@ if HAS_TRITON:
         dx = tl.load(delta_ptr + base_d, mask=mask, other=0.0)
         dy = tl.load(delta_ptr + base_d + sd_c, mask=mask, other=0.0)
         dz = tl.load(delta_ptr + base_d + 2 * sd_c, mask=mask, other=0.0)
-
-        # Sanitize floor before int cast so nonfinite displacements never scatter out of bounds.
-        # `abs(d) < 1e30` is False for NaN, +-Inf, and values outside int32 range.
-        bx_f = tl.where(tl.abs(dx) < 1e30, tl.floor(dx), 0.0)
-        by_f = tl.where(tl.abs(dy) < 1e30, tl.floor(dy), 0.0)
-        bz_f = tl.where(tl.abs(dz) < 1e30, tl.floor(dz), 0.0)
-
-        fx = dx - bx_f
-        fy = dy - by_f
-        fz = dz - bz_f
-
-        wx0 = 1.0 - tl.abs(fx)
-        wx1 = 1.0 - tl.abs(1.0 - fx)
-        wy0 = 1.0 - tl.abs(fy)
-        wy1 = 1.0 - tl.abs(1.0 - fy)
-        wz0 = 1.0 - tl.abs(fz)
-        wz1 = 1.0 - tl.abs(1.0 - fz)
-
-        nx_f = tl.full((), nx, bx_f.dtype)
-        ny_f = tl.full((), ny, by_f.dtype)
-        nz_f = tl.full((), nz, bz_f.dtype)
-
-        if PERIODIC:
-            wx_i = (bx_f - tl.floor(bx_f / nx_f) * nx_f).to(tl.int32)
-            wy_i = (by_f - tl.floor(by_f / ny_f) * ny_f).to(tl.int32)
-            wz_i = (bz_f - tl.floor(bz_f / nz_f) * nz_f).to(tl.int32)
-            x0 = ix + wx_i
-            x0 = tl.where(x0 >= nx, x0 - nx, tl.where(x0 < 0, x0 + nx, x0))
-            x1 = tl.where(x0 + 1 == nx, 0, x0 + 1)
-            y0 = iy + wy_i
-            y0 = tl.where(y0 >= ny, y0 - ny, tl.where(y0 < 0, y0 + ny, y0))
-            y1 = tl.where(y0 + 1 == ny, 0, y0 + 1)
-            z0 = iz + wz_i
-            z0 = tl.where(z0 >= nz, z0 - nz, tl.where(z0 < 0, z0 + nz, z0))
-            z1 = tl.where(z0 + 1 == nz, 0, z0 + 1)
-        else:
-            bx_c = tl.maximum(tl.minimum(bx_f, nx_f), -nx_f - 1.0).to(tl.int32)
-            by_c = tl.maximum(tl.minimum(by_f, ny_f), -ny_f - 1.0).to(tl.int32)
-            bz_c = tl.maximum(tl.minimum(bz_f, nz_f), -nz_f - 1.0).to(tl.int32)
-            rx0 = ix + bx_c
-            rx1 = rx0 + 1
-            ry0 = iy + by_c
-            ry1 = ry0 + 1
-            rz0 = iz + bz_c
-            rz1 = rz0 + 1
-            wx0 = tl.where((rx0 >= 0) & (rx0 < nx), wx0, 0.0)
-            wx1 = tl.where((rx1 >= 0) & (rx1 < nx), wx1, 0.0)
-            wy0 = tl.where((ry0 >= 0) & (ry0 < ny), wy0, 0.0)
-            wy1 = tl.where((ry1 >= 0) & (ry1 < ny), wy1, 0.0)
-            wz0 = tl.where((rz0 >= 0) & (rz0 < nz), wz0, 0.0)
-            wz1 = tl.where((rz1 >= 0) & (rz1 < nz), wz1, 0.0)
-            x0 = tl.maximum(tl.minimum(rx0, nx - 1), 0)
-            x1 = tl.maximum(tl.minimum(rx1, nx - 1), 0)
-            y0 = tl.maximum(tl.minimum(ry0, ny - 1), 0)
-            y1 = tl.maximum(tl.minimum(ry1, ny - 1), 0)
-            z0 = tl.maximum(tl.minimum(rz0, nz - 1), 0)
-            z1 = tl.maximum(tl.minimum(rz1, nz - 1), 0)
-
-        v0 = v - 0.5 * (gx * fx + gy * fy + gz * fz)
-        hx = 0.5 * gx
-        hy = 0.5 * gy
-        hz = 0.5 * gz
-        b_off = b * n_xyz
-
-        for cx in tl.static_range(2):
-            xx = x0 if cx == 0 else x1
-            wx = wx0 if cx == 0 else wx1
-            vx = v0 if cx == 0 else v0 + hx
-            ox = b_off + xx * n_yz
-            for cy in tl.static_range(2):
-                yy = y0 if cy == 0 else y1
-                wxy = wx * (wy0 if cy == 0 else wy1)
-                vxy = vx if cy == 0 else vx + hy
-                oxy = ox + yy * nz
-                for cz in tl.static_range(2):
-                    zz = z0 if cz == 0 else z1
-                    w = wxy * (wz0 if cz == 0 else wz1)
-                    val = vxy if cz == 0 else vxy + hz
-                    off = oxy + zz
-                    m_c = mask & (w != 0.0)
-                    tl.atomic_add(mass_ptr + off, w, mask=m_c)
-                    tl.atomic_add(mom_ptr + off, w * val, mask=m_c)
+        _scatter_affine(mass_ptr, mom_ptr, b * n_xyz, ix, iy, iz, nx, ny, nz, v, gx, gy, gz, dx, dy, dz, mask, PERIODIC)
 
     @triton.jit
     def _diffuse_kernel(
@@ -600,7 +564,7 @@ if HAS_TRITON:
         INLET_Z1: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
     ):
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         n_yz = ny * nz
         n_xyz = nx * n_yz
@@ -611,84 +575,122 @@ if HAS_TRITON:
         iy = rem2 // nz
         iz = rem2 - iy * nz
 
-        v = tl.load(field_ptr + b * sf_b + ix * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
-        if PERIODIC:
-            ix_lo = tl.where(ix == 0, nx - 1, ix - 1)
-            ix_hi = tl.where(ix == nx - 1, 0, ix + 1)
-            iy_lo = tl.where(iy == 0, ny - 1, iy - 1)
-            iy_hi = tl.where(iy == ny - 1, 0, iy + 1)
-            iz_lo = tl.where(iz == 0, nz - 1, iz - 1)
-            iz_hi = tl.where(iz == nz - 1, 0, iz + 1)
-        else:
-            ix_lo = tl.maximum(ix - 1, 0)
-            ix_hi = tl.minimum(ix + 1, nx - 1)
-            iy_lo = tl.maximum(iy - 1, 0)
-            iy_hi = tl.minimum(iy + 1, ny - 1)
-            iz_lo = tl.maximum(iz - 1, 0)
-            iz_hi = tl.minimum(iz + 1, nz - 1)
-
-        vx_lo = tl.load(field_ptr + b * sf_b + ix_lo * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vx_hi = tl.load(field_ptr + b * sf_b + ix_hi * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vy_lo = tl.load(field_ptr + b * sf_b + ix * sf_x + iy_lo * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vy_hi = tl.load(field_ptr + b * sf_b + ix * sf_x + iy_hi * sf_y + iz * sf_z, mask=mask, other=0.0)
-        vz_lo = tl.load(field_ptr + b * sf_b + ix * sf_x + iy * sf_y + iz_lo * sf_z, mask=mask, other=0.0)
-        vz_hi = tl.load(field_ptr + b * sf_b + ix * sf_x + iy * sf_y + iz_hi * sf_z, mask=mask, other=0.0)
-
+        base_b = b * sf_b
+        v = tl.load(field_ptr + base_b + ix * sf_x + iy * sf_y + iz * sf_z, mask=mask, other=0.0)
         inlet_v = tl.full((), inlet_val, v.dtype)
-        if not PERIODIC:
-            if INLET_X0:
-                vx_lo = tl.where(ix == 0, inlet_v, vx_lo)
-            if INLET_X1:
-                vx_hi = tl.where(ix == nx - 1, inlet_v, vx_hi)
-            if INLET_Y0:
-                vy_lo = tl.where(iy == 0, inlet_v, vy_lo)
-            if INLET_Y1:
-                vy_hi = tl.where(iy == ny - 1, inlet_v, vy_hi)
-            if INLET_Z0:
-                vz_lo = tl.where(iz == 0, inlet_v, vz_lo)
-            if INLET_Z1:
-                vz_hi = tl.where(iz == nz - 1, inlet_v, vz_hi)
-
+        vx_lo, vx_hi, vy_lo, vy_hi, vz_lo, vz_hi = _load_6_neighbors(
+            field_ptr,
+            base_b,
+            ix,
+            iy,
+            iz,
+            nx,
+            ny,
+            nz,
+            sf_x,
+            sf_y,
+            sf_z,
+            inlet_v,
+            mask,
+            PERIODIC,
+            INLET_X0,
+            INLET_X1,
+            INLET_Y0,
+            INLET_Y1,
+            INLET_Z0,
+            INLET_Z1,
+        )
         lap = (vx_hi - v) - (v - vx_lo) + (vy_hi - v) - (v - vy_lo) + (vz_hi - v) - (v - vz_lo)
         coeff = tl.load(diff_ptr + b, mask=mask, other=0.0) if DIFF_IS_TENSOR else tl.full((), diff_scalar, v.dtype)
         tl.store(out_ptr + pid, v + coeff * lap, mask=mask)
 
     @triton.jit
-    def _flux_1d(
-        adv_lo,
-        adv_hi,
-        v_m2,
-        v_m1,
-        v_0,
-        v_p1,
-        v_p2,
-        coord,
-        length,
-        wind_i,
-        nu_over_dx,
+    def _axis_flux(
+        u_ptr,
+        base_b,
+        base_v,
+        v0,
+        coord_a,
+        coord_b,
+        coord_c,
+        len_a,
+        n_i,
+        s_a,
+        s_b,
+        s_c,
+        su_c,
+        inlet_v,
+        wind_v,
+        nu_v,
+        mask,
+        AXIS: tl.constexpr,
+        COMP: tl.constexpr,
         MUSCL: tl.constexpr,
+        INLET_LO: tl.constexpr,
+        INLET_HI: tl.constexpr,
         OPEN_LO: tl.constexpr,
         OPEN_HI: tl.constexpr,
     ):
-        diff_lo = v_0 - v_m1
-        diff_hi = v_p1 - v_0
+        """Flux difference (flux_hi - flux_lo) of component COMP along flux axis AXIS.
+
+        `coord_a` is the coordinate along AXIS (stride `s_a`, length `len_a`).
+        `coord_b` and `coord_c` are the other two axes (with `coord_b` chosen as COMP's axis
+        when `COMP != AXIS`, having cell count `n_i`).
+        """
+        am1 = tl.maximum(coord_a - 1, 0)
+        ap1 = tl.minimum(coord_a + 1, len_a - 1)
+        off_bc = coord_b * s_b + coord_c * s_c
+        vm1 = tl.load(u_ptr + base_v + am1 * s_a + off_bc, mask=mask, other=0.0)
+        vp1 = tl.load(u_ptr + base_v + ap1 * s_a + off_bc, mask=mask, other=0.0)
+        if INLET_LO:
+            vm1 = tl.where(coord_a == 0, inlet_v, vm1)
+        if INLET_HI:
+            vp1 = tl.where(coord_a == len_a - 1, inlet_v, vp1)
         if MUSCL:
-            s_m1 = tl.where(coord >= 2, 0.5 * _limited_slope(v_m1 - v_m2, diff_lo), 0.0)
-            s_0 = tl.where((coord >= 1) & (coord <= length - 2), 0.5 * _limited_slope(diff_lo, diff_hi), 0.0)
-            s_p1 = tl.where(coord <= length - 3, 0.5 * _limited_slope(diff_hi, v_p2 - v_p1), 0.0)
-            lo_ext = wind_i if OPEN_LO else v_m1
-            hi_ext = wind_i if OPEN_HI else v_p1
-            left_lo = tl.where(coord == 0, lo_ext, v_m1 + s_m1)
-            right_lo = v_0 - s_0
-            left_hi = v_0 + s_0
-            right_hi = tl.where(coord == length - 1, hi_ext, v_p1 - s_p1)
+            am2 = tl.maximum(coord_a - 2, 0)
+            ap2 = tl.minimum(coord_a + 2, len_a - 1)
+            vm2 = tl.load(u_ptr + base_v + am2 * s_a + off_bc, mask=mask, other=0.0)
+            vp2 = tl.load(u_ptr + base_v + ap2 * s_a + off_bc, mask=mask, other=0.0)
         else:
-            left_lo = v_m1
-            right_lo = v_0
-            left_hi = v_0
-            right_hi = v_p1
-        flux_lo = adv_lo * tl.where(adv_lo >= 0.0, left_lo, right_lo) - nu_over_dx * diff_lo
-        flux_hi = adv_hi * tl.where(adv_hi >= 0.0, left_hi, right_hi) - nu_over_dx * diff_hi
+            vm2 = v0
+            vp2 = v0
+
+        base_ua = base_b + AXIS * su_c
+        if COMP == AXIS:
+            sm1 = tl.load(u_ptr + base_ua + am1 * s_a + off_bc, mask=mask, other=0.0)
+            sp1 = tl.load(u_ptr + base_ua + ap1 * s_a + off_bc, mask=mask, other=0.0)
+            adv_lo = 0.5 * (sm1 + v0)
+            adv_hi = 0.5 * (v0 + sp1)
+        else:
+            bm = tl.maximum(coord_b - 1, 0)
+            bp = tl.minimum(coord_b, n_i - 1)
+            off_c = coord_c * s_c
+            s00 = tl.load(u_ptr + base_ua + coord_a * s_a + bm * s_b + off_c, mask=mask, other=0.0)
+            s01 = tl.load(u_ptr + base_ua + coord_a * s_a + bp * s_b + off_c, mask=mask, other=0.0)
+            s10 = tl.load(u_ptr + base_ua + (coord_a + 1) * s_a + bm * s_b + off_c, mask=mask, other=0.0)
+            s11 = tl.load(u_ptr + base_ua + (coord_a + 1) * s_a + bp * s_b + off_c, mask=mask, other=0.0)
+            adv_lo = 0.5 * (s00 + s01)
+            adv_hi = 0.5 * (s10 + s11)
+
+        diff_lo = v0 - vm1
+        diff_hi = vp1 - v0
+        if MUSCL:
+            s_m1 = tl.where(coord_a >= 2, 0.5 * _limited_slope(vm1 - vm2, diff_lo), 0.0)
+            s_0 = tl.where((coord_a >= 1) & (coord_a <= len_a - 2), 0.5 * _limited_slope(diff_lo, diff_hi), 0.0)
+            s_p1 = tl.where(coord_a <= len_a - 3, 0.5 * _limited_slope(diff_hi, vp2 - vp1), 0.0)
+            lo_ext = wind_v if OPEN_LO else vm1
+            hi_ext = wind_v if OPEN_HI else vp1
+            left_lo = tl.where(coord_a == 0, lo_ext, vm1 + s_m1)
+            right_lo = v0 - s_0
+            left_hi = v0 + s_0
+            right_hi = tl.where(coord_a == len_a - 1, hi_ext, vp1 - s_p1)
+        else:
+            left_lo = vm1
+            right_lo = v0
+            left_hi = v0
+            right_hi = vp1
+        flux_lo = adv_lo * tl.where(adv_lo >= 0.0, left_lo, right_lo) - nu_v * diff_lo
+        flux_hi = adv_hi * tl.where(adv_hi >= 0.0, left_hi, right_hi) - nu_v * diff_hi
         return flux_hi - flux_lo
 
     @triton.jit
@@ -723,7 +725,7 @@ if HAS_TRITON:
         OPEN_Z1: tl.constexpr,
         BLOCK_SIZE: tl.constexpr,
     ):
-        pid = tl.program_id(0) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        pid = tl.program_id(0).to(tl.int64) * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE).to(tl.int64)
         mask = pid < total
         lx = nx + (1 if COMP == 0 else 0)
         ly = ny + (1 if COMP == 1 else 0)
@@ -744,138 +746,87 @@ if HAS_TRITON:
         wind_v = tl.full((), wind_i, v0.dtype)
         nu_v = tl.full((), nu_over_dx, v0.dtype)
 
-        # --- Flux along axis j = 0 (x) ---
-        xm1 = tl.maximum(ix - 1, 0)
-        xp1 = tl.minimum(ix + 1, lx - 1)
-        vm1 = tl.load(u_ptr + base_v + xm1 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-        vp1 = tl.load(u_ptr + base_v + xp1 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-        if INLET_X0:
-            vm1 = tl.where(ix == 0, inlet_v, vm1)
-        if INLET_X1:
-            vp1 = tl.where(ix == lx - 1, inlet_v, vp1)
-        if MUSCL:
-            xm2 = tl.maximum(ix - 2, 0)
-            xp2 = tl.minimum(ix + 2, lx - 1)
-            vm2 = tl.load(u_ptr + base_v + xm2 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            vp2 = tl.load(u_ptr + base_v + xp2 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-        else:
-            vm2 = v0
-            vp2 = v0
-
-        base_ux = base_b
-        if COMP == 0:
-            s_m1 = tl.load(u_ptr + base_ux + xm1 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            s_p1 = tl.load(u_ptr + base_ux + xp1 * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s_m1 + v0)
-            adv_hi = 0.5 * (v0 + s_p1)
-        elif COMP == 1:
-            ym = tl.maximum(iy - 1, 0)
-            yp = tl.minimum(iy, ny - 1)
-            s00 = tl.load(u_ptr + base_ux + ix * su_x + ym * su_y + iz * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_ux + ix * su_x + yp * su_y + iz * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_ux + (ix + 1) * su_x + ym * su_y + iz * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_ux + (ix + 1) * su_x + yp * su_y + iz * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        else:
-            zm = tl.maximum(iz - 1, 0)
-            zp = tl.minimum(iz, nz - 1)
-            s00 = tl.load(u_ptr + base_ux + ix * su_x + iy * su_y + zm * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_ux + ix * su_x + iy * su_y + zp * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_ux + (ix + 1) * su_x + iy * su_y + zm * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_ux + (ix + 1) * su_x + iy * su_y + zp * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        acc = -_flux_1d(adv_lo, adv_hi, vm2, vm1, v0, vp1, vp2, ix, lx, wind_v, nu_v, MUSCL, OPEN_X0, OPEN_X1)
-
-        # --- Flux along axis j = 1 (y) ---
-        ym1 = tl.maximum(iy - 1, 0)
-        yp1 = tl.minimum(iy + 1, ly - 1)
-        vm1 = tl.load(u_ptr + base_v + ix * su_x + ym1 * su_y + iz * su_z, mask=mask, other=0.0)
-        vp1 = tl.load(u_ptr + base_v + ix * su_x + yp1 * su_y + iz * su_z, mask=mask, other=0.0)
-        if INLET_Y0:
-            vm1 = tl.where(iy == 0, inlet_v, vm1)
-        if INLET_Y1:
-            vp1 = tl.where(iy == ly - 1, inlet_v, vp1)
-        if MUSCL:
-            ym2 = tl.maximum(iy - 2, 0)
-            yp2 = tl.minimum(iy + 2, ly - 1)
-            vm2 = tl.load(u_ptr + base_v + ix * su_x + ym2 * su_y + iz * su_z, mask=mask, other=0.0)
-            vp2 = tl.load(u_ptr + base_v + ix * su_x + yp2 * su_y + iz * su_z, mask=mask, other=0.0)
-        else:
-            vm2 = v0
-            vp2 = v0
-
-        base_uy = base_b + su_c
-        if COMP == 1:
-            s_m1 = tl.load(u_ptr + base_uy + ix * su_x + ym1 * su_y + iz * su_z, mask=mask, other=0.0)
-            s_p1 = tl.load(u_ptr + base_uy + ix * su_x + yp1 * su_y + iz * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s_m1 + v0)
-            adv_hi = 0.5 * (v0 + s_p1)
-        elif COMP == 0:
-            xm = tl.maximum(ix - 1, 0)
-            xp = tl.minimum(ix, nx - 1)
-            s00 = tl.load(u_ptr + base_uy + xm * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_uy + xp * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_uy + xm * su_x + (iy + 1) * su_y + iz * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_uy + xp * su_x + (iy + 1) * su_y + iz * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        else:
-            zm = tl.maximum(iz - 1, 0)
-            zp = tl.minimum(iz, nz - 1)
-            s00 = tl.load(u_ptr + base_uy + ix * su_x + iy * su_y + zm * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_uy + ix * su_x + iy * su_y + zp * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_uy + ix * su_x + (iy + 1) * su_y + zm * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_uy + ix * su_x + (iy + 1) * su_y + zp * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        acc -= _flux_1d(adv_lo, adv_hi, vm2, vm1, v0, vp1, vp2, iy, ly, wind_v, nu_v, MUSCL, OPEN_Y0, OPEN_Y1)
-
-        # --- Flux along axis j = 2 (z) ---
-        zm1 = tl.maximum(iz - 1, 0)
-        zp1 = tl.minimum(iz + 1, lz - 1)
-        vm1 = tl.load(u_ptr + base_v + ix * su_x + iy * su_y + zm1 * su_z, mask=mask, other=0.0)
-        vp1 = tl.load(u_ptr + base_v + ix * su_x + iy * su_y + zp1 * su_z, mask=mask, other=0.0)
-        if INLET_Z0:
-            vm1 = tl.where(iz == 0, inlet_v, vm1)
-        if INLET_Z1:
-            vp1 = tl.where(iz == lz - 1, inlet_v, vp1)
-        if MUSCL:
-            zm2 = tl.maximum(iz - 2, 0)
-            zp2 = tl.minimum(iz + 2, lz - 1)
-            vm2 = tl.load(u_ptr + base_v + ix * su_x + iy * su_y + zm2 * su_z, mask=mask, other=0.0)
-            vp2 = tl.load(u_ptr + base_v + ix * su_x + iy * su_y + zp2 * su_z, mask=mask, other=0.0)
-        else:
-            vm2 = v0
-            vp2 = v0
-
-        base_uz = base_b + 2 * su_c
-        if COMP == 2:
-            s_m1 = tl.load(u_ptr + base_uz + ix * su_x + iy * su_y + zm1 * su_z, mask=mask, other=0.0)
-            s_p1 = tl.load(u_ptr + base_uz + ix * su_x + iy * su_y + zp1 * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s_m1 + v0)
-            adv_hi = 0.5 * (v0 + s_p1)
-        elif COMP == 0:
-            xm = tl.maximum(ix - 1, 0)
-            xp = tl.minimum(ix, nx - 1)
-            s00 = tl.load(u_ptr + base_uz + xm * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_uz + xp * su_x + iy * su_y + iz * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_uz + xm * su_x + iy * su_y + (iz + 1) * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_uz + xp * su_x + iy * su_y + (iz + 1) * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        else:
-            ym = tl.maximum(iy - 1, 0)
-            yp = tl.minimum(iy, ny - 1)
-            s00 = tl.load(u_ptr + base_uz + ix * su_x + ym * su_y + iz * su_z, mask=mask, other=0.0)
-            s01 = tl.load(u_ptr + base_uz + ix * su_x + yp * su_y + iz * su_z, mask=mask, other=0.0)
-            s10 = tl.load(u_ptr + base_uz + ix * su_x + ym * su_y + (iz + 1) * su_z, mask=mask, other=0.0)
-            s11 = tl.load(u_ptr + base_uz + ix * su_x + yp * su_y + (iz + 1) * su_z, mask=mask, other=0.0)
-            adv_lo = 0.5 * (s00 + s01)
-            adv_hi = 0.5 * (s10 + s11)
-        acc -= _flux_1d(adv_lo, adv_hi, vm2, vm1, v0, vp1, vp2, iz, lz, wind_v, nu_v, MUSCL, OPEN_Z0, OPEN_Z1)
-
+        # Axis j = 0 (x): pass COMP's axis as coord_b when COMP != 0.
+        acc = -_axis_flux(
+            u_ptr,
+            base_b,
+            base_v,
+            v0,
+            ix,
+            iz if COMP == 2 else iy,
+            iy if COMP == 2 else iz,
+            lx,
+            nz if COMP == 2 else ny,
+            su_x,
+            su_z if COMP == 2 else su_y,
+            su_y if COMP == 2 else su_z,
+            su_c,
+            inlet_v,
+            wind_v,
+            nu_v,
+            mask,
+            0,
+            COMP,
+            MUSCL,
+            INLET_X0,
+            INLET_X1,
+            OPEN_X0,
+            OPEN_X1,
+        )
+        # Axis j = 1 (y): pass COMP's axis as coord_b when COMP != 1.
+        acc -= _axis_flux(
+            u_ptr,
+            base_b,
+            base_v,
+            v0,
+            iy,
+            iz if COMP == 2 else ix,
+            ix if COMP == 2 else iz,
+            ly,
+            nz if COMP == 2 else nx,
+            su_y,
+            su_z if COMP == 2 else su_x,
+            su_x if COMP == 2 else su_z,
+            su_c,
+            inlet_v,
+            wind_v,
+            nu_v,
+            mask,
+            1,
+            COMP,
+            MUSCL,
+            INLET_Y0,
+            INLET_Y1,
+            OPEN_Y0,
+            OPEN_Y1,
+        )
+        # Axis j = 2 (z): pass COMP's axis as coord_b when COMP != 2.
+        acc -= _axis_flux(
+            u_ptr,
+            base_b,
+            base_v,
+            v0,
+            iz,
+            iy if COMP == 1 else ix,
+            ix if COMP == 1 else iy,
+            lz,
+            ny if COMP == 1 else nx,
+            su_z,
+            su_y if COMP == 1 else su_x,
+            su_x if COMP == 1 else su_y,
+            su_c,
+            inlet_v,
+            wind_v,
+            nu_v,
+            mask,
+            2,
+            COMP,
+            MUSCL,
+            INLET_Z0,
+            INLET_Z1,
+            OPEN_Z0,
+            OPEN_Z1,
+        )
         tl.store(delta_ptr + base_v + ix * su_x + iy * su_y + iz * su_z, acc, mask=mask)
 
 
@@ -886,6 +837,8 @@ def triton_sample_vec3(
     assert HAS_TRITON
     u_c = u.contiguous()
     b, n_pts, _ = points.shape
+    if points.size(0) != u_c.size(0):
+        raise ValueError(f"Batch mismatch between velocity ({u_c.size(0)}) and points ({points.size(0)}).")
     total = b * n_pts
     out = torch.empty((b, n_pts, 3), device=u.device, dtype=u.dtype)
     block = 256
@@ -921,6 +874,9 @@ def triton_sample_scalar(field: torch.Tensor, points: torch.Tensor, comp: int, *
     assert HAS_TRITON
     b, nx_c, ny_c, nz_c = field.shape
     n_pts = points.size(1)
+    expected = nx_c * ny_c * nz_c
+    if points.size(0) != b or n_pts != expected:
+        raise ValueError(f"triton_sample_scalar expected points shape ({b}, {expected}, 3), got {tuple(points.shape)}.")
     total = b * n_pts
     out = torch.empty((b, nx_c, ny_c, nz_c), device=field.device, dtype=field.dtype)
     block = 256

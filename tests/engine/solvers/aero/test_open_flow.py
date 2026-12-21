@@ -268,10 +268,42 @@ def test_jet_and_suction_transport_consistency():
     for transport in ("particles", "flowmap"):
         assert abs(suction_center[transport] - suction_center["muscl"]) < 0.15
 
+    # Overlapping oblique jet + suction must also agree across conservative and Lagrangian transports.
+    oblique_jet = AirSource(kind="jet", center=(-0.02, 0.0, 0.0), direction=(1.0, 1.0, 0.0), radius=0.04, speed=2.0)
+    pair_sink = AirSource(kind="suction", center=(0.02, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.04, speed=1.5)
+    pair_norms = {}
+    for transport in ("donor", "muscl", "particles", "flowmap"):
+        g = MACGrid(
+            AeroOptions(
+                resolution=(14, 10, 10),
+                spacing=0.02,
+                origin=(-0.14, -0.10, -0.10),
+                boundaries=("open",) * 6,
+                sources=(oblique_jet, pair_sink),
+                transport=transport,
+            ),
+            1,
+            device="cpu",
+            dtype=torch.float64,
+        )
+        for _ in range(15):
+            g.commit(g.advance(0.005))
+        assert (g.divergence(g.velocity) - g.target_divergence).abs().max() < 1e-10
+        pair_norms[transport] = float(g.velocity.norm())
+    for transport in ("particles", "flowmap"):
+        assert abs(pair_norms[transport] - pair_norms["muscl"]) / pair_norms["muscl"] < 0.15
+
 
 @pytest.mark.parametrize("transport", ["donor", "muscl"])
+@pytest.mark.parametrize(
+    "boundaries,inlet_velocity",
+    [
+        (("inlet", "open", "open", "inlet", "inlet", "wall"), (1.2, -0.3, 0.4)),
+        (("open", "inlet", "inlet", "wall", "open", "inlet"), (-1.1, 0.5, -0.3)),
+    ],
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_triton_open_transport_matches_torch(transport, dtype):
+def test_triton_open_transport_matches_torch(transport, boundaries, inlet_velocity, dtype):
     from eden.engine.solvers.aero._triton import HAS_TRITON, triton_open_transport
 
     if not (HAS_TRITON and torch.cuda.is_available()):
@@ -280,8 +312,8 @@ def test_triton_open_transport_matches_torch(transport, dtype):
         resolution=(12, 10, 9),
         spacing=0.02,
         origin=(-0.12, -0.10, -0.09),
-        boundaries=("inlet", "open", "open", "wall", "wall", "open"),
-        inlet_velocity=(1.2, 0.3, -0.2),
+        boundaries=boundaries,
+        inlet_velocity=inlet_velocity,
         wind=(0.4, -0.1, 0.2),
         viscosity=2e-3,
         transport=transport,

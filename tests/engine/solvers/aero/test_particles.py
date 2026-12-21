@@ -173,14 +173,20 @@ def test_particles_and_centroid_float32():
     torch.testing.assert_close(w - v, impulse * inv.unsqueeze(-1), atol=1e-5, rtol=1e-5)
 
 
-@pytest.mark.parametrize("boundaries", [None, ("inlet", "open", "open", "wall", "wall", "open")])
+@pytest.mark.parametrize(
+    "boundaries,inlet",
+    [
+        (None, (0.0, 0.0, 0.0)),
+        (("inlet", "open", "open", "inlet", "inlet", "wall"), (1.1, -0.3, 0.2)),
+        (("open", "inlet", "inlet", "wall", "open", "inlet"), (-0.8, 0.4, -0.5)),
+    ],
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_triton_deposit_and_diffuse_match_torch(boundaries, dtype):
+def test_triton_deposit_and_diffuse_match_torch(boundaries, inlet, dtype):
     from eden.engine.solvers.aero._triton import HAS_TRITON, triton_deposit, triton_diffuse
 
     if not (HAS_TRITON and torch.cuda.is_available()):
         pytest.skip("CUDA Triton required")
-    inlet = (1.1, -0.3, 0.2) if boundaries is not None else (0.0, 0.0, 0.0)
     opts = AeroOptions(
         resolution=(12, 10, 9),
         spacing=0.02,
@@ -203,7 +209,8 @@ def test_triton_deposit_and_diffuse_match_torch(boundaries, dtype):
     for i in range(3):
         f_cpu = g_cpu.particles.component(u_cpu, i)
         f_cuda = g_cuda.particles.component(u_cuda, i)
-        delta_cpu = torch.randn((3, f_cpu[0].numel(), 3), dtype=dtype, generator=gen) * 0.4
+        # Multi-cell positive and negative displacements exercise boundary exits and periodic wrap.
+        delta_cpu = torch.randn((3, f_cpu[0].numel(), 3), dtype=dtype, generator=gen) * 2.2
         mass_ref, res_ref = g_cpu.particles._deposit_torch(f_cpu, delta_cpu, i)
         inlet_val = g_cuda.box.inlet[i] if g_cuda.box is not None else 0.0
         mass_tri, mom_tri = triton_deposit(
@@ -258,3 +265,46 @@ def test_triton_full_transport_matches_cpu(transport, boundaries, dtype):
     atol = 1e-11 if dtype == torch.float64 else 1e-4
     rtol = 1e-11 if dtype == torch.float64 else 1e-4
     torch.testing.assert_close(g_cuda.velocity.cpu(), g_cpu.velocity, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("boundaries", [None, ("open",) * 6])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_triton_nonfinite_and_huge_finite_displacements_safe(boundaries, dtype):
+    from eden.engine.solvers.aero._triton import HAS_TRITON, triton_deposit, triton_sample_scalar
+
+    if not (HAS_TRITON and torch.cuda.is_available()):
+        pytest.skip("CUDA Triton required")
+    opts = AeroOptions(
+        resolution=(8, 8, 8),
+        spacing=0.05,
+        origin=(0.0, 0.0, 0.0),
+        boundaries=boundaries,
+        transport="particles",
+        max_subcycles=1,
+    )
+    g = MACGrid(opts, 2, device="cuda", dtype=dtype)
+    assert g.particles is not None
+    f = g.particles.component(g.velocity, 0)
+    n = f[0].numel()
+    # Huge finite displacements (> 2^23 in FP32) plus NaN/+-Inf must never trigger GPU illegal memory access.
+    delta = torch.zeros((2, n, 3), device="cuda", dtype=dtype)
+    delta[0, 0, :] = 1e10
+    delta[0, 1, :] = -1e10
+    delta[1, 0, :] = float("nan")
+    delta[1, 1, :] = float("inf")
+    mass, mom = triton_deposit(
+        f,
+        delta,
+        periodic=boundaries is None,
+        inlet_flags=g.particles._inlet_flags,
+        inlet_val=0.0,
+    )
+    torch.cuda.synchronize()
+    assert mass.shape == f.shape and mom.shape == f.shape
+    with pytest.raises(ValueError, match="points shape"):
+        triton_sample_scalar(f, torch.zeros((2, 3, 3), device="cuda", dtype=dtype), 0, periodic=boundaries is None)
+    for bad in (float("nan"), float("inf")):
+        g.reset(slice(None))
+        g.velocity[0, 0, 1, 1, 1] = bad
+        with pytest.raises(FloatingPointError, match="Nonfinite"):
+            g.advance(0.002)

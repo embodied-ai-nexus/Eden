@@ -51,7 +51,6 @@ class OpenBox:
             spectrum = term if spectrum is None else spectrum + term
         assert spectrum is not None
         self.basis_t: list[torch.Tensor] = [q.T.contiguous() for q in self.basis]
-        self.inverse = torch.div(self.dx**2, spectrum).to(like)
         self.inv_spectrum = torch.div(1.0, spectrum).to(like)
         self._fixed_mask = ~self.free
         self.open_lo = tuple(self.faces[2 * i] == "open" for i in range(3))
@@ -72,7 +71,7 @@ class OpenBox:
 
     def _apply_pressure_inplace(self, result: torch.Tensor, target: torch.Tensor | float | None) -> torch.Tensor:
         p = self._raw_divergence(result)
-        if target is not None:
+        if target is not None and not (isinstance(target, (int, float)) and target == 0):
             p = p - target * self.dx
         b, nx, ny, nz = p.shape
         q0, q1, q2 = self.basis
