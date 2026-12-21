@@ -2,7 +2,7 @@
 
 import torch
 
-from eden.engine.solvers.aero._triton import can_use_triton, triton_open_transport
+from eden.engine.solvers.aero._kernels import can_use_quadrants, qd_open_transport
 from eden.engine.solvers.aero.options import AeroOptions, Face
 
 
@@ -120,10 +120,11 @@ class OpenBox:
 
     def transport(self, u: torch.Tensor, nu: float) -> torch.Tensor:
         """Conservative momentum fluxes. Extend outflow with zero gradient, prescribe inflow."""
-        if can_use_triton(u):
-            return triton_open_transport(
-                u, self.size, self.faces, self.inlet, self.wind, nu / self.dx, muscl=self.muscl
-            )
+        if can_use_quadrants(u):
+            return qd_open_transport(u, self.size, self.faces, self.inlet, self.wind, nu / self.dx, muscl=self.muscl)
+        return self._transport_torch(u, nu)
+
+    def _transport_torch(self, u: torch.Tensor, nu: float) -> torch.Tensor:
         delta = torch.zeros_like(u)
         for i in range(3):
             v = self.component(u, i)

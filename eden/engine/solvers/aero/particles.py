@@ -8,13 +8,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from eden.engine.solvers.aero._triton import (
-    can_use_triton,
-    triton_advect_deposit,
-    triton_deposit,
-    triton_diffuse,
-    triton_sample_scalar,
-    triton_sample_vec3,
+from eden.engine.solvers.aero._kernels import (
+    can_use_quadrants,
+    qd_advect_deposit,
+    qd_deposit,
+    qd_diffuse,
+    qd_sample_scalar,
+    qd_sample_vec3,
 )
 from eden.engine.solvers.aero.boundaries import limited_slope
 
@@ -127,9 +127,9 @@ class FaceParticles:
     def deposit(
         self, field: torch.Tensor, delta: torch.Tensor, i: int, diffusion: torch.Tensor | float
     ) -> torch.Tensor:
-        if can_use_triton(field):
+        if can_use_quadrants(field):
             inlet_val = self.box.inlet[i] if self.box is not None else 0.0
-            mass_grid, momentum_grid = triton_deposit(
+            mass_grid, momentum_grid = qd_deposit(
                 field,
                 delta,
                 periodic=self.box is None,
@@ -209,9 +209,9 @@ class FaceParticles:
     def _diffuse(self, field: torch.Tensor, i: int, diffusion: torch.Tensor | float) -> torch.Tensor:
         if isinstance(diffusion, (int, float)) and diffusion == 0:
             return field
-        if can_use_triton(field):
+        if can_use_quadrants(field):
             inlet_val = self.box.inlet[i] if self.box is not None else 0.0
-            return triton_diffuse(
+            return qd_diffuse(
                 field,
                 diffusion,
                 periodic=self.box is None,
@@ -230,13 +230,13 @@ class FaceParticles:
             fields = [F.pad(x, (self.halo,) * 6, mode="circular") for x in fields]
         return fields
 
-    def _advect_triton(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
+    def _advect_qd(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
         diffusion: torch.Tensor | float = courant.view(-1, 1, 1, 1) * nu_over_dx if nu_over_dx else 0.0
         out = torch.zeros_like(u)
         periodic = self.box is None
         for i in range(3):
             inlet_val = self.box.inlet[i] if self.box is not None else 0.0
-            mass_grid, momentum_grid = triton_advect_deposit(
+            mass_grid, momentum_grid = qd_advect_deposit(
                 u,
                 courant,
                 i,
@@ -252,8 +252,8 @@ class FaceParticles:
     def _advect(
         self, u: torch.Tensor, fields: list[torch.Tensor], courant: torch.Tensor, nu_over_dx: float
     ) -> torch.Tensor:
-        if can_use_triton(u):
-            return self._advect_triton(u, courant, nu_over_dx)
+        if can_use_quadrants(u):
+            return self._advect_qd(u, courant, nu_over_dx)
         start = self.seeds.expand(u.size(0), -1, -1)
         scale = courant.view(-1, 1, 1)
         mid = start + 0.5 * scale * self.sample(fields, start)
@@ -265,8 +265,8 @@ class FaceParticles:
         return out
 
     def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
-        if can_use_triton(u):
-            return self._advect_triton(u, courant, nu_over_dx)
+        if can_use_quadrants(u):
+            return self._advect_qd(u, courant, nu_over_dx)
         return self._advect(u, self._fields(u), courant, nu_over_dx)
 
 
@@ -317,23 +317,22 @@ class FlowMaps(FaceParticles):
         displacement = torch.where(continuing[:, None, None], old, 0.0)
         points = self.seeds + displacement
         scale = courant.reshape(-1, 1, 1)
-        use_triton = can_use_triton(u)
-        if use_triton:
+        if can_use_quadrants(u):
             periodic = self.box is None
-            mid = points + 0.5 * scale * triton_sample_vec3(u, points, self._resolution, periodic=periodic)
-            traced = displacement + scale * triton_sample_vec3(u, mid, self._resolution, periodic=periodic)
+            mid = points + 0.5 * scale * qd_sample_vec3(u, points, self._resolution, periodic=periodic)
+            traced = displacement + scale * qd_sample_vec3(u, mid, self._resolution, periodic=periodic)
             diff_u = u - last
             carried = torch.zeros_like(u)
             deposit = torch.zeros_like(u)
             for j, (pos, delta) in enumerate(zip(points.split(self.counts, 1), traced.split(self.counts, 1))):
                 v = self.component(u, j)
-                change = triton_sample_scalar(self.component(diff_u, j), pos, j, periodic=periodic)
+                change = qd_sample_scalar(self.component(diff_u, j), pos, j, periodic=periodic)
                 value = torch.where(continuing[:, None, None, None], self.component(reference, j) + change, v)
                 self.component(carried, j).copy_(value)
                 self.component(deposit, j).copy_(self.deposit(value, delta, j, 0.0))
             del diff_u, points, mid
             # Blend with freshly seeded carriers to fill holes and limit distortion.
-            fresh = self._advect_triton(u, courant, 0.0)
+            fresh = self._advect_qd(u, courant, 0.0)
         else:
             fields = self._fields(u)
             mid = points + 0.5 * scale * self.sample(fields, points)

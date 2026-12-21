@@ -303,11 +303,12 @@ def test_jet_and_suction_transport_consistency():
     ],
 )
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_triton_open_transport_matches_torch(transport, boundaries, inlet_velocity, dtype):
-    from eden.engine.solvers.aero._triton import HAS_TRITON, triton_open_transport
+def test_quadrants_open_transport_matches_torch(transport, boundaries, inlet_velocity, dtype):
+    from eden.engine.solvers.aero._kernels import can_use_quadrants, qd_open_transport
 
-    if not (HAS_TRITON and torch.cuda.is_available()):
-        pytest.skip("CUDA Triton required")
+    device = "cuda" if torch.cuda.is_available() and can_use_quadrants(torch.empty(0, device="cuda")) else "cpu"
+    if not can_use_quadrants(torch.empty(0, device=device, dtype=dtype)):
+        pytest.skip("Quadrants not initialized on a matching device")
     opts = AeroOptions(
         resolution=(12, 10, 9),
         spacing=0.02,
@@ -318,20 +319,19 @@ def test_triton_open_transport_matches_torch(transport, boundaries, inlet_veloci
         viscosity=2e-3,
         transport=transport,
     )
-    g_cuda = MACGrid(opts, 3, device="cuda", dtype=dtype)
-    g_cpu = MACGrid(opts, 3, device="cpu", dtype=dtype)
-    u_cpu = torch.randn(g_cpu.velocity.shape, dtype=dtype, generator=torch.Generator().manual_seed(42))
-    assert g_cuda.box is not None and g_cpu.box is not None
-    expected = g_cpu.box.transport(u_cpu, opts.viscosity)
-    actual = triton_open_transport(
-        u_cpu.cuda(),
-        g_cuda.box.size,
-        g_cuda.box.faces,
-        g_cuda.box.inlet,
-        g_cuda.box.wind,
+    g = MACGrid(opts, 3, device=device, dtype=dtype)
+    u = torch.randn(g.velocity.shape, dtype=dtype, generator=torch.Generator().manual_seed(42)).to(device)
+    assert g.box is not None
+    expected = g.box._transport_torch(u, opts.viscosity)
+    actual = qd_open_transport(
+        u,
+        g.box.size,
+        g.box.faces,
+        g.box.inlet,
+        g.box.wind,
         opts.viscosity / opts.spacing,
-        muscl=g_cuda.box.muscl,
-    ).cpu()
+        muscl=g.box.muscl,
+    )
     atol = 1e-12 if dtype == torch.float64 else 1e-5
     rtol = 1e-12 if dtype == torch.float64 else 1e-5
     torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
