@@ -182,7 +182,7 @@ class MACGrid:
             raise ValueError(f"Expected positive finite air timestep, got {dt}")
         u = torch.where(self.box.mask, self.velocity, 0) if self.box is not None else self.velocity
         if self.tree is not None:
-            self.tree.protect(self.options.origin, surfaces)
+            self.tree.protect(self._origin, surfaces)
         if self.maps is not None:
             self.maps.pending = self.maps.state
         nu = self.options.viscosity

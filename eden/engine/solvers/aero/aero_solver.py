@@ -202,7 +202,8 @@ class AeroSolver:
         normals, normals_ok = self._compute_normals(position)
         inv_mass = (~fixed).to(velocity.dtype) / self.mass
         rigid = (*self.rigid.gather(), None) if self.rigid is not None else None
-        surfaces = (position,) if rigid is None else (position, rigid[0])
+        shell_surfaces = position.split([s.n_vertices for s in self.shells], dim=1)
+        surfaces = shell_surfaces if rigid is None else (*shell_surfaces, *self.rigid.surface_groups(rigid[0]))
         predicted, finite, cfl_ok = self.grid._advance(dt, surfaces)
         air, projected, impulse, slip, velocities, ok, max_slip, in_bounds, sample_points = self._project_unchecked(
             predicted, position, velocity, normals, inv_mass, rigid, normals_ok=normals_ok, finite=finite, cfl_ok=cfl_ok
@@ -234,7 +235,8 @@ class AeroSolver:
 
             points, directions, blocks = self.rigid.gather()
             rigid = (points, directions, blocks, _prepare_bodies(blocks))
-        predicted, finite, cfl_ok = self.grid._advance(dt, surfaces if rigid is None else (*surfaces, rigid[0]))
+        all_surfaces = surfaces if rigid is None else (*surfaces, *self.rigid.surface_groups(rigid[0]))
+        predicted, finite, cfl_ok = self.grid._advance(dt, all_surfaces)
         free_mask = (~fixed).to(predicted.dtype)
         free_vec = free_mask.unsqueeze(-1)
         mobility = free_mask / self.mass

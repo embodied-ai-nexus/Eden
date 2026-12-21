@@ -2523,9 +2523,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
 
         try:
-            surfaces = ()
+            surfaces: tuple[torch.Tensor, ...] = ()
             if self.aero.grid.tree is not None:
-                surfaces = (qd_to_torch(state.verts_pos, transpose=True, copy=True),)
+                verts = qd_to_torch(state.verts_pos, transpose=True, copy=True)
+                surfaces = tuple(verts[:, e.v_start : e.v_end] for e in self.aero.shells)
             self.aero.solve_strong(self.substep_dt, fixed, solve_shell, surfaces)
         except Exception:
             kernel_shell_restart(torch.ones_like(self.aero.sweeps), self.mochi_state, state, self.rigid_config, True)
@@ -2674,6 +2675,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
             if origin != grid.options.origin:
                 grid.options = grid.options.model_copy(update={"origin": origin})
+            if grid.maps is not None:
+                grid.maps.pending = None
         self._external_state_dirty_mask[tensor_to_array(envs_idx)] = False
         self._is_contacts_recorded = False
 

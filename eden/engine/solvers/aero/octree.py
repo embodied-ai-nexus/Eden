@@ -1,7 +1,13 @@
 """Adaptive octree finite-volume projection with a finest-grid MAC interface."""
 
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
 import torch
 from torch.nn import functional as F
+
+if TYPE_CHECKING:
+    from eden.engine.solvers.aero.air import MACGrid
 
 
 class Octree:
@@ -12,31 +18,43 @@ class Octree:
     most one level. No padding cells take part in the pressure solve.
     """
 
-    def __init__(self, grid):
+    def __init__(self, grid: "MACGrid") -> None:
         if grid.box is None or grid.options.sources or "inlet" in grid.box.faces:
-            raise ValueError("Octree projection requires a finite open/wall box without sources.")
+            raise ValueError(
+                f"Octree projection requires a finite open/wall box without sources, got "
+                f"boundaries={grid.options.boundaries}, sources={len(grid.options.sources)}."
+            )
         self.box = grid.box
         self.threshold = grid.options.octree_threshold
         self.shape = self.box.size
         self.depth = min(grid.options.octree_depth, min(self.shape).bit_length() - 1)
         self.coords = torch.meshgrid(*(torch.arange(n, device=grid.velocity.device) for n in self.shape), indexing="ij")
-        self.counts = []
+        self.counts: list[int] = []
+        self.protected: torch.Tensor | None = None
 
-        self.protected = None
-
-    def protect(self, origin, surfaces):
+    def protect(self, origin: torch.Tensor | Sequence[float], surfaces: Iterable[torch.Tensor]) -> None:
         """Retain full resolution over moving bodies, including the interpolation stencil."""
         self.protected = None
+        origin_tensor: torch.Tensor | None = origin if isinstance(origin, torch.Tensor) else None
         for points in surfaces:
-            coords = (points - points.new_tensor(origin)) / self.box.dx
+            if points.shape[1] == 0:
+                continue
+            ref = (
+                origin_tensor.to(device=points.device, dtype=points.dtype)
+                if origin_tensor is not None
+                else points.new_tensor(origin)
+            )
+            coords = (points - ref) / self.box.dx
             lo = coords.amin(1) - 4
             hi = coords.amax(1) + 4
-            inside = True
+            inside: torch.Tensor | None = None
             for i, c in enumerate(self.coords):
-                inside = inside & (c + 1 > lo[:, i, None, None, None]) & (c < hi[:, i, None, None, None])
+                slab = (c + 1 > lo[:, i, None, None, None]) & (c < hi[:, i, None, None, None])
+                inside = slab if inside is None else inside & slab
+            assert inside is not None
             self.protected = inside if self.protected is None else self.protected | inside
 
-    def partition(self, u):
+    def partition(self, u: torch.Tensor) -> torch.Tensor:
         # Include both bounding faces of every component in the error indicator.
         fields = []
         for i, n in enumerate(self.shape):
@@ -61,7 +79,7 @@ class Octree:
             region.masked_fill_(merge, size)
         return width
 
-    def project(self, u):
+    def project(self, u: torch.Tensor) -> torch.Tensor:
         u = torch.where(self.box.free, u, 0)
         widths = self.partition(u)
         result = torch.zeros_like(u)
@@ -70,7 +88,7 @@ class Octree:
             self._solve(u[b : b + 1], result[b : b + 1], w)
         return result
 
-    def _solve(self, u, out, w):
+    def _solve(self, u: torch.Tensor, out: torch.Tensor, w: torch.Tensor) -> None:
         x, y, z = (coord - coord % w for coord in self.coords)
         corner = (x * self.shape[1] + y) * self.shape[2] + z
         starts = corner.flatten() == torch.arange(w.numel(), device=w.device)
@@ -100,10 +118,10 @@ class Octree:
         distance = torch.where((a == n) | (b == n), area.sqrt(), (sizes[a] + sizes[b]) * 0.5)
         weight = free.to(u.dtype) / distance
 
-        def divergence(v):
+        def divergence(v: torch.Tensor) -> torch.Tensor:
             return v.new_zeros(n + 1).scatter_add_(0, a, v).scatter_add_(0, b, -v)[:n]
 
-        def gradient(p):
+        def gradient(p: torch.Tensor) -> torch.Tensor:
             p = F.pad(p, (0, 1))
             return weight * (p[a] - p[b])
 
@@ -117,7 +135,8 @@ class Octree:
         target = rho * (1e-12 if u.dtype == torch.float64 else 1e-8)
         tiny = torch.finfo(u.dtype).tiny
         for k in range(2 * sum(self.shape)):
-            if k % 8 == 0 and rho <= target:
+            # Using `not (rho > target)` exits immediately on convergence AND on NaN.
+            if k % 8 == 0 and not (rho > target):
                 break
             q = divergence(gradient(d))
             alpha = rho / (d @ q).clamp_min(tiny)

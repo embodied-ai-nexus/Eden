@@ -1,8 +1,10 @@
 """Remeshed particle transport on staggered velocity lattices."""
 
 import itertools
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -107,7 +109,7 @@ class FaceParticles:
             indices = (self.faces[i] + wrapped).long().unsqueeze(2) + self.corners
             indices = indices % size
         else:
-            clamped = base.clamp(min=-size_f, max=size_f)
+            clamped = base.clamp(min=-size_f - 1, max=size_f)
             indices = (self.faces[i] + clamped).long().unsqueeze(2) + self.corners
             weights = weights * ((indices >= 0) & (indices < size)).all(-1)
             indices = torch.minimum(indices.clamp_min(0), size - 1)
@@ -125,13 +127,16 @@ class FaceParticles:
             kept = mass.reshape_as(field).clamp_max(1)
             blended = result * kept + self.inflow_values[i] * (1 - kept)
             result = torch.where(self.inflow_masks[i], blended, result)
-        if not isinstance(diffusion, (int, float)) or diffusion != 0:
-            laplacian = torch.zeros_like(result)
-            for axis in range(1, 4):
-                lo, hi = self._neighbors(result, i, axis)
-                laplacian += (hi - result) - (result - lo)
-            result = result + diffusion * laplacian
-        return result
+        return self._diffuse(result, i, diffusion)
+
+    def _diffuse(self, field: torch.Tensor, i: int, diffusion: torch.Tensor | float) -> torch.Tensor:
+        if isinstance(diffusion, (int, float)) and diffusion == 0:
+            return field
+        laplacian = torch.zeros_like(field)
+        for axis in range(1, 4):
+            lo, hi = self._neighbors(field, i, axis)
+            laplacian += (hi - field) - (field - lo)
+        return field + diffusion * laplacian
 
     def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
         fields = [self.component(u, i)[:, None] for i in range(3)]
@@ -168,12 +173,13 @@ class FlowMaps(FaceParticles):
         )
         self.pending: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
-    def reset(self, idx) -> None:
+    def reset(self, idx: object) -> None:
         self.pending = None
         for field in self.state:
             field[idx] = 0
 
-    def shift(self, shift) -> None:
+    def shift(self, shift: Sequence[int] | np.ndarray) -> None:
+        self.pending = None
         if not any(shift):
             return
         # Reindex reference lattice and particle histories in the moving window.
@@ -227,13 +233,10 @@ class FlowMaps(FaceParticles):
             torch.where(active.view(-1, 1, 1, 1, 1), next_state[2], self.pending[2]),
             torch.where(active, next_state[3], self.pending[3]),
         )
-        out = mapped.clone()
+        if not nu_over_dx:
+            return mapped
+        diffusion = courant.view(-1, 1, 1, 1) * nu_over_dx
+        out = torch.zeros_like(mapped)
         for j in range(3):
-            field = self.component(u, j)
-            for axis in range(1, 4):
-                lo, hi = field.roll(1, axis), field.roll(-1, axis)
-                if self.box is not None:
-                    lo.select(axis, 0).copy_(field.select(axis, 0))
-                    hi.select(axis, -1).copy_(field.select(axis, -1))
-                self.component(out, j).add_(courant[:, 0] * nu_over_dx * (lo + hi - 2 * field))
+            self.component(out, j).copy_(self._diffuse(self.component(mapped, j), j, diffusion))
         return out

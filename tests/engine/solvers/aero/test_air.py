@@ -147,7 +147,7 @@ def test_fixed_iteration_and_single_subcycle_parity():
         grid_fixed.advance(0.001)
 
 
-@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
 @pytest.mark.parametrize("kernel", ["linear", "peskin3"])
 @pytest.mark.parametrize(
     "boundaries,inlet",

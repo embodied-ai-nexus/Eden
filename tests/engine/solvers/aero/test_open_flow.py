@@ -18,7 +18,7 @@ def grid(boundaries=OPEN, batch=2, dtype=torch.float64, **kw):
     return MACGrid(options, batch, device="cpu", dtype=dtype)
 
 
-@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
 @pytest.mark.parametrize("face", range(6))
 def test_uniform_inlet(transport, face):
     faces = ["wall"] * 6
@@ -33,7 +33,7 @@ def test_uniform_inlet(transport, face):
     assert g.divergence(u).abs().max() < 1e-11
 
 
-@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
 def test_oblique_inlet_with_viscosity(transport):
     g = grid(
         ("inlet", "open", "open", "open", "wall", "wall"),
@@ -48,7 +48,7 @@ def test_oblique_inlet_with_viscosity(transport):
     assert g.divergence(u).abs().max() < 1e-12
 
 
-@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
 def test_wind_tunnel_oblique_inlet_startup(transport):
     g = grid(
         ("inlet", "open", "wall", "wall", "wall", "wall"),
@@ -58,10 +58,11 @@ def test_wind_tunnel_oblique_inlet_startup(transport):
         transport=transport,
     )
     # Tangential inlet momentum must enter the tunnel even when starting from still air.
-    u = g.advance(0.04)
-    uy = g.box.component(u, 1)
+    for _ in range(2):
+        g.commit(g.advance(0.02))
+    uy = g.box.component(g.velocity, 1)
     assert uy[:, 0].mean() > 0.2
-    assert g.divergence(u).abs().max() < 1e-11
+    assert g.divergence(g.velocity).abs().max() < 1e-11
 
 
 def test_no_wrap_and_impulse_projection():
@@ -162,7 +163,7 @@ def test_float32_open_box_and_padding_isolation():
     assert g.divergence(air).abs().max() < 1e-5
 
 
-@pytest.mark.parametrize("transport", ["donor", "muscl", "particles"])
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
 def test_moving_and_paired_sources_and_validation(transport):
     jet = AirSource(kind="jet", center=(-0.05, 0, 0), radius=0.03, speed=1)
     sink = AirSource(kind="suction", center=(0.05, 0, 0), radius=0.03, speed=1)

@@ -77,9 +77,32 @@ def test_fully_refined_pressure_matches_mac_on_odd_box():
     torch.testing.assert_close(projected, g.project(u), atol=1e-5, rtol=1e-5)
 
 
-def test_tree_requires_open_box():
+def test_tree_and_map_steps_validation():
+    from eden.engine.solvers.aero import AirSource
+
     with pytest.raises(ValueError, match="finite"):
-        grid(octree_depth=1)
+        AeroOptions(octree_depth=1)
+    with pytest.raises(ValueError, match="inlet"):
+        AeroOptions(
+            octree_depth=1,
+            boundaries=("inlet", "open", "wall", "wall", "wall", "wall"),
+            inlet_velocity=(1.0, 0.0, 0.0),
+        )
+    src = AirSource(kind="fan", center=(0.0, 0.0, 0.0), radius=0.05, speed=1.0)
+    with pytest.raises(ValueError, match="sources"):
+        AeroOptions(
+            resolution=(8, 8, 8),
+            spacing=0.05,
+            origin=(-0.2, -0.2, -0.2),
+            octree_depth=1,
+            boundaries=("open",) * 6,
+            sources=(src,),
+        )
+    with pytest.raises(ValueError, match="map_steps"):
+        AeroOptions(transport="donor", map_steps=4)
+    g = grid(octree_depth=1, boundaries=("open",) * 6, origin=(-8.0, -8.0, -8.0))
+    with pytest.raises(ValueError, match="sources"):
+        g.set_sources((AirSource(kind="fan", center=(0.0, 0.0, 0.0), radius=1.0, speed=1.0),))
 
 
 def test_uniform_flow_and_hanging_face_conservation():
@@ -107,3 +130,116 @@ def test_quiet_interface_stays_refined_and_tracks_body():
     assert w[1, -1, -1, -1] == 1
     g.advance(0.01)
     assert g.tree.counts == [8, 8]
+
+
+def test_flowmap_recenter_and_moving_patch():
+    from eden.engine.solvers.aero.refinement import MovingPatch
+
+    g = grid(resolution=(12, 12, 12), spacing=0.02, origin=(0.0, 0.0, 0.0), boundaries=("open",) * 6)
+    g.velocity[0, 0, 5:8, 5:8, 5:8] = 0.4
+    g.velocity.copy_(g.project(g.velocity))
+    g.commit(g.advance(0.01))
+    assert g.maps.state[-1].item() == 1
+    # Uncommitted advance followed by recenter must clear pending so commit cannot restore stale history.
+    g.advance(0.01)
+    g.recenter((0.14, 0.12, 0.12))
+    assert g.maps.pending is None
+    assert g.options.origin[0] == pytest.approx(0.02)
+    g.commit(g.velocity)
+    assert g.maps.state[-1].item() == 1
+
+    patch = MovingPatch(g)
+    g.commit(g.advance(0.01))
+    patch.sync((0.18, 0.12, 0.12), 0.01)
+    assert patch.coarse.maps.state[-1].item() == 1
+    assert g.maps.pending is None
+    for level in (g, patch.coarse):
+        assert torch.isfinite(level.velocity).all()
+        assert level.divergence(level.velocity).abs().max() < 1e-10
+
+
+def test_flowmap_and_octree_float32_nonfinite_and_empty_surface():
+    opts = AeroOptions(
+        resolution=(12, 12, 12),
+        spacing=0.05,
+        origin=(0.0, 0.0, 0.0),
+        transport="flowmap",
+        octree_depth=2,
+        boundaries=("open",) * 6,
+    )
+    g = MACGrid(opts, 2, device="cpu", dtype=torch.float32)
+    g.velocity[0, 0, 4:7, 4:7, 4:7] = 0.5
+    g.velocity.copy_(g.project(g.velocity))
+    empty = g.velocity.new_zeros((2, 0, 3))
+    g.commit(g.advance(0.01, (empty,)))
+    assert torch.isfinite(g.velocity).all()
+    assert g.divergence(g.velocity).abs().max() * g.dx < 1e-5
+    g.velocity[0, 0, 2, 2, 2] = float("nan")
+    with pytest.raises(FloatingPointError, match="Nonfinite"):
+        g.advance(0.01)
+
+
+def test_octree_per_body_protection_preserves_coarse_interior():
+    g = grid(1, resolution=(24, 16, 16), spacing=1.0, origin=(0.0, 0.0, 0.0), octree_depth=3, boundaries=("open",) * 6)
+    left_body = g.velocity.new_tensor([[[1.0, 8.0, 8.0]]])
+    right_body = g.velocity.new_tensor([[[22.0, 8.0, 8.0]]])
+    g.advance(0.01, (left_body, right_body))
+    w_separate = g.tree.partition(g.velocity)
+    g.advance(0.01, (torch.cat((left_body, right_body), dim=1),))
+    w_merged = g.tree.partition(g.velocity)
+    # Per-body AABBs leave the gap between the two bodies coarsened while merged AABB refines the middle.
+    assert w_separate[0, 12, 8, 8].item() > 1
+    assert w_merged[0, 12, 8, 8].item() == 1
+
+
+def test_live_mochi_scene_with_octree_and_two_shells():
+    import genesis as gs
+
+    from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
+    from eden.engine.solvers.mochi.materials import Shell
+    from eden.utils.procedural_meshes import grid_sheet_file
+
+    opts = AeroOptions(
+        coupling="strong",
+        coupling_tolerance=5e-4,
+        transport="flowmap",
+        shell_sampling="centroid",
+        octree_depth=2,
+        resolution=(24, 16, 16),
+        spacing=0.025,
+        origin=(-0.3, -0.2, -0.2),
+        boundaries=("open",) * 6,
+        iterations=64,
+        tolerance=1e-5,
+    )
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.002, substeps=1, gravity=(0, 0, 0)),
+        mochi_options=MochiOptions(
+            aero=opts,
+            linesearch_type="armijo",
+            n_newton_iterations=32,
+            newton_abs_tol=0.06,
+            linear_tolerance_strategy="constant",
+        ),
+        show_viewer=False,
+    )
+    sheet_a = scene.add_entity(
+        gs.morphs.Mesh(file=grid_sheet_file((0.08, 0.08), (3, 3)), pos=(-0.20, 0.0, 0.0)),
+        material=Shell(E=5e4, rho=80, thickness=0.001, penalty_coefficient=1e6, collider_type="none"),
+    )
+    sheet_b = scene.add_entity(
+        gs.morphs.Mesh(file=grid_sheet_file((0.08, 0.08), (3, 3)), pos=(0.20, 0.0, 0.0)),
+        material=Shell(E=5e4, rho=80, thickness=0.001, penalty_coefficient=1e6, collider_type="none"),
+    )
+    try:
+        scene.build(n_envs=1)
+        aero = scene.mochi_solver.aero
+        sheet_a.set_velocity([[0.0, 0.0, 0.2]])
+        sheet_b.set_velocity([[0.0, 0.0, -0.2]])
+        scene.step()
+        assert aero.grid.tree.counts[0] < 24 * 16 * 16
+        assert aero.grid.maps.state[-1].item() >= 1
+        assert aero.grid.divergence(aero.grid.velocity).abs().max() * aero.grid.dx < 1e-5
+        assert aero.residual.item() <= opts.coupling_tolerance
+    finally:
+        scene.destroy()
