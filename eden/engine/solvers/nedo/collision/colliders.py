@@ -46,7 +46,6 @@ from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 from genesis.utils.geom import qd_inv_quat, qd_transform_by_quat_fast, qd_transform_by_trans_quat_fast
 from genesis.utils.sdf import func_box_sdf_and_grad
 
-from eden.engine.solvers.nedo.collision.rigid_pairs import func_cross
 from eden.engine.solvers.nedo.data import (
     BODIES,
     PARTICLE_FLAG_ACTIVE,
@@ -65,6 +64,8 @@ from eden.engine.solvers.nedo.forces import (
 )
 from eden.engine.solvers.nedo.options import NedoColliderContact
 from eden.engine.solvers.nedo.rigid_geom import (
+    func_cross,
+    func_length,
     func_quat_rotate,
     func_tf_multiply,
     func_tf_point,
@@ -207,20 +208,6 @@ class BodyContactConfig(Config):
     capsule: int = int(gs.GEOM_TYPE.CAPSULE)
     cylinder: int = int(gs.GEOM_TYPE.CYLINDER)
     mesh: int = int(gs.GEOM_TYPE.MESH)
-
-
-# ----------------------------------------------------------------------------------------------------------------
-# Rigid transforms (wxyz quaternions), as Warp computes them
-#
-# Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
-# promote the arithmetic around it to float64.
-# ----------------------------------------------------------------------------------------------------------------
-
-
-@qd.func
-def func_length(v):
-    """Warp's ``length``. ``Vector.norm`` is avoided: at Genesis precision 64 it computes in float64."""
-    return qd.sqrt(v.norm_sqr())
 
 
 # ----------------------------------------------------------------------------------------------------------------
