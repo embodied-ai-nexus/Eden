@@ -60,6 +60,8 @@ class MACGrid:
         laplacian[0, 0, 0] = 1
         self.inverse = self.dx**2 / laplacian
         self.inverse[0, 0, 0] = 0
+        self._inv_laplacian = 1.0 / laplacian
+        self._inv_laplacian[0, 0, 0] = 0
 
     def set_sources(self, sources: Iterable[AirSource]) -> None:
         """Replace actuators for subsequent advances, including moving nozzles."""
@@ -148,15 +150,28 @@ class MACGrid:
         ux, uy, uz = velocity.unbind(1)
         return ((ux.roll(-1, 1) - ux) + (uy.roll(-1, 2) - uy) + (uz.roll(-1, 3) - uz)) / self.dx
 
+    def _project_periodic_inplace(self, velocity: torch.Tensor) -> torch.Tensor:
+        dims = (-3, -2, -1)
+        ux, uy, uz = velocity.unbind(1)
+        raw_div = (ux.roll(-1, 1) - ux) + (uy.roll(-1, 2) - uy) + (uz.roll(-1, 3) - uz)
+        potential = torch.fft.irfftn(
+            torch.fft.rfftn(raw_div, dim=dims) * self._inv_laplacian, s=self.options.resolution, dim=dims
+        )
+        for i in range(3):
+            velocity[:, i].sub_(potential - torch.roll(potential, 1, i + 1))
+        return velocity
+
+    def _project_linear_inplace(self, velocity: torch.Tensor) -> torch.Tensor:
+        """In-place homogeneous impulse projection on a caller-owned scratch grid."""
+        if self.box is not None:
+            return self.box._project_linear_inplace(velocity)
+        return self._project_periodic_inplace(velocity)
+
     def project(self, velocity: torch.Tensor) -> torch.Tensor:
         """Linear projection of impulses. Prescribed velocities have zero increment."""
         if self.box is not None:
             return self.box.project(velocity)
-        dims = (-3, -2, -1)
-        rhs = torch.fft.rfftn(self.divergence(velocity), dim=dims)
-        potential = torch.fft.irfftn(rhs * self.inverse, s=self.options.resolution, dim=dims)
-        gradient = torch.stack([potential - torch.roll(potential, 1, i + 1) for i in range(3)], 1)
-        return velocity - gradient / self.dx
+        return self._project_periodic_inplace(velocity.clone())
 
     def commit(self, velocity: torch.Tensor) -> None:
         self.velocity.copy_(velocity)

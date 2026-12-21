@@ -62,9 +62,12 @@ class Interface:
         samples = u.flatten(2).gather(2, self.idx).view_as(self.weights)
         return (samples * self.weights).sum((1, 3))
 
-    def spread(self, impulse: torch.Tensor) -> torch.Tensor:
+    def spread_into(self, impulse: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
         values = (self.weights * impulse[:, None, :, None]).flatten(2)
-        return values.new_zeros(self.shape).flatten(2).scatter_add_(2, self.idx, values).view(self.shape)
+        return out.zero_().flatten(2).scatter_add_(2, self.idx, values).view(self.shape)
+
+    def spread(self, impulse: torch.Tensor) -> torch.Tensor:
+        return self.spread_into(impulse, impulse.new_empty(self.shape))
 
 
 class ShellMap:
@@ -75,25 +78,33 @@ class ShellMap:
         self.inverse_mass = inverse_mass
         self.faces = faces
         self.diagonal = inverse_mass if faces is None else inverse_mass[:, faces].sum(-1) / 9
+        self._flat_faces: torch.Tensor | None = faces.T.reshape(-1) if faces is not None else None
+        self._vert_buf: torch.Tensor | None = normals.new_empty((*inverse_mass.shape, 3)) if faces is not None else None
 
     def speed(self, v: torch.Tensor) -> torch.Tensor:
         if self.faces is not None:
             v = v[:, self.faces].mean(2)
         return (v * self.normals).sum(-1)
 
-    def impulse(self, x: torch.Tensor) -> torch.Tensor:
+    def _impulse_into(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        assert self._flat_faces is not None
         traction = x.unsqueeze(-1) * self.normals
+        out.zero_()
+        out.index_add_(1, self._flat_faces, traction.repeat(1, 3, 1), alpha=1 / 3)
+        return out
+
+    def impulse(self, x: torch.Tensor) -> torch.Tensor:
         if self.faces is None:
-            return traction
-        result = traction.new_zeros((*self.inverse_mass.shape, 3))
-        for corner in self.faces.T:
-            result.index_add_(1, corner, traction, alpha=1 / 3)
-        return result
+            return x.unsqueeze(-1) * self.normals
+        return self._impulse_into(x, x.new_empty((*self.inverse_mass.shape, 3)))
 
     def mobility(self, x: torch.Tensor) -> torch.Tensor:
         if self.faces is None:
             return self.inverse_mass * x
-        return self.speed(self.inverse_mass.unsqueeze(-1) * self.impulse(x))
+        assert self._vert_buf is not None
+        buf = self._impulse_into(x, self._vert_buf)
+        buf.mul_(self.inverse_mass.unsqueeze(-1))
+        return self.speed(buf)
 
 
 def _exchange(
@@ -152,16 +163,19 @@ def _project_interface(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
     mapping = Interface(grid, points, normals, check_bounds=check_bounds)
     rhs = mapping.sample(air) - normal_speed
-    diagonal = mobility_diagonal + mapping.weights.square().sum((1, 3)) / grid.cell_mass
+    inv_cell_mass = 1.0 / grid.cell_mass
+    inv_diagonal = 1.0 / (mobility_diagonal + mapping.weights.square().sum((1, 3)) * inv_cell_mass)
+    spread_buf = air.new_empty(mapping.shape)
 
-    def fluid(x: torch.Tensor) -> torch.Tensor:
-        return grid.project(mapping.spread(x)) / grid.cell_mass
+    def fluid(y: torch.Tensor) -> torch.Tensor:
+        return grid._project_linear_inplace(mapping.spread_into(y * inv_cell_mass, spread_buf))
 
     x = torch.zeros_like(rhs)
     r = rhs
-    z = r / diagonal
-    p = z
+    z = r * inv_diagonal
+    p = z.clone()
     rz = (r * z).sum(-1, keepdim=True)
+    tiny = torch.finfo(r.dtype).tiny
     # Re-evaluating the true slip from projected velocities adds roundoff.
     tol = grid.options.tolerance * (0.5 if grid.options.coupling == "strong" else 1.0)
     check_interval = grid.options.check_interval
@@ -171,12 +185,13 @@ def _project_interface(
             break
         ap = mobility(p) + mapping.sample(fluid(p))
         denom = (p * ap).sum(-1, keepdim=True)
-        alpha = torch.where(active, rz / denom.clamp_min(torch.finfo(r.dtype).tiny), 0)
-        x = x + alpha * p
-        r = r - alpha * ap
-        z = r / diagonal
+        alpha = torch.where(active, rz / denom.clamp_min(tiny), 0)
+        x.addcmul_(alpha, p)
+        r.addcmul_(alpha, ap, value=-1.0)
+        torch.mul(r, inv_diagonal, out=z)
         new = (r * z).sum(-1, keepdim=True)
-        p = z + torch.where(active, new / rz.clamp_min(torch.finfo(r.dtype).tiny), 0) * p
+        beta = torch.where(active, new / rz.clamp_min(tiny), 0)
+        p.mul_(beta).add_(z)
         rz = new
     updated = air - fluid(x)
     return updated, x, mapping.sample(updated), mapping.in_bounds

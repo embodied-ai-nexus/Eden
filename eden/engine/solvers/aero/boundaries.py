@@ -2,6 +2,7 @@
 
 import torch
 
+from eden.engine.solvers.aero._triton import can_use_triton, triton_open_transport
 from eden.engine.solvers.aero.options import AeroOptions, Face
 
 
@@ -49,39 +50,81 @@ class OpenBox:
             term = values.reshape(shape)
             spectrum = term if spectrum is None else spectrum + term
         assert spectrum is not None
+        self.basis_t: list[torch.Tensor] = [q.T.contiguous() for q in self.basis]
         self.inverse = torch.div(self.dx**2, spectrum).to(like)
+        self.inv_spectrum = torch.div(1.0, spectrum).to(like)
+        self._fixed_mask = ~self.free
+        self.open_lo = tuple(self.faces[2 * i] == "open" for i in range(3))
+        self.open_hi = tuple(self.faces[2 * i + 1] == "open" for i in range(3))
 
     def component(self, u: torch.Tensor, axis: int) -> torch.Tensor:
         nx, ny, nz = self.size
         return u[:, axis, : nx + (axis == 0), : ny + (axis == 1), : nz + (axis == 2)]
 
-    def divergence(self, u: torch.Tensor) -> torch.Tensor:
+    def _raw_divergence(self, u: torch.Tensor) -> torch.Tensor:
         dx_u = self.component(u, 0).diff(dim=1)
         dy_u = self.component(u, 1).diff(dim=2)
         dz_u = self.component(u, 2).diff(dim=3)
-        return (dx_u + dy_u + dz_u) / self.dx
+        return dx_u + dy_u + dz_u
+
+    def divergence(self, u: torch.Tensor) -> torch.Tensor:
+        return self._raw_divergence(u) / self.dx
+
+    def _apply_pressure_inplace(self, result: torch.Tensor, target: torch.Tensor | float | None) -> torch.Tensor:
+        p = self._raw_divergence(result)
+        if target is not None:
+            p = p - target * self.dx
+        b, nx, ny, nz = p.shape
+        q0, q1, q2 = self.basis
+        q0_t, q1_t, q2_t = self.basis_t
+        # Zero-transpose contiguous batched GEMMs across all three axes;
+        # the factors of dx in divergence and gradient cancel dx**2 in inverse.
+        p = p @ q2
+        p = q1_t @ p
+        p = (q0_t @ p.reshape(b, nx, -1)).view(b, nx, ny, nz)
+        p.mul_(self.inv_spectrum)
+        p = (q0 @ p.reshape(b, nx, -1)).view(b, nx, ny, nz)
+        p = q1 @ p
+        p = p @ q2_t
+        # Add discrete pressure gradient directly on free faces (no prepend/append copies).
+        c0 = self.component(result, 0)
+        c0[:, 1:-1].add_(p[:, 1:] - p[:, :-1])
+        if self.open_lo[0]:
+            c0[:, 0].add_(p[:, 0])
+        if self.open_hi[0]:
+            c0[:, -1].sub_(p[:, -1])
+        c1 = self.component(result, 1)
+        c1[:, :, 1:-1].add_(p[:, :, 1:] - p[:, :, :-1])
+        if self.open_lo[1]:
+            c1[:, :, 0].add_(p[:, :, 0])
+        if self.open_hi[1]:
+            c1[:, :, -1].sub_(p[:, :, -1])
+        c2 = self.component(result, 2)
+        c2[:, :, :, 1:-1].add_(p[:, :, :, 1:] - p[:, :, :, :-1])
+        if self.open_lo[2]:
+            c2[:, :, :, 0].add_(p[:, :, :, 0])
+        if self.open_hi[2]:
+            c2[:, :, :, -1].sub_(p[:, :, :, -1])
+        return result
+
+    def _project_linear_inplace(self, u: torch.Tensor) -> torch.Tensor:
+        """In-place homogeneous impulse projection on a caller-owned scratch grid."""
+        u.masked_fill_(self._fixed_mask, 0)
+        return self._apply_pressure_inplace(u, None)
 
     def project(self, u: torch.Tensor, target: torch.Tensor | float | None = None) -> torch.Tensor:
         # target=None is the linear, homogeneous impulse operator used by PCG.
         result = torch.where(self.free, u, 0)
         if target is not None:
-            result += self.fixed
-        p = self.divergence(result)
-        if target is not None:
-            p = p - target
-        for i, q in enumerate(self.basis):
-            p = (p.transpose(i + 1, -1) @ q).transpose(i + 1, -1)
-        p *= self.inverse
-        for i, q in enumerate(self.basis):
-            p = (p.transpose(i + 1, -1) @ q.T).transpose(i + 1, -1)
-        for i in range(3):
-            edge = torch.zeros_like(p.narrow(i + 1, 0, 1))
-            gradient = torch.diff(p, dim=i + 1, prepend=edge, append=edge) / self.dx
-            self.component(result, i).add_(gradient * self.component(self.free, i))
-        return result
+            result.add_(self.fixed)
+        return self._apply_pressure_inplace(result, target)
 
     def transport(self, u: torch.Tensor, nu: float) -> torch.Tensor:
         """Conservative momentum fluxes. Extend outflow with zero gradient, prescribe inflow."""
+        if can_use_triton(u):
+            return triton_open_transport(
+                u, self.size, self.faces, self.inlet, self.wind, nu / self.dx, muscl=self.muscl
+            )
         delta = torch.zeros_like(u)
         for i in range(3):
             v = self.component(u, i)

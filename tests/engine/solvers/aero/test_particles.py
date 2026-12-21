@@ -171,3 +171,90 @@ def test_particles_and_centroid_float32():
     assert slip.abs().max() < 1e-5
     assert grid.divergence(air).abs().max() < 1e-5
     torch.testing.assert_close(w - v, impulse * inv.unsqueeze(-1), atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("boundaries", [None, ("inlet", "open", "open", "wall", "wall", "open")])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_triton_deposit_and_diffuse_match_torch(boundaries, dtype):
+    from eden.engine.solvers.aero._triton import HAS_TRITON, triton_deposit, triton_diffuse
+
+    if not (HAS_TRITON and torch.cuda.is_available()):
+        pytest.skip("CUDA Triton required")
+    inlet = (1.1, -0.3, 0.2) if boundaries is not None else (0.0, 0.0, 0.0)
+    opts = AeroOptions(
+        resolution=(12, 10, 9),
+        spacing=0.02,
+        origin=(-0.12, -0.10, -0.09),
+        boundaries=boundaries,
+        inlet_velocity=inlet,
+        wind=(0.3, -0.2, 0.1),
+        viscosity=2e-3,
+        transport="particles",
+    )
+    g_cuda = MACGrid(opts, 3, device="cuda", dtype=dtype)
+    g_cpu = MACGrid(opts, 3, device="cpu", dtype=dtype)
+    assert g_cuda.particles is not None and g_cpu.particles is not None
+    gen = torch.Generator().manual_seed(77)
+    u_cpu = torch.randn(g_cpu.velocity.shape, dtype=dtype, generator=gen)
+    u_cuda = u_cpu.cuda()
+    diff = torch.tensor([0.02, 0.05, 0.0], dtype=dtype)
+    atol = 1e-12 if dtype == torch.float64 else 1e-5
+    rtol = 1e-12 if dtype == torch.float64 else 1e-5
+    for i in range(3):
+        f_cpu = g_cpu.particles.component(u_cpu, i)
+        f_cuda = g_cuda.particles.component(u_cuda, i)
+        delta_cpu = torch.randn((3, f_cpu[0].numel(), 3), dtype=dtype, generator=gen) * 0.4
+        mass_ref, res_ref = g_cpu.particles._deposit_torch(f_cpu, delta_cpu, i)
+        inlet_val = g_cuda.box.inlet[i] if g_cuda.box is not None else 0.0
+        mass_tri, mom_tri = triton_deposit(
+            f_cuda,
+            delta_cpu.cuda(),
+            periodic=g_cuda.box is None,
+            inlet_flags=g_cuda.particles._inlet_flags,
+            inlet_val=inlet_val,
+        )
+        res_tri = mom_tri / mass_tri.clamp_min(1e-12)
+        torch.testing.assert_close(mass_tri.cpu(), mass_ref, atol=atol, rtol=rtol)
+        torch.testing.assert_close(res_tri.cpu(), res_ref, atol=atol, rtol=rtol)
+        diff_ref = g_cpu.particles._diffuse(res_ref, i, diff.view(-1, 1, 1, 1))
+        diff_tri = triton_diffuse(
+            res_tri,
+            diff.cuda(),
+            periodic=g_cuda.box is None,
+            inlet_flags=g_cuda.particles._inlet_flags,
+            inlet_val=inlet_val,
+        )
+        torch.testing.assert_close(diff_tri.cpu(), diff_ref, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("transport", ["particles", "flowmap"])
+@pytest.mark.parametrize("boundaries", [None, ("inlet", "open", "open", "wall", "wall", "open")])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_triton_full_transport_matches_cpu(transport, boundaries, dtype):
+    from eden.engine.solvers.aero._triton import HAS_TRITON
+
+    if not (HAS_TRITON and torch.cuda.is_available()):
+        pytest.skip("CUDA Triton required")
+    inlet = (1.1, -0.3, 0.2) if boundaries is not None else (0.0, 0.0, 0.0)
+    opts = AeroOptions(
+        resolution=(12, 10, 9),
+        spacing=0.05,
+        origin=(-0.3, -0.25, -0.225),
+        boundaries=boundaries,
+        inlet_velocity=inlet,
+        wind=(0.3, -0.2, 0.1),
+        viscosity=2e-3,
+        transport=transport,
+    )
+    g_cpu = MACGrid(opts, 3, device="cpu", dtype=dtype)
+    g_cuda = MACGrid(opts, 3, device="cuda", dtype=dtype)
+    gen = torch.Generator().manual_seed(99)
+    u0 = g_cpu.project(torch.randn(g_cpu.velocity.shape, dtype=dtype, generator=gen) * 0.5)
+    g_cpu.velocity.copy_(u0)
+    g_cuda.velocity.copy_(u0.cuda())
+    for _ in range(4):
+        g_cpu.commit(g_cpu.advance(0.01))
+        g_cuda.commit(g_cuda.advance(0.01))
+    atol = 1e-11 if dtype == torch.float64 else 1e-4
+    rtol = 1e-11 if dtype == torch.float64 else 1e-4
+    torch.testing.assert_close(g_cuda.velocity.cpu(), g_cpu.velocity, atol=atol, rtol=rtol)

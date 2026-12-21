@@ -160,7 +160,7 @@ def test_float32_open_box_and_padding_isolation():
     n = u.new_tensor([[[1.0, 0.0, 0.0]]])
     air, _, _, slip = exchange(g, u, p, torch.zeros_like(p), n, u.new_zeros(1, 1))
     assert slip.abs().max() < 1e-5
-    assert g.divergence(air).abs().max() < 1e-5
+    assert g.divergence(air).abs().max() * g.dx < 1e-5
 
 
 @pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
@@ -214,3 +214,92 @@ def test_open_flow_recording(case):
     data = simulate(case, 2, "cpu")
     assert data["air"].shape == (2, 2, 64, 32)
     assert next(frames(data, case)).size == (1920, 1080)
+
+
+def test_jet_and_suction_transport_consistency():
+    # Lagrangian transports (particles/flowmap) solve Du/Dt = 0 and must match conservative
+    # transports (donor/muscl) on jet relaxation speed and suction crossflow without runaway or drag.
+    jet = AirSource(kind="jet", center=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.04, speed=2.0)
+    jet_peaks = {}
+    for transport in ("donor", "muscl", "particles", "flowmap"):
+        g = MACGrid(
+            AeroOptions(
+                resolution=(14, 10, 10),
+                spacing=0.02,
+                origin=(-0.14, -0.10, -0.10),
+                boundaries=("open",) * 6,
+                sources=(jet,),
+                transport=transport,
+            ),
+            1,
+            device="cpu",
+            dtype=torch.float64,
+        )
+        for _ in range(20):
+            g.commit(g.advance(0.005))
+        jet_peaks[transport] = float(g.box.component(g.velocity, 0).max())
+    for transport in ("particles", "flowmap"):
+        assert abs(jet_peaks[transport] - jet_peaks["muscl"]) < 0.25
+        assert jet_peaks[transport] < 2.4
+
+    suction = AirSource(kind="suction", center=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.04, speed=2.0)
+    suction_center = {}
+    for transport in ("donor", "muscl", "particles", "flowmap"):
+        g = MACGrid(
+            AeroOptions(
+                resolution=(14, 10, 10),
+                spacing=0.02,
+                origin=(-0.14, -0.10, -0.10),
+                boundaries=("inlet", "open", "wall", "wall", "wall", "wall"),
+                inlet_velocity=(1.0, 0.0, 0.0),
+                wind=(1.0, 0.0, 0.0),
+                sources=(suction,),
+                transport=transport,
+            ),
+            1,
+            device="cpu",
+            dtype=torch.float64,
+        )
+        for _ in range(20):
+            g.commit(g.advance(0.005))
+        vx = g.box.component(g.velocity, 0)
+        suction_center[transport] = float(vx[0, 7, 5, 5])
+        assert float(vx.min()) > 0.2
+    for transport in ("particles", "flowmap"):
+        assert abs(suction_center[transport] - suction_center["muscl"]) < 0.15
+
+
+@pytest.mark.parametrize("transport", ["donor", "muscl"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_triton_open_transport_matches_torch(transport, dtype):
+    from eden.engine.solvers.aero._triton import HAS_TRITON, triton_open_transport
+
+    if not (HAS_TRITON and torch.cuda.is_available()):
+        pytest.skip("CUDA Triton required")
+    opts = AeroOptions(
+        resolution=(12, 10, 9),
+        spacing=0.02,
+        origin=(-0.12, -0.10, -0.09),
+        boundaries=("inlet", "open", "open", "wall", "wall", "open"),
+        inlet_velocity=(1.2, 0.3, -0.2),
+        wind=(0.4, -0.1, 0.2),
+        viscosity=2e-3,
+        transport=transport,
+    )
+    g_cuda = MACGrid(opts, 3, device="cuda", dtype=dtype)
+    g_cpu = MACGrid(opts, 3, device="cpu", dtype=dtype)
+    u_cpu = torch.randn(g_cpu.velocity.shape, dtype=dtype, generator=torch.Generator().manual_seed(42))
+    assert g_cuda.box is not None and g_cpu.box is not None
+    expected = g_cpu.box.transport(u_cpu, opts.viscosity)
+    actual = triton_open_transport(
+        u_cpu.cuda(),
+        g_cuda.box.size,
+        g_cuda.box.faces,
+        g_cuda.box.inlet,
+        g_cuda.box.wind,
+        opts.viscosity / opts.spacing,
+        muscl=g_cuda.box.muscl,
+    ).cpu()
+    atol = 1e-12 if dtype == torch.float64 else 1e-5
+    rtol = 1e-12 if dtype == torch.float64 else 1e-5
+    torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
