@@ -113,7 +113,7 @@ class ShellMap:
             x.requires_grad or self.normals.requires_grad or self.inverse_mass.requires_grad
         ):
             return self.speed(self.inverse_mass.unsqueeze(-1) * self.impulse(x))
-        out_dtype = torch.promote_types(x.dtype, self.normals.dtype)
+        out_dtype = torch.promote_types(torch.promote_types(x.dtype, self.normals.dtype), self.inverse_mass.dtype)
         if self._vert_buf is None or self._vert_buf.dtype != out_dtype:
             self._vert_buf = x.new_empty((*self.inverse_mass.shape, 3), dtype=out_dtype)
         buf = self._impulse_into(x, self._vert_buf)
@@ -182,20 +182,25 @@ def _project_interface(
     need_grad = torch.is_grad_enabled() and (
         rhs.requires_grad or inv_diagonal.requires_grad or mapping.weights.requires_grad
     )
+    solve_dtype = torch.promote_types(rhs.dtype, inv_diagonal.dtype)
     if need_grad:
 
         def fluid(y: torch.Tensor) -> torch.Tensor:
             return grid.project(mapping.spread(y * inv_cell_mass))
     else:
-        spread_dtype = torch.promote_types(mapping.weights.dtype, rhs.dtype)
+        spread_dtype = torch.promote_types(mapping.weights.dtype, solve_dtype)
         spread_buf = air.new_empty(mapping.shape, dtype=spread_dtype)
 
         def fluid(y: torch.Tensor) -> torch.Tensor:
+            nonlocal spread_buf
+            req_dtype = torch.promote_types(mapping.weights.dtype, y.dtype)
+            if spread_buf.dtype != req_dtype:
+                spread_buf = air.new_empty(mapping.shape, dtype=req_dtype)
             # Returns the shared `spread_buf` scratch grid in-place; callers must consume it before the next call.
             return grid._project_linear_inplace(mapping.spread_into(y * inv_cell_mass, spread_buf))
 
-    x = torch.zeros_like(rhs)
-    r = rhs
+    x = torch.zeros_like(rhs) if need_grad else rhs.new_zeros(rhs.shape, dtype=solve_dtype)
+    r = rhs if need_grad else rhs.to(solve_dtype)
     z = r * inv_diagonal
     p = z if need_grad else z.clone()
     rz = (r * z).sum(-1, keepdim=True)
@@ -218,6 +223,12 @@ def _project_interface(
             beta = torch.where(active, new / rz.clamp_min(tiny), 0)
             p = z + beta * p
         else:
+            if ap.dtype != r.dtype:
+                x = x.to(ap.dtype)
+                r = r.to(ap.dtype)
+                z = z.to(ap.dtype)
+                p = p.to(ap.dtype)
+                tiny = torch.finfo(r.dtype).tiny
             x.addcmul_(alpha, p)
             r.addcmul_(alpha, ap, value=-1.0)
             torch.mul(r, inv_diagonal, out=z)

@@ -18,10 +18,19 @@ import torch
 _KERNELS: dict[str, Any] | None = None
 
 
-def can_use_quadrants(tensor: torch.Tensor) -> bool:
-    """Return True when Quadrants is initialized on ``tensor``'s device and dtype is supported."""
-    if tensor.dtype not in (torch.float32, torch.float64):
+def can_use_quadrants(*tensors: torch.Tensor) -> bool:
+    """Return True when Quadrants is initialized on ``tensors``' device/dtype and autograd is not needed."""
+    if not tensors:
         return False
+    first = tensors[0]
+    if first.dtype not in (torch.float32, torch.float64):
+        return False
+    grad_on = torch.is_grad_enabled()
+    for t in tensors:
+        if t.dtype != first.dtype or t.device != first.device:
+            return False
+        if grad_on and t.requires_grad:
+            return False
     if "quadrants" not in sys.modules:
         return False
     import quadrants as qd
@@ -30,9 +39,9 @@ def can_use_quadrants(tensor: torch.Tensor) -> bool:
     if impl.get_runtime()._prog is None:
         return False
     arch = impl.current_cfg().arch
-    dev = tensor.device.type
+    dev = first.device.type
     if dev == "cuda":
-        return arch == qd.cuda and tensor.device.index == torch.cuda.current_device()
+        return arch == qd.cuda and first.device.index == torch.cuda.current_device()
     if dev == "cpu":
         return arch in (qd.x64, qd.arm64)
     return False
@@ -52,6 +61,18 @@ def _get_kernels() -> dict[str, Any]:
             centered = half * (bwd + fwd)
             bound = two * qd.min(qd.abs(bwd), qd.abs(fwd))
             res = qd.max(qd.min(centered, bound), -bound)
+        return res
+
+    @qd.func
+    def _max_finite(use_f64: qd.template()):
+        # Quadrants parses Python float literals via default_fp (f32 under precision="32"),
+        # so build the f64 threshold from f32-safe powers to prevent silent overflow to +inf.
+        fp_t = qd.f64 if qd.static(use_f64) else qd.f32
+        res = qd.cast(1e37, fp_t)
+        if qd.static(use_f64):
+            e30 = qd.cast(1e30, fp_t)
+            e150 = e30 * e30 * e30 * e30 * e30
+            res = e150 * e150
         return res
 
     @qd.func
@@ -143,11 +164,9 @@ def _get_kernels() -> dict[str, Any]:
     ):
         fp_t = qd.f64 if qd.static(use_f64) else qd.f32
         zero = qd.cast(0.0, fp_t)
-        limit = qd.cast(1e7, fp_t)
-        fin = (qd.abs(qx) < limit) and (qd.abs(qy) < limit) and (qd.abs(qz) < limit)
-        sx = qx if fin else zero
-        sy = qy if fin else zero
-        sz = qz if fin else zero
+        limit = qd.cast(1e15 if qd.static(use_f64) else 8e6, fp_t)
+        max_fin = _max_finite(use_f64)
+        fin_all = (qd.abs(qx) <= max_fin) and (qd.abs(qy) <= max_fin) and (qd.abs(qz) <= max_fin)
 
         x0 = 0
         x1 = 0
@@ -159,6 +178,11 @@ def _get_kernels() -> dict[str, Any]:
         fy = zero
         fz = zero
         if qd.static(periodic):
+            # Floats with |q| >= limit are exact integers; keep finite huge coords safe while
+            # letting nonfinite inputs propagate cleanly via the return guard below.
+            sx = qx if (qd.abs(qx) < limit) else zero
+            sy = qy if (qd.abs(qy) < limit) else zero
+            sz = qz if (qd.abs(qz) < limit) else zero
             bx_f = qd.floor(sx)
             by_f = qd.floor(sy)
             bz_f = qd.floor(sz)
@@ -172,6 +196,9 @@ def _get_kernels() -> dict[str, Any]:
             y1 = 0 if y0 + 1 == ny_c else y0 + 1
             z1 = 0 if z0 + 1 == nz_c else z0 + 1
         else:
+            sx = qx if fin_all else zero
+            sy = qy if fin_all else zero
+            sz = qz if fin_all else zero
             cx = qd.max(qd.min(sx, qd.cast(nx_c - 1, fp_t)), zero)
             cy = qd.max(qd.min(sy, qd.cast(ny_c - 1, fp_t)), zero)
             cz = qd.max(qd.min(sz, qd.cast(nz_c - 1, fp_t)), zero)
@@ -221,7 +248,7 @@ def _get_kernels() -> dict[str, Any]:
         c0 = c00 + fy * (c01 - c00)
         c1 = c10 + fy * (c11 - c10)
         val = c0 + fx * (c1 - c0)
-        return val if fin else (qx + qy + qz)
+        return val if fin_all else (qx + qy + qz)
 
     @qd.func
     def _scatter_affine(
@@ -249,7 +276,7 @@ def _get_kernels() -> dict[str, Any]:
         half = qd.cast(0.5, fp_t)
         one = qd.cast(1.0, fp_t)
         limit = qd.cast(1e15 if qd.static(use_f64) else 8e6, fp_t)
-        max_fin = qd.cast(1e300 if qd.static(use_f64) else 1e37, fp_t)
+        max_fin = _max_finite(use_f64)
 
         in_range_x = qd.abs(dx) < limit
         in_range_y = qd.abs(dy) < limit

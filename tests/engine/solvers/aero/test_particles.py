@@ -230,7 +230,7 @@ def test_quadrants_deposit_and_diffuse_match_torch(boundaries, inlet, dtype, mon
         res_qd = mom_qd / mass_qd.clamp_min(1e-12)
         torch.testing.assert_close(mass_qd, mass_ref, atol=atol, rtol=rtol)
         torch.testing.assert_close(res_qd, res_ref, atol=atol, rtol=rtol)
-        monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda _: False)
+        monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda *_: False)
         diff_ref = g.particles._diffuse(res_ref, i, diff.view(-1, 1, 1, 1))
         monkeypatch.undo()
         diff_qd = qd_diffuse(
@@ -242,7 +242,7 @@ def test_quadrants_deposit_and_diffuse_match_torch(boundaries, inlet, dtype, mon
         )
         torch.testing.assert_close(diff_qd, diff_ref, atol=atol, rtol=rtol)
         # Scalar diffusion with batch > 1 must also match without reading the dummy coefficient array.
-        monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda _: False)
+        monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda *_: False)
         diff_scalar_ref = g.particles._diffuse(res_ref, i, 0.03)
         monkeypatch.undo()
         diff_scalar_qd = qd_diffuse(
@@ -281,7 +281,7 @@ def test_quadrants_full_transport_matches_torch(transport, boundaries, dtype, mo
     g_qd.velocity.copy_(u0)
     for _ in range(4):
         g_qd.commit(g_qd.advance(0.01))
-    monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda _: False)
+    monkeypatch.setattr(particles_mod, "can_use_quadrants", lambda *_: False)
     for _ in range(4):
         g_ref.commit(g_ref.advance(0.01))
     atol = 1e-11 if dtype == torch.float64 else 1e-4
@@ -298,11 +298,17 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
         qd_deposit,
         qd_diffuse,
         qd_sample_scalar,
+        qd_sample_vec3,
     )
 
     device = _qd_device(dtype)
     assert not can_use_quadrants(torch.empty(0, device=device, dtype=torch.float16))
     assert not can_use_quadrants(torch.empty(0, device=device, dtype=torch.int64))
+    assert not can_use_quadrants(torch.zeros(1, device=device, dtype=dtype, requires_grad=True))
+    assert not can_use_quadrants(
+        torch.zeros(1, device=device, dtype=torch.float32),
+        torch.zeros(1, device=device, dtype=torch.float64),
+    )
     opts = AeroOptions(
         resolution=(8, 8, 8),
         spacing=0.05,
@@ -334,10 +340,10 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
         torch.testing.assert_close(mass_fin[0].sum(), mass_fin.new_tensor(float(n)))
     else:
         torch.testing.assert_close(mass_fin[0].sum(), mass_fin.new_tensor(float(n - 2)))
-    # NaN / +-Inf displacements must propagate nonfinite values without triggering out-of-bounds memory access.
+    # NaN / +-Inf displacements must each independently propagate nonfinite values without OOB access.
     delta_bad = torch.zeros((2, n, 3), device=device, dtype=dtype)
-    delta_bad[1, 0, :] = float("nan")
-    delta_bad[1, 1, :] = float("inf")
+    delta_bad[0, 0, :] = float("nan")
+    delta_bad[1, 0, :] = float("inf")
     mass_bad, _ = qd_deposit(
         f,
         delta_bad,
@@ -347,7 +353,17 @@ def test_quadrants_nonfinite_and_huge_finite_displacements_safe(boundaries, dtyp
     )
     if device == "cuda":
         torch.cuda.synchronize()
+    assert not torch.isfinite(mass_bad[0]).all()
     assert not torch.isfinite(mass_bad[1]).all()
+    # Huge finite sampling coordinates must clamp/wrap to valid field values (not return 1e10),
+    # while nonfinite coordinates still propagate nonfinite samples.
+    u_const = torch.full_like(g.velocity, 2.5)
+    pts_huge = torch.tensor([[[1e10, 0.5, 0.5], [-1e10, 0.5, 0.5]]] * 2, device=device, dtype=dtype)
+    sampled_huge = qd_sample_vec3(u_const, pts_huge, opts.resolution, periodic=boundaries is None)
+    torch.testing.assert_close(sampled_huge, torch.full_like(sampled_huge, 2.5))
+    pts_bad = torch.tensor([[[float("nan"), 0.5, 0.5], [float("inf"), 0.5, 0.5]]] * 2, device=device, dtype=dtype)
+    sampled_bad = qd_sample_vec3(u_const, pts_bad, opts.resolution, periodic=boundaries is None)
+    assert not torch.isfinite(sampled_bad).any()
     with pytest.raises(ValueError, match="points shape"):
         qd_sample_scalar(f, torch.zeros((2, 3, 3), device=device, dtype=dtype), 0, periodic=boundaries is None)
     with pytest.raises(ValueError, match="delta shape"):
@@ -403,6 +419,14 @@ def test_exchange_mixed_dtype_and_autograd(boundaries, centroid):
     assert air.dtype == torch.float64 and w.dtype == torch.float64 and impulse.dtype == torch.float64
     assert slip.abs().max() < 1e-5
 
+    # 1b. Mixed dtype when only inverse_mass is FP64 (air/points/normals/velocity remain FP32).
+    p32 = p64.to(torch.float32)
+    n32 = n64.to(torch.float32)
+    v32 = v64.to(torch.float32)
+    air_im, w_im, impulse_im, slip_im = exchange(g32, g32.velocity, p32, v32, n32, inv64, faces)
+    assert air_im.dtype == torch.float64 and w_im.dtype == torch.float64 and impulse_im.dtype == torch.float64
+    assert slip_im.abs().max() < 1e-5
+
     # 2. Autograd: standalone exchange() must preserve gradients through shell velocity.
     g64 = MACGrid(
         AeroOptions(resolution=(8, 8, 8), origin=(0, 0, 0), spacing=0.1, boundaries=boundaries, tolerance=1e-8),
@@ -415,3 +439,28 @@ def test_exchange_mixed_dtype_and_autograd(boundaries, centroid):
     loss = air_g.square().sum() + w_g.square().sum() + impulse_g.square().sum()
     loss.backward()
     assert v_req.grad is not None and torch.isfinite(v_req.grad).all() and v_req.grad.abs().max() > 0
+
+
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
+def test_transport_preserves_autograd_with_quadrants(transport):
+    opts = AeroOptions(
+        resolution=(6, 6, 6),
+        origin=(0.0, 0.0, 0.0),
+        spacing=0.1,
+        boundaries=("open",) * 6,
+        viscosity=1e-3,
+        transport=transport,
+    )
+    g = MACGrid(opts, 1, device="cpu", dtype=torch.float64)
+    u = torch.randn_like(g.velocity, requires_grad=True)
+    if transport in ("donor", "muscl"):
+        assert g.box is not None
+        out = g.box.transport(u, opts.viscosity)
+    else:
+        assert g.particles is not None
+        if g.maps is not None:
+            g.maps.pending = g.maps.state
+        out = g.particles.transport(u, torch.tensor([0.1], dtype=torch.float64), opts.viscosity / opts.spacing)
+    assert out.requires_grad
+    out.square().sum().backward()
+    assert u.grad is not None and torch.isfinite(u.grad).all() and u.grad.abs().max() > 0

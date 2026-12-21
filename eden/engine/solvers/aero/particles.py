@@ -127,7 +127,7 @@ class FaceParticles:
     def deposit(
         self, field: torch.Tensor, delta: torch.Tensor, i: int, diffusion: torch.Tensor | float
     ) -> torch.Tensor:
-        if can_use_quadrants(field):
+        if can_use_quadrants(field, delta):
             inlet_val = self.box.inlet[i] if self.box is not None else 0.0
             mass_grid, momentum_grid = qd_deposit(
                 field,
@@ -209,7 +209,7 @@ class FaceParticles:
     def _diffuse(self, field: torch.Tensor, i: int, diffusion: torch.Tensor | float) -> torch.Tensor:
         if isinstance(diffusion, (int, float)) and diffusion == 0:
             return field
-        if can_use_quadrants(field):
+        if can_use_quadrants(field, diffusion) if isinstance(diffusion, torch.Tensor) else can_use_quadrants(field):
             inlet_val = self.box.inlet[i] if self.box is not None else 0.0
             return qd_diffuse(
                 field,
@@ -252,7 +252,7 @@ class FaceParticles:
     def _advect(
         self, u: torch.Tensor, fields: list[torch.Tensor], courant: torch.Tensor, nu_over_dx: float
     ) -> torch.Tensor:
-        if can_use_quadrants(u):
+        if can_use_quadrants(u, courant):
             return self._advect_qd(u, courant, nu_over_dx)
         start = self.seeds.expand(u.size(0), -1, -1)
         scale = courant.view(-1, 1, 1)
@@ -265,7 +265,7 @@ class FaceParticles:
         return out
 
     def transport(self, u: torch.Tensor, courant: torch.Tensor, nu_over_dx: float) -> torch.Tensor:
-        if can_use_quadrants(u):
+        if can_use_quadrants(u, courant):
             return self._advect_qd(u, courant, nu_over_dx)
         return self._advect(u, self._fields(u), courant, nu_over_dx)
 
@@ -317,7 +317,7 @@ class FlowMaps(FaceParticles):
         displacement = torch.where(continuing[:, None, None], old, 0.0)
         points = self.seeds + displacement
         scale = courant.reshape(-1, 1, 1)
-        if can_use_quadrants(u):
+        if can_use_quadrants(u, courant, old, reference, last):
             periodic = self.box is None
             mid = points + 0.5 * scale * qd_sample_vec3(u, points, self._resolution, periodic=periodic)
             traced = displacement + scale * qd_sample_vec3(u, mid, self._resolution, periodic=periodic)
