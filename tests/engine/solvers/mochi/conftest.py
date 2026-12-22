@@ -156,6 +156,7 @@ def kernel_plane_collision_response(
         d = p.dot(n)
         p_rel = p - p_start
         d_start = d - n.dot(p_rel)
+        align_smooth = params[8] if params.shape[0] > 8 else gs.qd_float(0.0)
         e, f, D, _ = collision_response(
             d,
             n,
@@ -170,6 +171,7 @@ def kernel_plane_collision_response(
             params[5],
             params[6],
             params[7],
+            align_smooth,
             dt_stage,
             eps,
             mochi_config,

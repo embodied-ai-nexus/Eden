@@ -342,3 +342,183 @@ def test_static_collider_after_articulated_body_is_placed(double_pendulum_urdf_p
     for _ in range(100):
         scene.step()
     assert -3e-3 < sphere.get_pos()[2].item() - 0.3 < 1e-3
+
+
+def _chain_urdf(path, joint_types=("revolute", "revolute", "revolute"), shapeless_links=()):
+    """Four-link serial chain (l0 -> l1 -> l2 -> l3) along +x with configurable joint types and collision shapes."""
+    robot = ET.Element("robot", name="chain4")
+    for idx in range(4):
+        link = ET.SubElement(robot, "link", name=f"l{idx}")
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz="0 0 0", rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value="1.0")
+        ET.SubElement(inertial, "inertia", ixx="1e-3", iyy="1e-3", izz="1e-3", ixy="0", ixz="0", iyz="0")
+        if idx not in shapeless_links:
+            collision = ET.SubElement(link, "collision")
+            ET.SubElement(collision, "origin", xyz="0 0 0", rpy="0 0 0")
+            ET.SubElement(ET.SubElement(collision, "geometry"), "box", size="0.08 0.08 0.08")
+        if idx > 0:
+            jtype = joint_types[idx - 1]
+            joint = ET.SubElement(robot, "joint", name=f"j{idx}", type=jtype)
+            ET.SubElement(joint, "origin", xyz="0.2 0 0", rpy="0 0 0")
+            if jtype != "fixed":
+                ET.SubElement(joint, "axis", xyz="0 1 0")
+                ET.SubElement(joint, "limit", lower="-3.14", upper="3.14", effort="100", velocity="10")
+            ET.SubElement(joint, "parent", link=f"l{idx - 1}")
+            ET.SubElement(joint, "child", link=f"l{idx}")
+    ET.ElementTree(robot).write(path)
+    return str(path)
+
+
+@pytest.mark.precision("64")
+def test_articulated_self_contact_defaults_and_overrides(tmp_path, show_viewer):
+    """Articulated self-contact is enabled by default for non-adjacent links, excludes fixed-joint and
+    shapeless-link bridges as well as MJCF contact exclusions, and supports runtime per-link-pair overrides.
+    """
+    from genesis.utils.misc import qd_to_numpy
+
+    # Case 1: all revolute, all shaped -> adjacent disabled, non-adjacent enabled.
+    urdf_rev = _chain_urdf(tmp_path / "chain_rev.urdf")
+    scene = _mochi_scene(show_viewer, 0.01)
+    chain = scene.add_entity(
+        gs.morphs.URDF(file=urdf_rev, pos=(0.0, 0.0, 1.0), fixed=True),
+        material=mochi_materials.Rigid(),
+    )
+    scene.build()
+    mat = qd_to_numpy(scene.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    l_idx = [chain.get_link(f"l{i}").idx for i in range(4)]
+    for a, b, expected in (
+        (0, 1, False),
+        (1, 2, False),
+        (2, 3, False),
+        (0, 2, True),
+        (0, 3, True),
+        (1, 3, True),
+    ):
+        assert bool(mat[l_idx[a], l_idx[b]]) is expected
+        assert bool(mat[l_idx[b], l_idx[a]]) is expected
+
+    # Runtime override via enable_link_contact updates both directions symmetrically.
+    scene.mochi_solver.enable_link_contact(chain.get_link("l0"), chain.get_link("l2"), False)
+    scene.mochi_solver.enable_link_contact(chain.get_link("l0"), chain.get_link("l1"), True)
+    mat = qd_to_numpy(scene.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    assert not mat[l_idx[0], l_idx[2]] and not mat[l_idx[2], l_idx[0]]
+    assert mat[l_idx[0], l_idx[1]] and mat[l_idx[1], l_idx[0]]
+
+    # Case 2: fixed joint between l1 and l2 disables (0, 2) and (1, 3) in addition to adjacent pairs.
+    urdf_fixed = _chain_urdf(tmp_path / "chain_fixed.urdf", joint_types=("revolute", "fixed", "revolute"))
+    scene_f = _mochi_scene(show_viewer, 0.01)
+    chain_f = scene_f.add_entity(
+        gs.morphs.URDF(file=urdf_fixed, pos=(0.0, 0.0, 1.0), fixed=True, merge_fixed_links=False),
+        material=mochi_materials.Rigid(),
+    )
+    scene_f.build()
+    mat_f = qd_to_numpy(scene_f.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    lf = [chain_f.get_link(f"l{i}").idx for i in range(4)]
+    assert not mat_f[lf[0], lf[2]]
+    assert not mat_f[lf[1], lf[3]]
+    assert mat_f[lf[0], lf[3]]
+
+    # Case 3: shapeless middle link l1 bridges l0 and l2 -> (0, 2) disabled, (0, 3) enabled.
+    urdf_shapeless = _chain_urdf(tmp_path / "chain_shapeless.urdf", shapeless_links=(1,))
+    scene_s = _mochi_scene(show_viewer, 0.01)
+    chain_s = scene_s.add_entity(
+        gs.morphs.URDF(file=urdf_shapeless, pos=(0.0, 0.0, 1.0), fixed=True),
+        material=mochi_materials.Rigid(),
+    )
+    scene_s.build()
+    mat_s = qd_to_numpy(scene_s.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    ls = [chain_s.get_link(f"l{i}").idx for i in range(4)]
+    assert not mat_s[ls[0], ls[2]]
+    assert mat_s[ls[0], ls[3]]
+
+    # Case 4: MJCF <contact><exclude> disables the excluded non-adjacent pair; self_contact=False disables all.
+    mjcf_path = tmp_path / "chain_exclude.xml"
+    mjcf_path.write_text(
+        """<mujoco>
+  <worldbody>
+    <body name="l0" pos="0 0 1">
+      <geom type="box" size="0.04 0.04 0.04" mass="1"/>
+      <body name="l1" pos="0.2 0 0">
+        <joint name="j1" type="hinge" axis="0 1 0"/>
+        <geom type="box" size="0.04 0.04 0.04" mass="1"/>
+        <body name="l2" pos="0.2 0 0">
+          <joint name="j2" type="hinge" axis="0 1 0"/>
+          <geom type="box" size="0.04 0.04 0.04" mass="1"/>
+          <body name="l3" pos="0.2 0 0">
+            <joint name="j3" type="hinge" axis="0 1 0"/>
+            <geom type="box" size="0.04 0.04 0.04" mass="1"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <contact>
+    <exclude body1="l0" body2="l3"/>
+  </contact>
+</mujoco>"""
+    )
+    scene_e = _mochi_scene(show_viewer, 0.01)
+    chain_e = scene_e.add_entity(gs.morphs.MJCF(file=str(mjcf_path)), material=mochi_materials.Rigid())
+    chain_off = scene_e.add_entity(
+        gs.morphs.MJCF(file=str(mjcf_path), pos=(0.0, 2.0, 0.0)),
+        material=mochi_materials.Rigid(self_contact=False),
+    )
+    scene_e.build()
+    mat_e = qd_to_numpy(scene_e.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    le = [chain_e.get_link(f"l{i}").idx for i in range(4)]
+    assert mat_e[le[0], le[2]]
+    assert mat_e[le[1], le[3]]
+    assert not mat_e[le[0], le[3]]
+    lo = [chain_off.get_link(f"l{i}").idx for i in range(4)]
+    for i in range(4):
+        for j in range(4):
+            assert not mat_e[lo[i], lo[j]]
+    # Override enables a specific pair even when self_contact=False.
+    scene_e.mochi_solver.enable_link_contact(chain_off.get_link("l0"), chain_off.get_link("l3"), True)
+    mat_e = qd_to_numpy(scene_e.mochi_solver.mochi_info.links_pair_enabled).astype(bool)
+    assert mat_e[lo[0], lo[3]] and mat_e[lo[3], lo[0]]
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("self_contact", [True, False])
+def test_articulated_self_contact_blocks_folding_link(tmp_path, show_viewer, self_contact):
+    """Folding link 2 back onto base link 0 stops on contact under self_contact=True and penetrates under False."""
+    robot = ET.Element("robot", name="fold3")
+    for idx, box_xyz in enumerate(("0 0 0", "0 0 0", "0.3 0 0")):
+        link = ET.SubElement(robot, "link", name=f"l{idx}")
+        inertial = ET.SubElement(link, "inertial")
+        ET.SubElement(inertial, "origin", xyz=box_xyz, rpy="0 0 0")
+        ET.SubElement(inertial, "mass", value="1.0")
+        ET.SubElement(inertial, "inertia", ixx="1e-3", iyy="1e-3", izz="1e-3", ixy="0", ixz="0", iyz="0")
+        collision = ET.SubElement(link, "collision")
+        ET.SubElement(collision, "origin", xyz=box_xyz, rpy="0 0 0")
+        ET.SubElement(ET.SubElement(collision, "geometry"), "box", size="0.1 0.1 0.1")
+        if idx > 0:
+            joint = ET.SubElement(robot, "joint", name=f"j{idx}", type="revolute")
+            ET.SubElement(joint, "origin", xyz="0.15 0 0", rpy="0 0 0")
+            ET.SubElement(joint, "axis", xyz="0 1 0")
+            ET.SubElement(joint, "limit", lower="-3.5", upper="3.5", effort="100", velocity="10")
+            ET.SubElement(joint, "parent", link=f"l{idx - 1}")
+            ET.SubElement(joint, "child", link=f"l{idx}")
+    urdf_path = tmp_path / "fold3.urdf"
+    ET.ElementTree(robot).write(urdf_path)
+
+    scene = _mochi_scene(show_viewer, 0.01, gravity=(0.0, 0.0, 0.0), n_newton_iterations=8)
+    chain = scene.add_entity(
+        gs.morphs.URDF(file=str(urdf_path), pos=(0.0, 0.0, 1.0), fixed=True),
+        material=mochi_materials.Rigid(self_contact=self_contact, penalty_coefficient=1e7),
+    )
+    scene.build()
+    # Joint 1 stays at 0; joint 2 is driven to pi so l2's box (0.3 m from j2) swings directly onto l0's box at x=0.
+    chain.set_dofs_kp([200.0, 50.0])
+    chain.set_dofs_kv([20.0, 5.0])
+    chain.control_dofs_position([0.0, math.pi])
+    for _ in range(150):
+        scene.step()
+    q2 = float(tensor_to_array(chain.get_dofs_position())[1])
+    if self_contact:
+        # The two 0.1 m cubes meet ~0.33 rad before pi.
+        assert q2 < math.pi - 0.25
+    else:
+        assert abs(q2 - math.pi) < 0.05

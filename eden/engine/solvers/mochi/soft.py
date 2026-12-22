@@ -97,6 +97,7 @@ ENTITY_PARAMS = (
     "viscous_friction",
     "normal_viscous_damping",
     "max_alignment_normals",
+    "alignment_smoothing_fraction",
     "vert_start",
     "vert_end",
     "sample_start",
@@ -117,10 +118,13 @@ ENTITY_PARAMS = (
     "membrane_lambda",
     "bending_alpha",
     "bending_beta",
+    "membrane_collapse_barrier_stiffness",
+    "membrane_strain_stiffening_stiffness",
     "collider_radius",
     "axial_stiffness",
     "torsional_stiffness",
     "rot_inertia",
+    "axial_collapse_barrier_stiffness",
     "self_contact",
     "self_contact_exclusion_ratio",
 )
@@ -227,27 +231,31 @@ def kernel_init_soft_fields(
         soft_info.entities_viscous_friction[i_e] = entities_params[i_e, 13]
         soft_info.entities_normal_viscous_damping[i_e] = entities_params[i_e, 14]
         soft_info.entities_max_alignment_normals[i_e] = entities_params[i_e, 15]
-        soft_info.entities_vert_start[i_e] = qd.cast(entities_params[i_e, 16], gs.qd_int)
-        soft_info.entities_vert_end[i_e] = qd.cast(entities_params[i_e, 17], gs.qd_int)
-        soft_info.entities_sample_start[i_e] = qd.cast(entities_params[i_e, 18], gs.qd_int)
-        soft_info.entities_sample_end[i_e] = qd.cast(entities_params[i_e, 19], gs.qd_int)
-        soft_info.entities_collider_type[i_e] = qd.cast(entities_params[i_e, 20], gs.qd_int)
-        soft_info.entities_sdf_start[i_e] = qd.cast(entities_params[i_e, 21], gs.qd_int)
+        soft_info.entities_alignment_smoothing_fraction[i_e] = entities_params[i_e, 16]
+        soft_info.entities_vert_start[i_e] = qd.cast(entities_params[i_e, 17], gs.qd_int)
+        soft_info.entities_vert_end[i_e] = qd.cast(entities_params[i_e, 18], gs.qd_int)
+        soft_info.entities_sample_start[i_e] = qd.cast(entities_params[i_e, 19], gs.qd_int)
+        soft_info.entities_sample_end[i_e] = qd.cast(entities_params[i_e, 20], gs.qd_int)
+        soft_info.entities_collider_type[i_e] = qd.cast(entities_params[i_e, 21], gs.qd_int)
+        soft_info.entities_sdf_start[i_e] = qd.cast(entities_params[i_e, 22], gs.qd_int)
         for k in qd.static(range(3)):
-            soft_info.entities_sdf_res[i_e][k] = qd.cast(entities_params[i_e, 22 + k], gs.qd_int)
-            soft_info.entities_sdf_origin[i_e][k] = entities_params[i_e, 25 + k]
-            soft_info.entities_sdf_cell[i_e][k] = entities_params[i_e, 28 + k]
-        soft_info.entities_kind[i_e] = qd.cast(entities_params[i_e, 31], gs.qd_int)
-        soft_info.entities_membrane_mu[i_e] = entities_params[i_e, 32]
-        soft_info.entities_membrane_lambda[i_e] = entities_params[i_e, 33]
-        soft_info.entities_bending_alpha[i_e] = entities_params[i_e, 34]
-        soft_info.entities_bending_beta[i_e] = entities_params[i_e, 35]
-        soft_info.entities_collider_radius[i_e] = entities_params[i_e, 36]
-        soft_info.entities_axial_stiffness[i_e] = entities_params[i_e, 37]
-        soft_info.entities_torsional_stiffness[i_e] = entities_params[i_e, 38]
-        soft_info.entities_rot_inertia[i_e] = entities_params[i_e, 39]
-        soft_info.entities_self_contact[i_e] = qd.cast(entities_params[i_e, 40], gs.qd_int)
-        soft_info.entities_self_contact_exclusion_ratio[i_e] = entities_params[i_e, 41]
+            soft_info.entities_sdf_res[i_e][k] = qd.cast(entities_params[i_e, 23 + k], gs.qd_int)
+            soft_info.entities_sdf_origin[i_e][k] = entities_params[i_e, 26 + k]
+            soft_info.entities_sdf_cell[i_e][k] = entities_params[i_e, 29 + k]
+        soft_info.entities_kind[i_e] = qd.cast(entities_params[i_e, 32], gs.qd_int)
+        soft_info.entities_membrane_mu[i_e] = entities_params[i_e, 33]
+        soft_info.entities_membrane_lambda[i_e] = entities_params[i_e, 34]
+        soft_info.entities_bending_alpha[i_e] = entities_params[i_e, 35]
+        soft_info.entities_bending_beta[i_e] = entities_params[i_e, 36]
+        soft_info.entities_membrane_collapse_barrier_stiffness[i_e] = entities_params[i_e, 37]
+        soft_info.entities_membrane_strain_stiffening_stiffness[i_e] = entities_params[i_e, 38]
+        soft_info.entities_collider_radius[i_e] = entities_params[i_e, 39]
+        soft_info.entities_axial_stiffness[i_e] = entities_params[i_e, 40]
+        soft_info.entities_torsional_stiffness[i_e] = entities_params[i_e, 41]
+        soft_info.entities_rot_inertia[i_e] = entities_params[i_e, 42]
+        soft_info.entities_axial_collapse_barrier_stiffness[i_e] = entities_params[i_e, 43]
+        soft_info.entities_self_contact[i_e] = qd.cast(entities_params[i_e, 44], gs.qd_int)
+        soft_info.entities_self_contact_exclusion_ratio[i_e] = entities_params[i_e, 45]
         for i_l in range(n_links):
             soft_info.entities_links_pair_enabled[i_e, i_l] = entities_links_pair_enabled[i_e, i_l]
         for j_e in range(n_entities):
@@ -1114,7 +1122,7 @@ def func_soft_broadphase(
         if not soft_info.entities_links_pair_enabled[i_e, i_lb]:
             continue
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-            band = contact_state.links_step_pad[i_lb, i_b] + mochi_info.geoms.penalty_threshold[i_gb]
+            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(mochi_info.geoms.penalty_threshold[i_gb], 0.0)
             geom_min = dyn_state.geoms.aabb_min[i_gb, i_b] - band
             geom_max = dyn_state.geoms.aabb_max[i_gb, i_b] + band
             if (soft_state.entities_step_aabb_max[i_e, i_b] < geom_min).any():
@@ -1224,11 +1232,13 @@ def func_soft_contact_eval(
         thr = mochi_info.geoms.penalty_threshold[i_gb]
         h = mochi_info.geoms.penalty_smoothing_half_distance[i_gb]
         # Contact range: the penalty and its derivatives vanish beyond the threshold (mochi's detection range).
+        # Clamp AABB padding at zero: eroding an axis-aligned box by a negative threshold can cull valid contacts.
         band = thr
+        aabb_pad = qd.max(thr, 0.0)
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-            if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - band).any():
+            if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - aabb_pad).any():
                 continue
-            if (pos > dyn_state.geoms.aabb_max[i_gb, i_b] + band).any():
+            if (pos > dyn_state.geoms.aabb_max[i_gb, i_b] + aabb_pad).any():
                 continue
 
         pos_g = dyn_state.geoms.pos[i_gb, i_b]
@@ -1263,6 +1273,7 @@ def func_soft_contact_eval(
             soft_info.entities_normal_viscous_damping[i_e] * mochi_info.geoms.normal_viscous_damping[i_gb]
         )
         max_align = mochi_info.geoms.max_alignment_normals[i_gb]
+        align_smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
 
         energy, force_geom, dforce_geom, _ = collision_response(
             d,
@@ -1278,6 +1289,7 @@ def func_soft_contact_eval(
             c_visc,
             c_ndamp,
             max_align,
+            align_smooth,
             mochi_state.dt_stage[i_b],
             EPS,
             mochi_config,
@@ -2290,6 +2302,8 @@ def kernel_soft_set_entity_contact_params(
     soft_info.entities_friction_falloff_vel[i_e] = params[4]
     soft_info.entities_viscous_friction[i_e] = params[5]
     soft_info.entities_normal_viscous_damping[i_e] = params[6]
+    soft_info.entities_max_alignment_normals[i_e] = params[7]
+    soft_info.entities_alignment_smoothing_fraction[i_e] = params[8]
 
 
 @qd.kernel
@@ -2781,6 +2795,7 @@ def func_soft_collider_eval(
                         c_visc = qd.sqrt(c_visc_a * soft_info.entities_viscous_friction[e_b])
                         c_ndamp = qd.sqrt(c_ndamp_a * soft_info.entities_normal_viscous_damping[e_b])
                         max_align = soft_info.entities_max_alignment_normals[e_b]
+                        align_smooth = soft_info.entities_alignment_smoothing_fraction[e_b]
                         energy, force, dforce, _ = collision_response(
                             d,
                             grad,
@@ -2795,6 +2810,7 @@ def func_soft_collider_eval(
                             c_visc,
                             c_ndamp,
                             max_align,
+                            align_smooth,
                             mochi_state.dt_stage[i_b],
                             EPS,
                             mochi_config,
@@ -3130,6 +3146,8 @@ def func_shell_assemble(
             scale * soft_info.entities_membrane_mu[i_e],
             scale * soft_info.entities_bending_alpha[i_e],
             scale * soft_info.entities_bending_beta[i_e],
+            soft_info.entities_membrane_collapse_barrier_stiffness[i_e],
+            soft_info.entities_membrane_strain_stiffening_stiffness[i_e],
             ss_weight,
             soft_state.shell_elems_eps_stage_start[i_t, i_b],
             soft_state.shell_elems_s_stage_start[i_t, i_b],
@@ -3470,6 +3488,7 @@ def func_rod_assemble(
             x1,
             L,
             soft_info.entities_axial_stiffness[i_e],
+            soft_info.entities_axial_collapse_barrier_stiffness[i_e],
             f,
             soft_state.rod_elems_strain_stage_start[i_r, i_b],
             EPS,
@@ -3949,6 +3968,7 @@ def func_pc_collider_eval(
             c_visc = qd.sqrt(c_visc_a * soft_info.entities_viscous_friction[e_b])
             c_ndamp = qd.sqrt(c_ndamp_a * soft_info.entities_normal_viscous_damping[e_b])
             max_align = soft_info.entities_max_alignment_normals[e_b]
+            align_smooth = soft_info.entities_alignment_smoothing_fraction[e_b]
             energy, force, dforce, _ = collision_response(
                 d,
                 grad,
@@ -3963,6 +3983,7 @@ def func_pc_collider_eval(
                 c_visc,
                 c_ndamp,
                 max_align,
+                align_smooth,
                 mochi_state.dt_stage[i_b],
                 EPS,
                 mochi_config,

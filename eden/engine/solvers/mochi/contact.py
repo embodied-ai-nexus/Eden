@@ -137,6 +137,7 @@ def kernel_init_mochi_fields(
         mochi_info.geoms.viscous_friction[i_g] = geoms_contact_params[i_g, 5]
         mochi_info.geoms.normal_viscous_damping[i_g] = geoms_contact_params[i_g, 6]
         mochi_info.geoms.max_alignment_normals[i_g] = geoms_contact_params[i_g, 7]
+        mochi_info.geoms.alignment_smoothing_fraction[i_g] = geoms_contact_params[i_g, 8]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_s in range(n_samples):
@@ -384,7 +385,7 @@ def func_broadphase_pairs(
             continue
         # A plane is a half-space: its mesh bounds say nothing about the penetration side, so it is never culled.
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-            band = contact_state.links_step_pad[i_lb, i_b] + mochi_info.geoms.penalty_threshold[i_gb]
+            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(mochi_info.geoms.penalty_threshold[i_gb], 0.0)
             geom_min = dyn_state.geoms.aabb_min[i_gb, i_b] - band
             geom_max = dyn_state.geoms.aabb_max[i_gb, i_b] + band
             if (contact_state.links_step_aabb_max[i_la, i_b] < geom_min).any():
@@ -471,11 +472,13 @@ def func_contact_eval_sample(
     thr = mochi_info.geoms.penalty_threshold[i_gb]
     h = mochi_info.geoms.penalty_smoothing_half_distance[i_gb]
     # Contact range: the penalty and its derivatives vanish beyond the threshold (mochi's detection range).
+    # Clamp AABB padding at zero: eroding an axis-aligned box by a negative threshold can cull valid contacts.
     band = thr
+    aabb_pad = qd.max(thr, 0.0)
     if is_hit and mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-        if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - band).any():
+        if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - aabb_pad).any():
             is_hit = False
-        if (pos > dyn_state.geoms.aabb_max[i_gb, i_b] + band).any():
+        if (pos > dyn_state.geoms.aabb_max[i_gb, i_b] + aabb_pad).any():
             is_hit = False
 
     pos_g = dyn_state.geoms.pos[i_gb, i_b]
@@ -520,6 +523,7 @@ def func_contact_eval_sample(
         c_visc = qd.sqrt(mochi_info.geoms.viscous_friction[i_ga] * mochi_info.geoms.viscous_friction[i_gb])
         c_ndamp = qd.sqrt(mochi_info.geoms.normal_viscous_damping[i_ga] * mochi_info.geoms.normal_viscous_damping[i_gb])
         max_align = mochi_info.geoms.max_alignment_normals[i_gb]
+        align_smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
 
         energy, force_geom, dforce_geom, _ = collision_response(
             d,
@@ -535,6 +539,7 @@ def func_contact_eval_sample(
             c_visc,
             c_ndamp,
             max_align,
+            align_smooth,
             mochi_state.dt_stage[i_b],
             EPS,
             mochi_config,

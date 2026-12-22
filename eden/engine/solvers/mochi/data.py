@@ -206,6 +206,7 @@ class MochiGeomsInfo:
     viscous_friction: qd.Tensor
     normal_viscous_damping: qd.Tensor
     max_alignment_normals: qd.Tensor
+    alignment_smoothing_fraction: qd.Tensor
 
 
 def get_mochi_geoms_info(solver):
@@ -220,6 +221,7 @@ def get_mochi_geoms_info(solver):
         viscous_friction=V(dtype=gs.qd_float, shape=(n_geoms_,)),
         normal_viscous_damping=V(dtype=gs.qd_float, shape=(n_geoms_,)),
         max_alignment_normals=V(dtype=gs.qd_float, shape=(n_geoms_,)),
+        alignment_smoothing_fraction=V(dtype=gs.qd_float, shape=(n_geoms_,)),
     )
 
 
@@ -801,10 +803,13 @@ class MochiSoftInfo:
     entities_membrane_lambda: qd.Tensor
     entities_bending_alpha: qd.Tensor
     entities_bending_beta: qd.Tensor
+    entities_membrane_collapse_barrier_stiffness: qd.Tensor
+    entities_membrane_strain_stiffening_stiffness: qd.Tensor
     entities_collider_radius: qd.Tensor
     entities_axial_stiffness: qd.Tensor
     entities_torsional_stiffness: qd.Tensor
     entities_rot_inertia: qd.Tensor
+    entities_axial_collapse_barrier_stiffness: qd.Tensor
     entities_self_contact: qd.Tensor
     entities_self_contact_exclusion_ratio: qd.Tensor
     # whether the samples of the entity can hit the tetrahedra / the collider spheres of some entity at all
@@ -817,7 +822,8 @@ class MochiSoftInfo:
     entities_friction_falloff_vel: qd.Tensor = field(kind=DataKind.INFO)
     entities_viscous_friction: qd.Tensor = field(kind=DataKind.INFO)
     entities_normal_viscous_damping: qd.Tensor = field(kind=DataKind.INFO)
-    entities_max_alignment_normals: qd.Tensor
+    entities_max_alignment_normals: qd.Tensor = field(kind=DataKind.INFO)
+    entities_alignment_smoothing_fraction: qd.Tensor = field(kind=DataKind.INFO)
     entities_vert_start: qd.Tensor
     entities_vert_end: qd.Tensor
     entities_sample_start: qd.Tensor
@@ -928,10 +934,13 @@ def get_mochi_soft_info(solver):
         entities_membrane_lambda=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_bending_alpha=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_bending_beta=V(dtype=gs.qd_float, shape=(n_se_,)),
+        entities_membrane_collapse_barrier_stiffness=V(dtype=gs.qd_float, shape=(n_se_,)),
+        entities_membrane_strain_stiffening_stiffness=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_collider_radius=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_axial_stiffness=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_torsional_stiffness=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_rot_inertia=V(dtype=gs.qd_float, shape=(n_se_,)),
+        entities_axial_collapse_barrier_stiffness=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_self_contact=V(dtype=gs.qd_int, shape=(n_se_,)),
         entities_self_contact_exclusion_ratio=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_queries_tets=V(dtype=gs.qd_int, shape=(n_se_,)),
@@ -944,6 +953,7 @@ def get_mochi_soft_info(solver):
         entities_viscous_friction=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_normal_viscous_damping=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_max_alignment_normals=V(dtype=gs.qd_float, shape=(n_se_,)),
+        entities_alignment_smoothing_fraction=V(dtype=gs.qd_float, shape=(n_se_,)),
         entities_vert_start=V(dtype=gs.qd_int, shape=(n_se_,)),
         entities_vert_end=V(dtype=gs.qd_int, shape=(n_se_,)),
         entities_sample_start=V(dtype=gs.qd_int, shape=(n_se_,)),

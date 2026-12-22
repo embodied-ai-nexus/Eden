@@ -628,6 +628,9 @@ class MochiMaterialOptions(MaterialOptions):
     max_alignment_normals: float = 0.0
     """Cosine threshold above which a contact whose normal aligns with the collider normal is dropped (escape
     hatch for embedded bodies). Taken from the collider side of a pair."""
+    alignment_smoothing_fraction: float = 0.1
+    """Fraction in [0, 1] of [-1, ``max_alignment_normals``] over which the penalty fades smoothly from 1 to 0
+    around ``max_alignment_normals``. Set to 0 for an abrupt cutoff. Taken from the collider side."""
     has_gravity: bool = True
     """Whether gravity acts on this body."""
     contact_layer: str = "default"
@@ -679,6 +682,7 @@ class MochiRigidMaterialOptions(MochiMaterialOptions):
     sdf_cell_size: float = 2.5e-3
     sdf_min_res: int = 32
     sdf_max_res: int = 128
+    self_contact: bool = True
 
     _genesis_material_cls: ClassVar[type] = mochi_materials.Rigid
 
@@ -787,6 +791,8 @@ class MochiShellMaterialOptions(MochiMaterialOptions):
     bending_beta: float | None = None
     mass_damping: float = 0.0
     stiffness_damping: float = 0.0
+    membrane_collapse_barrier_scale: float = 1e-3
+    membrane_strain_stiffening_scale: float = 0.0
     collider_type: Literal["auto", "point_cloud", "none"] = "auto"
     collider_radius: float = 1e-2
     self_contact: bool = False
@@ -852,6 +858,7 @@ class MochiRodMaterialOptions(MochiMaterialOptions):
     linear_rotational_inertia: float | None = None
     mass_damping: float = 0.0
     stiffness_damping: float = 0.0
+    axial_collapse_barrier_scale: float = 1e-3
     collider_type: Literal["auto", "point_cloud", "none"] = "auto"
     self_contact: bool = False
     self_contact_exclusion_ratio: float = 1.5

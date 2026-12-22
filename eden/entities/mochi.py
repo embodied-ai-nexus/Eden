@@ -172,7 +172,7 @@ class MochiRigidEntity(RigidEntity):
         **params
             Any of ``penalty_coefficient``, ``friction``, ``penalty_smoothing_half_distance``,
             ``penalty_threshold``, ``friction_falloff_vel``, ``viscous_friction``,
-            ``normal_viscous_damping``.
+            ``normal_viscous_damping``, ``max_alignment_normals``, ``alignment_smoothing_fraction``.
         """
         links_idx_local = None
         if links is not None:
@@ -190,6 +190,10 @@ class MochiRigidEntity(RigidEntity):
     def set_contact_enabled(self, other: Entity, enabled: bool = True) -> None:
         """Enable or disable contact between this entity and ``other`` (post-build, symmetric)."""
         self._env.mochi_solver.enable_entity_contact(self._entity, other._entity, enabled)
+
+    def set_link_contact_enabled(self, link_a: str, link_b: str, enabled: bool = True) -> None:
+        """Enable or disable contact between two links of this entity (post-build, symmetric)."""
+        self._env.mochi_solver.enable_link_contact(self.get_link(link_a), self.get_link(link_b), enabled)
 
 
 class MochiSoftEntity(Entity):

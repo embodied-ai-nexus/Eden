@@ -375,10 +375,17 @@ set. `env.mochi_solver` returns it, and raises if no entity of the scene takes a
 
 All four share the contact fields of `MochiMaterialOptions`: `friction` (default `0.5`, combined per pair as the
 geometric mean), `penalty_coefficient` (`1e9` Pa/m), `penalty_smoothing_half_distance` (`5e-3` m),
-`penalty_threshold` (`1e-3` m), `friction_falloff_vel`, `viscous_friction`, `normal_viscous_damping` (the
-restitution knob), `max_alignment_normals`, `has_gravity` and `contact_layer`. Contact between two layers is
-switched at runtime with `env.mochi_solver.enable_layer_contact(layer_a, layer_b, is_enabled)`, and the contact
-parameters of a built entity with its `set_contact_params(...)`.
+`penalty_threshold` (`1e-3` m; negative values delay activation to penetration), `friction_falloff_vel`,
+`viscous_friction`, `normal_viscous_damping` (the restitution knob), `max_alignment_normals`,
+`alignment_smoothing_fraction` (default `0.1`, smoothstep transition width around `max_alignment_normals`),
+`has_gravity` and `contact_layer`. `MochiRigidMaterialOptions` enables non-adjacent articulated self-contact by
+default (`self_contact=True`, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
+pairs); `MochiShellMaterialOptions` adds `membrane_collapse_barrier_scale` (`1e-3`) and
+`membrane_strain_stiffening_scale` (`0.0`); `MochiRodMaterialOptions` adds `axial_collapse_barrier_scale` (`1e-3`).
+Contact between two layers or two rigid links is switched at runtime with
+`env.mochi_solver.enable_layer_contact(layer_a, layer_b, is_enabled)` /
+`env.mochi_solver.enable_link_contact(link_a, link_b, is_enabled)` (or `entity.set_link_contact_enabled(...)`), and
+the contact parameters of a built entity with its `set_contact_params(...)`.
 
 ### Solver options
 

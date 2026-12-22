@@ -614,6 +614,8 @@ class MochiSoftEntity(Entity):
         friction_falloff_vel=None,
         viscous_friction=None,
         normal_viscous_damping=None,
+        max_alignment_normals=None,
+        alignment_smoothing_fraction=None,
     ):
         """Update the contact parameters of this body (see `eden.engine.solvers.mochi.materials.Elastic`)."""
         self._solver.set_soft_entity_contact_params(
@@ -625,6 +627,8 @@ class MochiSoftEntity(Entity):
             friction_falloff_vel=friction_falloff_vel,
             viscous_friction=viscous_friction,
             normal_viscous_damping=normal_viscous_damping,
+            max_alignment_normals=max_alignment_normals,
+            alignment_smoothing_fraction=alignment_smoothing_fraction,
         )
 
     # ------------------------------------------------------------------------------------

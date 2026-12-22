@@ -785,6 +785,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._entities_pair_enabled = np.ones((self.n_entities, self.n_entities), dtype=bool)
         self._soft_entities_pair_enabled = np.ones((self.n_soft_entities, self.n_soft_entities), dtype=bool)
         self._soft_rigid_entities_pair_enabled = np.ones((self.n_soft_entities, self.n_entities), dtype=bool)
+        self._link_pair_overrides: dict[tuple[int, int], bool] = {}
 
         geoms_collider_type = np.array([self._resolve_collider_type(geom) for geom in geoms], dtype=gs.np_int)
         self._has_grid_colliders = bool((geoms_collider_type == COLLIDER_TYPE.GRID).any())
@@ -799,11 +800,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     geom.entity.material.viscous_friction,
                     geom.entity.material.normal_viscous_damping,
                     geom.entity.material.max_alignment_normals,
+                    geom.entity.material.alignment_smoothing_fraction,
                 )
                 for geom in geoms
             ],
             dtype=gs.np_float,
-        ).reshape((-1, 8))
+        ).reshape((-1, 9))
 
         # Contact samples of every collision geom that is not an unbounded plane, gathered per link.
         samples_pos, samples_normal, samples_weight, samples_link_idx, samples_geom_idx = [], [], [], [], []
@@ -1067,6 +1069,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         entity.material.viscous_friction,
                         entity.material.normal_viscous_damping,
                         entity.material.max_alignment_normals,
+                        entity.material.alignment_smoothing_fraction,
                         entity.v_start,
                         entity.v_end,
                         entities_sample_range[entity.idx_in_solver, 0],
@@ -1517,11 +1520,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @staticmethod
     def _rod_material_params(entity):
-        """(axial stiffness, torsional stiffness, linear rotational inertia) columns of a rod, zeros otherwise."""
+        """(axial stiffness, torsional stiffness, linear rotational inertia, axial collapse barrier stiffness) columns
+        of a rod, zeros otherwise.
+        """
         if entity.is_rod:
             params = entity.material.resolve(entity.rod_radius)
-            return (params["axial_stiffness"], params["torsional_stiffness"], params["linear_rotational_inertia"])
-        return (0.0, 0.0, 0.0)
+            axial = params["axial_stiffness"]
+            return (
+                axial,
+                params["torsional_stiffness"],
+                params["linear_rotational_inertia"],
+                entity.material.axial_collapse_barrier_scale * axial,
+            )
+        return (0.0, 0.0, 0.0, 0.0)
 
     def _island_nodes(self):
         """Island node of every link and of every degree of freedom: the rigid entities first (all links of an
@@ -1564,16 +1575,26 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @staticmethod
     def _shell_material_params(entity):
-        """(membrane mu, membrane lambda, bending alpha, bending beta, collider radius) of a shell; a rod stores its two
-        flexural stiffnesses in the first two columns and its radius in the last.
+        """(membrane mu, membrane lambda, bending alpha, bending beta, collapse barrier stiffness, strain stiffening
+        stiffness, collider radius) of a shell; a rod stores its two flexural stiffnesses in the first two columns and
+        its radius in the last.
         """
         material = entity.material
         if entity.is_rod:
             params = material.resolve(entity.rod_radius)
-            return (params["flexural_stiffness"], params["flexural_stiffness"], 0.0, 0.0, entity.rod_radius)
+            return (params["flexural_stiffness"], params["flexural_stiffness"], 0.0, 0.0, 0.0, 0.0, entity.rod_radius)
         if entity.is_shell:
-            return (*material.stiffness, material.collider_radius)
-        return (0.0, 0.0, 0.0, 0.0, 0.0)
+            membrane_mu, membrane_lambda, bending_alpha, bending_beta = material.stiffness
+            return (
+                membrane_mu,
+                membrane_lambda,
+                bending_alpha,
+                bending_beta,
+                2.0 * material.membrane_collapse_barrier_scale * membrane_mu,
+                material.membrane_strain_stiffening_scale * membrane_mu,
+                material.collider_radius,
+            )
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     def _build_soft_sdf_grid(self, entity):
         """Rest-shape signed distance grid of a deformable solid collider (igl over the boundary triangles); shells and
@@ -1726,14 +1747,82 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             else:
                 self.sdf_info = SDFInfo(sizes=dict(geoms=self.n_geoms, sdf_cells=0, sdf_coarse_cells=0))
 
+    @staticmethod
+    def _collect_default_no_contact_link_pairs(entity):
+        """Default intra-entity link pairs with contact disabled, matching SuperDex v1.2.0: links adjacent via a joint
+        or loop-closure equality, links joined only through fixed joints or shapeless links, and MJCF contact
+        exclusions. Returns global link-index pairs ``(i_a, i_b)``.
+        """
+        links = entity.links
+        n_links = len(links)
+        if n_links <= 1:
+            return []
+        link_start = entity.link_start
+        link_has_shape = [
+            any(geom.type != gs.GEOM_TYPE.PLANE and (geom.contype or geom.conaffinity) for geom in link.geoms)
+            for link in links
+        ]
+        # Undirected graph over local link indices: (neighbor, is_hard).
+        adj = [[] for _ in range(n_links)]
+        for i, link in enumerate(links):
+            parent = link.parent_idx - link_start
+            if 0 <= parent < n_links and parent != i:
+                is_hard = all(joint.type == gs.JOINT_TYPE.FIXED for joint in link.joints)
+                adj[parent].append((i, is_hard))
+                adj[i].append((parent, is_hard))
+        for eq in entity.equalities:
+            if eq.type in (gs.EQUALITY_TYPE.CONNECT, gs.EQUALITY_TYPE.WELD):
+                a = eq.eq_obj1id - link_start
+                b = eq.eq_obj2id - link_start
+                if 0 <= a < n_links and 0 <= b < n_links and a != b:
+                    is_hard = eq.type == gs.EQUALITY_TYPE.WELD
+                    adj[a].append((b, is_hard))
+                    adj[b].append((a, is_hard))
+
+        pairs = set()
+        for i in range(n_links):
+            if not link_has_shape[i]:
+                continue
+            expanded = [False] * n_links
+            expanded[i] = True
+            stack = [i]
+            while stack:
+                cur = stack.pop()
+                for nbr, is_hard in adj[cur]:
+                    if nbr != i and link_has_shape[nbr]:
+                        pairs.add((min(i, nbr) + link_start, max(i, nbr) + link_start))
+                    if (is_hard or not link_has_shape[nbr]) and not expanded[nbr]:
+                        expanded[nbr] = True
+                        stack.append(nbr)
+
+        # Respect MJCF <contact><exclude> link pairs parsed onto the link descriptions.
+        for link, l_desc in zip(links, entity.desc.links):
+            for excluded_name in l_desc.contact_exclusions:
+                other = entity.get_link(excluded_name)
+                if other.idx != link.idx:
+                    pairs.add((min(link.idx, other.idx), max(link.idx, other.idx)))
+        return sorted(pairs)
+
     def _compute_links_pair_enabled(self):
-        """Link pair filter: layers, entity pairs, and never a link against itself or another link of its entity."""
+        """Link pair filter: layers, entity pairs, articulated self-contact defaults, and per-link-pair overrides."""
         links = self.links
         links_layer = np.array([self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int)
         links_entity = np.array([link._entity_idx_in_solver for link in links], dtype=int)
         enabled = self._layers_pair_enabled[links_layer[:, None], links_layer[None, :]]
         enabled &= self._entities_pair_enabled[links_entity[:, None], links_entity[None, :]]
-        enabled &= links_entity[:, None] != links_entity[None, :]
+        np.fill_diagonal(enabled, False)
+        for entity in self._entities:
+            s, e = entity.link_start, entity.link_end
+            if not entity.material.self_contact:
+                enabled[s:e, s:e] = False
+            else:
+                for i_a, i_b in self._collect_default_no_contact_link_pairs(entity):
+                    enabled[i_a, i_b] = False
+                    enabled[i_b, i_a] = False
+        for (i_a, i_b), is_enabled in self._link_pair_overrides.items():
+            enabled[i_a, i_b] = is_enabled
+            enabled[i_b, i_a] = is_enabled
+        np.fill_diagonal(enabled, False)
         return enabled
 
     # ------------------------------------------------------------------------------------
@@ -3037,6 +3126,18 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_soft_set_pair_enabled(self._compute_soft_pair_enabled(), self.soft_info, self.rigid_config)
         self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
+    @mutates
+    def enable_link_contact(self, link_a, link_b, is_enabled: bool = True):
+        """Enable or disable contact between two rigid links (symmetric), overriding defaults."""
+        i_a = link_a.idx if hasattr(link_a, "idx") else int(link_a)
+        i_b = link_b.idx if hasattr(link_b, "idx") else int(link_b)
+        if i_a == i_b:
+            gs.raise_exception("Cannot enable or disable contact of a link with itself.")
+        key = (min(i_a, i_b), max(i_a, i_b))
+        self._link_pair_overrides[key] = bool(is_enabled)
+        kernel_set_links_pair_enabled(self._compute_links_pair_enabled(), self.mochi_info, self.rigid_config)
+        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
+
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
@@ -3236,6 +3337,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "friction_falloff_vel",
             "viscous_friction",
             "normal_viscous_damping",
+            "max_alignment_normals",
+            "alignment_smoothing_fraction",
         )
         updates = {}
         values = []

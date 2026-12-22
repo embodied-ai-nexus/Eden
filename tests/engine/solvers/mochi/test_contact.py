@@ -537,3 +537,136 @@ def test_rod_self_contact(show_viewer, self_contact):
     else:
         # Without self-contact the legs pass through each other's spheres at their initial offset.
         assert distance < 0.45 * radius
+
+
+@pytest.mark.precision("64")
+def test_alignment_smoothing_gate_and_fade():
+    """Smooth normal-alignment gate (x^2 (3 - 2x)) scales contact stiffness linearly and shifts friction fade cutoff."""
+    normal = np.array([0.0, 0.0, 1.0])
+    dt_stage = 0.01
+    point = np.array([[0.0, 0.0, -0.002]])
+    point_start = np.array([[-0.001, 0.0, -0.002]])
+    # Pure normal penalty (no friction/damping) to verify the smoothstep mask directly.
+    max_align = 0.0
+    align_smooth = 0.2
+    width = align_smooth * (max_align + 1.0)  # 0.2
+    cutoff = max_align + 0.5 * width  # 0.1
+    params_smooth = (1e9, 5e-3, 1e-3, 0.0, 1e-2, 0.0, 0.0, max_align, align_smooth)
+    params_sharp = (1e9, 5e-3, 1e-3, 0.0, 1e-2, 0.0, 0.0, max_align, 0.0)
+    config = make_config(fade_friction=False)
+
+    e_ref, f_ref, d_ref = plane_collision_response(
+        point, point_start, normal, np.array([0.0, 0.0, -1.0]), params_smooth, dt_stage, config
+    )
+    assert e_ref[0] > 0.0
+
+    for align in (-0.15, -0.05, 0.0, 0.05, 0.15):
+        n_colliding = np.array([np.sqrt(max(1.0 - align * align, 0.0)), 0.0, align])
+        e, f, d = plane_collision_response(point, point_start, normal, n_colliding, params_smooth, dt_stage, config)
+        x = np.clip((max_align - align) / width + 0.5, 0.0, 1.0)
+        expected_mask = x * x * (3.0 - 2.0 * x)
+        assert_allclose(e, expected_mask * e_ref, rtol=1e-12, atol=1e-12)
+        assert_allclose(f, expected_mask * f_ref, rtol=1e-12, atol=1e-12)
+        assert_allclose(d, expected_mask * d_ref, rtol=1e-12, atol=1e-12)
+
+    # Sharp cutoff (align_smooth == 0): full response just below max_align, zero just above.
+    e_below, _, _ = plane_collision_response(
+        point, point_start, normal, np.array([np.sqrt(1.0 - 1e-8), 0.0, -1e-4]), params_sharp, dt_stage, config
+    )
+    e_above, _, _ = plane_collision_response(
+        point, point_start, normal, np.array([np.sqrt(1.0 - 1e-8), 0.0, 1e-4]), params_sharp, dt_stage, config
+    )
+    assert_allclose(e_below, e_ref, rtol=1e-12, atol=1e-12)
+    assert_allclose(e_above, 0.0, atol=0.0)
+
+    # Friction fade uses cutoff = max_align + 0.5 * width: at align = 0.05 (> max_align, < cutoff), fade is positive.
+    params_fric = (1e9, 5e-3, 1e-3, 0.5, 1e-4, 0.0, 0.0, max_align, align_smooth)
+    align = 0.05
+    n_colliding = np.array([np.sqrt(1.0 - align * align), 0.0, align])
+    _, f_fade, _ = plane_collision_response(
+        point, point_start, normal, n_colliding, params_fric, dt_stage, make_config(fade_friction=True)
+    )
+    _, f_nofade, _ = plane_collision_response(
+        point, point_start, normal, n_colliding, params_fric, dt_stage, make_config(fade_friction=False)
+    )
+    expected_fade = (cutoff - align) / (cutoff + 1.0)
+    assert abs(f_nofade[0, 0]) > 0.0
+    assert_allclose(f_fade[0, 0], expected_fade * f_nofade[0, 0], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.precision("64")
+def test_dissipation_normal_is_normalized_when_using_colliding_normal():
+    """When friction_with_collider_normal is False, dissipation uses unit(-n_colliding) regardless of |n_colliding|."""
+    normal = np.array([0.0, 0.0, 1.0])
+    n_unit = np.array([0.3, -0.2, -0.93])
+    n_unit /= np.linalg.norm(n_unit)
+    dt_stage = 0.01
+    point = np.array([[0.0, 0.0, -0.002]])
+    point_start = np.array([[-0.002, 0.001, -0.001]])
+    # max_alignment_normals=1.0 disables the alignment gate so only the dissipation normal path is tested.
+    params = (1e9, 5e-3, 1e-3, 0.5, 1e-3, 100.0, 50.0, 1.0, 0.0)
+    config = make_config(friction_with_collider_normal=False, fade_friction=False)
+
+    e_unit, f_unit, d_unit = plane_collision_response(point, point_start, normal, n_unit, params, dt_stage, config)
+    e_scaled, f_scaled, d_scaled = plane_collision_response(
+        point, point_start, normal, 2.5 * n_unit, params, dt_stage, config
+    )
+    assert_allclose(e_scaled, e_unit, rtol=1e-12, atol=1e-12)
+    assert_allclose(f_scaled, f_unit, rtol=1e-12, atol=1e-12)
+    assert_allclose(d_scaled, d_unit, rtol=1e-12, atol=1e-12)
+    assert_allclose(d_scaled, np.swapaxes(d_scaled, 1, 2), tol=1e-9 * max(np.abs(d_scaled).max(), 1.0))
+    assert np.all(np.linalg.eigvalsh(d_scaled) <= 1e-6 * max(np.abs(d_scaled).max(), 1.0))
+
+    # Friction-only check: tangential dissipation force is perpendicular to n_unit (not the collider normal).
+    params_fric_only = (1e9, 5e-3, 1e-3, 0.5, 1e-3, 0.0, 0.0, 1.0, 0.0)
+    _, f_normal_only, _ = plane_collision_response(
+        point, point_start, normal, n_unit, (1e9, 5e-3, 1e-3, 0.0, 1e-3, 0.0, 0.0, 1.0, 0.0), dt_stage, config
+    )
+    _, f_with_fric, _ = plane_collision_response(point, point_start, normal, n_unit, params_fric_only, dt_stage, config)
+    f_fric = f_with_fric[0] - f_normal_only[0]
+    assert np.linalg.norm(f_fric) > 1.0
+    assert_allclose(np.dot(f_fric, n_unit), 0.0, atol=1e-9 * np.linalg.norm(f_fric))
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("collider_type", ["box", "sdf"])
+def test_negative_penalty_threshold_does_not_erode_aabb(collider_type, show_viewer):
+    """Negative penalty_threshold delays contact activation to penetration without shrinking broadphase AABBs."""
+    thr = -0.01
+    scene = _mochi_scene(show_viewer, 1.0 / 60.0, n_newton_iterations=8)
+    scene.add_entity(
+        gs.morphs.Box(size=(1.0, 1.0, 0.2), pos=(0.0, 0.0, 0.1), fixed=True),
+        material=mochi_materials.Rigid(
+            collider_type=collider_type,
+            penalty_coefficient=1e7,
+            penalty_smoothing_half_distance=5e-3,
+            penalty_threshold=thr,
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 0.3)),
+        material=mochi_materials.Rigid(penalty_coefficient=1e7, penalty_threshold=thr),
+    )
+    soft_cube = scene.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.25, 0.0, 0.3), maxvolume=0.0005, nobisect=False),
+        material=mochi_materials.Elastic(
+            E=1e5, nu=0.4, rho=1000.0, penalty_coefficient=1e7, penalty_threshold=thr
+        ),
+    )
+    scene.build()
+    for _ in range(120):
+        scene.step()
+    # Nominal surface is z = 0.2; with penalty_threshold = -0.01, the box center settles near 0.2 + 0.05 - 0.01 = 0.24.
+    box_z = float(tensor_to_array(box.get_pos())[2])
+    assert 0.233 < box_z < 0.242
+    assert_allclose(box.get_vel(), 0.0, atol=1e-3)
+    mass = float(tensor_to_array(box.get_mass()))
+    assert_allclose(tensor_to_array(box.get_links_net_contact_force())[0], (0.0, 0.0, mass * 9.8), atol=1e-2)
+    # The soft cube also rests ~1 cm sunk into the surface rather than falling through.
+    soft_z_min = float(tensor_to_array(soft_cube.get_vertices_position())[:, 2].min())
+    assert 0.183 < soft_z_min < 0.192
+    assert_allclose(
+        tensor_to_array(soft_cube.get_vertices_contact_force()).sum(axis=0),
+        (0.0, 0.0, soft_cube.mass * 9.8),
+        atol=2e-2,
+    )

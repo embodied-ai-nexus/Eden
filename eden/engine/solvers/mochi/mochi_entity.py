@@ -86,6 +86,8 @@ class MochiEntity(RigidEntity):
         friction_falloff_vel=None,
         viscous_friction=None,
         normal_viscous_damping=None,
+        max_alignment_normals=None,
+        alignment_smoothing_fraction=None,
         links_idx_local=None,
     ):
         """
@@ -102,6 +104,8 @@ class MochiEntity(RigidEntity):
             friction_falloff_vel=friction_falloff_vel,
             viscous_friction=viscous_friction,
             normal_viscous_damping=normal_viscous_damping,
+            max_alignment_normals=max_alignment_normals,
+            alignment_smoothing_fraction=alignment_smoothing_fraction,
         )
 
     def set_friction(self, friction):
