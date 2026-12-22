@@ -404,6 +404,7 @@ def _observation_contact_reset() -> dict:
 
     from eden.envs.base import env_class_for_config
     from eden.managers.terms.observations.contact import GroupedContactFlags
+    from eden.managers.terms.terminations.common import time_out
     from eden.options import (
         BoxOptions,
         CudaGraphOptions,
@@ -412,7 +413,9 @@ def _observation_contact_reset() -> dict:
         ObservationManagerOptions,
         PlaneOptions,
         SceneOptions,
+        TerminationManagerOptions,
     )
+    from eden.terms import DoneTerm
     from eden.utils.configs import EdenRLConfig
 
     config = EdenRLConfig(
@@ -426,6 +429,7 @@ def _observation_contact_reset() -> dict:
                 fast_masked_reset=False,
             ),
         ),
+        termination_options=TerminationManagerOptions(time_out=DoneTerm.configure(func=time_out, time_out=True)),
         scene_options=SceneOptions(
             plane=PlaneOptions(),
             box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05)),
@@ -449,8 +453,13 @@ def _observation_contact_reset() -> dict:
     with torch.inference_mode():
         for step in range(10):
             # Force a partial timeout every step so _reset_idx receives a fresh env.reset_buf bool mask.
-            env.episode_length_buf[step % 4 : step % 4 + 2] = int(env.max_episode_length) - 1
-            obs, *_ = env.step(action)
+            rows = slice(step % 4, step % 4 + 2)
+            expected_reset = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+            expected_reset[rows] = True
+            env.episode_length_buf[rows] = env.max_episode_length - 1
+            obs, _, _, truncated, _ = env.step(action)
+            torch.testing.assert_close(truncated, expected_reset)
+            torch.testing.assert_close(env.episode_length_buf == 0, expected_reset)
             if graph._graph is not None:
                 eager = env.observation_manager.compute(update_history=False)
                 torch.testing.assert_close(obs["policy"], eager["policy"], rtol=0, atol=0)
