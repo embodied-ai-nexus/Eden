@@ -3824,9 +3824,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._is_contacts_recorded = False
 
 
-# Genesis registers the context by its generic owner. Inheriting only the kinematic context
-# would replace the renderer for every KinematicSolver when this module is imported.
-class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[MochiSolver]):
+# Like Genesis's RigidScopedRenderContext, we must repeat the generic base with the concrete owner.
+# Genesis reads __orig_bases__ at runtime. Omitting it replaces the renderer for every KinematicSolver.
+class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[MochiSolver]):  # ty: ignore[invalid-generic-class]
     """The visual geoms of the MochiSolver's rigid bodies, posed by their link as a kinematic solver's are, and the
     surfaces of its deformable bodies.
 
