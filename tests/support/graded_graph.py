@@ -12,8 +12,8 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
 * ``task_replay TASK`` — exercise both default graphs across changing reset masks and scheduled updates.
 * ``masked_reset`` — compare the graphed rigid restore with Genesis on identical state for three mask shapes.
 * ``observation_replay`` — compare history windows with eager previews across partial resets.
-* ``observation_contact_reset`` — a box resting on a plane whose observation reads ``GroupedContactFlags`` across
-  forced auto-resets with ``fast_masked_reset=False`` (so Genesis writes reset poses via ``env.reset_buf``). Verifies
+* ``observation_contact_reset`` — a box resting on a plane whose observation reads ``GroupedContactFlags`` before
+  and after forced auto-resets with a pose write through the transient ``env.reset_buf`` mask. Verifies
   zero recaptures and exact parity with eager contact observations (regression for the ``contrack`` recapture storm).
 * ``python_state`` — a box env whose reward reads a Python counter it advances in ``compute()``. Reports the
   error a validated replay raises.
@@ -402,25 +402,39 @@ def _observation_contact_reset() -> dict:
     """Contact observation (GroupedContactFlags) across forced bool-mask auto-resets under ObservationPhaseGraph."""
     import torch
 
+    from eden.constants import EventMode
     from eden.envs.base import env_class_for_config
+    from eden.managers.event_manager import EVENT_TERM_REGISTRY
     from eden.managers.terms.observations.contact import GroupedContactFlags
     from eden.managers.terms.terminations.common import time_out
     from eden.options import (
         BoxOptions,
         CudaGraphOptions,
         EnvOptions,
+        EventManagerOptions,
         ObservationGroupOptions,
         ObservationManagerOptions,
         PlaneOptions,
         SceneOptions,
         TerminationManagerOptions,
     )
-    from eden.terms import DoneTerm
+    from eden.terms import DoneTerm, EventTerm
     from eden.utils.configs import EdenRLConfig
+
+    @EVENT_TERM_REGISTRY.register()
+    def reset_contact_probe_box(env, envs_idx):
+        # Scene reset uses integer IDs. Keep the bool mask on this write so Genesis
+        # must merge both selections when the observation reads contacts.
+        box = env.entities["box"]
+        pos, _ = box.get_default_root_pose()
+        box.set_pos(pos[envs_idx], envs_idx=envs_idx)
 
     config = EdenRLConfig(
         env_options=EnvOptions(
             num_envs=8,
+            # Read contacts before reset to consume the full-batch physics change.
+            # Otherwise it hides the later partial writes from the collider tracker.
+            record_final_observations=True,
             cuda_graph_options=CudaGraphOptions(
                 warmup_steps=2,
                 validation_steps=1,
@@ -428,6 +442,9 @@ def _observation_contact_reset() -> dict:
                 capture_observations=True,
                 fast_masked_reset=False,
             ),
+        ),
+        event_options=EventManagerOptions(
+            reset_box=EventTerm.configure(func=reset_contact_probe_box, mode=EventMode.RESET),
         ),
         termination_options=TerminationManagerOptions(time_out=DoneTerm.configure(func=time_out, time_out=True)),
         scene_options=SceneOptions(
