@@ -1,8 +1,8 @@
 """Tests for ``pyproject.toml``: optional extras stay installable on every environment uv resolves for."""
 
 import re
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
@@ -195,9 +195,10 @@ def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not(
         "foo ([tool.uv] dev-dependencies)",
         "genesis-world (group 'dev')",
     ]
-    # Today's pin: only intentional genesis-world source/override entries (if any) are allowed.
+    # Today's pins: only intentional eden-lux / genesis-world source or override entries are allowed.
+    # eden-lux comes from its repository until 0.1.0 is on PyPI (drop it here with the source in pyproject.toml).
     real_pyproject = _load_pyproject()
-    expected = []
+    expected = ["eden-lux ([tool.uv.sources])"]
     if _genesis_source():
         expected.append("genesis-world ([tool.uv.sources])")
     pinned_genesis = next(

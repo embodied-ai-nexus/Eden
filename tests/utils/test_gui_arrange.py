@@ -49,3 +49,44 @@ def test_a_prop_rebuilt_from_the_exported_pose_lands_where_it_was_arranged():
     np.testing.assert_allclose(
         gu.quat_to_R(rebuilt.get_quat()[0].cpu().numpy()), gu.quat_to_R(arranged_quat), atol=1e-4
     )
+
+
+def test_arrange_gui_attaches_lux_overlay_on_headless_viewer():
+    """``ArrangeGUI`` registers its collapsed Lux overlay on ``env.viewer``, starts paused, and steps cleanly."""
+    import pytest
+    from lux.viewer import ImGuiOverlayPlugin
+
+    from eden.envs.base import EnvBase
+    from eden.options import BoxOptions
+
+    cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(
+            plane=PlaneOptions(),
+            box=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.0, 0.0, 0.15)),
+        ),
+    )
+    env = EnvBase.from_config(cfg, show_viewer=False)
+    viewer = None
+    try:
+        env.build()
+        env.reset()
+        with pytest.raises(ValueError, match="requires an open viewer"):
+            ArrangeGUI(scene=env.scene, entities={"box": ("BoxOptions", env.entities["box"])})
+
+        assert env.lux_rig is not None
+        viewer = env.lux_rig.open_viewer(env.scene.options.viewer, headless=True)
+        gui = ArrangeGUI(scene=env.scene, entities={"box": ("BoxOptions", env.entities["box"])}, viewer=viewer)
+        assert isinstance(gui._plugin, ImGuiOverlayPlugin)
+        assert gui._interactive is not None and gui._interactive.paused is True
+
+        gui._states[0].pos[:] = (0.25, -0.15, 0.35)
+        gui._states[0].dirty = True
+        gui.update()
+        np.testing.assert_allclose(
+            env.entities["box"].get_pos(relative=True)[0].cpu().numpy(), [0.25, -0.15, 0.35], atol=1e-4
+        )
+    finally:
+        if viewer is not None:
+            viewer.close()
+        env.destroy()

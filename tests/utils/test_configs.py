@@ -47,8 +47,6 @@ from eden.utils.configs import (
     EdenConfig,
     EdenMimicConfig,
     EdenRLConfig,
-    EdenSplatConfig,
-    EdenSplatRLConfig,
     _convert_value,
     _deep_merge,
     _safe_model_construct,
@@ -969,17 +967,6 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     config.add_recording_camera()
     assert config.cameras_options.rec == EdenConfig().recording_camera()
     assert config.cameras_options.rec.follow_entity_name == "robot"
-
-
-@pytest.mark.parametrize("config_class", [EdenSplatConfig, EdenSplatRLConfig])
-def test_a_splat_configs_recording_camera_declares_its_splat(config_class):
-    """A splat env's camera shows the splat only when it declares a SplatComposite, so a splat config's recording
-    camera does, first, behind empty space; the framing is the default one.
-    """
-    camera = config_class().recording_camera()
-    (composite,) = camera.overlays
-    assert (composite.name, composite.entities) == ("splat_composite", [])
-    assert camera.follow_entity_name == EdenConfig().recording_camera().follow_entity_name
 
 
 def test_add_recording_camera_keeps_a_rec_camera_the_config_declares():

@@ -1,6 +1,6 @@
 """The Extreme Parkour student config: what it adds to the teacher, the camera mount, and its terrain mix.
 
-No env is built: the student's gs-madrona batch renderer compiles kernels for minutes on a first build. The depth
+No env is built: a student build steps a 192-env terrain scene with a depth camera, too slow for this file. The depth
 term's cadence and reset semantics are pinned in ``custom_terms/test_observations.py`` against a real env.
 """
 
@@ -41,9 +41,8 @@ def test_config_wiring():
     assert tuple(modifier.delay_range_s) == (0.02, 0.02)
     assert modifier.delay_range_s[0] == pytest.approx(cfg.env_options.sim_dt * cfg.env_options.decimation)
 
-    # Batch renderer in rasterizer mode (depth needs no lighting); camera-mount DR present.
-    assert type(cfg.renderer_options).__name__ == "BatchRendererOptions"
-    assert cfg.renderer_options.use_rasterizer is True
+    # Lux renders the depth camera (it compiles the depth alone); camera-mount DR present.
+    assert type(cfg.renderer_options).__name__ == "LuxRendererOptions"
     assert "randomize_camera_mount" in cfg.event_options.term_keys()
 
 

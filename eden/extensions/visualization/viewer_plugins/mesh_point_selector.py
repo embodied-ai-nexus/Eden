@@ -1,29 +1,36 @@
-"""Interactive viewer plugin for selecting points on rigid meshes.
+"""Interactive Lux viewer plugin for selecting points on rigid meshes.
 
-Ported from the Genesis ``examples/viewer_plugin/mesh_point_selector.py`` demo.
-Left-click a rigid mesh in the Genesis viewer to toggle a selected point; the
-point is stored in the clicked link's local frame so it tracks the link as it
-moves. On viewer close the selections are written to a CSV file.
+Ported from the Genesis ``examples/viewer_plugin/mesh_point_selector.py`` demo onto
+:class:`~lux.viewer.ViewerPlugin`. Left-click a rigid mesh in ``env.viewer`` to toggle
+a selected point; the point is stored in the clicked link's local frame so it tracks
+the link as it moves. On viewer close the selections are written to a CSV file.
 """
 
+from __future__ import annotations
+
+import contextlib
 import csv
 import os
-from typing import TYPE_CHECKING, NamedTuple
-
-import numpy as np
-from pyglet.window import key, mouse
-from typing_extensions import override
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import genesis.utils.geom as gu
+import numpy as np
 from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
 from genesis.utils.misc import tensor_to_array
-from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, RaycasterViewerPlugin
+from lux.viewer.plugins import EventResult, ViewerPlugin
+from typing_extensions import override
 
 import eden as en
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from lux.viewer import Viewer
+
+# Pyglet mouse / modifier bitmasks (kept numeric so importing this module stays headless-safe).
+_LEFT_BUTTON = 1
+_MOD_SHIFT = 1
+_MOD_CTRL = 2
+_MOD_ALT = 4
+_CLICK_EXCLUDED_MODIFIERS = _MOD_CTRL | _MOD_SHIFT | _MOD_ALT
 
 
 class SelectedPoint(NamedTuple):
@@ -39,13 +46,13 @@ class SelectedPoint(NamedTuple):
         The surface normal at the point in the link's local coordinate frame.
     """
 
-    link: "RigidLink"
+    link: RigidLink
     local_position: np.ndarray  # shape (3,)
     local_normal: np.ndarray  # shape (3,)
 
 
-class MeshPointSelectorPlugin(RaycasterViewerPlugin):
-    """Viewer plugin that lets mouse clicks select points on rigid meshes.
+class MeshPointSelectorPlugin(ViewerPlugin):
+    """Lux viewer plugin that lets mouse clicks select points on rigid meshes.
 
     A left *click* toggles the point under the cursor; a left *drag* still orbits
     the camera (middle drag pans, right drag / scroll zooms), so selection and
@@ -70,7 +77,7 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
         lands on what is drawn on screen. Only entities whose material sets
         ``use_visual_raycasting=True`` are then hittable, and every visual triangle is
         rescanned each step, which costs several times the collision meshes on detailed
-        geometry. Defaults to False. See ``RaycasterViewerPlugin``.
+        geometry. Defaults to False.
     """
 
     # A left press that moves more than this many pixels before release is an
@@ -86,21 +93,26 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
         output_file: str = "selected_points.csv",
         use_visual_geom: bool = False,
     ) -> None:
-        super().__init__(use_visual_geom)
+        super().__init__()
         self.sphere_radius = sphere_radius
         self.sphere_color = sphere_color
         self.hover_color = hover_color
         self.grid_snap = grid_snap
         self.output_file = output_file
+        self.use_visual_geom = bool(use_visual_geom)
 
         self.selected_points: dict[int, SelectedPoint] = {}
+        self._raycaster: Any = None
+        self._debug_nodes: list[Any] = []
         self._prev_mouse_pos: tuple[int, int] = (0, 0)
         self._press_pos: tuple[int, int] | None = None  # armed left click, committed on release
         self._closed = False  # guard so the CSV is written exactly once
         self._warned_non_rigid = False  # explain a refused visual-only hit exactly once
 
-    def build(self, viewer, camera: "Node", scene: "Scene"):
-        super().build(viewer, camera, scene)
+    @override
+    def build(self, viewer: Viewer) -> None:
+        super().build(viewer)
+        scene = self.scene
 
         # A screen-space click maps to a single world ray, so the selection is only
         # well defined for one environment. Eden scenes are always vectorized
@@ -121,10 +133,14 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
                 f"directory '{out_dir}' is not writable."
             )
 
-        self._prev_mouse_pos = (self.viewer._viewport_size[0] // 2, self.viewer._viewport_size[1] // 2)
+        from genesis.vis.viewer_plugins.raycast import Raycaster
+
+        self._raycaster = Raycaster(scene, self.use_visual_geom)
+        w, h = viewer.res
+        self._prev_mouse_pos = (w // 2, h // 2)
 
     @staticmethod
-    def _link_world_pose(link: "RigidLink") -> tuple[np.ndarray, np.ndarray]:
+    def _link_world_pose(link: RigidLink) -> tuple[np.ndarray, np.ndarray]:
         """World-frame (position, wxyz-quaternion) of a link, for the single environment.
 
         ``relative=False`` selects the world frame -- Genesis defaults to the user
@@ -159,50 +175,126 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
             )
         return False
 
+    def _cast_screen(self, x: int, y: int):
+        """Cast a ray through window pixel ``(x, y)`` against the Genesis raycaster."""
+        if self.viewer is None or self._raycaster is None:
+            return None
+        ray = self.viewer.screen_ray(x, y)
+        if ray is None:
+            return None
+        return self._raycaster.cast(ray.origin, ray.direction)
+
     def _get_pos_hash(self, pos: np.ndarray) -> int:
         """Hash a position to a unique identifier (rounded to 6 decimals)."""
-        return hash((round(pos[0], 6), round(pos[1], 6), round(pos[2], 6)))
+        return hash((round(float(pos[0]), 6), round(float(pos[1]), 6), round(float(pos[2]), 6)))
 
     def _snap_to_grid(self, point: np.ndarray) -> np.ndarray:
         """Snap a point to the grid on each axis whose ``grid_snap`` is non-negative."""
         grid_snap = np.array(self.grid_snap)
         return np.where(grid_snap >= 0, np.round(point / grid_snap) * grid_snap, point)
 
-    @override
-    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> EVENT_HANDLE_STATE:
-        self._prev_mouse_pos = (x, y)
+    def _clear_debug_nodes(self) -> None:
+        if self.scene is None or not self._debug_nodes:
+            self._debug_nodes.clear()
+            return
+        vis = getattr(self.scene, "visualizer", None)
+        if vis is not None and getattr(vis, "is_built", False):
+            for node in self._debug_nodes:
+                with contextlib.suppress(KeyError, ValueError, RuntimeError):
+                    self.scene.clear_debug_object(node)
+        self._debug_nodes.clear()
+
+    def _sync_debug_objects(self) -> None:
+        """Rebuild this plugin's hover preview and selected-point debug markers."""
+        if self.scene is None or self.viewer is None:
+            return
+        vis = getattr(self.scene, "visualizer", None)
+        if vis is None or not getattr(vis, "is_built", False):
+            return
+
+        self._clear_debug_nodes()
+
+        # Previewed only where a click would actually select, so "no preview" reads as
+        # "not selectable" rather than as a click that mysteriously did nothing.
+        closest_hit = self._cast_screen(*self._prev_mouse_pos)
+        if self._is_selectable(closest_hit):
+            snap_pos = self._snap_to_grid(closest_hit.position)
+            self._debug_nodes.append(
+                self.scene.draw_debug_sphere(
+                    snap_pos,
+                    self.sphere_radius,
+                    self.hover_color,
+                )
+            )
+            self._debug_nodes.append(
+                self.scene.draw_debug_arrow(
+                    snap_pos,
+                    tuple(float(n) * 0.05 for n in closest_hit.normal),
+                    self.sphere_radius / 2,
+                    self.hover_color,
+                )
+            )
+
+        if self.selected_points:
+            world_positions = []
+            for point in self.selected_points.values():
+                link_pos, link_quat = self._link_world_pose(point.link)
+                local_pos_arr = np.array(point.local_position, dtype=np.float32)
+                current_world_pos = gu.transform_by_trans_quat(local_pos_arr, link_pos, link_quat)
+                world_positions.append(current_world_pos)
+
+            if len(world_positions) == 1:
+                self._debug_nodes.append(
+                    self.scene.draw_debug_sphere(
+                        world_positions[0],
+                        self.sphere_radius,
+                        self.sphere_color,
+                    )
+                )
+            else:
+                positions_array = np.array(world_positions)
+                self._debug_nodes.append(
+                    self.scene.draw_debug_spheres(positions_array, self.sphere_radius, self.sphere_color)
+                )
 
     @override
-    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> EVENT_HANDLE_STATE:
+    def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> EventResult:
+        self._prev_mouse_pos = (x, y)
+        self._sync_debug_objects()
+        if self.viewer is not None:
+            self.viewer.refresh()
+        return None
+
+    @override
+    def on_mouse_press(self, x: int, y: int, button: int, modifiers: int) -> EventResult:
         # Arm a selection for an unmodified left press, but do NOT consume the event:
-        # the viewer's trackball still gets it, so left-drag orbits, and ctrl/shift/alt
+        # the viewer's orbit camera still gets it, so left-drag orbits, and ctrl/shift/alt
         # + left stay as camera zoom/pan. The selection commits on release only if the
         # press did not turn into a drag (see on_mouse_drag / on_mouse_release).
-        if button == mouse.LEFT and not (modifiers & (key.MOD_CTRL | key.MOD_SHIFT | key.MOD_ALT)):
+        if button == _LEFT_BUTTON and not (modifiers & _CLICK_EXCLUDED_MODIFIERS):
             self._press_pos = (x, y)
         return None
 
     @override
-    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int) -> EVENT_HANDLE_STATE:
+    def on_mouse_drag(self, x: int, y: int, dx: int, dy: int, buttons: int, modifiers: int) -> EventResult:
         # Once the left button moves past the tolerance it is an orbit drag, not a
-        # click -- cancel the pending selection. Never consume: the trackball orbits.
-        if self._press_pos is not None and (buttons & mouse.LEFT):
+        # click -- cancel the pending selection. Never consume: the orbit camera moves.
+        if self._press_pos is not None and (buttons & _LEFT_BUTTON):
             px, py = self._press_pos
             if abs(x - px) + abs(y - py) > self._CLICK_DRAG_TOLERANCE_PX:
                 self._press_pos = None
         return None
 
     @override
-    def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> EVENT_HANDLE_STATE:
-        if button == mouse.LEFT and self._press_pos is not None:
+    def on_mouse_release(self, x: int, y: int, button: int, modifiers: int) -> EventResult:
+        if button == _LEFT_BUTTON and self._press_pos is not None:
             self._press_pos = None
             self._toggle_point_at(x, y)
         return None
 
     def _toggle_point_at(self, x: int, y: int) -> None:
         """Toggle the selected point on the mesh under screen coordinates (x, y)."""
-        ray = self._screen_position_to_ray(x, y)
-        ray_hit = self._raycaster.cast(*ray)
+        ray_hit = self._cast_screen(x, y)
         if not self._is_selectable(ray_hit):
             return
 
@@ -219,54 +311,20 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
         else:
             self.selected_points[pos_hash] = SelectedPoint(link, local_pos, local_normal)
 
+        self._sync_debug_objects()
+        if self.viewer is not None:
+            self.viewer.refresh()
+
     @override
-    def on_draw(self) -> None:
-        super().on_draw()
-        if self.scene._visualizer is not None and self.scene._visualizer.is_built:
-            self.scene.clear_debug_objects()
-            mouse_ray = self._screen_position_to_ray(*self._prev_mouse_pos)
-
-            # Previewed only where a click would actually select, so "no preview" reads as
-            # "not selectable" rather than as a click that mysteriously did nothing.
-            closest_hit = self._raycaster.cast(*mouse_ray)
-            if self._is_selectable(closest_hit):
-                snap_pos = self._snap_to_grid(closest_hit.position)
-                self.scene.draw_debug_sphere(
-                    snap_pos,
-                    self.sphere_radius,
-                    self.hover_color,
-                )
-                self.scene.draw_debug_arrow(
-                    snap_pos,
-                    tuple(n * 0.05 for n in closest_hit.normal),
-                    self.sphere_radius / 2,
-                    self.hover_color,
-                )
-
-            if self.selected_points:
-                world_positions = []
-                for point in self.selected_points.values():
-                    link_pos, link_quat = self._link_world_pose(point.link)
-                    local_pos_arr = np.array(point.local_position, dtype=np.float32)
-                    current_world_pos = gu.transform_by_trans_quat(local_pos_arr, link_pos, link_quat)
-                    world_positions.append(current_world_pos)
-
-                if len(world_positions) == 1:
-                    self.scene.draw_debug_sphere(
-                        world_positions[0],
-                        self.sphere_radius,
-                        self.sphere_color,
-                    )
-                else:
-                    positions_array = np.array(world_positions)
-                    self.scene.draw_debug_spheres(positions_array, self.sphere_radius, self.sphere_color)
+    def update_on_sim_step(self) -> None:
+        """Keep selected-point debug spheres tracking their links before each step renders."""
+        self._sync_debug_objects()
 
     @override
     def on_close(self) -> None:
-        super().on_close()
+        self._clear_debug_nodes()
 
-        # Genesis may invoke on_close more than once during viewer teardown; only
-        # write the CSV on the first call.
+        # Teardown may invoke on_close more than once; only write the CSV on the first call.
         if self._closed:
             return
         self._closed = True

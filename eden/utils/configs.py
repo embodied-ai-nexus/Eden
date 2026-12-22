@@ -54,7 +54,7 @@ from eden.options import (
 from eden.options._metadata import OPTION_METADATA_KEYS
 from eden.options._retired_fields import retired_fields
 from eden.options.options import ConfigurableOptions, Options, unknown_fields_message
-from eden.options.splat import NyxSplatOptions, SplatOptions
+from eden.options.splat import SplatOptions
 from eden.utils.misc import describe_provenance_change, get_eden_provenance, get_package_provenance
 
 
@@ -240,7 +240,11 @@ class EdenConfig(ConfigurableOptions):
     recorder_options: RecorderManagerOptions
         Recorder manager options.
     renderer_options: RendererOptions
-        Renderer options.
+        The renderer of the scene's cameras and viewer. The default, Genesis' bare ``RendererOptions()``, renders
+        with Lux (``LuxRendererOptions()``, look "rasterizer") on every backend; name ``gs.renderers.Rasterizer()``
+        only to opt into Genesis' legacy rasterizer.
+    splat_options: SplatOptions | None
+        Optional Gaussian-splat scene options (``.ply`` / ``.spz``), rendered natively by Lux on every camera.
     language_instructions: list[str]
         Language instructions for the task.
     """
@@ -255,6 +259,7 @@ class EdenConfig(ConfigurableOptions):
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
     renderer_options: RendererOptions | None = RendererOptions()
+    splat_options: SplatOptions | None = None
 
     language_instructions: list[str] = []
 
@@ -625,88 +630,6 @@ class EdenRLConfig(EdenConfig):
     command_options: CommandManagerOptions | None = CommandManagerOptions()
     curriculum_options: CurriculumManagerOptions | None = CurriculumManagerOptions()
     runner_options: ConfigurableOptions | None = None
-
-
-def _with_splat(camera: CameraOptions) -> CameraOptions:
-    """``camera`` with a :class:`~eden.entities.camera_overlays.SplatComposite` first in its overlays, showing the splat
-    behind empty space. A camera shows a splat env's splat only when it declares one.
-    """
-    # Deferred: the overlays module pulls in the camera-overlay stack (PIL, the overlay registry), which only a
-    # splat recording camera needs.
-    from eden.entities.camera_overlays import SplatComposite
-
-    return camera.model_copy(update={"overlays": [SplatComposite.configure(), *camera.overlays]})
-
-
-class EdenSplatConfig(EdenConfig):
-    """
-    Configuration for non-RL gaussian-splat environments (:class:`~eden.envs.splat.SplatEnvBase`).
-
-    A sibling of :class:`EdenRLConfig` (like :class:`EdenNyxSplatConfig`): a splat scene with no
-    reward/termination/command/curriculum surface — viewer / teleop / inference / data collection.
-    Whether the splat is rendered per-env or broadcast is a *camera* choice, not a config-leaf one
-    (see :class:`~eden.options.splat.SplatOptions`), so this leaf covers both single-env and batched
-    non-RL rendering. For RL training on a splat scene, use :class:`EdenSplatRLConfig`.
-
-    ``splat_options`` is a root field rather than a member of ``scene_options`` because it selects
-    the environment class — :func:`~eden.envs.base.env_class_for_config` dispatches on this config
-    type, and a field buried in the scene would leave the dispatcher unable to see it.
-
-    Parameters
-    ----------
-    splat_options: SplatOptions | None
-        Splat renderer options for photorealistic background rendering (shared / per-env Gaussians,
-        minibatch, camera mode).
-    """
-
-    splat_options: SplatOptions | None = None
-
-    def recording_camera(self) -> CameraOptions:
-        """:meth:`EdenConfig.recording_camera` with the splat composited behind empty space. A task whose splat
-        stands in for a sim surface (a table plane) overrides it to name that entity in the ``SplatComposite``.
-        """
-        return _with_splat(super().recording_camera())
-
-
-class EdenSplatRLConfig(EdenRLConfig):
-    """
-    Configuration for RL gaussian-splat environments (:class:`~eden.envs.splat.SplatRLEnvBase`).
-
-    The RL counterpart of :class:`EdenSplatConfig`: the same gsplat splat background plus the full
-    reward/termination/command/curriculum/runner surface of :class:`EdenRLConfig`. The env↔env
-    split mirrors ``EnvBase`` / ``RLEnvBase``; the single-vs-batched rendering choice is orthogonal
-    and lives on the camera (:attr:`~eden.options.splat.SplatOptions.camera_mode`).
-
-    Parameters
-    ----------
-    splat_options: SplatOptions | None
-        Splat renderer options for photorealistic background rendering (shared / per-env Gaussians,
-        minibatch, camera mode).
-    """
-
-    splat_options: SplatOptions | None = None
-
-    def recording_camera(self) -> CameraOptions:
-        """:meth:`EdenConfig.recording_camera` with the splat composited behind empty space, as for
-        :class:`EdenSplatConfig`.
-        """
-        return _with_splat(super().recording_camera())
-
-
-class EdenNyxSplatConfig(EdenConfig):
-    """
-    Configuration for Nyx path-traced splat environments (NyxSplatEnvBase).
-
-    A sibling of :class:`EdenSplatConfig`, mirroring the env classes: both render splats, but
-    through different backends with different options types. (Nyx has no batched path.)
-
-    Parameters
-    ----------
-    splat_options: NyxSplatOptions | None
-        Nyx splat renderer options for path-traced background rendering.
-    """
-
-    splat_options: NyxSplatOptions | None = None
 
 
 class EdenMimicConfig(EdenRLConfig):

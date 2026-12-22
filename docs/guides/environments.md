@@ -16,17 +16,11 @@ Each environment class reads exactly one config class (its *config leaf*). The p
 | `base.EnvBase` | `EdenConfig` | the scene, entities, cameras, sensors, and the action, metric, event, observation and recorder managers |
 | `base.RLEnvBase` | `EdenRLConfig` | the reward, termination, command and curriculum managers, the RL step with auto-reset, `reward_buf` / `reset_buf` |
 | `base.MimicRLEnvBase` | `EdenMimicConfig` | the motion manager, which streams a reference motion |
-| `splat.SplatEnvBase` | `EdenSplatConfig` | a Gaussian-splat background (gsplat), on a non-RL environment |
-| `splat.SplatRLEnvBase` | `EdenSplatRLConfig` | the same splat background, on an RL environment |
-| `nyx_splat.NyxSplatEnvBase` | `EdenNyxSplatConfig` | a path-traced splat background (Nyx), on a non-RL environment |
 
 ```mermaid
 classDiagram
     EnvBase <|-- RLEnvBase
     RLEnvBase <|-- MimicRLEnvBase
-    EnvBase <|-- SplatEnvBase
-    RLEnvBase <|-- SplatRLEnvBase
-    EnvBase <|-- NyxSplatEnvBase
 ```
 
 The config classes are described in [Task Configuration](task-config.md#the-config-hierarchy). API
@@ -109,16 +103,12 @@ specific leaf first, because the configs form an inheritance chain:
 
 | Config | Env class |
 |---|---|
-| `EdenNyxSplatConfig` | `NyxSplatEnvBase` |
-| `EdenSplatRLConfig` | `SplatRLEnvBase` |
-| `EdenSplatConfig` | `SplatEnvBase` |
 | `EdenMimicConfig` | `MimicRLEnvBase` |
 | `EdenRLConfig` | `RLEnvBase` |
 | `EdenConfig` | `EnvBase` |
 
-A config of none of these types raises `TypeError`. The splat classes are imported only when a splat
-config asks for them, so a splat config without the optional renderer dependencies raises `ImportError`
-(install the `batch-splat` or `nyx` extra), rather than falling back to a plain environment. `eden
+A config of none of these types raises `TypeError`. Gaussian-splat scenes are configured via `splat_options` directly
+on any of these three configs and rendered natively by Lux, so no separate splat environment class is needed. `eden
 inference`, the training wrappers and the smoke harness (`eden.utils.smoke.build_and_step`) all dispatch
 through it, and new code should too.
 

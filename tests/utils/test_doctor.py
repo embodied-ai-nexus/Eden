@@ -155,3 +155,27 @@ def test_doctor_cpu_mode_passes_when_environment_is_healthy(monkeypatch, capsys)
     assert payload["status"] == "ok"
     assert "task_assets" in payload["data"]["checks_skipped"]
     assert "python_and_paths" in payload["data"]["checks_executed"]
+
+
+def test_doctor_lux_renderer_checks_eden_lux_package(monkeypatch, capsys):
+    monkeypatch.setattr(
+        doctor,
+        "check_eden_version",
+        lambda: ({"name": "eden_version", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+    )
+    monkeypatch.setattr(
+        doctor,
+        "check_genesis_api",
+        lambda: ({"name": "genesis_api", "status": "pass", "reason_code": "ok", "message": "ok", "details": {}}, []),
+    )
+
+    assert _run_doctor_cli(monkeypatch, "--renderer", "lux", "--cpu", "--json") is None
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "ok"
+    assert "lux_package" in payload["data"]["checks_executed"]
+
+    monkeypatch.setattr(doctor, "installed_version", lambda name: None if name == "eden-lux" else "1.6.0")
+    check, actions = doctor.check_lux_package()
+    assert check["status"] == "fail"
+    assert check["reason_code"] == "renderer_dep_missing"
+    assert actions

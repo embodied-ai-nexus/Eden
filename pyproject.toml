@@ -1,19 +1,23 @@
 [build-system]
-requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+requires = ["setuptools>=77"]
 
 # Dev tooling (PEP 735). `uv sync` installs the `dev` group by default; dependency groups are
 # never part of the published wheel.
 [dependency-groups]
 dev = [
-  "ruff",
   "pre-commit",
   "pytest",
-  # Pinned to match astral-sh/ty-pre-commit in .pre-commit-config.yaml.
-  "ty==1.5.0",
+  "ruff",
   # The reference implementation the body-model tests check eden.datasets.utils.body_model against, and build
   # their synthetic MANO releases with. Eden itself does not import it.
-  "smplx>=0.1.28"
+  "smplx>=0.1.28",
+  # Pinned to match astral-sh/ty-pre-commit in .pre-commit-config.yaml.
+  "ty==1.5.0"
+]
+# The commit FlashDexRetarget's submodule uses.
+flashsac-git = [
+  "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"
 ]
 # Packages an extra needs that are not on PyPI. PyPI refuses a wheel whose metadata holds a direct (`git+`)
 # reference, extras included, so each lives here, in a group that is never published, and completes the extra it is
@@ -22,92 +26,175 @@ dev = [
 # equal). A group goes once its package is published, and the package becomes an ordinary requirement of the extra.
 # A fork of unitreerobotics/televuer (MIT) with numpy 2 admitted and a websocket-drop fix.
 metaquest-git = ["televuer @ git+https://github.com/Kashu7100/televuer@a1d8d6a0784fb289ddcde9aa108b92c7cf52f41b"]
-# The commit FlashDexRetarget's submodule uses.
-flashsac-git = [
-  "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"
-]
 
 [project]
-# The distribution, not the import name (`import eden`): PyPI's `eden` is an unrelated Kivy project. Runtime code
-# reads this as eden.utils.distribution.DISTRIBUTION_NAME, which tests/test_pyproject.py pins to it.
-name = "eden-world"
-version = "0.1.4"
-description = "Eden: Embodied-AI Development Environments Nexus"
-readme = "README.md"
-# <3.14: Eden has not been run on Python 3.14. genesis-world admits it since 1.4.6 (`<3.15`), so widening this is
-# Eden's own call: resolve and run the suite on 3.14 first.
-requires-python = ">=3.12,<3.14"
-license = "Apache-2.0"
 authors = [{name = "Kashu Yamazaki"}]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Science/Research",
-  "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
   "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 dependencies = [
+  # Lux renders every camera (eden.entities.lux_camera) and the viewer. 0.1 is the API Eden is written against; it
+  # reads Genesis' solver and render context, so a Lux minor and a Genesis minor go together like gs-nyx-plugin's.
+  "eden-lux>=0.1.0,<0.2",
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
   # .github/workflows/release.yml refuses to publish one. 1.7.0 is genesis-world commit 1b0fa634 (tag v1.7.0), the
   # first release with the batched GPU-first motion planner (#3109, #4146), batched torch `detect_collision` (#4136),
   # redesigned sensor handle/array architecture (#3478), and overhauled non-convex rigid collision (#4075, #4126).
   "genesis-world==1.7.0",
-  "torch>=2.9.2",
-  "torchvision>=0.19.0",
-  "numpy>=1.26.4",
-  "wandb",
-  "scipy>=1.17.0",
-  "strenum",
-  "yourdfpy",
+  # 1.1 introduced `gymnasium.vector.AutoresetMode`, which `eden/envs/wrappers/gymnasium_env.py` declares.
+  "gymnasium>=1.1",
+  # HDF5 is a first-party data format: ConTrack reference clips, the `hdf5_file_handler`
+  # recorder backend, and `eden lerobot convert` input. Prebuilt wheels bundle libhdf5; 3.11 is the first with
+  # CPython 3.12 wheels.
+  "h5py>=3.11.0",
+  # 0.26: offline `snapshot_download(local_dir=...)` resolves from the files already there; 0.25 raises
+  # LocalEntryNotFoundError, which breaks every HF_HUB_OFFLINE run on fetched assets.
+  "huggingface_hub>=0.26",
   # >=3.3.6: `MjSpec.delete` (eden/extensions/deployment/utils/mujoco_rig.py) arrived in 3.3.4, and before 3.3.6
   # the robosuite arenas fail to compile with "body mass is too small".
   # <3.17: MuJoCo 3.17 widened eq_data from 11 to 12 values. Genesis' MJCF parser copies MuJoCo's width while its
   # URDF parser writes 11, so a scene holding both (an MJCF robot and a URDF gripper with a mimic joint) fails to
   # build with "inhomogeneous shape" in RigidSolver._init_equality_fields. Lift once Genesis pads eq_data.
   "mujoco>=3.3.6,<3.17",
-  # 0.26: offline `snapshot_download(local_dir=...)` resolves from the files already there; 0.25 raises
-  # LocalEntryNotFoundError, which breaks every HF_HUB_OFFLINE run on fetched assets.
-  "huggingface_hub>=0.26",
-  # 1.1 introduced `gymnasium.vector.AutoresetMode`, which `eden/envs/wrappers/gymnasium_env.py` declares.
-  "gymnasium>=1.1",
+  "numpy>=1.26.4",
+  # Imported at `import eden` time (eden/utils/torch.py, and the soma-retargeter
+  # version preflight); declared so a resolution change cannot drop the
+  # transitive copy we would otherwise be relying on.
+  "packaging",
   # 3.0: 0.3 is Python 2 source (TabError on import), and 1.x/2.x import pkg_resources.
   "prettytable>=3.0",
-  # HDF5 is a first-party data format: ConTrack reference clips, the `hdf5_file_handler`
-  # recorder backend, and `eden lerobot convert` input. Prebuilt wheels bundle libhdf5; 3.11 is the first with
-  # CPython 3.12 wheels.
-  "h5py>=3.11.0",
+  "pyyaml>=6.0.1", # 6.0.1: the first with CPython 3.12 wheels (older sdists fail to build)
+  "requests",
   # Eden targets rsl-rl-lib >= 6.1 (split actor/critic models, (loss_dict, stats_dict) updates,
   # current_learning_iteration=None before first iter, torch.compile / mixed precision / CUDA-graph PPO).
   # Legacy 3.x MLP checkpoints (single `model_state_dict`) are still migrated on load by
   # `eden/envs/wrappers/rsl_rl_env.py` into 6.1+ runners, and `run.json` records which version wrote a run.
   "rsl-rl-lib>=6.1",
+  "scipy>=1.17.0",
+  "strenum",
   "tensorboard>=2.12.0", # older releases install no CPython 3.12 wheel
+  "torch>=2.9.2",
+  "torchvision>=0.19.0",
   "tqdm",
-  "pyyaml>=6.0.1", # 6.0.1: the first with CPython 3.12 wheels (older sdists fail to build)
-  "requests",
-  # Imported at `import eden` time (eden/utils/torch.py, and the soma-retargeter
-  # version preflight); declared so a resolution change cannot drop the
-  # transitive copy we would otherwise be relying on.
-  "packaging",
   # PEP 696 TypeVar(..., default=...) on Python 3.12 (eden/envs/base.py,
   # eden/extensions/policies/{base,client}.py); declared explicitly rather than
   # relying on pydantic/torch pulling it in transitively.
-  "typing-extensions>=4.4"
+  "typing-extensions>=4.4",
+  "wandb",
+  "yourdfpy"
 ]
+description = "Eden: Embodied-AI Development Environments Nexus"
+license = "Apache-2.0"
+# The distribution, not the import name (`import eden`): PyPI's `eden` is an unrelated Kivy project. Runtime code
+# reads this as eden.utils.distribution.DISTRIBUTION_NAME, which tests/test_pyproject.py pins to it.
+name = "eden-world"
+readme = "README.md"
+# <3.14: Eden has not been run on Python 3.14. genesis-world admits it since 1.4.6 (`<3.15`), so widening this is
+# Eden's own call: resolve and run the suite on 3.14 first.
+requires-python = ">=3.12,<3.14"
+version = "0.1.4"
 
 [project.optional-dependencies]
-# Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
-# downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
-# SMPL/SMPL-X body models are licence-gated. Capped below 2.0 because GVHMR's estimate is
-# sensitive to its decoder/detector versions, so a major bump should be an opt-in.
+all = [
+  "cvxpy==1.8.1",
+  "inputs",
+  "pynput>=1.8.1",
+  "pyzmq>=25.1.1",
+  "viser>=1.1.0"
+]
+dex-retargeter = [
+  "nlopt"
+]
+dex-retargeter-example = [
+  # The example hand detector runs MediaPipe's Tasks API (HandLandmarker); PyPI serves no 0.x release any more.
+  # 1.3.0 ships py3-none wheels for every required environment, so no python_version marker is needed.
+  "mediapipe==1.3.0",
+  "nlopt",
+  "opencv-python",
+  "tyro"
+]
+docs = [
+  "mkdocs-material",
+  "mkdocs-section-index",
+  "mkdocstrings[python]"
+]
+# FlashDexRetarget's dataset pipeline (`eden retarget flashdex`). warp-lang bakes the object SDF grids; Eden reads
+# the MANO .pkl files itself (eden.utils.chumpy_pickle: no chumpy) and its own SkinnedBodyModel runs the model.
+# CoACD, MuJoCo and trimesh already come with Eden. MANO itself is licence-gated and never shipped.
+flashdexretarget = [
+  "warp-lang>=1.10"
+]
+# FlashSAC, the off-policy learner FlashDexRetarget trains with (RslRlFlashSacRunnerOptions). rsl-rl-flashsac
+# itself is not on PyPI: it comes from the `flashsac-git` group (see the top of this file). Eden's wrapper adapts
+# rsl-rl-flashsac to rsl-rl-lib >= 6.1.
+flashsac = [
+  "rsl-rl-lib>=6.1"
+]
+# Franka Panda real-robot stack. panda-python wheels ship inside a per-libfranka
+# zip on GitHub releases (no direct wheel URL), so install it manually for the
+# libfranka version that matches your Panda firmware. Server v4 → libfranka 0.8.0:
+# curl -sSLO https://github.com/JeanElsner/panda-py/releases/download/v0.7.6/panda_py_0.7.6_libfranka_0.8.0.zip
+# unzip -j panda_py_0.7.6_libfranka_0.8.0.zip 'panda_python-*-cp312-*.whl' && uv pip install panda_python-*.whl
+franka = [
+  "websockets"
+]
+gello = [
+  "pyzmq>=25.1.1"
+]
+# Grasp sampling (eden.extensions.grasp_sampling): GraspGen and GraspGenX. Pure-Python wheels whose
+# pins are floors, so they install additively (no downgrades); neither depends on diffusers, whose
+# huggingface-hub<2 cap would hold Eden back. Inference runs on CUDA; the models download on first
+# use (`grasp_gen download` for GraspGen). GraspGen ships under NVIDIA's non-commercial license;
+# GraspGenX is Apache-2.0.
+graspgen = ["eden-grasp-gen>=0.1.7"]
+graspgenx = ["eden-graspgenx>=0.1.0"]
+# LimX low-level SDK for the Oli deployment backend (`eden/extensions/deployment/limx_oli.py`).
+# 4.1.2 ships manylinux_2_29 wheels for x86_64 and aarch64 and no sdist; the only Windows wheel
+# is 4.1.0, and there is none for macOS. As with `wuji`, the Linux marker keeps the universal
+# lockfile resolvable on the darwin-arm64 and win32-AMD64 `required-environments`; elsewhere
+# the extra installs nothing and the backend raises its install hint at connect.
+# limxsdk depends on the CPU `onnxruntime`, which shares its package directory with
+# `onnxruntime-gpu`: combined with the `onnx-gpu` extra, reinstall the GPU wheel last (the ONNX
+# runtime section of docs/guides/deployment-hardware.md).
+limx = [
+  "limxsdk>=4.1.2; sys_platform == 'linux'"
+]
+# Meta Quest WebXR teleoperation. televuer hosts the Vuer WebXR server the Quest
+# connects to over Wi-Fi (head/wrist/hand poses + stereo frame display). The XR
+# bridge (`eden metaquest bridge`) talks to Eden over ZMQ in the same env.
+# televuer itself is not on PyPI: it comes from the `metaquest-git` group (see the top of this file).
+metaquest = [
+  # televuer -> vuer 0.0.60 imports `Flag`/`PrefixProto`/`Proto` from the
+  # params_proto top level, which 3.x dropped; vuer only pins `>=2.13.0`, so
+  # constrain it back to the last compatible 2.x line.
+  "params_proto<3",
+  "pyzmq>=25.1.1"
+]
+# The Nyx renderer bridge (gs-nyx-plugin) reads the rigid solver's private state, so the plugin
+# and Genesis are a matched pair: each plugin release caps the Genesis minor it was built
+# against. Capped below 0.3 because that coupling has already broken across minors. gs-nyx 0.2.1
+# ships macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence
+# the platform gate.
 #
-# The 1.1.1 floor is a hard requirement, not a preference: 1.1.0 reads its SLAM cache with a bare
-# `torch.load`, and torch >= 2.6 defaults `weights_only=True`, which rejects that numpy payload —
-# so every `eden pose gvhmr` run against Eden's torch dies with an UnpicklingError.
-pose = ["eden-gvhmr>=1.1.1,<2.0.0"]
+# The plugin floor is 0.2.1, the first release that admits genesis-world 1.7 (`~=1.7.0`): it
+# matches Genesis 1.7's camera-sensor API and pins `gs-nyx==0.2.1`. The Mochi recipes' bridge
+# (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals by name.
+#
+# The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by
+# plugin releases capped below genesis-world 1.7, and 0.1.4 and 0.1.5 also light surfaces from an
+# environment map with more energy than the map holds (a matte 0.25-albedo sphere renders
+# brighter than the sky).
+nyx = [
+  "gs-nyx-plugin>=0.2.1,<0.3; platform_system != 'Darwin'",
+  "gs-nyx>=0.2.1,<0.3; platform_system != 'Darwin'"
+]
 # ONNX Runtime for the frozen ONNX policies (sonic, omnixtreme, ...). The CPU
 # (`onnxruntime`) and GPU (`onnxruntime-gpu`) wheels are mutually exclusive — pick
 # ONE. `onnx-gpu` requires a matching CUDA/cuDNN; if the runtime falls back to CPU
@@ -123,25 +210,48 @@ onnx-gpu = [
   # CUDA runtime: no macOS wheels exist (use the CPU `onnx` extra on Mac).
   "onnxruntime-gpu; sys_platform != 'darwin'"
 ]
-# The Nyx renderer bridge (gs-nyx-plugin) reads the rigid solver's private state, so the plugin
-# and Genesis are a matched pair: each plugin release caps the Genesis minor it was built
-# against. Capped below 0.3 because that coupling has already broken across minors. gs-nyx 0.2.1
-# ships macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence
-# the platform gate.
-#
-# The plugin floor is 0.2.1, the first release that admits genesis-world 1.7 (`~=1.7.0`): it
-# matches Genesis 1.7's camera-sensor API and pins `gs-nyx==0.2.1`. The Mochi recipes' bridge
-# (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals by name. The plugin takes the
-# tone mapper and exposure from a camera-profile file, which `NyxSplatEnvBase` writes.
-#
-# The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by
-# plugin releases capped below genesis-world 1.7, and 0.1.4 and 0.1.5 also light surfaces from an
-# environment map with more energy than the map holds (a matte 0.25-albedo sphere renders
-# brighter than the sky).
-nyx = [
-  "gs-nyx>=0.2.1,<0.3; platform_system != 'Darwin'",
-  "gs-nyx-plugin>=0.2.1,<0.3; platform_system != 'Darwin'"
+# OTRetarget (eden.extensions.retargeting.otretarget): ProxQP solves the per-iterate QP of the SQP;
+# threadpoolctl pins BLAS to one thread around it (its products are tens of columns wide, where a
+# multithreaded BLAS spends ~200x longer waking its pool than computing). libigl arrives through
+# genesis-world unpinned, but the channels' winding-number tree (`igl.FastWindingNumberBVH`) is 2.6.3+.
+ot-retargeter = [
+  "libigl>=2.6.3",
+  "proxsuite>=0.6",
+  "scikit-image>=0.24", # 0.24: the first with CPython 3.12 wheels (older sdists fail to build)
+  "threadpoolctl>=3.0"
 ]
+# PICO teleoperation via XRoboToolkit. The tracking half needs the
+# `xrobotoolkit_sdk` extension module, which is NOT installable from an index --
+# it is built from source against the XRoboToolkit PC Service's shared library
+# (see eden/utils/devices/pico/xr_client.py), so it cannot be declared here.
+# This extra covers the rest: H.264/H.265 encoding for the headset's Remote
+# Vision link (av) and the ZMQ channels to Eden (pyzmq).
+pico = [
+  "av>=12.0.0",
+  "pyzmq>=25.1.1"
+]
+# Remote policy clients (eden.utils.policy_client + eden.extensions.policies.client): the
+# transports and serialisers for server-backed policies — ZMQ + msgpack (Isaac-GR00T, RLDX-1),
+# msgpack WebSocket (OpenPI, Cosmos3, GalaxeaVLA), json_numpy / multipart HTTP
+# (open-pi-zero, Octo, MolmoAct). Each is imported lazily by the transport that
+# needs it; the core `requests` dependency covers plain-JSON HTTP servers.
+policy-client = [
+  "json-numpy",
+  "msgpack",
+  "msgpack-numpy",
+  "pillow",
+  "pyzmq>=25.1.1",
+  "websockets"
+]
+# Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
+# downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
+# SMPL/SMPL-X body models are licence-gated. Capped below 2.0 because GVHMR's estimate is
+# sensitive to its decoder/detector versions, so a major bump should be an opt-in.
+#
+# The 1.1.1 floor is a hard requirement, not a preference: 1.1.0 reads its SLAM cache with a bare
+# `torch.load`, and torch >= 2.6 defaults `weights_only=True`, which rejects that numpy payload —
+# so every `eden pose gvhmr` run against Eden's torch dies with an UnpicklingError.
+pose = ["eden-gvhmr>=1.1.1,<2.0.0"]
 # The rl_games PPO backend (`eden train --runner rl_games`). rsl_rl is a core
 # dependency because it is the default runner; rl_games is opt-in, and
 # `eden/envs/wrappers/rl_games_env.py` imports it at module level, so without
@@ -159,29 +269,17 @@ sb3 = [
 skrl = [
   "skrl>=2.1"
 ]
-gello = [
-  "pyzmq>=25.1.1"
-]
-# Meta Quest WebXR teleoperation. televuer hosts the Vuer WebXR server the Quest
-# connects to over Wi-Fi (head/wrist/hand poses + stereo frame display). The XR
-# bridge (`eden metaquest bridge`) talks to Eden over ZMQ in the same env.
-# televuer itself is not on PyPI: it comes from the `metaquest-git` group (see the top of this file).
-metaquest = [
-  # televuer -> vuer 0.0.60 imports `Flag`/`PrefixProto`/`Proto` from the
-  # params_proto top level, which 3.x dropped; vuer only pins `>=2.13.0`, so
-  # constrain it back to the last compatible 2.x line.
-  "params_proto<3",
-  "pyzmq>=25.1.1"
-]
-# PICO teleoperation via XRoboToolkit. The tracking half needs the
-# `xrobotoolkit_sdk` extension module, which is NOT installable from an index --
-# it is built from source against the XRoboToolkit PC Service's shared library
-# (see eden/utils/devices/pico/xr_client.py), so it cannot be declared here.
-# This extra covers the rest: H.264/H.265 encoding for the headset's Remote
-# Vision link (av) and the ZMQ channels to Eden (pyzmq).
-pico = [
-  "av>=12.0.0",
-  "pyzmq>=25.1.1"
+soma-retargeter = [
+  # 0.4.0 accepts `enable_procedural_transforms`, which the public nvidia/soma-x
+  # assets make mandatory: older releases build py-soma-x's twist-joint rig
+  # unconditionally and cannot fit against a stock asset download at all.
+  "eden-soma-retargeter>=0.4.0",
+  # py-soma-x 0.1.0 fits near-zero rotation matrices and then reports them as a
+  # GPU problem — silently-wrong numerics. eden-soma-retargeter's `fit` extra
+  # floors this too; keeping it explicit here documents the reason.
+  # No chumpy: smplx reads the SMPL / SMPL-H .pkl files through Eden's stand-ins for chumpy's two pickled classes
+  # (eden.utils.chumpy_pickle, installed in the retargeter's worker process).
+  "py-soma-x[smpl]>=0.2,<0.3"
 ]
 # SONIC whole-body teleoperation (`eden teleop sonic robot` / `eden teleop sonic operator`).
 # pyzmq + msgpack carry the operator<->robot channels; pynput reads the robot
@@ -198,6 +296,10 @@ sonic = [
 sonic-viz = [
   "pyvista"
 ]
+vis = [
+  "imgui-bundle",
+  "viser>=1.1.0"
+]
 # Wuji Glove teleoperation. The SDK is a prebuilt extension module that discovers the glove
 # and streams hand pose + tactile straight into this process -- no bridge process, unlike
 # the headsets.
@@ -213,142 +315,27 @@ sonic-viz = [
 wuji = [
   "wuji-sdk>=2026.11.23; sys_platform == 'linux'"
 ]
-# LimX low-level SDK for the Oli deployment backend (`eden/extensions/deployment/limx_oli.py`).
-# 4.1.2 ships manylinux_2_29 wheels for x86_64 and aarch64 and no sdist; the only Windows wheel
-# is 4.1.0, and there is none for macOS. As with `wuji`, the Linux marker keeps the universal
-# lockfile resolvable on the darwin-arm64 and win32-AMD64 `required-environments`; elsewhere
-# the extra installs nothing and the backend raises its install hint at connect.
-# limxsdk depends on the CPU `onnxruntime`, which shares its package directory with
-# `onnxruntime-gpu`: combined with the `onnx-gpu` extra, reinstall the GPU wheel last (the ONNX
-# runtime section of docs/guides/deployment-hardware.md).
-limx = [
-  "limxsdk>=4.1.2; sys_platform == 'linux'"
-]
-vis = [
-  "plyfile",
-  # Gaussian-splat rendering (SplatEnvBase / SplatRLEnvBase) goes through gsplat.
-  "gsplat>=1.5,<2",
-  "viser>=1.1.0",
-  "imgui-bundle"
-]
-# Batched Gaussian-splat rendering (BatchSplatRenderer, under SplatEnvBase / SplatRLEnvBase).
-# gsplat 1.5+ added arbitrary-batch (multi-scene) rasterization, which the batched
-# path relies on. gsplat JIT-compiles a CUDA extension on first import, so the CUDA
-# toolkit (nvcc) must be present; wheels do not cover every torch/CUDA combination.
-batch-splat = [
-  "plyfile",
-  "gsplat>=1.5,<2"
-]
-docs = [
-  "mkdocs-material",
-  "mkdocstrings[python]",
-  "mkdocs-section-index"
-]
-soma-retargeter = [
-  # 0.4.0 accepts `enable_procedural_transforms`, which the public nvidia/soma-x
-  # assets make mandatory: older releases build py-soma-x's twist-joint rig
-  # unconditionally and cannot fit against a stock asset download at all.
-  "eden-soma-retargeter>=0.4.0",
-  # py-soma-x 0.1.0 fits near-zero rotation matrices and then reports them as a
-  # GPU problem — silently-wrong numerics. eden-soma-retargeter's `fit` extra
-  # floors this too; keeping it explicit here documents the reason.
-  # No chumpy: smplx reads the SMPL / SMPL-H .pkl files through Eden's stand-ins for chumpy's two pickled classes
-  # (eden.utils.chumpy_pickle, installed in the retargeter's worker process).
-  "py-soma-x[smpl]>=0.2,<0.3"
-]
-dex-retargeter = [
-  "nlopt"
-]
-# OTRetarget (eden.extensions.retargeting.otretarget): ProxQP solves the per-iterate QP of the SQP;
-# threadpoolctl pins BLAS to one thread around it (its products are tens of columns wide, where a
-# multithreaded BLAS spends ~200x longer waking its pool than computing). libigl arrives through
-# genesis-world unpinned, but the channels' winding-number tree (`igl.FastWindingNumberBVH`) is 2.6.3+.
-ot-retargeter = [
-  "libigl>=2.6.3",
-  "proxsuite>=0.6",
-  "scikit-image>=0.24", # 0.24: the first with CPython 3.12 wheels (older sdists fail to build)
-  "threadpoolctl>=3.0"
-]
-# FlashDexRetarget's dataset pipeline (`eden retarget flashdex`). warp-lang bakes the object SDF grids; Eden reads
-# the MANO .pkl files itself (eden.utils.chumpy_pickle: no chumpy) and its own SkinnedBodyModel runs the model.
-# CoACD, MuJoCo and trimesh already come with Eden. MANO itself is licence-gated and never shipped.
-flashdexretarget = [
-  "warp-lang>=1.10"
-]
-# FlashSAC, the off-policy learner FlashDexRetarget trains with (RslRlFlashSacRunnerOptions). rsl-rl-flashsac
-# itself is not on PyPI: it comes from the `flashsac-git` group (see the top of this file). Eden's wrapper adapts
-# rsl-rl-flashsac to rsl-rl-lib >= 6.1.
-flashsac = [
-  "rsl-rl-lib>=6.1"
-]
-dex-retargeter-example = [
-  "nlopt",
-  # The example hand detector runs MediaPipe's Tasks API (HandLandmarker); PyPI serves no 0.x release any more.
-  # 1.3.0 ships py3-none wheels for every required environment, so no python_version marker is needed.
-  "mediapipe==1.3.0",
-  "opencv-python",
-  "tyro"
-]
-# Franka Panda real-robot stack. panda-python wheels ship inside a per-libfranka
-# zip on GitHub releases (no direct wheel URL), so install it manually for the
-# libfranka version that matches your Panda firmware. Server v4 → libfranka 0.8.0:
-# curl -sSLO https://github.com/JeanElsner/panda-py/releases/download/v0.7.6/panda_py_0.7.6_libfranka_0.8.0.zip
-# unzip -j panda_py_0.7.6_libfranka_0.8.0.zip 'panda_python-*-cp312-*.whl' && uv pip install panda_python-*.whl
-franka = [
-  "websockets"
-]
-# Grasp sampling (eden.extensions.grasp_sampling): GraspGen and GraspGenX. Pure-Python wheels whose
-# pins are floors, so they install additively (no downgrades); neither depends on diffusers, whose
-# huggingface-hub<2 cap would hold Eden back. Inference runs on CUDA; the models download on first
-# use (`grasp_gen download` for GraspGen). GraspGen ships under NVIDIA's non-commercial license;
-# GraspGenX is Apache-2.0.
-graspgen = ["eden-grasp-gen>=0.1.7"]
-graspgenx = ["eden-graspgenx>=0.1.0"]
-# Remote policy clients (eden.utils.policy_client + eden.extensions.policies.client): the
-# transports and serialisers for server-backed policies — ZMQ + msgpack (Isaac-GR00T, RLDX-1),
-# msgpack WebSocket (OpenPI, Cosmos3, GalaxeaVLA), json_numpy / multipart HTTP
-# (open-pi-zero, Octo, MolmoAct). Each is imported lazily by the transport that
-# needs it; the core `requests` dependency covers plain-JSON HTTP servers.
-policy-client = [
-  "pyzmq>=25.1.1",
-  "msgpack",
-  "msgpack-numpy",
-  "websockets",
-  "json-numpy",
-  "pillow"
-]
-all = [
-  "plyfile",
-  "gsplat>=1.5,<2; platform_system != 'Darwin'",
-  "viser>=1.1.0",
-  "pynput>=1.8.1",
-  "inputs",
-  "cvxpy==1.8.1",
-  "pyzmq>=25.1.1"
-]
 
 [project.scripts]
 eden = "eden.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/embodied-ai-nexus/Eden"
 Documentation = "https://embodied-ai-nexus.github.io/Eden"
-Repository = "https://github.com/embodied-ai-nexus/Eden"
+Homepage = "https://github.com/embodied-ai-nexus/Eden"
 Issues = "https://github.com/embodied-ai-nexus/Eden/issues"
+Repository = "https://github.com/embodied-ai-nexus/Eden"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
 # --strict-markers turns an undeclared `@pytest.mark.x` into a collection error rather
 # than a decorator that silently does nothing. Markers themselves are declared in
 # tests/conftest.py's `pytest_configure`.
 addopts = "--strict-markers"
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
 
 [tool.ruff.lint]
-# Default ruff rules (E, F) plus pydocstyle (D) to enforce NumPy-style docstrings.
-extend-select = ["D", "D417"]
 # Every package must carry a top-of-file docstring (D104) as a navigation aid; module
 # docstrings are a convention ruff does not enforce (D100 is ignored). We don't require a
 # docstring on every class/method/function (D101/D102/D103/D105) — but any docstring that
@@ -356,6 +343,8 @@ extend-select = ["D", "D417"]
 # D205/D400/D401/D404 are relaxed: the codebase writes flowing multi-line summary
 # docstrings rather than the one-line-summary-plus-blank-line form those rules enforce.
 extend-ignore = ["D100", "D101", "D102", "D103", "D105", "D205", "D400", "D401", "D404"]
+# Default ruff rules (E, F) plus pydocstyle (D) to enforce NumPy-style docstrings.
+extend-select = ["D", "D417"]
 
 [tool.ruff.lint.per-file-ignores]
 "eden/__init__.py" = ["E402"]
@@ -380,11 +369,11 @@ build_py = "eden_build.build_skills.BuildPy"
 eden_build = ".github/scripts"
 
 [tool.setuptools.packages.find]
-where = ["."]
 include = [
   "eden",
   "eden.*"
 ]
+where = ["."]
 
 [tool.ty.analysis]
 # Optional extras, external hardware/retargeting SDKs, and runtime-generated C/protobuf exports.
@@ -398,7 +387,6 @@ allowed-unresolved-imports = [
   "graspgenx.**",
   "gs_nyx.**",
   "gs_nyx_plugin.**",
-  "gsplat.**",
   "hmr4d.**",
   "imgui_bundle.**",
   "inputs.**",
@@ -414,7 +402,6 @@ allowed-unresolved-imports = [
   "onnx.**",
   "onnxruntime.**",
   "panda_py.**",
-  "plyfile.**",
   "proxsuite.**",
   "pynput.**",
   "pyvista.**",
@@ -505,6 +492,9 @@ include = ["eden/engine/solvers/mochi/data.py"]
 invalid-dataclass-field-order = "ignore"
 
 [tool.ty.rules]
+# Legacy/dynamic Genesis & build-time-None rules relaxed globally until packages join the strict
+# override above.
+incompatible-method-override = "ignore"
 # Global tier across all of eden/: all high-signal rules stay at their default "error" severity
 # (unresolved-reference, import-not-found, missing-module-member, invalid-generic-class,
 # invalid-type-arguments, invalid-type-form, invalid-parameter-default, missing-argument,
@@ -514,9 +504,6 @@ invalid-dataclass-field-order = "ignore"
 #
 # Pydantic ConfigurableOptions and dataset subclasses routinely narrow inherited field types/defaults.
 incompatible-mutable-override = "ignore"
-# Legacy/dynamic Genesis & build-time-None rules relaxed globally until packages join the strict
-# override above.
-incompatible-method-override = "ignore"
 invalid-argument-type = "ignore"
 invalid-assignment = "ignore"
 invalid-attribute-access = "ignore"
@@ -555,7 +542,13 @@ override-dependencies = [
 # fresh Linux resolution). NOTE: an sdist counts as installable, so this is a
 # partial-wheel-upload guard, not full protection; a committed uv.lock is.
 required-environments = [
-  "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'win32' and platform_machine == 'AMD64'"
 ]
+
+[tool.uv.sources]
+# eden-lux is not on PyPI yet: a checkout installs it from the Lux repository at this commit (its 0.1.0, main at
+# e6a7841). A release refuses a swapped source (.github/scripts/swapped_requirements.py), so drop this table once
+# eden-lux 0.1.0 is published.
+eden-lux = {git = "https://github.com/embodied-ai-nexus/Lux.git", rev = "e6a78413a2d2fc94dff8ef61e267d329697a22f7"}

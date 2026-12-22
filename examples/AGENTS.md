@@ -157,9 +157,8 @@ Usage:
 - Exactly one `---`…`---` YAML block, immediately after the summary. `yaml.safe_load`-able.
 - `run` must be a copy-pasteable command with the **correct current path**.
 - `hardware` describes the **canonical `run` command**. When a flag or `--task` raises the
-  requirement (a CUDA-only vision task in an otherwise-CPU driver), keep the tag at the canonical
-  run's level and reject the unsupported invocation up front — see the `--student --cpu` check in
-  `projects/locomotion/extreme_parkour/main.py` and `_require_gpu_for_vision_task` in
+  requirement (a gs-madrona vision task in an otherwise-CPU driver), keep the tag at the canonical
+  run's level and reject the unsupported invocation up front — see `_require_gpu_for_vision_task` in
   `projects/manipulation/main.py`. A `--cpu` flag whose only possible outcome is a crash deep
   inside the build must not exist.
 - Library/helper modules that aren't run directly (e.g. `hand_presets.py`,

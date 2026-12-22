@@ -12,7 +12,7 @@ from eden.tasks.polaris.base_config import (
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_batch_splat,
+    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisGreenCube,
@@ -100,17 +100,17 @@ class PolarisBlockStackKitchenConfig(DroidBaseConfig):
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisBlockStackKitchenBatchedConfig(DroidBatchBaseConfig):
-    """Batched (Madrona + gsplat) variant of :class:`PolarisBlockStackKitchenConfig`.
+    """Batched RL variant of :class:`PolarisBlockStackKitchenConfig`.
 
-    Renders every environment's photorealistic kitchen splat in a single gsplat call and
-    composites it under the batched Madrona sim pass. Reuses :class:`PolarisBlockStackKitchenConfig`'s objects
-    and splat verbatim; the robot/cameras/actions/renderer come from :class:`DroidBatchBaseConfig`.
+    Renders every environment's photorealistic kitchen splat natively in Lux with Splat-to-IBL
+    lighting. Reuses :class:`PolarisBlockStackKitchenConfig`'s objects and splat verbatim; the
+    robot/cameras/actions/renderer come from :class:`DroidBatchBaseConfig`.
     """
 
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisBlockStackKitchenConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_batch_splat(PolarisBlockStackKitchenConfig))
+    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisBlockStackKitchenConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisBlockStackKitchenConfig, "language_instructions")
     )

@@ -26,20 +26,27 @@ from genesis.options.sensors import RasterizerCameraOptions
 from PIL import Image
 
 from eden import metrics, observations
-from eden.entities.camera import SplatCamera
 from eden.entities.camera_overlays import (
     CAMERA_OVERLAY_REGISTRY,
     BackgroundImageComposite,
     CameraOverlay,
     PaintedPlane,
     PlanePaintOverlay,
-    SplatComposite,
 )
 from eden.envs.base import EnvBase
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY
 from eden.managers.metric_manager import MetricTerm as MetricClassTerm
 from eden.entities.camera import Camera
-from eden.options import BoxOptions, EntityOptions, EnvOptions, ObservationGroupOptions, PlaneOptions, SceneOptions
+from eden.options import (
+    BoxOptions,
+    EntityOptions,
+    EnvOptions,
+    LuxLightOptions,
+    LuxRendererOptions,
+    ObservationGroupOptions,
+    PlaneOptions,
+    SceneOptions,
+)
 from eden.options.camera import CameraOptions, CameraOverlayOptions, CamerasOptions
 from eden.terms import MetricTerm, ObsTerm
 from eden.utils.configs import EdenConfig, MetricManagerOptions, ObservationManagerOptions
@@ -111,19 +118,6 @@ class FloatTestOverlay(CameraOverlay):
 
     def paint(self, rgb, buffers, envs_idx):
         return rgb.float()
-
-
-class _FlatSplatRenderer:
-    """Stands in for ``BatchSplatRenderer``, whose gsplat CUDA rasterizer this machine may not have: a uniform
-    magenta splat, the ``(n_views, H, W, 3)`` float in ``[0, 1]`` the real one returns.
-    """
-
-    per_env_gaussians = False
-
-    def render(self, cam_pos, cam_rot, height, width, fov):
-        splat = torch.zeros((cam_pos.shape[0], height, width, 3))
-        splat[..., 0] = splat[..., 2] = 1.0
-        return splat, None
 
 
 @METRIC_TERM_REGISTRY.register()
@@ -201,7 +195,8 @@ def _config(
     **cameras: CameraOptions,
 ) -> EdenConfig:
     """Floor (``floor_color``, or Genesis' checkerboard texture for ``None``) and a cube at ``cube_pos``; the
-    ``square`` metric configured with ``metric``; one ``CameraOptions`` per camera name.
+    ``square`` metric configured with ``metric``; one ``CameraOptions`` per camera name. Rendered by Genesis'
+    rasterizer, whose frames these tests measure; a Lux test sets ``renderer_options`` on the result.
     """
     floor = PlaneOptions() if floor_color is None else PlaneOptions(color=(*floor_color, 1.0))
     return EdenConfig(
@@ -214,6 +209,7 @@ def _config(
             square=FloorSquareTestMetric.configure(**(metric or {})),
         ),
         cameras_options=CamerasOptions(**cameras),
+        renderer_options=gs.renderers.Rasterizer(),
     )
 
 
@@ -262,13 +258,7 @@ def env(tmp_path_factory):
         ),
     )
     env = EnvBase.from_config(config, show_viewer=False)
-    # The splat camera is what a SplatEnvBase would build for this options entry; its renderer is the boundary.
-    # Not in the config: a plain env's camera refuses a SplatComposite.
-    splat = [SplatComposite.configure(entities=["floor"]), TintAllTestOverlay.configure()]
-    env.cameras["splat"] = SplatCamera("splat", env, CameraOptions(**LOOK, debug=True, overlays=splat))
     env.build()
-    env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     try:
         env.cameras["plain"].render_rgb()
     except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
@@ -400,6 +390,62 @@ def test_on_the_batch_renderer_a_mark_is_shaded_in_linear_light():
     assert measured["max_error"] <= 1.0 and measured["max_error_mid"] <= 1.0, measured
 
 
+_LUX_LIGHT = LuxLightOptions(dir=(-1.0, -1.0, -1.0))
+
+
+@pytest.mark.parametrize(
+    "renderer_options",
+    [
+        pytest.param(LuxRendererOptions(look="unlit"), id="unlit"),
+        pytest.param(LuxRendererOptions(look="rasterizer"), id="rasterizer"),
+        pytest.param(LuxRendererOptions(look="lights", lights=[_LUX_LIGHT]), id="lights"),
+        pytest.param(
+            LuxRendererOptions(look="lights", lights=[_LUX_LIGHT], materials="linear", ambient=(0.05, 0.05, 0.05)),
+            id="lights_linear_materials",
+        ),
+    ],
+)
+def test_on_lux_a_mark_renders_as_the_surface_coloured_in_the_ink(renderer_options):
+    """Lux renders on the CPU, so the mark is held against the real thing: the same view of a floor coloured in the
+    ink, lit and in the cube's shadow. A grey ink tints every channel, so either encoding's error shows in all three.
+    """
+    cube = _shadowing_cube(_LUX_LIGHT.dir)
+
+    def render(floor_color, **cameras):
+        config = _config(floor_color=floor_color, cube_pos=cube, **cameras)
+        config.renderer_options = renderer_options
+        env = build_env(config)
+        try:
+            frames = {name: env.cameras[name].render_rgb()[0].numpy().copy() for name in cameras}
+            if "square" in cameras:
+                points, valid = (x[0].numpy() for x in env.cameras["square"].render_pointcloud(world_frame=True))
+                frames["inside"] = (
+                    valid & (np.abs(points[..., 2]) < 2e-3) & (np.abs(points[..., :2]).max(axis=-1) < SQUARE - 0.03)
+                )
+            return frames
+        finally:
+            env.destroy()
+
+    square = CameraOptions(**LOOK, overlays=[PlanePaintOverlay.configure(metric_name="square", color=MID_INK)])
+    painted = render(FLOOR, square=square)
+    inside = painted["inside"]
+    truth = render(MID_INK, plain=CameraOptions(**LOOK))["plain"]
+    assert inside.sum() > 20, "test premise: the camera sees the square"
+    error = np.abs(painted["square"][inside].astype(int) - truth[inside].astype(int)).max()
+    assert error <= 8, f"the marks differ from a floor coloured in the ink by up to {error} levels"
+
+
+@pytest.mark.parametrize("look", ["demo", "pathtracer"])
+def test_on_lux_the_demo_look_is_refused_naming_the_look(look):
+    """The demo and pathtracer looks tone-map their pixels, which neither encoding the overlay knows describes."""
+    config = _config(cam=_paint_square())
+    config.renderer_options = LuxRendererOptions(look=look)
+    with pytest.raises(
+        ValueError, match=rf"camera 'cam', whose frames come from Lux with look={look!r}\..*lux_options"
+    ):
+        build_env(config)
+
+
 def test_a_renderer_whose_colour_response_is_not_measured_is_refused(monkeypatch):
     """The ray tracer's colour response is not measured, so shading by it could be silently wrong: refused at build.
     The renderer is the boundary (no ray tracer here), so the camera reports one.
@@ -407,7 +453,7 @@ def test_a_renderer_whose_colour_response_is_not_measured_is_refused(monkeypatch
     monkeypatch.setattr(Camera, "renderer_kind", property(lambda self: "raytracer"))
     with pytest.raises(
         ValueError,
-        match=r"camera 'cam', whose frames come from the raytracer\..*rasterizer and the batch renderer only",
+        match=r"camera 'cam', whose frames come from the raytracer\..*rasterizer.*batch renderer.*(?i:lux)",
     ):
         build_env(_config(cam=_paint_square()))
 
@@ -438,12 +484,11 @@ def test_a_sensor_camera_paints_each_env_s_image_for_that_env(batched):
     assert _green_fraction(frames[0]) == 0.0 and _green_fraction(frames[1]) == 1.0
 
 
-@pytest.mark.parametrize("name", ["composited", "splat"])
-def test_the_overlays_leave_what_a_background_composite_replaced(env, name):
-    """The floor and sky are a magenta image (or splat) there, no longer the sim surfaces the overlays locate marks on:
+def test_the_overlays_leave_what_a_background_composite_replaced(env):
+    """The floor and sky are a magenta image there, no longer the sim surfaces the overlays locate marks on:
     only the cube, still the sim's, is painted.
     """
-    frame = env.cameras[name].render_rgb()
+    frame = env.cameras["composited"].render_rgb()
     assert _magenta_fraction(frame) > 0.5, "the composite stays where it replaced the floor and sky"
     assert _green_fraction(frame) * frame.shape[0] * frame.shape[1] >= 10, "the cube, still the sim's, is painted"
     assert _magenta_fraction(frame) + _green_fraction(frame) > 0.99

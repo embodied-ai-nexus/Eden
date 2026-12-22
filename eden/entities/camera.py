@@ -1,4 +1,4 @@
-"""Camera entity wrappers, including the gaussian-splat SplatCamera."""
+"""Camera entity wrapper for Genesis and Lux cameras."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from eden.entities.camera_overlays import (
     OverlayBuffers,
     build_camera_overlay,
 )
+from eden.entities.lux_camera import LuxCameraHandle
 from eden.options.camera import CameraOptions, CameraOverlayOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.misc import get_now, resolve_named_entity, sanitize_envs_idx
@@ -208,7 +209,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
         # CameraOptions declares every Camera parameter, so today this only ever takes the
         # options branch -- the class-default fallback is unreachable here. It is still routed
-        # through the shared helper so a parameter added to Camera/SplatCamera but not to the
+        # through the shared helper so a parameter added to Camera but not to the
         # options (``overlays`` is a mutable class default) cannot reintroduce the
         # aliasing (see mirror_options_onto).
         mirror_options_onto(self, self._options)
@@ -322,6 +323,24 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_legacy(self):
         """Build camera using the legacy scene.add_camera() API."""
+        lux_rig = getattr(self._env, "lux_rig", None)
+        if lux_rig is not None:
+            # The scene renders with Lux: a handle that answers this class's calls in place of a Genesis camera.
+            self._cam = lux_rig.add_camera(self)
+            if self.attach_entity_name != "":
+                attach_entity = resolve_named_entity(
+                    self._env.entities,
+                    self.attach_entity_name,
+                    hint="CameraOptions.attach_entity_name names it; set it to one of those.",
+                )
+                self._cam.attach(attach_entity.get_link(self.attach_link_name), self.attach_T)
+            return
+        if self._options.lux_options is not None:
+            raise ValueError(
+                f"Camera {self.display_name} sets lux_options, but the scene renders with "
+                f"{type(self._env.resolved_renderer_options).__name__}, not Lux. Set renderer_options=LuxRendererOptions(...) "
+                "on the config, or drop the camera's lux_options."
+            )
         # Only forward near/far/lens when applicable, so leaving them unset keeps Genesis's own defaults.
         # Translate deprecated `model="thinlens"` + `cam_aperture` to `model="pinhole", lens=ThinLens(...)`
         # so Genesis 1.5 emits no deprecation warning while preserving legacy camera configs.
@@ -538,10 +557,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
         return f"'{self.key}'" if self.key else f"(uid {self._uid})"
 
     @property
-    def renderer_kind(self) -> Literal["sensor", "raytracer", "batch_renderer", "rasterizer"]:
+    def renderer_kind(self) -> Literal["sensor", "lux", "raytracer", "batch_renderer", "rasterizer"]:
         """Which renderer makes this camera's frames. A debug camera rasterizes even in a batch-rendered scene."""
         if self._uses_sensor_backend:
             return "sensor"
+        if isinstance(self._cam, LuxCameraHandle):
+            return "lux"
         if self._cam._raytracer is not None:
             return "raytracer"
         return "batch_renderer" if self._cam._batch_renderer is not None else "rasterizer"
@@ -552,13 +573,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         if self.renderer_kind != "batch_renderer":
             return False
         return any(light.castshadow for light in self._cam._batch_renderer._lights)
-
-    @property
-    def splat_single_view(self) -> bool | None:
-        """For a splat env's camera, whether it renders the splat once for every env's image (``True``) or once per
-        env (``False``); ``None`` for any other camera.
-        """
-        return None
 
     def _build_overlays(self) -> None:
         for overlay in self._overlays:
@@ -645,6 +659,15 @@ class Camera(ConfigurableMixin[CameraOptions]):
         shape = tuple(offset_T.shape)
         if shape[-2:] != (4, 4) or len(shape) not in (2, 3):
             raise ValueError(f"offset_T must be (4, 4) or (n_rendered, 4, 4), got {shape}.")
+        if isinstance(self._cam, LuxCameraHandle):
+            if len(shape) == 3 and shape[0] != self._cam.n_rendered:
+                raise ValueError(
+                    f"offset_T has batch size {shape[0]} but camera {self.display_name} renders "
+                    f"{self._cam.n_rendered} envs: provide one transform per rendered env, or a single (4, 4)."
+                )
+            self._cam.set_attach_offset(offset_T)
+            self.attach_T = offset_T
+            return
         if len(shape) == 3:
             # Genesis composes batched poses only for a batched camera, over exactly the
             # rendered envs; a mismatch here surfaces as an opaque matmul/set_pose error
@@ -761,6 +784,9 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise RuntimeError(
                 "Cannot set orientation on an attached camera. Detach it first or modify the attachment offset."
             )
+        if isinstance(self._cam, LuxCameraHandle):
+            self._cam.set_quat(quat, envs_idx=envs_idx)
+            return
         # Genesis keeps the camera pose on the host in float64 numpy
         # (https://github.com/Genesis-Embodied-AI/Genesis/pull/3571), so the quaternion and the env index join it there.
         quat = tensor_to_array(quat, dtype=np.float64)
@@ -956,7 +982,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # A rasterizer (or ray tracer) camera is bound to one env and renders rendered_envs_idx, which has no public
         # accessor in Genesis (it reads it the same way).
         bound = self.renderer_kind in ("rasterizer", "raytracer")
-        if not batched:
+        if isinstance(self._cam, LuxCameraHandle):
+            envs = self._cam.rendered_envs if batched else [self._cam.rendered_envs[0]]
+            source = "the envs the Lux renderer draws"
+        elif not batched:
             envs = [self._cam.env_idx or 0] if bound else [0]
             source = "the env the camera is bound to"
         elif bound:
@@ -1106,6 +1135,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
         brightness; ``None`` when the renderer can't (the batch renderer bakes shadows in at build time, and the
         factor then estimates the unshadowed brightness instead).
         """
+        if self.renderer_kind == "lux":
+            return self._cam.render_unshadowed_rgb().to(self._env.device)
         if self.renderer_kind != "rasterizer":
             return None
         with _rasterizer_shadows_off(self._env.scene.visualizer):
@@ -1193,40 +1224,3 @@ class Camera(ConfigurableMixin[CameraOptions]):
         if not self._uses_sensor_backend:
             raise RuntimeError("sensor property is only available with the sensor backend.")
         return self._sensor
-
-
-class _SplatCameraBase(Camera):
-    """Shared implementation of the two gsplat splat cameras: a :class:`Camera` that can carry a
-    :class:`~eden.entities.camera_overlays.SplatComposite`. The two differ only in how many views of the splat they
-    render (:attr:`splat_single_view`). Not instantiated directly; the env picks :class:`SplatCamera` or
-    :class:`BatchSplatCamera` via :meth:`~eden.envs.splat.SplatEnvBase._splat_camera_class`.
-    """
-
-    def __init__(self, key: str, env, options: CameraOptions):
-        super().__init__(env, options, key=key)
-
-
-class SplatCamera(_SplatCameraBase):
-    """Renders the splat **once** from an env-invariant pose and uses it for every env's image.
-
-    The cheap path for a fixed camera over a shared (``per_env_gaussians=False``) background: the splat looks
-    identical from every env, so rendering it N times is waste. Only the first env's pose is rendered. The env picks
-    this class automatically for non-attached cameras — see :meth:`~eden.envs.splat.SplatEnvBase._splat_camera_class`.
-    """
-
-    @property
-    def splat_single_view(self) -> bool:
-        return True
-
-
-class BatchSplatCamera(_SplatCameraBase):
-    """Renders the splat **per env** — every environment's camera in one gsplat call.
-
-    Needed when the splat differs across envs: an attached/following camera (per-env pose) or
-    ``per_env_gaussians`` (per-env geometry). The env picks this class over the single-view
-    :class:`SplatCamera` — see :meth:`~eden.envs.splat.SplatEnvBase._splat_camera_class`.
-    """
-
-    @property
-    def splat_single_view(self) -> bool:
-        return False

@@ -124,7 +124,7 @@ def nyx_camera(shot: str, resolution: tuple[int, int], spp: int, env_map) -> Cam
     from gs_nyx import nyx_py_renderer as npr
     from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions
 
-    from eden.envs.nyx_splat import write_nyx_camera_profile
+    from _nyx import write_nyx_camera_profile
 
     pos, lookat = shot_pose(shot, 0.0)
     fov = LATCH_FOV if shot == "latch" else WIDE_FOV

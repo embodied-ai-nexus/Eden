@@ -2523,7 +2523,7 @@
     "key": "recipes/viewer/mesh_point_selector",
     "path": "examples/recipes/viewer/mesh_point_selector.py",
     "tier": "recipe",
-    "purpose": "Select points on a rigid mesh by clicking in the Genesis viewer.",
+    "purpose": "Select points on a rigid mesh by clicking in the Lux viewer.",
     "capabilities": [
       "render.viewer",
       "robot.leap_hand"

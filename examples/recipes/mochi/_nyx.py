@@ -138,28 +138,109 @@ class _MochiScene:
         return getattr(self._scene, name)
 
 
-def constant_env_map(brightness: float, multiplier: float = 1.0):
-    """A uniform-colour Nyx environment map: the scene's ambient term, and its background.
+def _patch_nyx_camera_options_deepcopy() -> None:
+    """Make ``gs_nyx_plugin.NyxCameraOptions`` deepcopy-safe for nanobind asset tuples."""
+    try:
+        from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions
+    except ImportError:
+        return
+    if getattr(NyxCameraOptions, "_eden_deepcopy_patched", False):
+        return
+    import copy as _copy
 
-    Nyx's env-map slot wants a Radiance ``.hdr`` — hand it Genesis' own ``indoor_bright.png`` and it
-    takes the asset without a word, then renders its built-in sky instead. Eden already caches a
-    constant-colour ``.hdr`` for its Nyx splat renderer, which is exactly this; reuse the encoder
-    rather than keeping a second copy of it here.
+    def __deepcopy__(self, memo=None):
+        if memo is None:
+            memo = {}
+        cls = type(self)
+        new_obj = cls.__new__(cls)
+        memo[id(self)] = new_obj
+        shared = {"env_maps", "light_fields"}
+        new_dict = {
+            key: value if key in shared else _copy.deepcopy(value, memo) for key, value in self.__dict__.items()
+        }
+        object.__setattr__(new_obj, "__dict__", new_dict)
+        object.__setattr__(new_obj, "__pydantic_extra__", _copy.deepcopy(self.__pydantic_extra__, memo))
+        object.__setattr__(new_obj, "__pydantic_fields_set__", _copy.copy(self.__pydantic_fields_set__))
+        object.__setattr__(new_obj, "__pydantic_private__", _copy.deepcopy(self.__pydantic_private__, memo))
+        return new_obj
 
-    Parameters
-    ----------
-    brightness : float
-        Radiance of every texel, in [0, 1]. Around 0.25 reads as a soft studio fill; 0.0 is a black
-        background lit by the explicit lights alone.
-    multiplier : float, optional
-        Scale Nyx applies to the map on top of ``brightness``.
-    """
+    NyxCameraOptions.__deepcopy__ = __deepcopy__
+    NyxCameraOptions._eden_deepcopy_patched = True
+
+
+def write_nyx_camera_profile(fov_y_deg: float, tone_mapper: str, exposure_compensation: float = 0.0) -> str:
+    """Write a cached gs-nyx camera profile carrying ``tone_mapper`` and unit-exposure compensation."""
+    import hashlib
+    import math
+    import tempfile
+    from importlib.metadata import version
+
+    import gs_nyx_plugin.nyx_camera_options  # noqa: F401
     from gs_nyx import nyx_py_sdk as nps
 
-    from eden.envs.nyx_splat import NyxSplatEnvBase
+    _patch_nyx_camera_options_deepcopy()
+    if not gs._initialized:
+        raise RuntimeError("write_nyx_camera_profile needs an initialized Genesis; call gs.init or eden.init first.")
 
+    profile = nps.CameraProfileAsset()
+    profile.set_fov_y(math.radians(fov_y_deg))
+    profile.colorManagement.toneMapper = getattr(nps.EToneMapper, tone_mapper)
+    exposure = profile.sensor.exposure
+    f_stops = profile.lens.aperture.apertureFStops
+    ev100 = math.log2(f_stops * f_stops / exposure.shutterSpeed * 100.0 / exposure.iso)
+    exposure.exposureCompensation = math.log2(1.2) + ev100 + exposure_compensation
+
+    key = f"{version('gs-nyx')}|{fov_y_deg!r}|{tone_mapper}|{exposure.exposureCompensation!r}".encode()
+    owner = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+    folder = os.path.join(tempfile.gettempdir(), f"eden_nyx_camera_profiles{owner}")
+    path = os.path.join(folder, f"profile_{hashlib.sha1(key).hexdigest()[:16]}.json")
+    if not os.path.exists(path):
+        os.makedirs(folder, exist_ok=True)
+        partial = f"{path}.{os.getpid()}.tmp"
+        nps.export_camera_profile_file(partial, profile)
+        if not os.path.isfile(partial):
+            raise RuntimeError(f"gs-nyx wrote no camera profile to {partial!r}. Check that {folder!r} is writable.")
+        os.replace(partial, path)
+    return path
+
+
+def _default_constant_env_map_uri(brightness: float) -> str:
+    """Path to a cached 16x8 constant-color Radiance ``.hdr`` environment map."""
+    import math
+    import tempfile
+    import threading
+
+    b = max(0.0, min(1.0, float(brightness)))
+    owner = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+    folder = os.path.join(tempfile.gettempdir(), f"eden_nyx_envmaps{owner}")
+    cache_path = os.path.join(folder, f"nyx_constant_envmap_v2_16x8_{b:.4f}.hdr")
+    if os.path.exists(cache_path):
+        return cache_path
+
+    if b <= 0.0:
+        pixel = b"\x00\x00\x00\x00"
+    else:
+        mantissa, exponent = math.frexp(b)
+        mantissa_byte = max(0, min(255, int(round(mantissa * 256))))
+        pixel = bytes([mantissa_byte, mantissa_byte, mantissa_byte, exponent + 128])
+
+    width, height = 16, 8
+    header = f"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n".encode("ascii")
+    os.makedirs(folder, exist_ok=True)
+    partial = f"{cache_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(partial, "wb") as f:
+        f.write(header + pixel * (width * height))
+    os.replace(partial, cache_path)
+    return cache_path
+
+
+def constant_env_map(brightness: float, multiplier: float = 1.0):
+    """A uniform-colour Nyx environment map: the scene's ambient term, and its background."""
+    from gs_nyx import nyx_py_sdk as nps
+
+    _patch_nyx_camera_options_deepcopy()
     env_map = nps.EnvironmentMapAsset()
-    env_map.texture = NyxSplatEnvBase._default_constant_env_map_uri(brightness)
+    env_map.texture = _default_constant_env_map_uri(brightness)
     env_map.multiplier = multiplier
     return env_map
 
@@ -189,9 +270,7 @@ def studio_env_map(path: str | None = None, width: int = 1024, height: int = 512
     """
     from gs_nyx import nyx_py_sdk as nps
 
-    # Imported for its side effect: without it, assigning `EnvironmentMapAsset.texture` segfaults in the SDK
-    # (gs-nyx 0.1.6, deterministically). `constant_env_map` survives only because it imports this too.
-    import eden.envs.nyx_splat  # noqa: F401
+    _patch_nyx_camera_options_deepcopy()
 
     if path is None:
         path = os.path.join(get_cache_dir("nyx"), f"studio_{width}x{height}.hdr")

@@ -3,8 +3,11 @@
 Physics, actions, rewards, terminations, events, and curricula are inherited
 from :class:`ManipulationLiftBoxConfig` unchanged; the delta is perception:
 
-* A wrist RGB camera (128x72, on the Franka tool flange) rendered with the
-  gs-madrona :class:`BatchRendererOptions` batch renderer.
+* A wrist RGB camera (128x72, on the Franka tool flange) rendered with Lux
+  (:class:`LuxRendererOptions`) under gs-madrona's lighting model, so the images
+  match what the Madrona-trained policies saw. ``manipulation_lift_box_rgb_madrona``
+  renders the same task with the gs-madrona :class:`BatchRendererOptions` batch
+  renderer, the baseline Lux replaces.
 * Asymmetric actor-critic observations: the actor **loses the privileged
   object pose** (``object_position`` / ``object_orientation``) and must find
   the cube in the wrist image; the critic keeps full privileged state. Both
@@ -17,12 +20,12 @@ from :class:`ManipulationLiftBoxConfig` unchanged; the delta is perception:
   that trains vision manipulation from scratch; a plain flatten plateaus at
   reach/hover (verified on this task).
 
-Madrona rendering gotchas this config codifies (either one leaves the actor
+Rendering gotchas this config codifies (either one leaves the actor
 effectively blind, with near-black or colorless frames):
 
-* Madrona renders **ambient-only until lights are added**, and bakes the light
-  count at build time — lights are declared on :class:`BatchRendererOptions`
-  and applied before ``scene.build()``.
+* Under gs-madrona's lighting model a scene is **ambient-only until lights are
+  added** — the lights are declared on the renderer options (and, for Madrona,
+  applied before ``scene.build()``, where it bakes the light count).
 * ``BoxOptions`` defaults to a gray surface: a gray cube on a gray table is
   invisible to the camera. The cube is colored red and the table darkened,
   scoped to this task (the blind ``manipulation_lift_box`` is untouched).
@@ -33,7 +36,7 @@ from __future__ import annotations
 from genesis.options.renderers import RendererOptions
 
 from eden import observations
-from eden.options import BatchRendererOptions, ObservationGroupOptions
+from eden.options import BatchRendererOptions, LuxLightOptions, LuxRendererOptions, ObservationGroupOptions
 from eden.options.camera import CameraOptions, CamerasOptions
 from eden.options.learning.rsl_rl import (
     RslRlActorCNNOptions,
@@ -100,7 +103,7 @@ def _rgb_lift_scene() -> SceneOptions:
 # Two shadow-free directional lights over the workspace, so madrona doesn't render
 # ambient-only. Madrona bakes the light count at build time, so these are declared here and
 # applied before ``scene.build()``.
-_WORKSPACE_LIGHTS = BatchRendererOptions(
+_MADRONA_WORKSPACE_LIGHTS = BatchRendererOptions(
     lights=[
         {
             "pos": (0.3, -0.6, 1.5),
@@ -117,6 +120,21 @@ _WORKSPACE_LIGHTS = BatchRendererOptions(
             "intensity": 3.0,
         },
     ]
+)
+
+
+# The same two lights in Lux, with gs-madrona's lighting model: colours read as linear, ambient 0.05, diffuse 1, every
+# surface opaque. The wrist frames then match Madrona's (docs/guides/sensors-and-rendering.md, "Lux").
+_WORKSPACE_LIGHTS = LuxRendererOptions(
+    look="lights",
+    lights=[
+        LuxLightOptions(kind="directional", dir=light["dir"], intensity=light["intensity"], shadow=light["castshadow"])
+        for light in _MADRONA_WORKSPACE_LIGHTS.lights
+    ],
+    ambient=(0.05, 0.05, 0.05),
+    diffuse=1.0,
+    materials="linear",
+    transparency=False,
 )
 
 
@@ -209,3 +227,12 @@ class ManipulationLiftBoxRGBConfig(ManipulationLiftBoxConfig):
     )
 
     runner_options: RslRlOnPolicyRunnerOptions = _rgb_runner_options()
+
+
+# The Madrona baseline of the task above, kept while gs-madrona is: same physics, camera, observations and policy, its
+# wrist camera rendered by gs-madrona's ray tracer. Its own experiment name keeps the two tasks' runs apart.
+@TASK_REGISTRY.register(modifiers=(), tags=("manipulation",))
+class ManipulationLiftBoxRGBMadronaConfig(ManipulationLiftBoxRGBConfig):
+    renderer_options: RendererOptions | None = _MADRONA_WORKSPACE_LIGHTS
+
+    runner_options: RslRlOnPolicyRunnerOptions = _rgb_runner_options(experiment_name="lift_box_rgb_madrona")

@@ -5,23 +5,21 @@ from __future__ import annotations
 import copy
 
 import numpy as np
-
-import eden as en
 from pydantic import Field
 
-from eden.entities.camera_overlays import SplatComposite
-from eden.managers.terms.actions.task_space_actions import DifferentialIKController
+import eden as en
 from eden.managers.terms.actions.binary_actions import BinaryJointController
-from eden.options.managers.actions import ActionManagerOptions
+from eden.managers.terms.actions.task_space_actions import DifferentialIKController
+from eden.options.camera import CameraOptions, CamerasOptions
+from eden.options.entities import PlaneOptions, RobotOptions, SceneOptions
 from eden.options.envs import EnvOptions
-from eden.options.camera import CamerasOptions, CameraOptions
+from eden.options.managers.actions import ActionManagerOptions
 from eden.options.materials import RigidMaterialOptions
-from eden.options.renderer import BatchRendererOptions
+from eden.options.renderer import LuxRendererOptions
 from eden.options.robots import ManipulatorOptions
 from eden.options.robots.composite.droid import _droid_gripper
 from eden.options.splat import PCDOptions, SplatOptions
-from eden.utils.configs import EdenSplatConfig, EdenSplatRLConfig
-from eden.options.entities import PlaneOptions, RobotOptions, SceneOptions
+from eden.utils.configs import EdenConfig, EdenRLConfig
 
 
 def make_polaris_splat(
@@ -30,11 +28,17 @@ def make_polaris_splat(
     scale: float = 1.0,
     pos: tuple[float, float, float] = (0.0, 0.0, 0.0),
     quat: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0),
+    shadow_strength: float = 0.4,
+    shadow_radius: float = 3.0,
+    shadow_samples: int = 4,
+    composite: str = "background",
 ) -> SplatOptions:
     """Construct a Polaris-style ``SplatOptions`` with the eden_polaris PCD dataset.
 
-    Per-task knobs (``path`` / ``scale`` / ``pos`` / ``quat``) are forwarded
-    to the inner :class:`PCDOptions`.
+    Per-task knobs (``path`` / ``scale`` / ``pos`` / ``quat``) are forwarded to the inner
+    :class:`PCDOptions`, with ``hides=["plane"]`` and ``composite="background"`` so the splat
+    stands in visually for the collision table plane while keeping tabletop meshes cleanly in front
+    even when the scanned splat table drifts slightly above ``z = 0``.
     """
     return SplatOptions(
         background=PCDOptions(
@@ -44,6 +48,11 @@ def make_polaris_splat(
             scale=scale,
             pos=pos,
             quat=quat,
+            hides=["plane"],
+            shadow_strength=shadow_strength,
+            shadow_radius=shadow_radius,
+            shadow_samples=shadow_samples,
+            composite=composite,
         ),
     )
 
@@ -98,9 +107,9 @@ class DroidSceneOptions(SceneOptions):
     robot: PolarisDroid = Field(default_factory=PolarisDroid)
 
 
-# EdenSplatConfig (non-RL) routes `env_class_for_config` to SplatEnvBase: these are
-# single-env teleop/inference scenes with no reward/termination/command/curriculum surface.
-class DroidBaseConfig(EdenSplatConfig):
+# EdenConfig (non-RL) routes `env_class_for_config` to EnvBase, which renders `splat_options`
+# natively through Lux: these are single-env teleop/inference scenes with no RL managers.
+class DroidBaseConfig(EdenConfig):
     env_options: EnvOptions = EnvOptions(
         # Grasp regime (see examples/recipes/collision/robotiq_2f85_grasp.py): substep dt
         # 0.001 keeps the 2F85's tuned 0.002 solref off Genesis's 2*substep_dt clamp.
@@ -118,6 +127,16 @@ class DroidBaseConfig(EdenSplatConfig):
 
     scene_options: DroidSceneOptions = DroidSceneOptions()
 
+    # Physically based shading lit directly by a Splat-to-IBL probe baked from the room capture
+    # (EnvironmentMaps.from_splats) plus an auto-estimated key light (Lighting.from_env_map).
+    renderer_options: LuxRendererOptions = LuxRendererOptions(
+        look="demo",
+        env_map="splats",
+        splat_ibl_origin=(0.4, 0.0, 0.3),
+        samples=2,
+        denoise=True,
+    )
+
     cameras_options: CamerasOptions = CamerasOptions(
         external_camera=CameraOptions(
             # NOTE camera resolution=(1280, 720)
@@ -131,7 +150,6 @@ class DroidBaseConfig(EdenSplatConfig):
             cam_pos=(-0.01, -0.33, 0.48),
             cam_lookat=(0.716, 0.122, -0.035),  # TODO: check this
             cam_up=(0.432, 0.2774, 0.8552),  # TODO: check this
-            overlays=[SplatComposite.configure(entities=["plane"])],
         ),
         wrist_camera=CameraOptions(
             # NOTE camera resolution=(1280, 720)
@@ -147,7 +165,6 @@ class DroidBaseConfig(EdenSplatConfig):
             # attach_offset=(0.011, -0.031, -0.074),
             attach_offset=(0.07, -0.031, -0.074),
             attach_quat=(0.0, 0.7071067811865475, 0.7071067811865476, 0.0),
-            overlays=[SplatComposite.configure(entities=["plane"])],
         ),
     )
 
@@ -188,50 +205,34 @@ def droid_field(cls: type, field: str):
     return copy.deepcopy(cls.model_fields[field].default)
 
 
-# Soft key + low-fill rig tuned so the Madrona sim pass sits at the splat scenes' ambient
-# level rather than blowing out. No shadows: the splat background is not scene geometry, so
-# cast shadows land only on the hidden plane. To carry them onto the splat, set castshadow=True
-# here and shadow_strength on the cameras' SplatComposite, and give the plane a plain colour
-# (PlaneOptions(color=...)): the default checkerboard would read as shadow, so it is rejected.
-_POLARIS_BATCH_LIGHTS = [
-    {"pos": (0.6, 0.2, 2.0), "dir": (-0.2, -0.1, -1), "intensity": 1.0, "directional": True, "castshadow": False},
-    {"pos": (-0.4, -0.3, 1.5), "dir": (0.2, 0.2, -1), "intensity": 0.4, "directional": True, "castshadow": False},
-]
+def polaris_splat(base_cls: type) -> SplatOptions:
+    """Copy a single-env Polaris task's :class:`SplatOptions` for its batched RL counterpart.
 
-
-def polaris_batch_splat(base_cls: type, *, per_env_gaussians: bool = False, minibatch: int = 2) -> SplatOptions:
-    """Build a batched-tuned :class:`SplatOptions` from a single-env Polaris task's ``SplatOptions``.
-
-    Reuses the single-env task's PCDs verbatim (path / pose / scale already resolved), so a batched
-    task never re-specifies the splat placement, and adds the ``per_env_gaussians`` / ``minibatch``
-    knobs that bound VRAM at scale (see :class:`SplatOptions`).
+    Reuses the single-env task's ``SplatOptions`` verbatim (PCDs, pose, scale, hides, composite,
+    shadows, and splat settings already resolved), so a batched task never re-specifies them.
     """
-    base: SplatOptions = base_cls.model_fields["splat_options"].default
-    pcds = {name: copy.deepcopy(pcd) for name, pcd in base.pcds.items()}
-    return SplatOptions(per_env_gaussians=per_env_gaussians, minibatch=minibatch, **pcds)
+    return copy.deepcopy(base_cls.model_fields["splat_options"].default)
 
 
-class DroidBatchBaseConfig(EdenSplatRLConfig):
-    """Batched (Madrona + gsplat), RL-surfaced counterpart of :class:`DroidBaseConfig`.
+class DroidBatchBaseConfig(EdenRLConfig):
+    """Batched RL-surfaced counterpart of :class:`DroidBaseConfig`, rendered natively by Lux.
 
-    ``EdenSplatRLConfig`` (-> ``SplatRLEnvBase``) so it carries the full RL surface; it reuses
-    ``DroidBaseConfig``'s robot, cameras, and action space and adds the gs-madrona batch renderer
-    plus a soft two-light rig, so every environment's photorealistic splat is rendered and
-    composited under the batched Madrona sim pass. Subclasses set ``scene_options`` and
-    ``splat_options`` (and ``language_instructions``), typically copied from the matching single-env
-    task via :func:`droid_field` / :func:`polaris_batch_splat`. ``env_options.num_envs`` and
-    ``splat_options.minibatch`` trade VRAM for throughput.
+    ``EdenRLConfig`` (-> ``RLEnvBase``) carries the full RL surface; it reuses ``DroidBaseConfig``'s
+    robot, cameras, and action space with Lux's default batched renderer and native Gaussian-splat
+    support. Subclasses set ``scene_options`` and ``splat_options`` (and ``language_instructions``),
+    typically copied from the matching single-env task via :func:`droid_field` /
+    :func:`polaris_splat`.
 
-    The reward/termination/etc. managers are intentionally empty for now: the batched Madrona +
-    num_envs setup is RL-*training* scaffolding, and the reward/termination terms are coming. Until
-    then these tasks render batched but train against nothing — RL-typed on purpose.
+    The reward/termination/etc. managers are intentionally empty for now: the batched setup is
+    RL-*training* scaffolding, and the reward/termination terms are coming. Until then these tasks
+    render batched but train against nothing — RL-typed on purpose.
     """
 
     env_options: EnvOptions = Field(
         default_factory=lambda: droid_field(DroidBaseConfig, "env_options").model_copy(update={"num_envs": 4})
     )
+    renderer_options: LuxRendererOptions = Field(
+        default_factory=lambda: droid_field(DroidBaseConfig, "renderer_options")
+    )
     cameras_options: CamerasOptions = Field(default_factory=lambda: droid_field(DroidBaseConfig, "cameras_options"))
     action_options: ActionManagerOptions = Field(default_factory=lambda: droid_field(DroidBaseConfig, "action_options"))
-    renderer_options: BatchRendererOptions = Field(
-        default_factory=lambda: BatchRendererOptions(lights=copy.deepcopy(_POLARIS_BATCH_LIGHTS))
-    )

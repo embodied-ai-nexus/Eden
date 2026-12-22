@@ -38,13 +38,11 @@ def test_non_positive_or_inverted_planes_are_rejected(kwargs):
             r"needs shadow_strength in \[0, 1\]; got 1\.1",
         ),
         ("background_image_composite", {"entities": ["plane"]}, "BackgroundImageComposite needs image_path"),
-        ("splat_composite", {"entities": ["plane"], "shadow_strength": -0.1}, r"SplatComposite needs shadow_strength"),
-        ("splat_composite", {"shadow_strength": 0.5}, r"SplatComposite\(shadow_strength=0\.5\) needs at least one"),
         # A type the declared one does not admit, named with the parameter's type and default.
         (
-            "splat_composite",
-            {"entities": "plane"},
-            r"SplatComposite needs entities as list\[str\]; got 'plane' \(str\): Input should be a valid list\. "
+            "background_image_composite",
+            {"image_path": "a.png", "entities": "plane"},
+            r"BackgroundImageComposite needs entities as list\[str\]; got 'plane' \(str\): Input should be a valid list\. "
             r"E\.g\. entities=\[\] \(the default\)",
         ),
         (
@@ -56,8 +54,8 @@ def test_non_positive_or_inverted_planes_are_rejected(kwargs):
         ("background_image_composite", {"image_path": 3}, r"needs image_path as str; got 3 \(int\)"),
         # A bool is not a number, though pydantic's lax mode would take True as 1.0 (`shadow_strength: yes` in YAML).
         (
-            "splat_composite",
-            {"entities": ["plane"], "shadow_strength": True},
+            "background_image_composite",
+            {"image_path": "a.png", "entities": ["plane"], "shadow_strength": True},
             r"needs shadow_strength as float; got True \(bool\)",
         ),
         ("plane_paint_overlay", {"color": (0, 0, 0), "supersample": False}, r"needs supersample as int; got False"),
@@ -73,7 +71,9 @@ def test_an_overlay_value_it_cannot_work_with_fails_where_the_config_writes_it(k
 
 def test_overlay_parameters_take_their_declared_types_as_a_declared_field_would():
     """A number written as a string, or a list read back from JSON, becomes the declared type."""
-    composite = CAMERA_OVERLAY_REGISTRY.get("splat_composite").configure(entities=("plane",), shadow_strength="0.5")
+    composite = CAMERA_OVERLAY_REGISTRY.get("background_image_composite").configure(
+        image_path="bg.png", entities=("plane",), shadow_strength="0.5"
+    )
     assert (composite.entities, composite.shadow_strength) == (["plane"], 0.5)
     ink = CameraOverlayOptions(name="plane_paint_overlay", metric_name="ink", color=[0, 1, 0])
     assert ink.color == (0.0, 1.0, 0.0)

@@ -170,7 +170,7 @@ def main():
                 scale=1.0,
             ),
         ),
-        # The viewer IS the teleop interface (ImGui sliders), so it is not optional.
+        # The viewer IS the teleop interface (Lux ImGui sliders), so it is not optional.
         show_viewer=True,
     )
     env.build()
@@ -206,7 +206,7 @@ def main():
     en.logger.info(f"[teleop] Sliders for {len(joints)}/{dep.num_dofs} joints: {joints}")
 
     slider = SliderGUI(
-        viewer=env.scene.viewer,
+        viewer=env.viewer,
         dofs_name=joints,
         dofs_pos_limits=limits,
         # Panel Reset snaps the sliders to the default stance (the INIT target).
@@ -224,7 +224,7 @@ def main():
     tick = 0
 
     try:
-        while env.scene.viewer.is_alive():
+        while env.viewer.is_alive():
             now = time.monotonic()
             # Wall-clock dt keeps the chase speed constant under render-rate
             # jitter; the cap stops a stall from turning into a target jump.

@@ -111,16 +111,6 @@ recorder.
       show_bases: true
       inherited_members: false
 
-::: eden.entities.camera.SplatCamera
-    options:
-      show_bases: true
-      inherited_members: false
-
-::: eden.entities.camera.BatchSplatCamera
-    options:
-      show_bases: true
-      inherited_members: false
-
 ### Camera overlays
 
 Overlays paint state the scene does not render (ink, marks) or composite a background onto every RGB frame a camera
@@ -137,7 +127,6 @@ produces. Declare them in `CameraOptions.overlays`.
         - PaintedPlaneSource
         - BackgroundComposite
         - BackgroundImageComposite
-        - SplatComposite
         - build_camera_overlay
         - CAMERA_OVERLAY_REGISTRY
 

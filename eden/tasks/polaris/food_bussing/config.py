@@ -12,7 +12,7 @@ from eden.tasks.polaris.base_config import (
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_batch_splat,
+    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisBattery,
@@ -83,12 +83,12 @@ class PolarisFoodBussingConfig(DroidBaseConfig):
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisFoodBussingBatchedConfig(DroidBatchBaseConfig):
-    """Batched (Madrona + gsplat) variant of :class:`PolarisFoodBussingConfig`."""
+    """Batched RL variant of :class:`PolarisFoodBussingConfig`."""
 
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisFoodBussingConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_batch_splat(PolarisFoodBussingConfig))
+    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisFoodBussingConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisFoodBussingConfig, "language_instructions")
     )

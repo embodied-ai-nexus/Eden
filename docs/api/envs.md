@@ -30,27 +30,6 @@ training wrappers (below) build and reset inside their own `from_config`.
 
 ::: eden.envs.base.env_class_for_config
 
-## Gaussian-splat environments
-
-Environments that composite a Gaussian-splat background behind the simulated scene, with the gsplat backend
-(`SplatEnvBase`, `SplatRLEnvBase`) or the Nyx path tracer (`NyxSplatEnvBase`). They pair with the splat configs on
-the [configs page](configs.md#gaussian-splat-configs).
-
-::: eden.envs.splat.SplatEnvBase
-    options:
-      show_bases: true
-      inherited_members: false
-
-::: eden.envs.splat.SplatRLEnvBase
-    options:
-      show_bases: true
-      inherited_members: false
-
-::: eden.envs.nyx_splat.NyxSplatEnvBase
-    options:
-      show_bases: true
-      inherited_members: false
-
 ## Debug drawing
 
 ::: eden.envs.draw_debug_mixin.DrawDebugMixin

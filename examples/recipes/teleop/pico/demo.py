@@ -186,16 +186,16 @@ def mat_to_pos_quat(mat):
     return mat[:3, 3].copy(), R_to_quat(np.ascontiguousarray(mat[:3, :3]))
 
 
-def viewer_head_world(scene):
+def viewer_head_world(viewer):
     """Robot-convention head pose (col0=forward, col1=left, col2=up) from the live viewer.
 
     Reads the interactive ``--viewer`` camera's current pose (updated as you orbit
-    with the mouse). Genesis' viewer pose is OpenGL convention (x right, y up, -z
+    with the mouse; ``env.viewer``, Lux's or Genesis'). Its pose is OpenGL convention (x right, y up, -z
     forward), so it is re-expressed into the head convention the rest of the demo
     uses — letting the desktop viewer stand in for the headset when you drive from
     a screen instead of wearing the PICO.
     """
-    cam = np.asarray(scene.viewer.camera_pose, dtype=float)  # OpenGL cam-to-world 4x4
+    cam = np.asarray(viewer.camera_pose, dtype=float)  # OpenGL cam-to-world 4x4
     head = np.eye(4)
     head[:3, 0] = -cam[:3, 2]  # forward = -back
     head[:3, 1] = -cam[:3, 0]  # left = -right
@@ -428,7 +428,7 @@ def main():
         if last_state is not None and last_state.get("ready"):
             # "Where the operator is looking": the viewer camera when driving from a
             # screen, else the headset head pose (carried by the tracking origin).
-            head_world = viewer_head_world(env.scene) if args.viewer_camera else origin.apply_pose(last_state["head"])
+            head_world = viewer_head_world(env.viewer) if args.viewer_camera else origin.apply_pose(last_state["head"])
             origin.integrate(
                 head_world_yaw(head_world),
                 last_state.get("left_thumbstick_value"),

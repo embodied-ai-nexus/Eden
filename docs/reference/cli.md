@@ -114,7 +114,7 @@ when an offline root file is missing). Exits 0 on pass, 1 when blocked, 2 on inv
 | Flag | Meaning |
 |---|---|
 | `--task TASK` | Check cached assets for this registered task without building it. |
-| `--renderer {rasterizer,raytracer,batch,nyx}` | Validate optional packages and GPU requirements for this renderer. |
+| `--renderer {lux,rasterizer,raytracer,batch,nyx}` | Validate packages and GPU requirements for this renderer. |
 | `--extra NAME` | Validate installed versions for this optional extra (repeatable). |
 | `--offline` | Treat uncached task assets as a hard blocker (never downloads). |
 | `--cpu` | Indicate a CPU-only run (do not fail when CUDA is unavailable, unless the renderer requires GPU). |
@@ -194,10 +194,11 @@ cannot be combined. See [Training runs](../guides/training-runs.md) and the [pol
 
 | Flag | Meaning |
 |---|---|
-| `--vis`, `--show_viewer` | Open the Genesis viewer. |
+| `--vis`, `--show_viewer` | Open the interactive viewer (`lux.Viewer` under Lux, Genesis' viewer under the rasterizer). |
 | `--live_rewards [PORT]`, `--live-rewards` | Open the Viser browser viewer on `PORT` (default 8080; 0 lets the OS pick a free port) with per-term reward graphs, editable weights and interactive link impulses. Requires the `vis` extra and a task with a reward term of nonzero weight. |
 | `--live_rewards_host HOST` | The interface the `--live_rewards` viewer binds. Default `localhost`. `0.0.0.0` serves every interface, which lets anyone who can reach the port change weights and push links. |
 | `--rec` | Record an `.mp4` through a `rec` camera, saved in the run's log directory. |
+| `--rec_look {unlit,rasterizer,demo,pathtracer}` | With `--rec` in a Lux scene: override the `rec` camera's Lux look (`demo` and `pathtracer` render at 16 samples/frame). |
 | `--num_envs N` | Parallel evaluation environments. Default 1. |
 | `--steps N` | Stop after `N` steps. Default: one episode for a checkpoint, 1000 steps for `--policy`. |
 | `--episodes N` | Run until each environment has finished `ceil(N / num_envs)` episodes. Not with `--policy`. |

@@ -110,9 +110,8 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 
 | Extra | Adds | Use it for |
 |---|---|---|
-| `vis` | plyfile, gsplat, viser, imgui-bundle | Viser visualization, `eden arrange`, Gaussian-splat rendering |
-| `batch-splat` | plyfile, gsplat | Batched Gaussian-splat rendering in `SplatEnvBase` / `SplatRLEnvBase` |
-| `nyx` | gs-nyx, gs-nyx-plugin | The Nyx path tracer (`NyxSplatEnvBase`); not on macOS |
+| `vis` | viser, imgui-bundle | Viser visualization, `eden arrange` |
+| `nyx` | gs-nyx, gs-nyx-plugin | The Nyx path tracer sensor backend (`NyxCameraOptions`); not on macOS |
 | `onnx` | onnx, onnxruntime | Running the published ONNX policies on the CPU runtime |
 | `onnx-gpu` | onnx, onnxruntime-gpu | The same on the CUDA runtime; not on macOS |
 | `rl-games` | rl-games | Training tasks whose `runner_options` select rl_games |
@@ -136,7 +135,7 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 | `wuji` | wuji-sdk | Wuji Glove teleoperation (`eden wuji`); Linux only |
 | `franka` | websockets | The Franka Panda hardware stack; see the note below |
 | `docs` | mkdocs-material, mkdocstrings, mkdocs-section-index | Building these docs |
-| `all` | plyfile, gsplat, viser, pynput, inputs, cvxpy, pyzmq | A visualization and input-device bundle |
+| `all` | viser, pynput, inputs, cvxpy, pyzmq | A visualization and input-device bundle |
 
 Despite its name, `all` is not every extra. To install genuinely everything in a clone, use
 `uv sync --all-extras --all-groups`.
@@ -158,9 +157,6 @@ back to the CPU, a policy still runs, only slower, and Eden warns once.
 `eden-soma-retargeter` 0.4.0 pins `trimesh==4.11.3` while Genesis needs `trimesh>=5`, and only the clone's
 `[tool.uv] override-dependencies` reconciles the two. pip ignores that table, so a pip install of this extra fails
 to resolve.
-
-**`batch-splat` compiles CUDA code on first use.** gsplat JIT-compiles a CUDA extension the first time it is
-imported, so the CUDA toolkit (`nvcc`) has to be installed.
 
 **`graspgen` is under a non-commercial license.** GraspGen ships under NVIDIA's non-commercial license; GraspGenX
 (`graspgenx`) is Apache-2.0. Both download their models on first use (`grasp_gen download` for GraspGen).

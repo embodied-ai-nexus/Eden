@@ -81,15 +81,11 @@ with exactly one environment class, which
 | `EdenConfig` | — | the base option groups (below) | `EnvBase` |
 | `EdenRLConfig` | `EdenConfig` | `reward_options`, `termination_options`, `command_options`, `curriculum_options`, `runner_options` | `RLEnvBase` |
 | `EdenMimicConfig` | `EdenRLConfig` | `motion_options` | `MimicRLEnvBase` |
-| `EdenSplatConfig` | `EdenConfig` | `splat_options` (`SplatOptions`) | `SplatEnvBase` |
-| `EdenSplatRLConfig` | `EdenRLConfig` | `splat_options` (`SplatOptions`) | `SplatRLEnvBase` |
-| `EdenNyxSplatConfig` | `EdenConfig` | `splat_options` (`NyxSplatOptions`) | `NyxSplatEnvBase` |
 
 Most tasks subclass `EdenRLConfig`; motion-imitation tasks subclass `EdenMimicConfig`. A plain
-`EdenConfig` has no reward or termination, which suits teleoperation, data collection and viewers. The
-splat configs render a Gaussian-splat background. Their environment classes need the `batch-splat`
-extra (`pip install 'eden-world[batch-splat]'`), or the `nyx` extra for Nyx. `splat_options` is a root
-field rather than part of the scene because it selects the environment class.
+`EdenConfig` has no reward or termination, which suits teleoperation, data collection and viewers. Any of
+the three can attach Gaussian-splat backgrounds by setting `splat_options` (`SplatOptions`), which Lux
+renders natively with no extra dependencies.
 
 API reference: [Configs](../api/configs.md).
 
@@ -117,11 +113,10 @@ Every option group is a field whose name ends in `_options`, except `language_in
 | `curriculum_options` | `CurriculumManagerOptions` | `CurriculumManager` | [Curricula](curricula.md) |
 | `runner_options` | a runner options class, or `None` | the trainer, not the environment | [Training runs](training-runs.md) |
 | `motion_options` | `MotionManagerOptions` | `MotionManager` (motion reference) | [Motion tracking](motion-tracking.md) |
-| `splat_options` | `SplatOptions` / `NyxSplatOptions` | the splat renderer | [Scenes and terrains](scenes-and-terrains.md) |
+| `splat_options` | `SplatOptions` | Lux Gaussian-splat scenes | [Scenes and terrains](scenes-and-terrains.md) |
 
-Most groups accept `None`, and the environment substitutes an empty group of the right type. The splat
-environments are the exception: a splat config with `splat_options=None` raises `ValueError` when its
-environment is constructed.
+Most groups accept `None`, and the environment substitutes an empty group of the right type (`splat_options=None`
+simply means no splats).
 
 The manager option groups (`*ManagerOptions`) hold **named terms**: each keyword is a term key, and its
 value is a term configured with `.configure(...)`. How to write and configure terms is in
@@ -417,7 +412,7 @@ Classes that hold **dynamically named children** subclass `DynamicConfigurableOp
 | `ManagerOptions`: every `*ManagerOptions`, and `RewardGroupOptions` | named terms; named groups in `ObservationManagerOptions`, and optionally in `RewardManagerOptions` |
 | `ObservationGroupOptions` | named observation terms |
 | `CamerasOptions` / `SensorsOptions` | named cameras / sensors |
-| `SplatOptions` / `NyxSplatOptions` | named point clouds (`PCDOptions`) |
+| `SplatOptions` | named Gaussian splats (`PCDOptions`) |
 | `ManagerTermOptions`, the base of every `*TermOptions` | the parameters `.configure()` passes to the term |
 | `CameraOverlayOptions`, `TerrainTermOptions`, `DatasetOptions`, `DatasetModifierOptions`, `FileHandlerOptions`, `MetadataOptions` | `.configure()` parameters |
 | extension options: `PolicyOptions`, `ClientOptions`, `RetargeterOptions`, `DeploymentOptions`, `TeleopOptions`, `PlannerOptions`, `PoseEstimatorOptions`, `GraspSamplerOptions`, `SystemIdentificationOptions` | `.configure()` parameters |

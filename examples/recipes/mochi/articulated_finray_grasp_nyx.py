@@ -223,7 +223,7 @@ def nyx_camera(shot: str, grasp: Grasp, resolution: tuple[int, int], spp: int) -
     from gs_nyx import nyx_py_renderer as npr
     from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions
 
-    from eden.envs.nyx_splat import write_nyx_camera_profile
+    from _nyx import write_nyx_camera_profile
 
     # The IK below puts the mount frame exactly here at the first frame, which is what the close-up
     # camera is hung off; the orbit ignores it.

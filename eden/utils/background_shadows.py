@@ -11,7 +11,7 @@ brightness without shadows is the fraction of light that reached it. The result 
 multiplier for the replacement image. The brightness without shadows comes from one of two places:
 
 * a second render of the same view with shadows turned off (``unshadowed_rgb``). This is exact for
-  any surface, texture and lighting, and is what the rasterizer camera uses;
+  any surface, texture and lighting, and is what the rasterizer and Lux cameras use;
 * otherwise, an estimate: a high quantile of each surface's brightness in view, per segmentation id
   and per env. This is exact for a flat, untextured surface with diffuse shading under directional
   lights (every lit pixel is then equally bright), which is what the batch renderer draws; a

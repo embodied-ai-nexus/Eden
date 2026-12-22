@@ -323,7 +323,7 @@ def process_parkour_depth(
     clipping before the resize keeps bicubic overshoot local to real edges, matching the
     source): drop ``crop_bottom`` rows from the image bottom and ``crop_sides`` columns
     from each side, clamp to ``[near_clip, far_clip]`` (no-hit / sky pixels arrive as
-    ``+inf`` from the batch renderer and land on ``far_clip``), bicubic-resize to
+    the camera's far plane from Lux, or ``+inf`` from gs-madrona, and land on ``far_clip``), bicubic-resize to
     ``resized_hw``, then map to ``value / (far - near) - 0.5`` (so ``[-0.5, 0.5]`` up to
     bicubic overshoot, which the source also keeps).
     """
@@ -364,7 +364,7 @@ class ParkourDepthImage(ObservationTerm):
     refreshes too). The distillation runner and the play policy encode a new frame only on
     the due steps, where a backfill has always landed.
 
-    The raw render is metric plane depth (z-depth) from the gs-madrona batch renderer —
+    The raw render is metric plane depth (z-depth) from the scene's batched renderer (Lux) —
     the convention of the original Isaac Gym implementation (the IsaacLab port's ray-cast
     camera returns euclidean ray length instead; the difference is largest in the image
     corners and bounded by the far clip).

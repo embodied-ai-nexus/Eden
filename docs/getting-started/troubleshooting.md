@@ -113,7 +113,7 @@ listed in [Installation](installation.md#optional-extras).
 
 `uv sync` is exact: it installs the extras and groups you name and **uninstalls every other one**. After
 `uv sync --all-extras --all-groups`, a later plain `uv sync`, or a sync that names a single extra without
-`--inexact`, removes everything else, and the next `import gsplat` or `eden pico bridge` fails with
+`--inexact`, removes everything else, and the next `import viser` or `eden pico bridge` fails with
 `ModuleNotFoundError`.
 
 Repeat the flags you installed with, every time:

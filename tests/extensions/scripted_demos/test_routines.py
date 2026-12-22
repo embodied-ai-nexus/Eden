@@ -13,6 +13,7 @@ import eden  # noqa: F401 - isolate the DDP rank before importing Torch
 import math
 
 import numpy as np
+import genesis as gs
 import pytest
 import torch
 
@@ -40,6 +41,9 @@ def env():
     # _run does not re-start a routine the env auto-resets; the task's 10 s RL episode would reset the
     # scene under the longer routines here (a pick, a lift and a 6 s guarded descent end past 10 s).
     config.env_options.episode_length_s = 60.0
+    # Genesis' rasterizer renders one view for both envs, the case a camera-reading demonstrator refuses; Lux, the
+    # default, would render each env's own.
+    config.renderer_options = gs.renderers.Rasterizer()
     return build_env(config, reset=True)
 
 

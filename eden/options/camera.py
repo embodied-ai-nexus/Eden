@@ -8,6 +8,7 @@ from genesis.typing import UnitVec4FType, Vec2IType, Vec3FType
 from pydantic import model_validator
 
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
+from eden.options.renderer import LuxRendererOptions
 from eden.utils.ndarray_field import FloatArray
 from eden.utils.params import invalid_parameters_message, unknown_parameter_names, validated_parameter_values
 
@@ -111,11 +112,14 @@ class CameraOptions(ConfigurableOptions):
         Quaternion of the camera from the link (w, x, y, z).
     overlays: list[CameraOverlayOptions]
         What :meth:`~eden.entities.camera.Camera.render_rgb` paints onto every frame after the renderer made it, in
-        order: a background composite (``BackgroundImageComposite`` for a backdrop image, ``SplatComposite`` for a
-        splat env's Gaussian splat), then state the task tracks but the scene does not render, such as the ink on a
-        whiteboard. Reaches the recording and anything else built on ``render_rgb``; an overlay leaves the pixels a
-        composite before it replaced. An overlay that reads the point cloud costs a second render of the view per
-        frame. See :mod:`eden.entities.camera_overlays`.
+        order: a background composite (``BackgroundImageComposite`` for a backdrop image), then state the task tracks
+        but the scene does not render, such as the ink on a whiteboard. Reaches the recording and anything else built
+        on ``render_rgb``; an overlay leaves the pixels a composite before it replaced. An overlay that reads the point
+        cloud costs a second render of the view per frame. See :mod:`eden.entities.camera_overlays`.
+    lux_options: LuxRendererOptions | None
+        This camera's own Lux look, in a scene whose ``renderer_options`` is ``LuxRendererOptions``; ``None`` takes the
+        scene's. A recording camera can render the "demo" look while the observation cameras stay fast: cameras of
+        different looks render in different ``lux.Renderer`` s. Refused under any other renderer.
     sensor_options: Any | None
         Genesis sensor options (e.g. RasterizerCameraOptions, NyxCameraOptions).
         When provided, the camera uses scene.add_sensor() instead of scene.add_camera().
@@ -149,7 +153,19 @@ class CameraOptions(ConfigurableOptions):
 
     overlays: list[CameraOverlayOptions] = []
 
+    lux_options: LuxRendererOptions | None = None
+
     sensor_options: Any | None = None
+
+    @model_validator(mode="after")
+    def _validate_lux_options(self):
+        """A Lux look renders a Lux camera: a camera with ``sensor_options`` is Genesis' sensor, not Lux's."""
+        if self.lux_options is not None and self.sensor_options is not None:
+            raise ValueError(
+                "CameraOptions sets both lux_options and sensor_options; a camera with sensor_options renders through "
+                f"that Genesis sensor ({type(self.sensor_options).__name__}), never Lux. Drop one of the two."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_clipping_planes(self):

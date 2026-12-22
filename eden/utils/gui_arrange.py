@@ -18,7 +18,7 @@ import torch
 import eden as en
 
 if TYPE_CHECKING:
-    from genesis.vis.viewer import Viewer
+    from lux.viewer import Viewer
 
     from eden.entities.rigid import RigidEntity
 
@@ -132,7 +132,7 @@ class _StripDefaultOpenImgui:
 
 
 def _make_overlay_plugin():
-    from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+    from lux.viewer import ImGuiOverlayPlugin
 
     class _ArrangeOverlayPlugin(ImGuiOverlayPlugin):
         """Overlay whose built-in entity browser headers start collapsed.
@@ -141,13 +141,8 @@ def _make_overlay_plugin():
         sections of the stock browser (which default to open) only add clutter.
         """
 
-        def _render_entity_browser(self):
-            imgui = self._imgui
-            self._imgui = _StripDefaultOpenImgui(imgui)
-            try:
-                super()._render_entity_browser()
-            finally:
-                self._imgui = imgui
+        def _render_entity_browser(self, imgui):
+            super()._render_entity_browser(_StripDefaultOpenImgui(imgui))
 
     return _ArrangeOverlayPlugin()
 
@@ -169,18 +164,34 @@ class ArrangeGUI:
     Parameters
     ----------
     scene:
-        The built Eden scene (``env.scene``). Its viewer must be alive.
+        The built Eden scene (``env.scene``).
     entities: dict[str, tuple[str, RigidEntity]]
         Mapping from scene entity name to ``(options_class_name, entity)``.
     output_path: str | None
         If given, the config snippet is also written to this file on export.
+    viewer: lux.viewer.Viewer | None
+        Open viewer to attach the ImGui overlay to (typically ``env.viewer``).
+        Defaults to ``scene.viewer`` when omitted.
     """
 
-    def __init__(self, scene, entities: dict[str, tuple[str, "RigidEntity"]], output_path: str | None = None):
-        from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+    def __init__(
+        self,
+        scene,
+        entities: dict[str, tuple[str, "RigidEntity"]],
+        output_path: str | None = None,
+        viewer: Viewer | None = None,
+    ):
+        from lux.viewer import ImGuiOverlayPlugin
+
+        resolved_viewer = viewer if viewer is not None else scene.viewer
+        if resolved_viewer is None:
+            raise ValueError(
+                "ArrangeGUI requires an open viewer (`viewer=env.viewer`), got None. "
+                "Build the env with `show_viewer=True` before creating ArrangeGUI."
+            )
 
         self._scene = scene
-        self._viewer: Viewer = scene.viewer
+        self._viewer: Viewer = resolved_viewer
         self._output_path = output_path
         self._states = [_build_entity_state(key, cls_name, entity) for key, (cls_name, entity) in entities.items()]
 
@@ -189,7 +200,10 @@ class ArrangeGUI:
         self._export_requested = False
         self._frame = 0
 
-        plugin = next((p for p in self._viewer.plugins if isinstance(p, ImGuiOverlayPlugin)), None)
+        plugin = next(
+            (p for p in self._viewer.plugins if isinstance(p, ImGuiOverlayPlugin) or hasattr(p, "register_panel")),
+            None,
+        )
         if plugin is None:
             plugin = self._viewer.add_plugin(_make_overlay_plugin())
         self._plugin = plugin

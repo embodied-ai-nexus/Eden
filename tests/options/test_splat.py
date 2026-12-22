@@ -1,44 +1,52 @@
-"""``eden.options.splat``: contradictory or unsupported settings are rejected at construction."""
+"""``eden.options.splat``: Lux Gaussian-splat option validation, asset caching, and round-trips."""
 
 from __future__ import annotations
 
 import pytest
 
 from eden.options import SplatOptions
-from eden.options.splat import NyxSplatOptions, PCDOptions
+from eden.options.splat import PCDOptions
+
+
+def test_splat_options_accepts_ply_and_spz_and_collects_pcds(tmp_path):
+    ply = tmp_path / "scene.ply"
+    spz = tmp_path / "prop.spz"
+    ply.write_bytes(b"ply\n")
+    spz.write_bytes(b"spz")
+
+    opts = SplatOptions(
+        ray_traced=True,
+        splat_cache=False,
+        bg=PCDOptions(path=str(ply), hides=["plane"], shadow_strength=0.4, shadow_radius=5.0, shadow_smooth=2),
+        prop=PCDOptions(path=str(spz), attach_entity="cube", attach_link="base", scale=0.5, tint=(0.9, 1.0, 0.9)),
+    )
+    assert set(opts.pcds) == {"bg", "prop"}
+    assert opts.pcds["bg"].hides == ["plane"]
+    assert opts.pcds["prop"].attach_entity == "cube"
+    assert opts.ray_traced is True and opts.splat_cache is False
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "match"),
     [
-        {"camera_mode": "single"},
-        {"camera_mode": "batched", "per_env_gaussians": True},
-        {"camera_mode": "auto", "per_env_gaussians": True},
+        ({"scale": 0.0}, "scale"),
+        ({"scale": -1.0}, "scale"),
+        ({"multiplier": -0.1}, "multiplier"),
+        ({"tint": (1.0, -0.1, 1.0)}, "tint"),
+        ({"shadow_strength": -0.1}, "shadow_strength"),
+        ({"shadow_strength": 1.2}, "shadow_strength"),
+        ({"shadow_radius": 95.0}, "shadow_radius"),
+        ({"shadow_samples": 0}, "shadow_samples"),
+        ({"shadow_smooth": 9}, "shadow_smooth"),
+        ({"attach_link": "base"}, "attach_entity"),
+        ({"composite": "invalid"}, "composite"),
     ],
 )
-def test_consistent_modes_are_accepted(kwargs):
-    SplatOptions(**kwargs)
-
-
-def test_single_view_cannot_render_per_env_gaussians():
-    """One shared view cannot show per-env geometry; a config-level contradiction fails at validation, not build."""
-    with pytest.raises(ValueError, match="per_env_gaussians"):
-        SplatOptions(camera_mode="single", per_env_gaussians=True)
-
-
-def test_nyx_options_reject_a_path_depth_no_renderer_can_apply():
-    """gs-nyx-plugin has no path-depth setting, so a depth would be silently dropped; it fails at validation instead."""
-    NyxSplatOptions()  # the default leaves the depth to the renderer
-    with pytest.raises(ValueError, match="max_pt_depth=2"):
-        NyxSplatOptions(max_pt_depth=2)
-
-
-def test_a_config_saved_with_the_old_path_depth_default_says_how_to_load_it():
-    """Every NyxSplatOptions saved before the plugin bump carries `max_pt_depth: 2`; the load names the key to delete."""
-    from eden.utils.configs import to_options
-
-    with pytest.raises(ValueError, match="delete that key"):
-        to_options({"max_pt_depth": 2}, NyxSplatOptions)
+def test_pcd_options_rejects_invalid_lux_parameters(tmp_path, kwargs, match):
+    ply = tmp_path / "scene.ply"
+    ply.write_bytes(b"ply\n")
+    with pytest.raises(ValueError, match=match):
+        PCDOptions(path=str(ply), **kwargs)
 
 
 def test_a_pcd_caches_under_its_assets_subdir_and_a_saved_config_keeps_local_dir_unset(user_assets_dir):
@@ -64,3 +72,4 @@ def test_an_explicit_pcd_local_dir_wins_over_its_assets_subdir(user_assets_dir, 
     )
 
     assert pcd.path == str(cached)
+    assert pcd.model_dump()["local_dir"] == str(tmp_path / "mine")

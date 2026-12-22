@@ -19,13 +19,12 @@ variant that renders many envs at once.
 | `polaris_organize_tools` | `polaris_organize_tools_batched` | "put the scissor into the large container" | the scissor put in the large container |
 | `polaris_tape_into_container` | `polaris_tape_into_container_batched` | "put the tape into the container" | the tape put in the container |
 
-- **Single-env tasks** are `EdenSplatConfig`s (built as a `SplatEnvBase`): one env, no rewards or terminations
+- **Single-env tasks** are `EdenConfig`s (built as an `EnvBase`): one env, no rewards or terminations
   beyond the episode length, for teleoperation and policy inference.
-- **Batched tasks** are `EdenSplatRLConfig`s (built as a `SplatRLEnvBase`): four envs by default, the gs-madrona
-  batch renderer with a soft two-light rig, and every env's splat rendered and composited under it. They reuse the
-  single-env task's objects, splat, instruction and rubric verbatim. Their reward and termination managers are
-  empty for now: they are RL-typed scaffolding that renders batched but has nothing to train against yet.
-  `env_options.num_envs` and `splat_options.minibatch` trade VRAM for throughput.
+- **Batched tasks** are `EdenRLConfig`s (built as an `RLEnvBase`): four envs by default, rendering every env's
+  Gaussian splat and simulated scene together natively in Lux. They reuse the single-env task's objects, splat,
+  instruction and rubric verbatim. Their reward and termination managers are empty for now: they are RL-typed
+  scaffolding that renders batched but has nothing to train against yet.
 
 ## Scoring: PolaRiS's rubrics
 
@@ -59,33 +58,17 @@ object's footprint over the container's).
   global constraint time constant, which ejects mesh objects on contact.
 - **Control.** `decimation=5`: **50 Hz**, a `DifferentialIKController` on `attachment` (`ee_controller`) and a
   binary gripper on the two driver joints (`gripper_controller`). The episode is 30 s.
-- **Cameras.** `external_camera` and `wrist_camera`, with intrinsics written for a 1280 × 720 image, each
-  compositing the splat behind the rendered scene (`SplatComposite`, the ground plane drawn by the splat).
+- **Cameras.** `external_camera` and `wrist_camera`, with intrinsics written for a 1280 × 720 image, rendered by Lux
+  together with the scene's Gaussian splat (`PCDOptions.hides=["plane"]`, `composite="background"`, soft shadows) and
+  physically based Splat-to-IBL lighting (`LuxRendererOptions(look="demo", env_map="splats", denoise=True)`).
 - **Splats and objects.** Each scene's splat (`<scene>/assets/.../splat.ply`) and its objects
   (`eden.options.objects.polaris`) download on first use from the `eden_polaris` dataset into `polaris/` under the
   asset directory.
 
 ## Requirements
 
-Splat rendering goes through gsplat, which JIT-compiles a CUDA extension on first import, so the CUDA toolkit
-(`nvcc`) must be installed.
-
-=== "uv"
-
-    ```bash
-    uv sync --inexact --extra vis           # single-env tasks
-    uv sync --inexact --extra batch-splat   # batched tasks
-    ```
-
-=== "pip"
-
-    ```bash
-    pip install 'eden-world[vis]'           # single-env tasks
-    pip install 'eden-world[batch-splat]'   # batched tasks
-    ```
-
-The batched tasks also need [gs-madrona](https://github.com/Genesis-Embodied-AI/gs-madrona), the CUDA-only batch
-renderer, installed separately. See [Installation](../getting-started/installation.md) and
+No extra packages are required: Lux is Eden's default renderer and renders the PolaRiS Gaussian splats natively on
+CUDA, Metal and CPU. See [Installation](../getting-started/installation.md) and
 [Sensors and rendering](../guides/sensors-and-rendering.md).
 
 ## Evaluating a DROID policy

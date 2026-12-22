@@ -1934,14 +1934,12 @@ class SceneOptions(DynamicConfigurableOptions):
             elif isinstance(entity, BaseEntityOptions):
                 names = [key]
             elif key == "splat_options":
-                # splat_options lives on the config root, because it selects the env class and
-                # `env_class_for_config` cannot see into the scene. Extras land in this entity loop, so
-                # without this branch a misplaced one fails as an "invalid entity type" — loud, but
-                # pointing at entity validation rather than at where the field belongs.
+                # splat_options lives on the config root (EdenConfig), not inside scene_options. Extras land in
+                # this entity loop, so without this branch a misplaced one fails as an "invalid entity type".
                 raise ValueError(
                     "scene_options.splat_options is not a scene field: splat options live on the config "
-                    "root, because they select the environment class. Set `splat_options=...` on an "
-                    "EdenSplatConfig (or EdenNyxSplatConfig) instead of on scene_options."
+                    "root. Set `splat_options=SplatOptions(...)` on EdenConfig / EdenRLConfig instead of on "
+                    "scene_options."
                 )
             else:
                 raise ValueError(

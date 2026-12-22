@@ -141,7 +141,7 @@ def main():
         if gust:
             sheet.set_vertices_fixed(pins)
         if live:
-            env.scene.viewer.set_camera_pose(pos=(-0.10, -0.23, 0.55), lookat=(0, 0, 0.43 if gust else 0.47))
+            env.viewer.set_camera_pose(pos=(-0.10, -0.23, 0.55), lookat=(0, 0, 0.43 if gust else 0.47))
         frames = []
         steps = 3 if en.is_smoke() else args.steps
         worst_slip = worst_div = 0.0

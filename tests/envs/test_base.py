@@ -66,7 +66,7 @@ from eden.options.materials import (
 )
 from eden.options.options import ConfigurableOptions
 from eden.options.sensors import SensorOptions, SensorsOptions
-from eden.options.splat import NyxSplatOptions, SplatOptions
+from eden.options.splat import SplatOptions
 from eden.terms import ObsTerm
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from tests.envs.conftest import TRACE, clear_trace, trace_base_config, trace_config
@@ -710,9 +710,6 @@ _ENV_LEAVES = [
     ("eden.envs.base", "EnvBase", {}, ()),
     ("eden.envs.base", "RLEnvBase", {}, ()),
     ("eden.envs.base", "MimicRLEnvBase", {"motion_options": MotionManagerOptions}, ()),
-    ("eden.envs.splat", "SplatEnvBase", {"splat_options": SplatOptions}, ()),
-    ("eden.envs.splat", "SplatRLEnvBase", {"splat_options": SplatOptions}, ()),
-    ("eden.envs.nyx_splat", "NyxSplatEnvBase", {"splat_options": NyxSplatOptions}, ("gs_nyx", "gs_nyx_plugin")),
 ]
 
 
@@ -789,7 +786,7 @@ def test_no_from_config_override_in_the_tree_swallows_unknown_keywords():
     ]
 
     assert {"EnvBase", "RslRlVecEnvWrapper", "RlGamesVecEnvWrapper"} <= {w.rsplit("::", 1)[1] for w, _ in overrides}
-    assert {"MimicRLEnvBase", "SplatRLEnvBase"} <= in_scope, "the scan must follow subscripted EnvBase[Config] bases"
+    assert {"MimicRLEnvBase"} <= in_scope, "the scan must follow subscripted EnvBase[Config] bases"
     bad = [
         where
         for where, fn in overrides
@@ -798,45 +795,26 @@ def test_no_from_config_override_in_the_tree_swallows_unknown_keywords():
     assert not bad, f"these from_config overrides take **kwargs or miss show_viewer/eval_mode: {bad}"
 
 
-@pytest.mark.parametrize(
-    ("module_path", "env_name", "foreign"),
-    [
-        ("eden.envs.splat", "SplatEnvBase", NyxSplatOptions),
-        ("eden.envs.splat", "SplatRLEnvBase", NyxSplatOptions),
-        ("eden.envs.nyx_splat", "NyxSplatEnvBase", SplatOptions),
-    ],
-    ids=["SplatEnvBase", "SplatRLEnvBase", "NyxSplatEnvBase"],
-)
-def test_a_splat_env_refuses_missing_or_foreign_splat_options(module_path, env_name, foreign):
-    """Checked in ``__init__``, so direct construction is covered as well as ``from_config``.
+def test_env_refuses_foreign_splat_options_or_non_lux_renderer_with_splats(tmp_path):
+    """Checked in ``__init__``, so direct construction is covered as well as ``from_config``."""
+    from eden.options.splat import PCDOptions
 
-    Assigning ``cfg.splat_options`` after construction is not validated, so the env checks the class too.
-    """
-    env_cls = _splat_env(module_path, env_name)
+    config = EdenConfig(env_options=_TINY)
+    config.splat_options = object()  # type: ignore[assignment]
+    with pytest.raises(TypeError, match="SplatOptions"):
+        EnvBase.from_config(config)
+    with pytest.raises(TypeError, match="SplatOptions"):
+        EnvBase(env_options=_TINY, splat_options=object())  # type: ignore[arg-type]
 
-    with pytest.raises(ValueError, match="splat_options"):
-        env_cls.from_config(env_cls._CONFIG_CLASS(env_options=_TINY))
-    with pytest.raises(ValueError, match="splat_options"):
-        env_cls(env_options=_TINY)
-
-    config = env_cls._CONFIG_CLASS(env_options=_TINY)
-    config.splat_options = foreign()
-    with pytest.raises(TypeError, match=foreign.__name__):
-        env_cls.from_config(config)
-    with pytest.raises(TypeError, match=foreign.__name__):
-        env_cls(env_options=_TINY, splat_options=foreign())
-
-
-def test_splat_configs_dispatch_to_their_own_env_classes():
-    """``EdenSplatRLConfig`` subclasses ``EdenRLConfig``, so it must be matched before the generic branch."""
-    from eden.utils.configs import EdenNyxSplatConfig, EdenSplatConfig, EdenSplatRLConfig
-
-    splat = pytest.importorskip("eden.envs.splat", reason="splat env needs optional renderer deps")
-    nyx = pytest.importorskip("eden.envs.nyx_splat", reason="nyx splat env needs optional renderer deps")
-
-    assert env_class_for_config(EdenSplatConfig()) is splat.SplatEnvBase
-    assert env_class_for_config(EdenSplatRLConfig()) is splat.SplatRLEnvBase
-    assert env_class_for_config(EdenNyxSplatConfig()) is nyx.NyxSplatEnvBase
+    ply = tmp_path / "dummy.ply"
+    ply.write_bytes(b"ply\n")
+    splat_cfg = EdenConfig(
+        env_options=_TINY,
+        renderer_options=gs.renderers.Rasterizer(),
+        splat_options=SplatOptions(bg=PCDOptions(path=str(ply))),
+    )
+    with pytest.raises(ValueError, match="rendered natively by Lux"):
+        EnvBase.from_config(splat_cfg)
 
 
 def test_attaching_to_a_missing_entity_fails_at_construction():
@@ -1393,18 +1371,7 @@ def test_env_base_step_ticks_a_stateful_term_once_too(probe_base_env):
 # ---------------------------------------------------------------------------
 
 
-def _splat_env_classes() -> list[type]:
-    """The splat leaves, when the ``batch-splat`` extra is installed (``eden.envs.splat`` needs ``plyfile``)."""
-    try:
-        from eden.envs.splat import SplatEnvBase, SplatRLEnvBase
-    except ModuleNotFoundError:
-        return []
-    return [SplatEnvBase, SplatRLEnvBase]
-
-
-ENV_CLASSES = pytest.mark.parametrize(
-    "env_cls", [EnvBase, RLEnvBase, MimicRLEnvBase, *_splat_env_classes()], ids=lambda c: c.__name__
-)
+ENV_CLASSES = pytest.mark.parametrize("env_cls", [EnvBase, RLEnvBase, MimicRLEnvBase], ids=lambda c: c.__name__)
 
 
 @ENV_CLASSES

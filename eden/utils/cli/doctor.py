@@ -13,9 +13,9 @@ def _configure_doctor(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--renderer",
-        choices=["rasterizer", "raytracer", "batch", "nyx"],
+        choices=["lux", "rasterizer", "raytracer", "batch", "nyx"],
         default=None,
-        help="Validate optional packages and device requirements for this renderer.",
+        help="Validate packages and device requirements for this renderer.",
     )
     parser.add_argument(
         "--extra",

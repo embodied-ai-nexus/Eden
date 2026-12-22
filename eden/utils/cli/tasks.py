@@ -672,6 +672,26 @@ def _tcp_port(value: str) -> int:
     return port
 
 
+def _set_rec_look(config, look: str, parser) -> None:
+    """Give the config's ``rec`` camera its own Lux look ``look`` (``--rec_look``)."""
+    from genesis.options.renderers import RendererOptions
+
+    from eden.options import LuxRendererOptions
+
+    # None and a bare RendererOptions() are the default, which renders with Lux.
+    renderer = config.renderer_options
+    if renderer is not None and type(renderer) is not RendererOptions and not isinstance(renderer, LuxRendererOptions):
+        parser.error(
+            f"--rec_look {look} picks a Lux look, but the task renders with "
+            f"{type(renderer).__name__}. Drop --rec_look, or render the task with Lux "
+            "(--override 'renderer_options: ...' with a LuxRendererOptions)."
+        )
+    options = (
+        LuxRendererOptions(look=look, samples=16) if look in ("demo", "pathtracer") else LuxRendererOptions(look=look)
+    )
+    config.cameras_options.rec = config.cameras_options.rec.model_copy(update={"lux_options": options})
+
+
 def _no_active_reward_terms(config) -> str | None:
     """Why ``config`` builds no reward term the viewer could plot, or None when it builds at least one.
 
@@ -745,6 +765,14 @@ def inference_task(extra_args: list[str]) -> None:
         "--rec",
         action="store_true",
         help="Record an mp4 via a 'rec' camera (saved under the run's log dir).",
+    )
+    parser.add_argument(
+        "--rec_look",
+        choices=("unlit", "rasterizer", "demo", "pathtracer"),
+        default=None,
+        help="With --rec in a scene rendered by Lux: the 'rec' camera's own look. 'demo' renders PBR+AO frames and "
+        "'pathtracer' runs multi-bounce path tracing (both at 16 samples per frame) while the task's own cameras keep "
+        "theirs.",
     )
     parser.add_argument(
         "--steps",
@@ -839,6 +867,10 @@ def inference_task(extra_args: list[str]) -> None:
             config.runner_options.logger = "tensorboard"  # never wandb-log a checkpoint replay
         if args.rec:
             config.add_recording_camera()
+            if args.rec_look is not None:
+                _set_rec_look(config, args.rec_look, parser)
+        elif args.rec_look is not None:
+            parser.error("--rec_look sets the look of the 'rec' camera, which only --rec adds: pass --rec too.")
 
     live_rewards = None
     if args.live_rewards is not None:

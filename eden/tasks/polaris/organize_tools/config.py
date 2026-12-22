@@ -12,7 +12,7 @@ from eden.tasks.polaris.base_config import (
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_batch_splat,
+    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisContainer00,
@@ -71,12 +71,12 @@ class PolarisOrganizeToolsConfig(DroidBaseConfig):
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisOrganizeToolsBatchedConfig(DroidBatchBaseConfig):
-    """Batched (Madrona + gsplat) variant of :class:`PolarisOrganizeToolsConfig`."""
+    """Batched RL variant of :class:`PolarisOrganizeToolsConfig`."""
 
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisOrganizeToolsConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_batch_splat(PolarisOrganizeToolsConfig))
+    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisOrganizeToolsConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisOrganizeToolsConfig, "language_instructions")
     )

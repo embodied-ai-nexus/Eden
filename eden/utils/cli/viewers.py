@@ -8,149 +8,77 @@ import os
 import numpy as np
 
 
-def _splat_bbox(ply_path: str) -> tuple[np.ndarray, float]:
-    """Return ``(center, max_extent)`` of a gaussian-splat PLY's vertex AABB.
-
-    Reads only the ``x``/``y``/``z`` columns by computing their offsets within
-    each vertex record, so it's cheap even for splats with millions of points.
-    """
-    from eden.utils.splat_ply_converter import _parse_ply_header
-
-    _, properties, vertex_count, header_end_offset = _parse_ply_header(ply_path)
-
-    type_sizes = {"float": 4, "double": 8, "uchar": 1, "int": 4, "uint": 4, "short": 2, "ushort": 2}
-    name_to_offset: dict[str, int] = {}
-    offset = 0
-    for dtype, name in properties:
-        name_to_offset[name] = offset
-        offset += type_sizes.get(dtype, 4)
-    vertex_size = offset
-
-    if not all(k in name_to_offset for k in ("x", "y", "z")):
-        # Splat without xyz — fall back to origin with unit extent.
-        return np.zeros(3), 1.0
-
-    raw = np.memmap(ply_path, dtype=np.uint8, mode="r", offset=header_end_offset)
-    raw = raw[: vertex_count * vertex_size].reshape(vertex_count, vertex_size)
-    xyz = np.empty((vertex_count, 3), dtype=np.float32)
-    for i, axis in enumerate(("x", "y", "z")):
-        col_off = name_to_offset[axis]
-        xyz[:, i] = np.frombuffer(raw[:, col_off : col_off + 4].tobytes(), dtype=np.float32)
-
-    lo = xyz.min(axis=0)
-    hi = xyz.max(axis=0)
-    return (lo + hi) * 0.5, float((hi - lo).max())
-
-
-def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0.5) -> None:
-    """Visualize a gaussian-splat ``.ply`` with the Nyx path tracer.
-
-    Builds a minimal Genesis scene (just a far-away plane for TLAS allocation
-    plus a Nyx camera sensor), exposes WASD navigation through Genesis's own
-    viewer, and renders the corresponding Nyx frame into a cv2 window each
-    tick. Press ESC to quit, SPACE to pause/resume.
-    """
+def view_splat(splat_path: str, multiplier: float = 1.0, env_brightness: float = 0.5) -> None:
+    """Visualize a Gaussian-splat ``.ply`` or ``.spz`` file interactively with Lux."""
+    import inspect
     import time
 
-    import cv2
     import genesis as gs
+    import lux
+    from lux.splats import Splat, SplatAsset
 
-    if not os.path.isfile(ply_path):
-        raise FileNotFoundError(f"PLY file not found: {ply_path}")
+    del env_brightness  # retained for CLI backwards compatibility; Lux renders the splat directly
+    if not os.path.isfile(splat_path):
+        raise FileNotFoundError(f"Splat file not found: {splat_path}")
 
     gs.init(backend=gs.gpu, logging_level="warning")
-
-    from gs_nyx import nyx_py_renderer as npr
-    from gs_nyx import nyx_py_sdk as nps
-    from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions
-
-    from eden.envs.nyx_splat import NyxSplatEnvBase, write_nyx_camera_profile
-    from eden.utils.splat_ply_converter import convert_to_sh3_ply
-
-    center, extent = _splat_bbox(ply_path)
+    asset = SplatAsset.from_file(splat_path)
+    lo = asset.means.min(axis=0)
+    hi = asset.means.max(axis=0)
+    center = (lo + hi) * 0.5
+    extent = float((hi - lo).max())
     cam_distance = max(extent * 1.2, 0.5)
     cam_pos = tuple((center + np.array([0.0, -cam_distance, 0.5 * cam_distance])).tolist())
     cam_lookat = tuple(center.tolist())
     res = (1280, 720)
 
-    # Nyx's PLY importer requires SH-degree-3 (``f_rest_0..44``); SH-0 splats
-    # are silently rejected. ``convert_to_sh3_ply`` pads with zeros and is a
-    # no-op when the file already has the rest coefficients.
-    converted = convert_to_sh3_ply(ply_path)
-    if converted != ply_path:
-        print(f"padded SH-0 splat to SH-3 at: {converted}")
-
-    light_field = nps.LightFieldAsset()
-    light_field.uri = converted
-    light_field.type = nps.ELightFieldType.GaussianField
-    # No gs-nyx release has `LightFieldAsset.multiplier`; the tint multiplies the radiance.
-    light_field.tint = nps.float3(float(multiplier), float(multiplier), float(multiplier))
-
-    env_map = nps.EnvironmentMapAsset()
-    env_map.texture = NyxSplatEnvBase._default_constant_env_map_uri(env_brightness)
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(dt=0.05),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=cam_pos,
-            camera_lookat=cam_lookat,
-            camera_fov=60,
-            res=res,
-        ),
-        show_viewer=True,
-    )
-    # Nyx requires at least one geometry instance to allocate a TLAS for shadows/AO.
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=0.05), show_viewer=False)
     scene.add_entity(morph=gs.morphs.Plane(pos=(0.0, 0.0, -1000.0)))
-
-    nyx_cam = scene.add_sensor(
-        NyxCameraOptions(
-            res=res,
-            pos=cam_pos,
-            lookat=cam_lookat,
-            up=(0.0, 0.0, 1.0),
-            spp=4,
-            denoise=True,
-            near=0.05,
-            far=max(cam_distance * 10, 100.0),
-            render_mode=npr.ERenderMode.FastPathTracer,
-            camera_profile=write_nyx_camera_profile(60.0, "Reinhard"),  # 60 deg: the Genesis viewer's camera_fov
-            light_fields=[light_field],
-            env_maps=(env_map,),
-        )
-    )
-
     scene.build(n_envs=1)
     scene.step()
 
-    window = "Eden Splat Viewer (Nyx)"
-    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL)
-    print(f"viewing {ply_path}  bbox center={center}  extent={extent:.3f}  multiplier={multiplier}")
-    print("WASD/QE in the Genesis viewer to move the camera. ESC in the cv2 window quits.")
+    slot = Splat(asset, multiplier=float(multiplier), shadow_strength=0.0)
+    title = f"Eden Splat Viewer (Lux) — {os.path.basename(splat_path)}"
+    print(f"viewing {splat_path}  gaussians={len(asset.means)}  center={center}  extent={extent:.3f}")
 
-    last_render = 0.0
+    if "splats" in inspect.signature(lux.Viewer.__init__).parameters:
+        viewer = lux.Viewer(
+            scene,
+            res=res,
+            outputs=lux.Outputs(rgb=True),
+            pos=cam_pos,
+            lookat=cam_lookat,
+            fov=60.0,
+            splats=[slot],
+            title=title,
+        )
+        try:
+            while viewer.is_open:
+                viewer.update()
+                time.sleep(0.016)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            viewer.close()
+        return
+
+    cam = lux.Camera(res=res, pos=cam_pos, lookat=cam_lookat, fov=60.0, near=0.05, far=max(cam_distance * 10, 100.0))
+    renderer = lux.Renderer(
+        scene,
+        [cam],
+        outputs=lux.Outputs(rgb=True),
+        splats=[slot],
+        viewer={"res": res, "title": title},
+    )
     try:
-        while True:
-            now = time.time()
-            if now - last_render < 0.05:
-                continue
-
-            viewer = scene.visualizer.viewer
-            if viewer is not None:
-                nyx_cam.update_camera_pose(
-                    pos=tuple(viewer.camera_pos),
-                    lookat=tuple(viewer.camera_lookat),
-                )
-
-            data = nyx_cam.read()
-            rgb = data.rgb[0].cpu().numpy()
-            cv2.imshow(window, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-            if cv2.waitKey(1) == 27:
-                break
-            last_render = now
+        while renderer.viewer is not None and renderer.viewer.is_open:
+            renderer.render()
+            time.sleep(0.016)
     except KeyboardInterrupt:
         pass
     finally:
-        cv2.destroyAllWindows()
+        if renderer.viewer is not None:
+            renderer.viewer.close()
 
 
 def _viewer_scene_entities(options_cls, *, show_collision: bool, fixed_base: bool, hold_pose: bool):
@@ -201,9 +129,10 @@ def _viewer_scene_entities(options_cls, *, show_collision: bool, fixed_base: boo
 
 
 def show_entity(entity_name: str, show_collision: bool = False):
+    import eden as en
+    import genesis as gs
     import torch
 
-    import eden as en
     from eden.constants import ReferenceSource
     from eden.envs.base import EnvBase
     from eden.managers.terms.actions.joint_actions import ImplicitPDController
@@ -213,7 +142,7 @@ def show_entity(entity_name: str, show_collision: bool = False):
 
     entity_options = find_entity_or_rig_options(entity_name)
 
-    en.init(debug=True)
+    en.init(backend=gs.gpu, debug=True)
 
     # Anything with actuated DOFs — a robot, an articulated object, or every actuated part of a
     # composite rig — gets an ImplicitPDController and a slider. Plain meshes and primitives
@@ -239,7 +168,7 @@ def show_entity(entity_name: str, show_collision: bool = False):
     )
 
     env = EnvBase(
-        env_options=EnvOptions(num_envs=1, show_world_frame=True),
+        env_options=EnvOptions(num_envs=1, show_world_frame=True, decimation=1),
         scene_options=SceneOptions(**scene_entities),
         action_options=action_options,
         show_viewer=True,
@@ -248,7 +177,7 @@ def show_entity(entity_name: str, show_collision: bool = False):
     env.reset()
 
     if not dofs_by_entity:
-        while True:
+        while env.viewer.is_alive():
             env.scene.visualizer.update()
         return
 
@@ -268,14 +197,14 @@ def show_entity(entity_name: str, show_collision: bool = False):
         labels += [f"{prefix}{dof}" for dof in dofs]
 
     slider = SliderGUI(
-        viewer=env.scene.viewer,
+        viewer=env.viewer,
         dofs_name=labels,
         dofs_pos_limits=torch.cat(limits),
         initial_position=torch.cat(init_pos),
         reset_callback=env.reset,
     )
 
-    while env.scene.viewer.is_alive():
+    while env.viewer.is_alive():
         action = slider.get_command().to(env.device)
         env.step({f"{name}_joints": action[:, span] for name, span in spans.items()})
 
@@ -298,6 +227,7 @@ def arrange(
     exit, and written to ``output_path`` if given).
     """
     import eden as en
+    import genesis as gs
     from eden.entities.rigid import RigidEntity
     from eden.envs.base import EnvBase
     from eden.options import EnvOptions, SceneOptions
@@ -333,7 +263,7 @@ def arrange(
         opts.default_root_pos = (px + i * spacing, py, pz)
         entities_options[key] = (cls_name, opts)
 
-    en.init(debug=True)
+    en.init(backend=gs.gpu, debug=True)
 
     env = EnvBase(
         # Default keybinds are disabled because the ImGui overlay supersedes them, and their
@@ -357,17 +287,19 @@ def arrange(
         scene=env.scene,
         entities={key: (cls_name, env.entities[key]) for key, (cls_name, _) in entities_options.items()},
         output_path=output_path,
+        viewer=env.viewer,
     )
 
-    while env.scene.viewer.is_alive():
+    while env.viewer.is_alive():
         gui.update()
     gui.export()
 
 
 def snap_entity(entity_name: str, show_collision: bool = False, output_path: str | None = None):
+    import eden as en
+    import genesis as gs
     import torch
 
-    import eden as en
     from eden.envs.base import EnvBase
     from eden.options import EnvOptions, SceneOptions
     from eden.options.camera import CameraOptions, CamerasOptions
@@ -375,7 +307,7 @@ def snap_entity(entity_name: str, show_collision: bool = False, output_path: str
 
     entity_options = find_entity_or_rig_options(entity_name)
 
-    en.init(debug=True)
+    en.init(backend=gs.gpu, debug=True)
 
     scene_entities, _ = _viewer_scene_entities(
         entity_options, show_collision=show_collision, fixed_base=True, hold_pose=False

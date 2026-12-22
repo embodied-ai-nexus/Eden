@@ -67,7 +67,7 @@ def main():
         external_camera.start_recording(f"out/{args.task}_external_camera.mp4")
         wrist_camera.start_recording(f"out/{args.task}_wrist_camera.mp4")
 
-    # `max_episode_length` is an RLEnvBase attribute; SplatEnvBase is not an RL env.
+    # `max_episode_length` is an RLEnvBase attribute; Polaris single-env tasks use EnvBase.
     for _ in range(int(cfg.env_options.episode_length_s / env.dt)):
         if args.vis and env.scene._visualizer.has_display:
             # Postpone import of OpenCV at runtime to reduce hard system dependencies

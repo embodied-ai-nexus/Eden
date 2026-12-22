@@ -12,7 +12,7 @@ from eden.tasks.polaris.base_config import (
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_batch_splat,
+    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisCleaner,
@@ -70,12 +70,12 @@ class PolarisMoveLatteCupConfig(DroidBaseConfig):
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisMoveLatteCupBatchedConfig(DroidBatchBaseConfig):
-    """Batched (Madrona + gsplat) variant of :class:`PolarisMoveLatteCupConfig`."""
+    """Batched RL variant of :class:`PolarisMoveLatteCupConfig`."""
 
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisMoveLatteCupConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_batch_splat(PolarisMoveLatteCupConfig))
+    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisMoveLatteCupConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisMoveLatteCupConfig, "language_instructions")
     )

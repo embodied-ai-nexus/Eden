@@ -42,9 +42,6 @@ _PLAY_DISABLED_EVENTS = ("push_robot", "randomize_friction", "randomize_base_mas
 
 def play(args):
     task = STUDENT_TASK if args.student else TEACHER_TASK
-    if args.student and args.cpu:
-        # The student renders depth via gs-madrona (CUDA-only); fail here, not minutes into the build.
-        raise SystemExit("--cpu is unsupported for the student: its depth camera renders via gs-madrona (CUDA).")
     en.init(backend=gs.cpu if args.cpu else gs.gpu, log_root_path=f"logs/{task}")
 
     config = TASK_REGISTRY.build(task)

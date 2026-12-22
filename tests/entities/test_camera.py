@@ -20,12 +20,11 @@ from PIL import Image
 
 from eden.entities.camera import (
     Camera,
-    SplatCamera,
     _apply_rasterizer_sensor_shadow_setting,
     _rasterizer_shadows_off,
     resolved_cam_fov,
 )
-from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
+from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -67,29 +66,14 @@ def _backdrop(image_path, entities, **params):
     return BackgroundImageComposite.configure(image_path=str(image_path), entities=entities, **params)
 
 
-class _FlatSplatRenderer:
-    """Stands in for ``BatchSplatRenderer``, whose gsplat CUDA rasterizer this machine may not have.
-
-    Renders a uniform magenta splat of the requested size, the ``(n_views, H, W, 3)`` float in ``[0, 1]`` the real
-    one returns, so what lands in the background is identifiable.
-    """
-
-    per_env_gaussians = False
-
-    def render(self, cam_pos, cam_rot, height, width, fov):
-        splat = torch.zeros((cam_pos.shape[0], height, width, 3))
-        splat[..., 0] = splat[..., 2] = 1.0
-        return splat, None
-
-
 @pytest.fixture(scope="module")
 def env(tmp_path_factory):
     """One env, a falling cube over a floor, and one camera per concern.
 
     ``cam`` is a free legacy camera, ``attached`` rides the cube, ``overlay`` replaces the floor with a magenta
-    image and ``splat`` with a (stand-in) splat render, ``clipped`` sets near/far, and ``sensor`` / ``agreeing``
-    are rasterizer sensors (the first with near/far from ``CameraOptions``, the second agreeing with its own).
-    Scene shadows are off, which only a sensor camera needs Eden to forward.
+    image, ``clipped`` sets near/far, and ``sensor`` / ``agreeing`` are rasterizer sensors (the first with near/far
+    from ``CameraOptions``, the second agreeing with its own). Scene shadows are off, which only a sensor camera
+    needs Eden to forward.
     """
     background = tmp_path_factory.mktemp("camera") / "background.png"
     Image.new("RGB", (32, 24), MAGENTA).save(background)
@@ -112,17 +96,18 @@ def env(tmp_path_factory):
             clipped=CameraOptions(**LOOK, debug=True, cam_near=0.1, cam_far=7.0),
             sensor=CameraOptions(**LOOK, cam_near=0.1, cam_far=6.0, sensor_options=RasterizerCameraOptions()),
             agreeing=CameraOptions(**LOOK, cam_near=0.5, sensor_options=RasterizerCameraOptions(near=0.5)),
+            attached_sensor=CameraOptions(
+                **LOOK,
+                attach_entity_name="cube",
+                attach_link_name="box_baselink",
+                attach_offset=(0.5, 0.0, 0.5),
+                attach_quat=(1.0, 0.0, 0.0, 0.0),
+                sensor_options=RasterizerCameraOptions(),
+            ),
         ),
     )
     env = EnvBase.from_config(config, show_viewer=False)
-    # The splat camera is what a SplatEnvBase would build for this options entry; its renderer is the boundary.
-    # Not in the config: a plain env's camera refuses a SplatComposite.
-    splat = CameraOptions(**LOOK, debug=True, overlays=[SplatComposite.configure(entities=["floor"])])
-    env.cameras["splat"] = SplatCamera("splat", env, splat)
-    env.cameras["splat_default"] = SplatCamera("splat_default", env, CameraOptions(**LOOK, debug=True))
     env.build()
-    env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     try:
         env.cameras["cam"].render_rgb()
     except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
@@ -149,6 +134,8 @@ def _stop_dangling_recordings(request):
 def test_is_attached_reports_the_mount(env):
     assert env.cameras["cam"].is_attached is False
     assert env.cameras["attached"].is_attached is True
+    assert env.cameras["sensor"].is_attached is False
+    assert env.cameras["attached_sensor"].is_attached is True
 
 
 def test_free_camera_starts_where_configured_and_moves_when_set(env):
@@ -362,12 +349,12 @@ def test_a_sensor_camera_records_its_frame_not_the_cache_the_next_step_overwrite
     assert np.abs(frame.astype(int) - rendered.astype(int)).mean() < 10.0
 
 
-@pytest.mark.parametrize("name", ["overlay", "splat"])
-def test_a_composited_frame_is_what_is_recorded(env, tmp_path, name):
+def test_a_composited_frame_is_what_is_recorded(env, tmp_path):
     """The video holds the frame with the background replaced, not the raw pass it was built from.
 
     Magenta cannot come from the scene itself, so its presence tells the composite from the raw render.
     """
+    name = "overlay"
     cam = env.cameras[name]
     raw, _, _, _ = cam.render()
     assert _magenta_fraction(np.asarray(raw)) == 0.0
@@ -468,13 +455,6 @@ def test_the_composite_replaces_the_background_pixels_only(env, frame_type):
     assert (out[:, : RES[0] // 2] == MAGENTA).all() and (out[:, RES[0] // 2 :] == 0).all()
 
 
-def test_a_splat_camera_shows_the_splat_only_when_it_declares_one(env):
-    """Nothing is composited that the config does not declare: a splat config's recording camera declares it."""
-    cam = env.cameras["splat_default"]
-    assert cam.splat_single_view is True and cam._overlays == []
-    np.testing.assert_array_equal(np.asarray(cam.render_rgb()), cam.render()[0])
-
-
 def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     camera = Camera(None, CameraOptions())
     assert camera.display_name == f"(uid {camera._uid})"
@@ -523,11 +503,16 @@ def test_follow_and_attach_fields_are_checked_at_construction(fields, match):
         Camera(None, CameraOptions(**fields), key="rec")
 
 
-def test_a_splat_composite_on_a_sensor_camera_is_refused_at_construction(env):
-    """The splat is composited by segmentation, which a sensor camera cannot render."""
-    sensor = CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(), overlays=[SplatComposite.configure()])
-    with pytest.raises(ValueError, match="SplatComposite paints by the frame's segmentation.*Remove sensor_options"):
-        SplatCamera("bad", env, sensor)
+def test_a_background_composite_on_a_sensor_camera_is_refused_at_construction(env, tmp_path):
+    """A background composite paints by segmentation, which a sensor camera cannot render."""
+    Image.new("RGB", (32, 24), MAGENTA).save(tmp_path / "bg.png")
+    sensor = CameraOptions(
+        **LOOK, sensor_options=RasterizerCameraOptions(), overlays=[_backdrop(tmp_path / "bg.png", ["floor"])]
+    )
+    with pytest.raises(
+        ValueError, match="BackgroundImageComposite paints by the frame's segmentation.*Remove sensor_options"
+    ):
+        Camera(env, sensor, key="bad")
 
 
 def test_background_entity_not_in_the_scene_fails_at_build(tmp_path):
@@ -567,20 +552,14 @@ def shadowed(tmp_path_factory):
     moved out of view, so its floor is evenly lit. Each camera
     replaces the floor, with a grey image (``image``) or a magenta (stand-in) splat (``splat``), at strength 1, and
     ``image_off`` / ``splat_off`` do the same at the default strength 0. ``cube_image`` replaces the untextured cube
-    instead, for the batch renderer's texture check.
+    instead, for the batch renderer's texture check. Rendered by Genesis' rasterizer, whose shadow-free pass these
+    tests exercise.
     """
     grey = tmp_path_factory.mktemp("shadows") / "grey.png"
     Image.new("RGB", (32, 24), GREY).save(grey)
-    floor = {"entities": ["floor"]}
-    # Not in the config: a plain env's camera refuses a SplatComposite.
-    splats = {
-        "splat": CameraOptions(
-            **SHADOW_LOOK, debug=True, overlays=[SplatComposite.configure(**floor, shadow_strength=1.0)]
-        ),
-        "splat_off": CameraOptions(**SHADOW_LOOK, debug=True, overlays=[SplatComposite.configure(**floor)]),
-    }
     config = EdenConfig(
         env_options=EnvOptions(num_envs=2, sim_dt=0.005, env_separate_rigid=True),
+        renderer_options=gs.renderers.Rasterizer(),
         scene_options=SceneOptions(
             floor=PlaneOptions(),
             cube=BoxOptions(size=(0.3, 0.3, 0.3), default_root_pos=(0.0, 0.0, 0.4)),
@@ -594,8 +573,6 @@ def shadowed(tmp_path_factory):
         ),
     )
     env = EnvBase.from_config(config, show_viewer=False)
-    for name in ("splat", "splat_off"):
-        env.cameras[name] = SplatCamera(name, env, splats[name])
     try:
         env.build()
     except ValueError as e:
@@ -603,8 +580,6 @@ def shadowed(tmp_path_factory):
         if "software OpenGL renderer" in str(e):  # it draws no shadows, and the camera rightly refuses to build
             pytest.skip(f"background shadows need a GPU-backed OpenGL context: {e}")
         raise
-    env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     env.entities["cube"].set_pos(torch.tensor([[0.0, 0.0, 0.4], [0.0, 20.0, 0.4]], device=env.device))
     env.scene.visualizer.update()
     try:
@@ -621,9 +596,9 @@ def _floor(env, segm):
     return np.isin(segm, env.entity_segmentation_ids[env.entities["floor"].idx])
 
 
-@pytest.mark.parametrize(("name", "colour"), [("image", GREY), ("splat", MAGENTA)])
-def test_the_sims_shadow_darkens_only_the_background_pixels_it_falls_on(shadowed, name, colour):
+def test_the_sims_shadow_darkens_only_the_background_pixels_it_falls_on(shadowed):
     """Every floor pixel the sim shadows is darkened, no other pixel changes, and env 1 (no shadow) is untouched."""
+    name, colour = "image", GREY
     cam = shadowed.cameras[name]
     out = np.asarray(cam.render_rgb()).astype(int)
     raw, _, segm, _ = cam.render(rgb=True, segmentation=True)
@@ -642,9 +617,9 @@ def test_the_sims_shadow_darkens_only_the_background_pixels_it_falls_on(shadowed
     np.testing.assert_array_equal(out[~floor], raw[~floor])
 
 
-@pytest.mark.parametrize(("name", "colour"), [("image_off", GREY), ("splat_off", MAGENTA)])
-def test_strength_zero_pastes_the_background_as_is(shadowed, name, colour):
+def test_strength_zero_pastes_the_background_as_is(shadowed):
     """The default strength is the composite from before the option existed, even over env 0's shadow."""
+    name, colour = "image_off", GREY
     cam = shadowed.cameras[name]
     out = np.asarray(cam.render_rgb())
     raw, _, segm, _ = cam.render(rgb=True, segmentation=True)
@@ -699,28 +674,23 @@ def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
         env.destroy()
 
 
-def test_a_camera_has_one_background_and_a_splat_needs_a_splat_env(tmp_path):
-    """Each refusal names the camera by its key in the env's cameras."""
+def test_a_camera_has_one_background_composite(tmp_path):
+    """Refusing two background composites names the camera by its key in the env's cameras."""
     Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
     backdrop = _backdrop(tmp_path / "grey.png", ["plane"])
-    for overlays, match in [
-        (
-            [backdrop, _backdrop(tmp_path / "grey.png", ["box"])],
-            r"Camera 'cam': .*declares 2 background composites \(\['BackgroundImageComposite', "
-            r"'BackgroundImageComposite'\]\)",
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(plane=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
+        cameras_options=CamerasOptions(
+            cam=CameraOptions(**SHADOW_LOOK, debug=True, overlays=[backdrop, _backdrop(tmp_path / "grey.png", ["box"])])
         ),
-        (
-            [SplatComposite.configure()],
-            "SplatComposite renders the env's Gaussian splat, but camera 'cam' is not a splat env's camera",
-        ),
-    ]:
-        config = EdenConfig(
-            env_options=EnvOptions(num_envs=1),
-            scene_options=SceneOptions(plane=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
-            cameras_options=CamerasOptions(cam=CameraOptions(**SHADOW_LOOK, debug=True, overlays=overlays)),
-        )
-        with pytest.raises(ValueError, match=match):
-            EnvBase.from_config(config, show_viewer=False)
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"Camera 'cam': .*declares 2 background composites \(\['BackgroundImageComposite', "
+        r"'BackgroundImageComposite'\]\)",
+    ):
+        EnvBase.from_config(config, show_viewer=False)
 
 
 class _BatchRendererLights:
@@ -1137,6 +1107,7 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         env_options=EnvOptions(num_envs=1),
         scene_options=SceneOptions(floor=PlaneOptions()),
         cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, model="thinlens", cam_aperture=4.0)),
+        renderer_options=gs.renderers.Rasterizer(),
     )
     env = _build_or_skip(config)
     try:

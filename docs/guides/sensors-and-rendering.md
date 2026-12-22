@@ -47,10 +47,10 @@ cameras_options = CamerasOptions(
 | `sensor_options` | `None` | Build the camera as a Genesis camera *sensor* instead (see [Camera backends](#camera-backends)). |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
-and lists the scene's entities. A legacy camera follows, and so does a Nyx camera sensor (every camera in a Nyx
-splat env), which Eden moves before each step's first `render_rgb()` or `read()`; a Nyx camera takes one pose for
-every env, so it follows only with `num_envs=1`. Genesis' own camera sensors move only by attaching to a link, so a
-camera with their `sensor_options` raises at build when `follow_entity_name` is set.
+and lists the scene's entities. A Lux or rasterizer camera follows, and so does a Nyx camera sensor, which Eden moves
+before each step's first `render_rgb()` or `read()`; a Nyx camera takes one pose for every env, so it follows only with
+`num_envs=1`. Genesis' own camera sensors move only by attaching to a link, so a camera with their `sensor_options`
+raises at build when `follow_entity_name` is set.
 
 ### Reading images
 
@@ -126,20 +126,78 @@ is constructed.
 
 ## Renderers
 
-`renderer_options` picks the renderer the scene's cameras use. The interactive viewer always uses the rasterizer.
+`renderer_options` picks the renderer the scene's cameras use. A config that names none (the default, Genesis' bare
+`RendererOptions()`) renders with Lux, on CUDA, Metal and Genesis' CPU backend alike, and opens `lux.Viewer` when
+`show_viewer=True` (including ImGui overlays, interactive plugins, debug views, and Gaussian splats). Name
+`gs.renderers.Rasterizer()` only if you explicitly want Genesis' legacy OpenGL rasterizer.
 
 | Renderer | Options | Install | Use it for |
 |---|---|---|---|
-| Rasterizer | `gs.renderers.Rasterizer()` (the default) | included | Everything by default: debugging, recordings, small vision tasks. |
+| Lux | `LuxRendererOptions` (`eden.options`); the default | `eden-lux` (a core dependency); CUDA, Metal or the CPU backend; RT cores need CUDA (OptiX), the denoiser uses OptiX on CUDA and OIDN on Metal/CPU | Training from pixels (every environment in one batched render), debugging, demo-quality recordings, Gaussian splats, and the interactive viewer (`eden show`, `eden arrange`, plugins). |
+| Rasterizer | `gs.renderers.Rasterizer()` | included | Genesis' legacy OpenGL rasterizer and viewer (opt-in fallback). |
 | Batch renderer (Madrona) | `BatchRendererOptions` (`eden.options`) | `gs-madrona`, Linux x86-64 only | Training from pixels: one batched render of every environment. |
 | Ray tracer | `RayTracerOptions` (`eden.options`) | Genesis' ray tracer | Offline, high-quality stills. |
-| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `pip install 'eden-world[nyx]'` / `uv sync --inexact --extra nyx`; no macOS build; CUDA only | Photoreal renders and Nyx splat scenes. |
+| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `pip install 'eden-world[nyx]'` / `uv sync --inexact --extra nyx`; no macOS build; CUDA only | Photoreal path-traced camera sensors. |
 
 ### Rasterizer
 
 The rasterizer draws shadows when `EnvOptions.rasterizer_shadows` is on (the default); Eden applies the switch to
 rasterizer camera sensors too. `EnvOptions.background_color` (default `(0.04, 0.08, 0.12)`) is the empty-space
 colour. Shadows need a GPU-backed OpenGL context: a software renderer (llvmpipe) draws none.
+
+### Lux
+
+[Lux](https://github.com/embodied-ai-nexus/Lux) ray traces Genesis scenes (rigid, kinematic/Mochi, deformable, and
+particle/fluid entities) on the GPU or CPU, every environment of every camera in one launch, and writes the images
+straight into torch tensors. `LuxRendererOptions.look` picks the shading:
+
+| `look` | Shading | Matches |
+|---|---|---|
+| `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `EnvOptions.rasterizer_shadows` | Genesis' rasterizer |
+| `"lights"` | the `lights` list (`LuxLightOptions`), with `ambient`, `diffuse` and `materials` | gs-madrona's ray tracer, with `materials="linear"` |
+| `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Nyx's default camera profile |
+| `"pathtracer"` | multi-bounce Monte Carlo path tracing (`lux.shaders.PathTracer.from_scene`) with automatic glass/metal/emissive surface conversion, environment map, a sun, Uncharted2 tone mapping; `samples` renders averaged, `denoise` | multi-bounce path tracer |
+| `"unlit"` | the base colour | |
+
+```python
+from eden.options import LuxLightOptions, LuxRendererOptions
+
+renderer_options = LuxRendererOptions(
+    look="lights",
+    lights=[LuxLightOptions(kind="directional", dir=(-1.0, -1.0, -1.5), intensity=1.4, shadow=True)],
+    ambient=(0.05, 0.05, 0.05),
+    materials="linear",
+    transparency=False,
+)
+```
+
+Every Eden camera without `sensor_options` renders through Lux: RGB, depth (planar for pinhole/thin-lens, radial for
+fisheye; `cam_far` where nothing is hit), segmentation, normals and point clouds, with the same poses, attachments and
+`follow_entity` as on the rasterizer. Pinhole cameras (including arbitrary `cam_intrinsic` with `fx != fy` and
+off-center principal points), thin-lens cameras (`lens=ThinLens(...)` or legacy `model="thinlens"`), and fisheye cameras
+(`model="fisheye"` or `lens=FisheyeLens(...)`) are supported. Cameras with the same resolution, depth convention, and
+look share one `lux.Renderer`, which renders once per change of the scene however many of its outputs are read. Each
+camera renders every environment, as under the batch renderer, so a recording writes one video per environment; the
+rasterizer renders `rendered_envs_idx[0]` alone unless `EnvOptions.env_separate_rigid` is set.
+
+Particle-based entities (SPH, MPM, PBD liquids) render automatically via `LuxRendererOptions.particles` (`"auto"`,
+`"surface"` for reconstructed continuum meshes, or `"particles"` for fast GPU sphere clouds) and `surface_backend`
+(`"gpu"` or `"cpu"`).
+
+A camera can take its own look through `CameraOptions.lux_options`. A recording camera can then render `"demo"` or
+`"pathtracer"` frames while the observation cameras stay on the fast look; `eden inference --rec --rec_look demo`
+(or `--rec_look pathtracer`) sets it on the `rec` camera. A `"demo"` or `"pathtracer"` frame costs `samples` renders.
+
+`rt_cores` runs the traversal on the GPU's RT cores through OptiX. Its programs are compiled once per Lux checkout
+by `python tools/optix_ptx.py` in the Lux repository (it needs `nvcc`). The default, `"auto"`, uses them when they
+are built and the backend is CUDA, and otherwise falls back to Lux's own traversal; `True` raises instead of falling
+back. On `manipulation_lift_box_rgb`'s 128x72 wrist camera at 4096 environments they halve the render, 8.9 ms to
+4.1 ms on an L40S.
+
+The rendered images match the reference renderers closely but not to the pixel. On `manipulation_lift_box_rgb`'s
+scene at 256x144, the `"rasterizer"` look agrees with Genesis' rasterizer at 33 dB PSNR and SSIM 0.96 to 0.97, with
+identical segmentation and a median depth difference of 6 mm. Re-tune a policy's image augmentation, or train
+again, before trusting a policy trained on one renderer to run on another.
 
 ### Batch renderer
 
@@ -220,63 +278,52 @@ What a body looks like is its `surface`, an `eden.options.surfaces` class: `Defa
 ## Gaussian splats
 
 A Gaussian splat gives a scene a photoreal background (a captured kitchen, a table top) while the physics runs on
-simple collision geometry. Eden has two backends, each with its own config leaf and env class:
+simple collision geometry. Any config (`EdenConfig`, `EdenRLConfig`, or `EdenMimicConfig`) accepts
+`splat_options=SplatOptions(...)` and renders the splats natively inside Lux (both cameras and the interactive
+`lux.Viewer` when `show_viewer=True`) on CUDA, Metal and CPU, with no extra dependencies or per-camera overlay required.
 
-| Backend | Config | Env | Options | Install |
-|---|---|---|---|---|
-| gsplat | `EdenSplatConfig` / `EdenSplatRLConfig` | `SplatEnvBase` / `SplatRLEnvBase` | `splat_options=SplatOptions(...)` | `pip install 'eden-world[batch-splat]'` / `uv sync --inexact --extra batch-splat` (also in `vis`); CUDA |
-| Nyx | `EdenNyxSplatConfig` | `NyxSplatEnvBase` | `splat_options=NyxSplatOptions(...)` | the `nyx` extra |
-
-`env_class_for_config(cfg)` picks the env from the config class. Each splat is a [`PCDOptions`](../api/options/splat.md)
-entry given as a named extra of the splat options. `path` is a PLY file, fetched from the Hugging Face dataset named by
-`registry` / `dataset` when it is not a local file; `scale`, `pos` and `quat` (wxyz) place it.
-
-### gsplat
+Each splat is a [`PCDOptions`](../api/options/splat.md) entry given as a named extra of `SplatOptions`. `path` is a
+`.ply` or `.spz` file, fetched from the Hugging Face dataset named by `registry` / `dataset` when it is not a local
+file; `scale`, `pos` and `quat` (wxyz) place it.
 
 From the PolaRiS port (`eden/tasks/polaris/base_config.py`), simplified:
 
 ```python
-from eden.entities.camera_overlays import SplatComposite
-from eden.options.camera import CameraOptions
 from eden.options.splat import PCDOptions, SplatOptions
 
 splat_options = SplatOptions(
-    background=PCDOptions(path=path, dataset="eden_polaris", assets_subdir="polaris", scale=scale, pos=pos, quat=quat),
+    background=PCDOptions(
+        path=path,
+        dataset="eden_polaris",
+        assets_subdir="polaris",
+        scale=scale,
+        pos=pos,
+        quat=quat,
+        hides=["plane"],
+    ),
 )
-external_camera = CameraOptions(..., overlays=[SplatComposite.configure(entities=["plane"])])
 ```
 
-The splat is composited over the sim pass by segmentation: wherever a camera's frame shows nothing, or one of the
-`entities` of its `SplatComposite` (here the ground plane standing in for the real table), the splat replaces it.
-Robot and object pixels stay from the sim pass.
+Lux depth-composites the splat directly against the simulated meshes in every camera pass:
 
-!!! note "A camera shows the splat only if it declares a `SplatComposite`"
-    A splat env's camera without one shows the plain sim pass. `EdenSplatConfig.recording_camera()` (what
-    `eden inference --rec` adds) declares one with no `entities`, so the splat shows behind empty space; a task whose
-    splat stands in for a sim surface overrides it to name that entity.
+- `PCDOptions.hides` names collision proxy entities (such as `["plane"]` standing in for a real table) that should be
+  hidden from rendering so the splat shows in their place while physics collisions remain active.
+- `PCDOptions.composite` selects `"depth"` (default: 3D depth-interleaved against simulated meshes) or `"background"`
+  (always behind visible non-hidden meshes — ideal for uncalibrated real-to-sim background captures).
+- `LuxRendererOptions(look="demo", env_map="splats", splat_ibl_origin=...)` bakes an environment map from the scene's
+  splats (`EnvironmentMaps.from_splats`) and estimates a matched directional key light (`Lighting.from_env_map`) so
+  simulated robots and objects match the captured room's lighting automatically.
+- `PCDOptions.attach_entity` / `attach_link` bind a splat to an entity or link so it tracks each environment's
+  simulated pose automatically.
+- `PCDOptions.shadow_strength` (with `shadow_radius`, `shadow_samples`, `shadow_smooth`) casts soft shadows from
+  simulated meshes onto the splat surface.
+- `SplatOptions.ray_traced=True` renders splats inside Lux's PBR / path-tracer ray pass (and `splat_shadows=True`
+  casts shadows from splats onto meshes).
+- `SplatOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it for splats that move
+  every frame.
 
-`SplatOptions` fields:
-
-- `per_env_gaussians` (default `False`). `False` stores one Gaussian set and renders every environment's camera from
-  it: memory-light, and the splat looks the same in every environment. `True` gives each environment its own
-  Gaussians, so a splat bound to an entity (`PCDOptions(attach_entity=..., attach_link=...)`) follows that
-  environment's simulated pose. Memory then grows with `num_envs`, which fits tens to hundreds of environments.
-- `camera_mode` (default `"auto"`). A `SplatCamera` renders one view and uses it for every environment's image (a
-  fixed camera over a shared background); a `BatchSplatCamera` renders every environment's view. `"auto"` picks the
-  batched camera for an attached or following camera or under `per_env_gaussians=True`, the single view otherwise.
-  `"single"` and `"batched"` force one class for every camera; `"single"` with `per_env_gaussians=True` is refused.
-- `minibatch` (default `None`). Chunk size over the views, which bounds peak GPU memory: gsplat evaluates
-  view-dependent colour per rendered view.
-
-### Nyx splats
-
-`NyxSplatOptions` renders the splats inside the path tracer as Nyx light fields. Every camera of a
-`NyxSplatEnvBase` becomes a Nyx camera: one declared without `sensor_options` gets a `NyxCameraOptions` built from
-the splat options (`spp=32`, `denoise=True`, `near`, `far`, `lights`, `env_map_paths`), and the env's light fields and
-environment maps are merged into one that brings its own. `tone_mapper` (default `"ACES_1_3"`; also `"Neutral"`,
-`"Off"`, `"Reinhard"`) and `exposure_compensation` (in EV, default `0`) are written into each camera's profile.
-`PCDOptions.multiplier` and `tint` scale a splat's radiance on this backend only. `max_pt_depth` must stay `None`: the
-plugin has no path-depth control, so a value is refused rather than ignored.
+Setting a non-empty `splat_options` with a non-Lux renderer (such as Genesis' rasterizer) raises `ValueError` at env
+construction.
 
 ## Camera overlays
 
@@ -300,13 +347,12 @@ CameraOptions(
 )
 ```
 
-Eden ships three overlays (`eden.entities.camera_overlays`):
+Eden ships two overlays (`eden.entities.camera_overlays`):
 
 | Overlay | Paints |
 |---|---|
 | `PlanePaintOverlay(metric_name, color=None, max_gap=0.002, supersample=4)` | The marks a metric term returns (a `PaintedPlaneSource`, such as the whiteboard's drawing metric) where the camera sees the plane they lie on. Shaded like the surface, so marks keep its shadows. |
 | `BackgroundImageComposite(image_path, entities=[], shadow_strength=0.0)` | An image in place of the background: a real-image backdrop, or a green screen. |
-| `SplatComposite(entities=[], shadow_strength=0.0)` | The env's Gaussian splat in place of the background. Only a gsplat env's camera can carry it. |
 
 Rules:
 
@@ -329,6 +375,9 @@ entity, since the shadows are read from them.
 
 - **Rasterizer:** the camera renders the view a second time with shadows off and compares each pixel with itself, so
   any surface works. `EnvOptions.rasterizer_shadows` must stay on, and the OpenGL context must be GPU-backed.
+- **Lux:** the camera's renderer renders the view again with its lights' shadows off, once per step for all the
+  cameras it draws, so any surface works, in every look that casts shadows. The "demo" look's sky lights the shadowed
+  floor too, so its shadows are lighter than the other looks'.
 - **Batch renderer:** shadows cannot be switched off per render, so the unshadowed brightness of each background
   entity is estimated from its brightest pixels in view. This is exact for a flat, untextured surface under
   directional lights. An image-textured background entity is refused, and Genesis' plane is one by default (a
@@ -470,9 +519,17 @@ sensors advance their per-step state outside this loop, so they keep time either
 
 ## The viewer and browser recordings
 
-`show_viewer=True` (on `EnvBase` or `from_config`) opens Genesis' interactive viewer, which always rasterizes. These
-`EnvOptions` fields change what it draws: `show_link_frame`, `show_world_frame`, `show_camera_frustums`, `show_FPS`
-(all `False`), `enable_default_keybinds` (`True`) and `background_color`.
+`show_viewer=True` (on `EnvBase` or `from_config`) opens Lux's interactive viewer (`lux.Viewer`) when the scene renders
+with Lux, and Genesis' legacy viewer when `gs.renderers.Rasterizer()` is requested explicitly. Lux's viewer renders
+the task's look with FXAA, Gaussian splats, debug markers, and runtime debug-view switching (`S` switches to a
+headlight look, `]` and `[` cycle environments, `O` toggles orthographic projection), refreshes on every
+`scene.step()`, solver setter, and `scene.visualizer.update()`, and holds stepping to `ViewerOptions.realtime_factor`
+times real time. `env.viewer` is the open viewer (`scene.viewer` is `None` under Lux); it exposes `camera_pose`,
+`set_camera_pose()`, `is_alive()`, `screen_ray()`, `pick()`, and `add_plugin()` for Lux `ViewerPlugin`s (including
+`eden show`, `eden arrange`, `SliderGUI`, `MeshPointSelectorPlugin`, `lux.viewer.ControlPanelPlugin`, and
+`lux.viewer.MouseInteractionPlugin`). These `EnvOptions` fields change what the viewer draws: `show_link_frame`,
+`show_world_frame`, `show_camera_frustums`, `show_FPS` (all `False`), `enable_default_keybinds` (`True`), and
+`background_color`.
 
 `eden.extensions.visualization.viser.ViserViewer` shows a running scene in the browser through
 [Viser](https://viser.studio) (the `vis` extra: `pip install 'eden-world[vis]'` / `uv sync --inexact --extra vis`;

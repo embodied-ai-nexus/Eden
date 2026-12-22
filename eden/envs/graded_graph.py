@@ -87,10 +87,10 @@ if TYPE_CHECKING:
 _ENV_CONSTANTS = ("dt", "max_episode_length", "training")
 
 #: The top-level packages whose objects the binding walk never enters: the simulator, the kernel backend it runs
-#: on, and torch. Their objects hold the simulation's state, not a term's: a term reads the simulation through
-#: Eden's handles, which the walk follows. Matched by the name the classes are defined under, so an editable
+#: on, Lux, and torch. Their objects hold the simulation/renderer state, not a term's: a term reads the simulation
+#: through Eden's handles, which the walk follows. Matched by the name the classes are defined under, so an editable
 #: checkout of one is skipped as well.
-_UNWALKED_PACKAGES = frozenset({"genesis", "quadrants", "torch"})
+_UNWALKED_PACKAGES = frozenset({"genesis", "quadrants", "torch", "lux"})
 
 #: The ``eden`` package directory, and where term code lives inside it (relative to it), for naming the line a
 #: failed capture started at.

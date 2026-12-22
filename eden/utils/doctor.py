@@ -29,10 +29,11 @@ from eden.utils.distribution import (
 from eden.utils.misc import get_assets_dir, get_eden_run_provenance
 
 #: Built-in renderer names accepted by ``eden doctor --renderer``.
-SUPPORTED_RENDERERS = ("rasterizer", "raytracer", "batch", "nyx")
+SUPPORTED_RENDERERS = ("lux", "rasterizer", "raytracer", "batch", "nyx")
 
 #: Renderer -> (optional extra name or None, requires_cuda).
 _RENDERER_SPECS: dict[str, tuple[str | None, bool]] = {
+    "lux": (None, False),
     "rasterizer": (None, False),
     "raytracer": (None, False),
     "batch": ("madrona", True),
@@ -216,6 +217,59 @@ def check_genesis_api() -> tuple[dict[str, Any], list[NextAction]]:
             "status": "pass",
             "reason_code": "ok",
             "message": f"genesis-world {dist_ver or 'unknown'} satisfies Eden's Genesis API check.",
+            "details": details,
+        },
+        [],
+    )
+
+
+def check_lux_package() -> tuple[dict[str, Any], list[NextAction]]:
+    """Verify read-only that ``eden-lux`` (Lux, Eden's default renderer) is installed and matches Eden's requirement."""
+    locations = _find_package_locations("lux")
+    dist_ver = installed_version("eden-lux")
+    declared_req_str = get_core_requirement("eden-lux")
+    details: dict[str, Any] = {
+        "lux_locations": locations,
+        "installed_version": dist_ver,
+        "declared_requirement": declared_req_str,
+    }
+    if not locations or dist_ver is None:
+        return (
+            {
+                "name": "lux_package",
+                "status": "fail",
+                "reason_code": "renderer_dep_missing",
+                "message": "eden-lux is not installed in this Python environment.",
+                "details": details,
+            },
+            [NextAction(summary="Sync Eden dependencies including eden-lux", command=["uv", "sync"])],
+        )
+    if declared_req_str:
+        req = Requirement(declared_req_str)
+        try:
+            compatible = Version(dist_ver) in req.specifier
+        except InvalidVersion:
+            compatible = False
+        if not compatible:
+            return (
+                {
+                    "name": "lux_package",
+                    "status": "fail",
+                    "reason_code": "renderer_dep_incompatible",
+                    "message": (
+                        f"Installed eden-lux {dist_ver} does not satisfy Eden's declared requirement "
+                        f"{declared_req_str!r}."
+                    ),
+                    "details": details,
+                },
+                [NextAction(summary=f"Install {declared_req_str}", command=["uv", "sync"])],
+            )
+    return (
+        {
+            "name": "lux_package",
+            "status": "pass",
+            "reason_code": "ok",
+            "message": f"eden-lux {dist_ver} is installed and satisfies {declared_req_str or 'any'}.",
             "details": details,
         },
         [],
@@ -525,10 +579,13 @@ def run_doctor(
         if renderer_extra and renderer_extra not in extras_to_check:
             extras_to_check.insert(0, renderer_extra)
 
+    if renderer == "lux":
+        _record(*check_lux_package())
+
     if extras_to_check:
         for extra in extras_to_check:
             _record(*_evaluate_extra(extra))
-    else:
+    elif renderer != "lux":
         checks_skipped.append("renderer_or_extras")
 
     require_cuda = (not cpu) or renderer_requires_cuda
