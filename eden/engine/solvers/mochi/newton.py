@@ -455,7 +455,7 @@ def func_linesearch_decide(
                 if func_is_env_active(i_b, mochi_state, True):
                     qd.atomic_add(mochi_state.ls_x_norm_sq[i_b], soft_state.verts_pos[i_v, i_b].norm_sqr())
             if qd.static(has_rod):
-                n_rods = soft_state.rods_twist.shape[0]
+                n_rods = soft_state.rod_elems_twist.shape[0]
                 qd.loop_config(
                     serialize=qd.static(
                         rigid_config.para_level < gs.PARA_LEVEL.PARTIAL
@@ -467,7 +467,7 @@ def func_linesearch_decide(
                 ):
                     i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
                     if func_is_env_active(i_b, mochi_state, True):
-                        tw = soft_state.rods_twist[i_r, i_b]
+                        tw = soft_state.rod_elems_twist[i_r, i_b]
                         qd.atomic_add(mochi_state.ls_x_norm_sq[i_b], tw * tw)
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
@@ -523,10 +523,11 @@ def func_linesearch_decide(
             if div_abs_tol > 0.0:
                 div_limit = qd.min(div_rel_tol * mochi_state.res_norm0[i_b], div_abs_tol)
                 within_div_limit = func_is_finite(res_norm) and (res_norm <= div_limit)
+            # Adding a small required decrease to a large objective can round it away and accept an uphill tie.
             meets_armijo = (
                 finite_start
                 and func_is_finite(merit)
-                and ((merit <= obj_ref + alpha * c1 * slope0) or passes_slope_test)
+                and ((merit - obj_ref <= alpha * c1 * slope0) or passes_slope_test)
                 and within_div_limit
             )
             if qd.static(mochi_config.linesearch_type == LINESEARCH.ARMIJO):
@@ -699,13 +700,12 @@ def func_update_linear_tolerance(
     rigid_config: qd.template(),
     mochi_config: qd.template(),
 ):
-    """Relative/absolute tolerance and per-actor residual weights for the coming linear solve."""
+    """Relative tolerance and per-actor residual weights for the coming linear solve."""
     _B = mochi_state.is_active.shape[0]
     EPS = mochi_info.EPS[None]
     n_nodes = island_state.nodes_res_w_sq.shape[0]
     n_dofs = mochi_state.res.shape[0]
     abs_tol_nl = mochi_info.newton_abs_tol[None]
-    abs_tol_lin = mochi_info.pcg_abs_tol[None]
     float_max = gs.qd_float(3.4028235e38) if qd.static(gs.qd_float == qd.f32) else gs.qd_float(1.7976931348623157e308)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_slot in range(n_envs[None]) if qd.static(not per_env) else range(1):
@@ -718,7 +718,6 @@ def func_update_linear_tolerance(
                 max_actor_norm = qd.max(max_actor_norm, qd.sqrt(island_state.nodes_res_w_sq[i_n, i_b]))
             res_sq = gs.qd_float(0.0)
             weighted_res_sq = gs.qd_float(0.0)
-            normalized_abs_tol = float_max
             for i_n in range(n_nodes):
                 actor_norm = qd.sqrt(island_state.nodes_res_w_sq[i_n, i_b])
                 if mochi_state.n_iter[i_b] > 0:
@@ -731,10 +730,8 @@ def func_update_linear_tolerance(
                     scale = max_actor_norm
                 island_state.nodes_pcg_scale[i_n, i_b] = scale
                 if scale > 0.0:
-                    normalized_abs_tol = qd.min(normalized_abs_tol, abs_tol_lin / scale)
                     r_w = actor_norm / scale
                     weighted_res_sq += r_w * r_w
-            mochi_state.pcg_abs_tol_eff[i_b] = abs_tol_lin if normalized_abs_tol == float_max else normalized_abs_tol
             if qd.static(mochi_config.linear_tolerance == LINEAR_TOLERANCE.ADAPTIVE):
                 eta = gs.qd_float(EW_MAX_ETA)
                 if mochi_state.n_iter[i_b] > 0 and mochi_state.res_norm_prev[i_b] > 0.0:
@@ -745,7 +742,6 @@ def func_update_linear_tolerance(
             else:
                 mochi_state.pcg_rel_tol[i_b] = mochi_info.pcg_rel_tol[None]
         else:
-            mochi_state.pcg_abs_tol_eff[i_b] = abs_tol_lin
             if qd.static(mochi_config.linear_tolerance == LINEAR_TOLERANCE.ADAPTIVE):
                 res_norm = qd.sqrt(mochi_state.res_norm_sq[i_b])
                 eta = gs.qd_float(EW_MAX_ETA)

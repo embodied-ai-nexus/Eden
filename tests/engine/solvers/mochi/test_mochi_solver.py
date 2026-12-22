@@ -13,6 +13,7 @@ from genesis.utils.misc import qd_to_torch, tensor_to_array
 
 from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
 from eden.engine.solvers.mochi import materials as mochi_materials
+from eden.engine.solvers.mochi.newton import kernel_linesearch_decide
 from tests.engine.solvers.mochi.benchmark import scenes
 from tests.engine.solvers.mochi.conftest import load_reference, mochi_to_genesis
 from tests.support.asserts import assert_allclose, assert_array_equal
@@ -708,6 +709,75 @@ def test_phase2_options_validation():
         MochiOptions(linesearch_wolfe1=1.0, linesearch_wolfe2=0.9)
 
 
+@pytest.mark.precision("32")
+def test_armijo_rejects_rounded_tie_with_uphill_slope(show_viewer):
+    scene = _mochi_scene(show_viewer, 0.01, linesearch_type="armijo")
+    scene.add_entity(gs.morphs.Box(size=(1.0, 1.0, 1.0)), material=mochi_materials.Rigid(penalty_coefficient=1e6))
+    scene.build()
+    solver = scene.mochi_solver
+    state = solver.mochi_state
+    # A quadratic with slopes -0.01 and +0.03 increases by 0.01. At 1e6 both that increase
+    # and the required 1e-6 decrease round away in float32.
+    state.is_active.fill(True)
+    state.ls_is_done.fill(False)
+    state.ls_accept_next.fill(False)
+    state.ls_alpha.fill(1.0)
+    state.obj_ref.fill(1e6)
+    state.obj.fill(1e6 + 0.01)
+    state.ls_slope.fill(-0.01)
+    state.ls_dx_norm_sq.fill(1.0)
+    state.dx.fill(0.0)
+    state.res.fill(0.0)
+    state.dx[0, 0] = -1.0
+    state.res[0, 0] = 0.03
+    state.res_norm0.fill(0.01)
+    state.res_norm_sq.fill(0.03**2)
+    state.non_pot_res.fill(0.0)
+    state.non_pot_obj.fill(0.0)
+    state.ls_non_pot_obj_ref.fill(0.0)
+    state.ls_non_pot_slope_ref.fill(0.0)
+    kernel_linesearch_decide(
+        solver.rigid_info,
+        solver.mochi_info,
+        state,
+        solver.soft_state,
+        solver.rigid_config,
+        solver.mochi_config,
+        False,
+        False,
+    )
+    assert state.ls_alpha.to_numpy()[0] == 0.5
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize(("abs_tol", "stop_after_one"), [(0.2, True), (0.01, False)])
+def test_weighted_pcg_absolute_tolerance(show_viewer, abs_tol, stop_after_one):
+    # Off-center contact couples translation and rotation. After one PCG step the normalized
+    # residual is about 0.08, despite a much larger initial actor norm.
+    scene = _mochi_scene(
+        show_viewer,
+        0.01,
+        gravity=(0.0, 0.0, 0.0),
+        linear_solver="pcg",
+        pcg_stopping_norm="residual_per_actor_weighted",
+        linear_tolerance_strategy="constant",
+        pcg_abs_tol=abs_tol,
+        n_newton_iterations=1,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid(penalty_coefficient=1e8, friction=0.0))
+    scene.add_entity(
+        gs.morphs.Box(size=(0.2, 0.4, 0.6), pos=(0.0, 0.0, 0.3), euler=(45.0, 0.0, 0.0)),
+        material=mochi_materials.Rigid(rho=1000.0, penalty_coefficient=1e8, friction=0.0),
+    )
+    scene.build()
+    scene.step()
+    iterations = int(scene.mochi_solver.get_convergence_info()["n_pcg_iter"][0])
+    if stop_after_one:
+        assert iterations == 1
+    else:
+        assert iterations > 1
+
+
 @pytest.mark.precision("64")
 @pytest.mark.parametrize("linesearch_type", ["armijo", "wolfe_weak", "wolfe_strong"])
 def test_merit_line_searches_with_dissipation_and_newton_euler(linesearch_type, show_viewer):
@@ -757,6 +827,13 @@ def test_merit_line_searches_with_dissipation_and_newton_euler(linesearch_type, 
         gs.morphs.Box(size=(0.2, 0.4, 0.6), pos=(0.0, 0.0, 1.0)), material=mochi_materials.Rigid(has_gravity=False)
     )
     scene_rot.build()
+    spinner.control_dofs_force(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 2.0]))
+    scene_rot.step()
+    assert float(tensor_to_array(spinner.get_ang())[2]) > 0.0
+    # On this principal axis the projected inertial torque and the applied torque must both enter the work.
+    state = scene_rot.mochi_solver.mochi_state
+    inertia_z = state.links_non_pot_res.to_numpy()[0, 0, 5]
+    assert state.non_pot_res.to_numpy()[5, 0] == pytest.approx(inertia_z - 2.0, abs=1e-9)
     spinner.set_dofs_velocity([0.0, 0.0, 0.0, 1.5, 2.0, 4.0])
     for _ in range(40):
         scene_rot.step()
