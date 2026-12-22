@@ -2776,7 +2776,9 @@ def func_soft_collider_eval(
                             continue
                         grad = (Dm @ Ds_inv).transpose() @ grad_mat
                         h = soft_info.entities_penalty_smoothing_half_distance[e_b]
-                        if d > 0.0:
+                        # The tetrahedral lookup only covers the interior of the solid.
+                        thr = qd.min(soft_info.entities_penalty_threshold[e_b], 0.0)
+                        if d > thr:
                             continue
                         if kind_a == 1 and soft_info.entities_kind[e_a] != SOFT_KIND_SOLID:
                             normal_a = -gu.qd_normalize(grad, EPS)
@@ -2804,7 +2806,7 @@ def func_soft_collider_eval(
                             d_start,
                             k,
                             h,
-                            0.0,
+                            thr,
                             mu,
                             falloff,
                             c_visc,

@@ -387,6 +387,11 @@ Contact between two layers or two rigid links is switched at runtime with
 `env.mochi_solver.enable_link_contact(link_a, link_b, is_enabled)` (or `entity.set_link_contact_enabled(...)`), and
 the contact parameters of a built entity with its `set_contact_params(...)`.
 
+For self-contact, fixed joints and welds form a single body. The solver skips shapeless bodies when determining
+adjacency. Pass links from the same solver or their global indices to `enable_link_contact`.
+A tetrahedral solid collider only detects samples inside its volume. Positive thresholds stop at the surface,
+and negative thresholds delay activation by the specified depth in the rest shape.
+
 ### Solver options
 
 `MochiOptions` carries the Newton loop (`n_newton_iterations`, default 4; `newton_abs_tol`, `newton_rel_tol`), the

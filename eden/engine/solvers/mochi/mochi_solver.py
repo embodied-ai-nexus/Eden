@@ -15,6 +15,7 @@ import numpy as np
 import quadrants as qd
 import torch
 from genesis.constants import link_ref_frame
+from genesis.engine.entities.rigid_entity import RigidLink
 from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
 from genesis.engine.state_change import StateChange, Subscriber, mutates
 from genesis.engine.render_context import ArrayRef, DynamicMesh, ScopedRenderContext, Shape, ShapeRoles
@@ -1779,20 +1780,41 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     adj[a].append((b, is_hard))
                     adj[b].append((a, is_hard))
 
-        pairs = set()
+        # Treat each fixed/welded component as one body on both sides of a movable joint.
+        group = [-1] * n_links
+        shaped = {}
         for i in range(n_links):
-            if not link_has_shape[i]:
+            if group[i] != -1:
                 continue
-            expanded = [False] * n_links
-            expanded[i] = True
+            group[i] = i
+            shaped[i] = []
             stack = [i]
             while stack:
                 cur = stack.pop()
+                if link_has_shape[cur]:
+                    shaped[i].append(cur + link_start)
                 for nbr, is_hard in adj[cur]:
-                    if nbr != i and link_has_shape[nbr]:
-                        pairs.add((min(i, nbr) + link_start, max(i, nbr) + link_start))
-                    if (is_hard or not link_has_shape[nbr]) and not expanded[nbr]:
-                        expanded[nbr] = True
+                    if is_hard and group[nbr] == -1:
+                        group[nbr] = i
+                        stack.append(nbr)
+
+        neighbors = {g: set() for g in shaped}
+        for i, edges in enumerate(adj):
+            neighbors[group[i]].update(group[j] for j, _ in edges if group[j] != group[i])
+
+        # Exclude pairs within a body and across adjacent bodies, skipping shapeless bridges.
+        pairs = set()
+        for g, members in shaped.items():
+            if not members:
+                continue
+            seen = {g}
+            stack = [g]
+            while stack:
+                cur = stack.pop()
+                pairs.update((a, b) for a in members for b in shaped[cur] if a < b)
+                if cur == g or not shaped[cur]:
+                    for nbr in neighbors[cur] - seen:
+                        seen.add(nbr)
                         stack.append(nbr)
 
         # Respect MJCF <contact><exclude> link pairs parsed onto the link descriptions.
@@ -3126,11 +3148,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_soft_set_pair_enabled(self._compute_soft_pair_enabled(), self.soft_info, self.rigid_config)
         self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
 
+    def _contact_link_index(self, link):
+        if isinstance(link, (int, np.integer)) and not isinstance(link, bool):
+            idx = int(link)
+        elif isinstance(link, RigidLink) and link.solver is self:
+            idx = link.idx
+        else:
+            gs.raise_exception(f"Expected a link from this solver or a global link index, got {link!r}.")
+        if not 0 <= idx < self.n_links:
+            gs.raise_exception(f"Invalid link index {idx}. Use a global index in [0, {self.n_links}).")
+        return idx
+
     @mutates
     def enable_link_contact(self, link_a, link_b, is_enabled: bool = True):
-        """Enable or disable contact between two rigid links (symmetric), overriding defaults."""
-        i_a = link_a.idx if hasattr(link_a, "idx") else int(link_a)
-        i_b = link_b.idx if hasattr(link_b, "idx") else int(link_b)
+        """Override contact symmetrically for two rigid links of this solver or their global indices."""
+        i_a = self._contact_link_index(link_a)
+        i_b = self._contact_link_index(link_b)
         if i_a == i_b:
             gs.raise_exception("Cannot enable or disable contact of a link with itself.")
         key = (min(i_a, i_b), max(i_a, i_b))

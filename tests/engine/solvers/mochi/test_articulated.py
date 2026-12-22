@@ -419,6 +419,27 @@ def test_articulated_self_contact_defaults_and_overrides(tmp_path, show_viewer):
     assert not mat_f[lf[1], lf[3]]
     assert mat_f[lf[0], lf[3]]
 
+    # Each side of the hinge has a fixed extension. All four links belong to two adjacent bodies.
+    urdf_groups = _chain_urdf(tmp_path / "groups.urdf", joint_types=("fixed", "revolute", "fixed"))
+    grouped = _mochi_scene(show_viewer, 0.01)
+    body = grouped.add_entity(
+        gs.morphs.URDF(file=urdf_groups, fixed=True, merge_fixed_links=False),
+        material=mochi_materials.Rigid(),
+    )
+    grouped.build()
+    solver = grouped.mochi_solver
+    assert not qd_to_numpy(solver.mochi_info.links_pair_enabled).any()
+
+    # Rejected overrides must leave the next valid update usable.
+    for invalid in (-1, solver.n_links):
+        with pytest.raises(gs.GenesisException, match="Invalid link index"):
+            solver.enable_link_contact(0, invalid)
+    with pytest.raises(gs.GenesisException, match="from this solver"):
+        solver.enable_link_contact(chain.get_link("l0"), body.get_link("l3"))
+    solver.enable_link_contact(0, 1)
+    enabled = qd_to_numpy(solver.mochi_info.links_pair_enabled)
+    assert enabled[0, 1] and enabled[1, 0] and np.count_nonzero(enabled) == 2
+
     # Case 3: shapeless middle link l1 bridges l0 and l2 -> (0, 2) disabled, (0, 3) enabled.
     urdf_shapeless = _chain_urdf(tmp_path / "chain_shapeless.urdf", shapeless_links=(1,))
     scene_s = _mochi_scene(show_viewer, 0.01)

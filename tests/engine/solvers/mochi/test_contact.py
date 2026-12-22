@@ -670,3 +670,27 @@ def test_negative_penalty_threshold_does_not_erode_aabb(collider_type, show_view
         (0.0, 0.0, soft_cube.mass * 9.8),
         atol=2e-2,
     )
+
+
+@pytest.mark.precision("64")
+def test_negative_threshold_on_solid_collider(show_viewer):
+    """A shallow overlap activates only after the solid collider's threshold is raised."""
+    scene = _mochi_scene(show_viewer, 1e-4, gravity=(0.0, 0.0, 0.0))
+    bottom = scene.add_entity(
+        gs.morphs.Box(size=(0.3, 0.3, 0.1), pos=(0.0, 0.0, 0.05), maxvolume=0.0005, nobisect=False),
+        material=mochi_materials.Elastic(E=1e5, nu=0.4, rho=1000.0, penalty_threshold=-0.03),
+    )
+    top = scene.add_entity(
+        gs.morphs.Box(size=(0.12, 0.12, 0.12), pos=(0.0, 0.0, 0.15), maxvolume=0.0005, nobisect=False),
+        material=mochi_materials.Elastic(E=1e5, nu=0.4, rho=1000.0, penalty_threshold=-0.03),
+    )
+    scene.build()
+    scene.step()
+    assert len(top.get_contacts(with_entity=bottom)["entity_a"]) == 0
+    bottom.set_contact_params(penalty_threshold=-0.002)
+    scene.step()
+    contacts = _as_arrays(top.get_contacts(with_entity=bottom))
+    assert len(contacts["entity_a"]) > 0
+    assert np.all(contacts["entity_b"] == bottom.idx)
+    assert np.all(contacts["distance"] <= -0.002)
+    assert np.linalg.norm(contacts["force_a"]) > 0
