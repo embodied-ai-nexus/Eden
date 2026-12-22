@@ -71,8 +71,6 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         Step size reduction factor between two line search trials. Defaults to 0.5.
     linesearch_wolfe1 : float, optional
         Sufficient decrease parameter c1 of the Armijo and Wolfe rules, in (0, 1). Defaults to 1e-4.
-    linesearch_wolfe2 : float, optional
-        Curvature parameter c2 of the weak and strong Wolfe rules, in (`linesearch_wolfe1`, 1). Defaults to 0.9.
     linear_solver : str, optional
         Linear solver for the Newton system: "ldlt" (dense Cholesky of every simulation island, exact, cubic in the
         number of degrees of freedom of the island), "pcg" (block-Jacobi preconditioned conjugate gradient, linear per
@@ -95,11 +93,6 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         of the preconditioned residual. With "residual_per_actor_weighted" it bounds each actor's weighted residual
         before normalization, so the solver divides this tolerance by the largest actor scale. The relative test
         can stop the solve independently. Set to 0 to disable the absolute test. Defaults to 1e-9.
-    pcg_stopping_norm : str, optional
-        Norm monitored by the conjugate gradient stopping test: `"preconditioned_residual"` (L2 norm of `M^-1 r`,
-        default) or `"residual_per_actor_weighted"` (per-actor convergence-weighted residual norm, each actor divided by
-        the larger of its nonlinear weighted residual norm and `newton_abs_tol`). Defaults to
-        `"preconditioned_residual"`.
     linear_tolerance_strategy : str, optional
         How tightly each Newton step solves its linear system: "constant" always solves to `pcg_rel_tol`, so the
         accuracy of a substep is set by `pcg_rel_tol` and `n_newton_iterations` alone; "adaptive" starts each substep
@@ -228,6 +221,10 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     linesearch_alpha: PositiveFloat = 0.5
     linesearch_wolfe1: PositiveFloat = 1e-4
     linesearch_wolfe2: PositiveFloat = 0.9
+    """Curvature parameter c2 for weak and strong Wolfe searches. Must be greater than `linesearch_wolfe1`
+    and less than 1. Defaults to 0.9.
+    """
+
     linear_solver: Literal["auto", "ldlt", "pcg"] = "auto"
     dense_solver_max_dofs: PositiveInt = 50
     dense_matrix_max_dofs: PositiveInt = 256
@@ -235,6 +232,11 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     pcg_rel_tol: PositiveFloat = 1e-5
     pcg_abs_tol: NonNegativeFloat = 1e-9
     pcg_stopping_norm: Literal["preconditioned_residual", "residual_per_actor_weighted"] = "preconditioned_residual"
+    """Norm used to stop conjugate gradients. The default, `"preconditioned_residual"`, uses the L2 norm of
+    `M^-1 r`. With `"residual_per_actor_weighted"`, the solver divides each actor's weighted residual by the
+    larger of its nonlinear weighted residual norm and `newton_abs_tol` before combining the actors' norms.
+    """
+
     linear_tolerance_strategy: Literal["constant", "adaptive"] = "adaptive"
     friction_model: Literal["c1", "cinf"] = "c1"
     use_fitted_friction_hessian: StrictBool = True
