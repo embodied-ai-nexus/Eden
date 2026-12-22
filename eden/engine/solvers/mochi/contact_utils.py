@@ -120,13 +120,14 @@ def compute_dissipation_normal(grad, n_colliding, eps, mochi_config: qd.template
 @qd.func
 def anchor_radial_return(pos_geom, pos_geom_start, old_anchor_offset, normal, presliding_disp):
     """Advance an elasto-plastic contact friction anchor by radial return on its tangential displacement from the
-    anchor (SuperDex v1.2.0 ``ComputeBatchAnchorRadialReturn``). Returns the updated anchor point in collider space.
+    anchor, projecting the returned offset onto the contact tangent plane through ``pos_geom`` so normal motion
+    cannot accumulate and leak into tangential slip on curved colliders.
     """
     w = (pos_geom - pos_geom_start) + old_anchor_offset
     slip_t = w - w.dot(normal) * normal
     slip_t_norm = slip_t.norm()
     scale = presliding_disp / qd.max(slip_t_norm, presliding_disp)
-    new_offset = scale * w
+    new_offset = scale * slip_t
     return pos_geom - new_offset
 
 
@@ -140,14 +141,16 @@ def func_lookup_anchor(
     pos_geom_start,
     max_anchors: qd.template(),
 ):
-    """Look up the stage-start offset ``pos_geom_start - anchor_point`` of sample ``i_s`` on rigid collider ``i_gb``,
-    or zero when the sample holds no anchor on ``i_gb``.
+    """Look up whether sample ``i_s`` holds an anchor on rigid collider ``i_gb`` and its stage-start offset
+    ``pos_geom_start - anchor_point`` (zero when absent).
     """
+    found = False
     offset = qd.Vector.zero(gs.qd_float, 3)
     for k in qd.static(range(max_anchors)):
         if anchor_geom[i_s, k, i_b] == i_gb:
+            found = True
             offset = pos_geom_start - anchor_point[i_s, k, i_b]
-    return offset
+    return found, offset
 
 
 @qd.func

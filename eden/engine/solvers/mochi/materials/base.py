@@ -37,17 +37,6 @@ class Base[EntityT: "Entity"](Material[EntityT]):
         values give smoother, more robust stick-slip transitions with more creep under static load; smaller values
         approach exact Coulomb friction with a stiffer system. Used when elasto-plastic friction is not active on the
         contact pair. Default is 0.01.
-    prefer_elasto_plastic_friction : bool, optional
-        Whether to prefer elasto-plastic Coulomb friction over velocity-regularized Coulomb friction against rigid
-        colliders (static or dynamic, including articulated links). Elasto-plastic friction measures tangential
-        displacement from a per-contact material anchor on the collider, holding tangential loads below the Coulomb
-        limit without resting creep. A pair uses elasto-plastic friction only when both bodies prefer it; contacts
-        against deformable/point-cloud colliders always use velocity-regularized friction. Default is False.
-    presliding_displacement : float, optional
-        Presliding displacement in meters of elasto-plastic Coulomb friction. Below this tangential displacement from
-        the contact anchor, friction ramps elastically from zero to the Coulomb limit; beyond it the anchor advances
-        by radial return. Combined as the geometric mean of the two bodies (or the colliding body's value when the
-        collider is static). Default is 1e-4.
     viscous_friction : float, optional
         Tangential viscous friction coefficient in s/m, multiplying the normal force and the sliding velocity.
         Default is 0.
@@ -76,7 +65,16 @@ class Base[EntityT: "Entity"](Material[EntityT]):
     penalty_threshold: ValidFloat = 1e-3
     friction_falloff_vel: NonNegativeFloat = 1e-2
     prefer_elasto_plastic_friction: StrictBool = False
+    """Whether to prefer elasto-plastic Coulomb friction over velocity-regularized Coulomb friction against rigid
+    colliders (static or dynamic, including articulated links). Elasto-plastic friction measures tangential
+    displacement from a per-contact material anchor on the collider, holding tangential loads below the Coulomb
+    limit without resting creep. A pair uses elasto-plastic friction only when both bodies prefer it; contacts
+    against deformable/point-cloud colliders always use velocity-regularized friction. Default is False."""
     presliding_displacement: PositiveFloat = 1e-4
+    """Presliding displacement in meters of elasto-plastic Coulomb friction. Below this tangential displacement from
+    the contact anchor, friction ramps elastically from zero to the Coulomb limit; beyond it the anchor advances
+    by radial return. Combined as the geometric mean of the two bodies (or the colliding body's value when the
+    collider is static). Default is 1e-4."""
     viscous_friction: NonNegativeFloat = 0.0
     normal_viscous_damping: NonNegativeFloat = 0.0
     max_alignment_normals: Annotated[ValidFloat, Field(ge=-1.0, le=1.0)] = 0.0

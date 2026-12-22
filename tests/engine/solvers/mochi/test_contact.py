@@ -1026,19 +1026,69 @@ def test_elasto_plastic_checkpoint_reset_and_three_kernel_parity(show_viewer):
     assert_allclose(tensor_to_array(box.get_pos()), expected_pos, atol=0.0, rtol=0.0)
     assert_allclose(scene.mochi_solver.contact_state.anchor_point.to_numpy(), expected_anchors, atol=0.0, rtol=0.0)
 
-    # External pose reset clears friction anchors on the reset env only.
+    # External pose reset flushes cleared friction anchors before get_state() on the reset env only.
     box.set_pos(np.array([[0.2, 0.0, 0.2]]), envs_idx=[0])
+    ckpt_after_reset = scene.mochi_solver.get_state()
+    anchor_geoms_pre_step = scene.mochi_solver.contact_state.anchor_geom.to_numpy()
+    assert np.all(anchor_geoms_pre_step[:, :, 0] == -1)
+    assert np.any(anchor_geoms_pre_step[:, :, 1] >= 0)
     scene.step()
+    scene.mochi_solver.set_state(ckpt_after_reset)
     anchor_geoms = scene.mochi_solver.contact_state.anchor_geom.to_numpy()
-    # Env 0 is airborne at z=0.2 (no contacts -> all -1), env 1 still grounded with active anchors.
     assert np.all(anchor_geoms[:, :, 0] == -1)
     assert np.any(anchor_geoms[:, :, 1] >= 0)
     scene.destroy()
 
-    # Post-build enabling of prefer_elasto_plastic_friction fails loudly when no entity enabled it at build.
+    # Post-build enabling of prefer_elasto_plastic_friction fails loudly when no entity enabled it at build,
+    # and invalid non-boolean inputs fail material validation rather than raising a NumPy TypeError.
     scene_no_ep = create_mochi_scene(show_viewer=show_viewer)
     plane = scene_no_ep.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
     scene_no_ep.build()
     with pytest.raises(gs.GenesisException, match="prefer_elasto_plastic_friction"):
         plane.set_contact_params(prefer_elasto_plastic_friction=True)
+    with pytest.raises(gs.GenesisException, match="should be a valid boolean"):
+        plane.set_contact_params(prefer_elasto_plastic_friction="yes")
     scene_no_ep.destroy()
+
+
+@pytest.mark.precision("64")
+def test_elasto_plastic_curved_collider_impact_anchor_stays_on_surface(show_viewer):
+    """On a fresh drop onto a curved collider, anchors initialize on the contact tangent plane (zero normal drift)
+    rather than storing the pre-impact airborne pose.
+    """
+    dt = 0.01
+    radius = 0.2
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=dt, gravity=(0.0, 0.0, -9.81)),
+        mochi_options=MochiOptions(
+            n_newton_iterations=8,
+            linesearch_type="wolfe_strong",
+            n_linesearch_iterations=8,
+            newton_rel_tol=0.0,
+        ),
+        show_viewer=show_viewer,
+    )
+    mat = mochi_materials.Rigid(friction=0.5, prefer_elasto_plastic_friction=True, presliding_displacement=1e-4)
+    sphere = scene.add_entity(gs.morphs.Sphere(radius=radius, pos=(0.0, 0.0, radius), fixed=True), material=mat)
+    # Drop a box from 3 cm above the sphere apex with small horizontal velocity.
+    box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 2.0 * radius + 0.08)), material=mat)
+    scene.build()
+    box.set_dofs_velocity([0.05, 0.0, -1.0, 0.0, 0.0, 0.0])
+
+    contact_state = scene.mochi_solver.contact_state
+    sphere_geom_idx = sphere.geoms[0].idx
+    found_impact = False
+    for _ in range(15):
+        scene.step()
+        ageom = contact_state.anchor_geom.to_numpy()[:, :, 0]
+        apoint = contact_state.anchor_point.to_numpy()[:, :, 0]
+        mask = ageom == sphere_geom_idx
+        if np.any(mask):
+            found_impact = True
+            # Every anchor point on the sphere collider (in sphere-local frame) must lie near radius, not centimeters
+            # in mid-air from the pre-impact step start.
+            radii = np.linalg.norm(apoint[mask], axis=-1)
+            assert np.all(np.abs(radii - radius) < 2e-3)
+            break
+    assert found_impact
+    scene.destroy()

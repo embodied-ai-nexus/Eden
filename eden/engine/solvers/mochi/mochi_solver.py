@@ -608,8 +608,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 ),
                 MochiErrorCode.OVERFLOW_MOCHI_FRICTION_ANCHORS: lambda: (
                     f"Exceeding max number of simultaneous rigid collider friction anchors per sample "
-                    f"({self._options.max_friction_anchors_per_sample}). Please increase MochiOptions."
-                    "'max_friction_anchors_per_sample'."
+                    f"({self._options.max_friction_anchors_per_sample}). Please increase "
+                    "MochiOptions.max_friction_anchors_per_sample."
                 ),
                 MochiErrorCode.MOCHI_DIVERGED: lambda: (
                     "MochiSolver diverged: the residual of the implicit solve blew up. Reduce the time step or the "
@@ -2857,6 +2857,11 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if getattr(self, name, None) is not None:
                 yield from iter_data(self, name, DataKind.SCRATCH)
 
+    def save_checkpoint(self, *, boundary_only: bool = False) -> SolverCheckpoint:
+        if self.is_active:
+            self._sync_external_state()
+        return super().save_checkpoint(boundary_only=boundary_only)
+
     def set_state(self, state: SolverCheckpoint, envs_idx=None) -> None:
         """Restore the state `get_state` returned, in the given environments (all of them if None).
 
@@ -3355,11 +3360,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         merged = qd_to_numpy(self.dyn_info.dofs.frictionloss, copy=True)
         dofs_np = tensor_to_array(dofs_idx_s).reshape((-1,))
         vals_np = tensor_to_array(tensor)
+        valid_d = dofs_np >= 0
         if self._options.batch_dofs_info:
             envs_np = tensor_to_array(envs_idx_s).reshape((-1,))
-            merged[np.ix_(dofs_np, envs_np)] = vals_np.T
+            valid_e = envs_np >= 0
+            merged[np.ix_(dofs_np[valid_d], envs_np[valid_e])] = vals_np[np.ix_(valid_e, valid_d)].T
         else:
-            merged[dofs_np] = vals_np.reshape((-1,))
+            merged[dofs_np[valid_d]] = vals_np.reshape((-1,))[valid_d]
         self._validate_dofs_frictionloss(merged)
         self._set_dofs_info([frictionloss], dofs_idx, "frictionloss", envs_idx)
 
@@ -3422,14 +3429,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if value is None:
                 continue
             values = np.asarray(value)
+            for item in values.flat:
+                mochi_materials.Rigid.model_validate({name: item.item() if hasattr(item, "item") else item})
             if name == "prefer_elasto_plastic_friction" and np.any(values) and not self._has_elasto_plastic_friction:
                 gs.raise_exception(
                     "Cannot enable `prefer_elasto_plastic_friction=True` after build when no entity enabled it at "
                     "build time (anchor buffers are allocated at build). Set `prefer_elasto_plastic_friction=True` on "
                     "at least one material before `scene.build()`."
                 )
-            for item in values.flat:
-                mochi_materials.Rigid.model_validate({name: item.item() if hasattr(item, "item") else item})
             updates[name] = np.broadcast_to(values, geoms_idx.shape)
         for name, value in updates.items():
             field = getattr(self.mochi_info.geoms, name)

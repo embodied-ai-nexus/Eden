@@ -1309,7 +1309,7 @@ def func_soft_contact_eval(
                 )
                 if is_static_b:
                     presliding = soft_info.entities_presliding_displacement[i_e]
-                anchor_offset = func_lookup_anchor(
+                _, anchor_offset = func_lookup_anchor(
                     soft_state.anchor_geom,
                     soft_state.anchor_point,
                     i_s,
@@ -4418,7 +4418,7 @@ def func_soft_update_friction_anchors(
         pos_geom_start = gu.qd_inv_transform_by_trans_quat(
             pos_start, mochi_state.geoms_pos_stage_start[i_gb, i_b], mochi_state.geoms_quat_stage_start[i_gb, i_b]
         )
-        old_offset = func_lookup_anchor(
+        has_anchor, old_offset = func_lookup_anchor(
             soft_state.anchor_geom, soft_state.anchor_point, i_s, i_gb, i_b, pos_geom_start, max_anchors
         )
         is_static_b = not mochi_info.links.is_dynamic[i_lb]
@@ -4427,7 +4427,10 @@ def func_soft_update_friction_anchors(
         )
         if is_static_b:
             presliding = soft_info.entities_presliding_displacement[i_e]
-        new_point = anchor_radial_return(pos_geom, pos_geom_start, old_offset, normal, presliding)
+        d_start = d - grad.dot(pos_geom - pos_geom_start)
+        new_point = pos_geom
+        if has_anchor or qd.static(mochi_config.implicit_normal_force_for_dissipation) or d_start < thr:
+            new_point = anchor_radial_return(pos_geom, pos_geom_start, old_offset, normal, presliding)
         slot = qd.atomic_add(soft_state.next_anchor_count[i_s, i_b], 1)
         if slot < max_anchors:
             soft_state.next_anchor_geom[i_s, slot, i_b] = i_gb

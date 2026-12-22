@@ -816,17 +816,29 @@ def test_spherical_joint_dry_friction_and_validation(tmp_path, show_viewer):
     assert_allclose(q_slide_mono, q_slide_ldlt, atol=1e-12, rtol=0.0)
     assert_allclose(q_slide_graph, q_slide_ldlt, atol=1e-12, rtol=0.0)
 
-    # Validation: reject nonzero frictionloss on FREE joints, negative/NaN values, and non-isotropic spherical friction.
-    scene = _mochi_scene(show_viewer, dt)
-    free_box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=mochi_materials.Rigid())
+    # Validation: reject nonzero frictionloss on FREE joints, negative/NaN values, and non-isotropic spherical friction,
+    # and handle duplicate DOF/env indices cleanly under batch_dofs_info=True without indexing -1 into another joint.
+    scene = _mochi_scene(show_viewer, dt, batch_dofs_info=True)
+    slider = scene.add_entity(
+        gs.morphs.URDF(file=_prismatic_urdf(tmp_path), fixed=True, default_armature=0.0),
+        material=mochi_materials.Rigid(),
+    )
     ball = scene.add_entity(gs.morphs.MJCF(file=mjcf_path), material=mochi_materials.Rigid())
-    scene.build()
+    free_box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=mochi_materials.Rigid())
+    scene.build(n_envs=2)
+    # Duplicate DOF and env indices: last value wins, and dropped -1 slots must not index into free_box's last DOF.
+    scene.mochi_solver.set_dofs_frictionloss(
+        [[1.0, 2.0], [3.0, 4.0]],
+        dofs_idx=[slider.dof_start, slider.dof_start],
+        envs_idx=[0, 0],
+    )
+    assert_allclose(slider.get_dofs_frictionloss(), [[4.0], [0.0]], atol=0.0, rtol=1e-12)
     with pytest.raises(gs.GenesisException, match="FREE"):
-        free_box.set_dofs_frictionloss(np.ones(6))
+        free_box.set_dofs_frictionloss(np.ones((2, 6)))
     with pytest.raises(gs.GenesisException, match="non-negative"):
-        ball.set_dofs_frictionloss([-0.1, -0.1, -0.1])
+        ball.set_dofs_frictionloss([[-0.1, -0.1, -0.1], [0.0, 0.0, 0.0]])
     with pytest.raises(gs.GenesisException, match="finite"):
-        ball.set_dofs_frictionloss([np.nan, np.nan, np.nan])
+        ball.set_dofs_frictionloss([[np.nan, np.nan, np.nan], [0.0, 0.0, 0.0]])
     with pytest.raises(gs.GenesisException, match="SPHERICAL"):
-        ball.set_dofs_frictionloss([1.0, 2.0, 1.0])
+        ball.set_dofs_frictionloss([[1.0, 2.0, 1.0], [0.0, 0.0, 0.0]])
     scene.destroy()

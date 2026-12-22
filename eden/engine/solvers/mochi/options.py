@@ -132,9 +132,6 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     max_contact_pairs_per_env : int, optional
         Capacity of the list of (link, collider geom) pairs whose bounding boxes overlap within a substep. If None, the
         number of possible pairs. Defaults to None.
-    max_friction_anchors_per_sample : int, optional
-        Maximum number of simultaneous rigid collider geoms for which a single contact sample retains an elasto-plastic
-        friction anchor. Exceeding it halts the simulation with an error naming this option. Defaults to 4.
     broadphase_margin : float, optional
         Absolute padding of the per-step conservative bounding boxes in meters. Defaults to 0.01.
     spatial_hash_bins_per_item : int, optional
@@ -196,11 +193,6 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         violation but stiffen the Newton system. Defaults to 1e4 (the original engine defaults to 100).
     joint_limit_damping : float, optional
         Damping in N*s/m (N*m*s/rad) of the joint limit penalty, resisting the velocity of the violation. Defaults to 0.
-    joint_friction_presliding_displacement : float, optional
-        Presliding displacement in meters (prismatic) or radians (revolute, spherical) of elasto-plastic dry joint
-        friction (`frictionloss`): below it dry friction ramps smoothly and elastically from zero to `frictionloss`
-        so a held joint carries loads below `frictionloss` without creep; beyond it the joint slides and its anchor
-        follows by radial return. Defaults to 1e-4.
     batch_links_info : bool, optional
         Whether to batch link info. Defaults to False.
     batch_joints_info : bool, optional
@@ -256,6 +248,10 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     equality_damping: NonNegativeFloat = 0.0
     max_contact_pairs_per_env: PositiveInt | None = None
     max_friction_anchors_per_sample: PositiveInt = 4
+    """Maximum number of simultaneous rigid collider geoms for which a single contact sample retains an elasto-plastic
+    friction anchor. Exceeding it halts the simulation with an error naming this option. Defaults to 4.
+    """
+
     spatial_hash_bins_per_item: PositiveInt = 2
     max_soft_hits_per_sample: PositiveInt = 2
     max_deformable_collider_hits_per_query: PositiveInt = 2
@@ -271,6 +267,12 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     joint_limit_stiffness: PositiveFloat = 1e4
     joint_limit_damping: NonNegativeFloat = 0.0
     joint_friction_presliding_displacement: PositiveFloat = 1e-4
+    """Presliding displacement in meters (prismatic) or radians (revolute, spherical) of elasto-plastic dry joint
+    friction (`frictionloss`): below it dry friction ramps smoothly and elastically from zero to `frictionloss`
+    so a held joint carries loads below `frictionloss` without creep; beyond it the joint slides and its anchor
+    follows by radial return. Defaults to 1e-4.
+    """
+
     batch_links_info: StrictBool = False
     batch_joints_info: StrictBool = False
     batch_dofs_info: StrictBool = False

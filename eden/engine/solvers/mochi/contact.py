@@ -560,7 +560,7 @@ def func_contact_eval_sample(
                 )
                 if is_static_b:
                     presliding = mochi_info.geoms.presliding_displacement[i_ga]
-                anchor_offset = func_lookup_anchor(
+                _, anchor_offset = func_lookup_anchor(
                     contact_state.anchor_geom,
                     contact_state.anchor_point,
                     i_s,
@@ -1408,7 +1408,7 @@ def func_update_friction_anchors(
                             mochi_state.geoms_pos_stage_start[i_gb, i_b],
                             mochi_state.geoms_quat_stage_start[i_gb, i_b],
                         )
-                        old_offset = func_lookup_anchor(
+                        has_anchor, old_offset = func_lookup_anchor(
                             contact_state.anchor_geom,
                             contact_state.anchor_point,
                             i_s,
@@ -1423,7 +1423,10 @@ def func_update_friction_anchors(
                         )
                         if is_static_b:
                             presliding = mochi_info.geoms.presliding_displacement[i_ga]
-                        new_point = anchor_radial_return(pos_geom, pos_geom_start, old_offset, normal, presliding)
+                        d_start = d - grad.dot(pos_geom - pos_geom_start)
+                        new_point = pos_geom
+                        if has_anchor or qd.static(mochi_config.implicit_normal_force_for_dissipation) or d_start < thr:
+                            new_point = anchor_radial_return(pos_geom, pos_geom_start, old_offset, normal, presliding)
                         slot = qd.atomic_add(contact_state.next_anchor_count[i_s, i_b], 1)
                         if slot < max_anchors:
                             contact_state.next_anchor_geom[i_s, slot, i_b] = i_gb
