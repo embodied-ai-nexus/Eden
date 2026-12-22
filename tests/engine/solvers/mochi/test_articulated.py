@@ -440,6 +440,15 @@ def test_articulated_self_contact_defaults_and_overrides(tmp_path, show_viewer):
     enabled = qd_to_numpy(solver.mochi_info.links_pair_enabled)
     assert enabled[0, 1] and enabled[1, 0] and np.count_nonzero(enabled) == 2
 
+    # Both broader switches gate the override without erasing it.
+    solver.enable_entity_contact(body, body, False)
+    assert not qd_to_numpy(solver.mochi_info.links_pair_enabled).any()
+    solver.enable_layer_contact("default", "default", False)
+    solver.enable_entity_contact(body, body)
+    assert not qd_to_numpy(solver.mochi_info.links_pair_enabled).any()
+    solver.enable_layer_contact("default", "default")
+    assert np.array_equal(qd_to_numpy(solver.mochi_info.links_pair_enabled), enabled)
+
     # Case 3: shapeless middle link l1 bridges l0 and l2 -> (0, 2) disabled, (0, 3) enabled.
     urdf_shapeless = _chain_urdf(tmp_path / "chain_shapeless.urdf", shapeless_links=(1,))
     scene_s = _mochi_scene(show_viewer, 0.01)

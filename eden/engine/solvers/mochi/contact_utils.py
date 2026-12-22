@@ -146,21 +146,24 @@ def collision_response(
         f_n = fade * penalty_force_norm(d_stage_start, mask, k, thr, h)
 
     has_dissipation = mu > 0.0 or c_visc > 0.0 or c_ndamp > 0.0
+    normal = qd.Vector.zero(gs.qd_float, 3)
     if has_dissipation and f_n > 0.0:
-        normal = qd.Vector.zero(gs.qd_float, 3)
+        # A collapsed sample or a flat distance field can leave the preferred normal undefined.
+        primary, fallback = grad, -n_colliding
+        if qd.static(not mochi_config.friction_with_collider_normal):
+            primary, fallback = -n_colliding, grad
         norm_thresh = 100.0 * eps
-        if qd.static(mochi_config.friction_with_collider_normal):
-            grad_norm = grad.norm()
-            if grad_norm >= norm_thresh:
-                normal = grad / grad_norm
-            else:
-                n_norm = n_colliding.norm()
-                if n_norm >= norm_thresh:
-                    normal = -n_colliding / n_norm
+        length = primary.norm()
+        if length < norm_thresh:
+            primary = fallback
+            length = primary.norm()
+        if length >= norm_thresh:
+            normal = primary / length
         else:
-            n_norm = n_colliding.norm()
-            if n_norm >= norm_thresh:
-                normal = -n_colliding / n_norm
+            # Without a contact plane even pure normal motion would count as slip.
+            f_n = gs.qd_float(0.0)
+
+    if has_dissipation and f_n > 0.0:
         p_rel_n_scalar = p_rel.dot(normal)
         p_rel_n = p_rel_n_scalar * normal
         p_rel_t = p_rel - p_rel_n

@@ -45,10 +45,6 @@ class MochiRigid(Base["RigidEntity"], RigidMaterial):
         Minimum resolution of the SDF grid. Must be at least 16. Default is 32.
     sdf_max_res : int, optional
         Maximum resolution of the SDF grid. Must be >= sdf_min_res. Default is 128.
-    self_contact : bool, optional
-        Whether links of this articulated entity collide with each other by default. Adjacent links, links joined only
-        through fixed joints or shapeless links, loop-closure pairs and MJCF contact exclusions stay disabled by
-        default and can be overridden with `enable_link_contact`. Default is True.
     """
 
     rho: PositiveFloat = 1000.0
@@ -56,6 +52,9 @@ class MochiRigid(Base["RigidEntity"], RigidMaterial):
     needs_coup: StrictBool = False
     sdf_cell_size: PositiveFloat = 2.5e-3
     self_contact: StrictBool = True
+    """Whether links of this articulated entity collide with each other by default. Adjacent links, links joined only
+    through fixed joints or shapeless links, loop-closure pairs and MJCF contact exclusions stay disabled by
+    default and can be overridden with `enable_link_contact`. Default is True."""
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)

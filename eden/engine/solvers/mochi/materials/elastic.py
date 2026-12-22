@@ -43,7 +43,7 @@ class Elastic(Base["MochiSoftEntity"]):
     collider_type : str, optional
         Whether other bodies' sample points collide against this body: "sdf" (and "auto") builds a signed distance
         field of the rest shape that is queried through the deformed tetrahedra (contact only registers for points
-        inside the body, the activation threshold is zero), "none" makes the body collide only through its own samples.
+        inside the body, with the threshold capped at zero). "none" uses only the body’s own samples.
         Default is "auto".
     """
 

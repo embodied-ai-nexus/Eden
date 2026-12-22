@@ -1908,9 +1908,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         links = self.links
         links_layer = np.array([self._layers.index(link.entity.material.contact_layer) for link in links], dtype=int)
         links_entity = np.array([link.entity.idx_local for link in links], dtype=int)
-        enabled = self._layers_pair_enabled[links_layer[:, None], links_layer[None, :]]
-        enabled &= self._entities_pair_enabled[links_entity[:, None], links_entity[None, :]]
-        np.fill_diagonal(enabled, False)
+        enabled = np.ones((len(links), len(links)), dtype=bool)
         for entity in self._entities:
             s, e = entity.link_start, entity.link_end
             if not entity.material.self_contact:
@@ -1922,6 +1920,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         for (i_a, i_b), is_enabled in self._link_pair_overrides.items():
             enabled[i_a, i_b] = is_enabled
             enabled[i_b, i_a] = is_enabled
+        # Link overrides replace self-contact defaults only while both broader filters allow contact.
+        enabled &= self._layers_pair_enabled[links_layer[:, None], links_layer[None, :]]
+        enabled &= self._entities_pair_enabled[links_entity[:, None], links_entity[None, :]]
         np.fill_diagonal(enabled, False)
         return enabled
 
@@ -3266,10 +3267,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         geoms_idx = np.concatenate(
             [np.arange(links[i_l].geom_start, links[i_l].geom_end) for i_l in links_idx], dtype=gs.np_int
         )
+        # Validate the whole update before touching device fields, including per-geom arrays.
+        updates = {}
         for name, value in params.items():
             if value is None:
                 continue
-            field = self.mochi_info.geoms.__getattribute__(name)
+            values = np.asarray(value)
+            for item in values.flat:
+                mochi_materials.Rigid.model_validate({name: item})
+            updates[name] = np.broadcast_to(values, geoms_idx.shape)
+        for name, value in updates.items():
+            field = getattr(self.mochi_info.geoms, name)
             # A copy: genesis-world 1.5 hands out its zero-copy numpy views read-only; the array is written back whole
             values = qd_to_numpy(field, copy=True)
             values[geoms_idx] = value
@@ -3379,7 +3387,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def enable_link_contact(self, link_a, link_b, is_enabled: bool = True):
-        """Override contact symmetrically for two rigid links of this solver or their global indices."""
+        """Override contact for two rigid links or their global indices, subject to layer and entity filters."""
         i_a = self._contact_link_index(link_a)
         i_b = self._contact_link_index(link_b)
         if i_a == i_b:

@@ -629,6 +629,40 @@ def test_dissipation_normal_is_normalized_when_using_colliding_normal():
 
 
 @pytest.mark.precision("64")
+def test_degenerate_sample_uses_collider_normal_for_dissipation():
+    """Normal motion produces no tangential friction even when the sample triangle collapses."""
+    point = np.array([[0.0, 0.0, -0.002]])
+    start = np.array([[0.0, 0.0, -0.001]])
+    normal = np.array([0.0, 0.0, 1.0])
+    config = make_config(friction_with_collider_normal=False, fade_friction=False)
+    params = (1e9, 5e-3, 1e-3, 0.5, 1e-3, 100.0, 50.0, 1.0, 0.0)
+
+    def response(sample_normal):
+        return plane_collision_response(point, start, normal, sample_normal, params, 0.01, config)
+
+    for actual, expected in zip(response(np.zeros(3)), response(-normal)):
+        assert_allclose(actual, expected, tol=0.0)
+
+
+@pytest.mark.precision("64")
+def test_rigid_contact_update_validates_before_writing(show_viewer):
+    from genesis.utils.misc import qd_to_numpy
+
+    scene = _mochi_scene(show_viewer, 0.01)
+    body = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=mochi_materials.Rigid())
+    scene.build()
+    geoms = scene.mochi_solver.mochi_info.geoms
+    body.set_contact_params(friction=0.25, alignment_smoothing_fraction=0.0)
+    for invalid in (-0.1, 3.0, np.nan):
+        with pytest.raises(gs.GenesisException, match="alignment_smoothing_fraction"):
+            body.set_contact_params(friction=0.75, alignment_smoothing_fraction=invalid)
+    assert qd_to_numpy(geoms.friction)[0] == 0.25
+    assert qd_to_numpy(geoms.alignment_smoothing_fraction)[0] == 0.0
+    body.set_contact_params(alignment_smoothing_fraction=1.0)
+    assert qd_to_numpy(geoms.alignment_smoothing_fraction)[0] == 1.0
+
+
+@pytest.mark.precision("64")
 @pytest.mark.parametrize("collider_type", ["box", "sdf"])
 def test_negative_penalty_threshold_does_not_erode_aabb(collider_type, show_viewer):
     """Negative penalty_threshold delays contact activation to penetration without shrinking broadphase AABBs."""
@@ -649,9 +683,7 @@ def test_negative_penalty_threshold_does_not_erode_aabb(collider_type, show_view
     )
     soft_cube = scene.add_entity(
         gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.25, 0.0, 0.3), maxvolume=0.0005, nobisect=False),
-        material=mochi_materials.Elastic(
-            E=1e5, nu=0.4, rho=1000.0, penalty_coefficient=1e7, penalty_threshold=thr
-        ),
+        material=mochi_materials.Elastic(E=1e5, nu=0.4, rho=1000.0, penalty_coefficient=1e7, penalty_threshold=thr),
     )
     scene.build()
     for _ in range(120):

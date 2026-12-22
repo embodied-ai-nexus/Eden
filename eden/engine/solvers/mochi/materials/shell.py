@@ -41,13 +41,6 @@ class Shell(Base["MochiSoftEntity"]):
         Mass-proportional damping coefficient in 1/s. Default is 0.
     stiffness_damping : float, optional
         Stiffness-proportional (Rayleigh) damping coefficient in s. Default is 0.
-    membrane_collapse_barrier_scale : float, optional
-        Dimensionless scale of the membrane collapse barrier `k * max(tr(C^-1) - 2, 0)^3` with stiffness
-        `k = 2 * membrane_collapse_barrier_scale * membrane_mu`, guarding against element collapse under strong
-        in-plane compression. Set to 0 to disable. Default is 1e-3.
-    membrane_strain_stiffening_scale : float, optional
-        Dimensionless scale of the tension-only membrane strain stiffening `k * sum_i max(eps_i, 0)^3` with stiffness
-        `k = membrane_strain_stiffening_scale * membrane_mu`. Set to 0 to disable. Default is 0.
     friction, penalty_coefficient, penalty_smoothing_half_distance, penalty_threshold, friction_falloff_vel,
     viscous_friction, normal_viscous_damping, max_alignment_normals, has_gravity, contact_layer : optional
         Contact parameters, see `Base`.
@@ -81,7 +74,12 @@ class Shell(Base["MochiSoftEntity"]):
     mass_damping: NonNegativeFloat = 0.0
     stiffness_damping: NonNegativeFloat = 0.0
     membrane_collapse_barrier_scale: NonNegativeFloat = 1e-3
+    """Dimensionless scale of the membrane collapse barrier `k * max(tr(C^-1) - 2, 0)^3` with stiffness
+    `k = 2 * membrane_collapse_barrier_scale * membrane_mu`, guarding against element collapse under strong
+    in-plane compression. Set to 0 to disable. Default is 1e-3."""
     membrane_strain_stiffening_scale: NonNegativeFloat = 0.0
+    """Dimensionless scale of the tension-only membrane strain stiffening `k * sum_i max(eps_i, 0)^3` with stiffness
+    `k = membrane_strain_stiffening_scale * membrane_mu`. Set to 0 to disable. Default is 0."""
     collider_type: ShellColliderType = "auto"
     collider_radius: PositiveFloat = 1e-2
     self_contact: StrictBool = False

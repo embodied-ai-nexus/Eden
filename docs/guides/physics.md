@@ -389,6 +389,7 @@ the contact parameters of a built entity with its `set_contact_params(...)`.
 
 For self-contact, fixed joints and welds form a single body. The solver skips shapeless bodies when determining
 adjacency. Pass links from the same solver or their global indices to `enable_link_contact`.
+Disabling either the layer pair or the entity pair suspends link overrides. Re-enabling both restores them.
 A tetrahedral solid collider only detects samples inside its volume. Positive thresholds stop at the surface,
 and negative thresholds delay activation by the specified depth in the rest shape.
 

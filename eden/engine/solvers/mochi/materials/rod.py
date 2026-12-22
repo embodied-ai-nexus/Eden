@@ -45,10 +45,6 @@ class Rod(Base["MochiSoftEntity"]):
         Mass-proportional damping coefficient in 1/s. Default is 0.
     stiffness_damping : float, optional
         Stiffness-proportional (Rayleigh) damping coefficient in s. Default is 0.
-    axial_collapse_barrier_scale : float, optional
-        Dimensionless scale of the axial collapse barrier `k * max(lambda^-2 - 1, 0)^3` with stiffness
-        `k = axial_collapse_barrier_scale * axial_stiffness`, guarding against segment collapse under compression.
-        Set to 0 to disable. Default is 1e-3.
     friction, penalty_coefficient, penalty_smoothing_half_distance, penalty_threshold, friction_falloff_vel,
     viscous_friction, normal_viscous_damping, max_alignment_normals, has_gravity, contact_layer : optional
         Contact parameters, see `Base`.
@@ -79,6 +75,9 @@ class Rod(Base["MochiSoftEntity"]):
     mass_damping: NonNegativeFloat = 0.0
     stiffness_damping: NonNegativeFloat = 0.0
     axial_collapse_barrier_scale: NonNegativeFloat = 1e-3
+    """Dimensionless scale of the axial collapse barrier `k * max(lambda^-2 - 1, 0)^3` with stiffness
+    `k = axial_collapse_barrier_scale * axial_stiffness`, guarding against segment collapse under compression.
+    Set to 0 to disable. Default is 1e-3."""
     collider_type: RodColliderType = "auto"
     self_contact: StrictBool = False
     self_contact_exclusion_ratio: Annotated[ValidFloat, Field(gt=1.0)] = 1.5

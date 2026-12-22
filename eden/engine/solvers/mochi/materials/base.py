@@ -47,10 +47,6 @@ class Base[EntityT: "Entity"](Material[EntityT]):
         Cosine in [-1, 1] between the colliding surface normal and the collider gradient above which the contact is
         disabled, so that a body embedded past the far side of a thin collider can escape rather than being trapped.
         Default is 0.
-    alignment_smoothing_fraction : float, optional
-        Fraction in [0, 1] of the alignment range [-1, `max_alignment_normals`] over which the contact penalty fades
-        smoothly from 1 to 0 around `max_alignment_normals` (centered there, weight 1/2 at `max_alignment_normals`).
-        Set to 0 for an abrupt cutoff. Default is 0.1.
     has_gravity : bool, optional
         Whether gravity acts on this body. Default is True.
     contact_layer : str, optional
@@ -71,5 +67,8 @@ class Base[EntityT: "Entity"](Material[EntityT]):
     normal_viscous_damping: NonNegativeFloat = 0.0
     max_alignment_normals: Annotated[ValidFloat, Field(ge=-1.0, le=1.0)] = 0.0
     alignment_smoothing_fraction: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.1
+    """Fraction in [0, 1] of the alignment range [-1, `max_alignment_normals`] over which the contact penalty fades
+    smoothly from 1 to 0 around `max_alignment_normals` (centered there, weight 1/2 at `max_alignment_normals`).
+    Set to 0 for an abrupt cutoff. Default is 0.1."""
     has_gravity: StrictBool = True
     contact_layer: str = "default"
