@@ -1040,14 +1040,19 @@ def test_elasto_plastic_checkpoint_reset_and_three_kernel_parity(show_viewer):
     scene.destroy()
 
     # Post-build enabling of prefer_elasto_plastic_friction fails loudly when no entity enabled it at build,
-    # and invalid non-boolean inputs fail material validation rather than raising a NumPy TypeError.
+    # and invalid non-boolean inputs fail material validation rather than raising a NumPy TypeError or ValueError.
     scene_no_ep = create_mochi_scene(show_viewer=show_viewer)
     plane = scene_no_ep.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    soft_box = scene_no_ep.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 0.2), maxvolume=0.001, nobisect=False),
+        material=mochi_materials.Elastic(E=1e5),
+    )
     scene_no_ep.build()
-    with pytest.raises(gs.GenesisException, match="prefer_elasto_plastic_friction"):
-        plane.set_contact_params(prefer_elasto_plastic_friction=True)
-    with pytest.raises(gs.GenesisException, match="should be a valid boolean"):
-        plane.set_contact_params(prefer_elasto_plastic_friction="yes")
+    for ent in (plane, soft_box):
+        with pytest.raises(gs.GenesisException, match="prefer_elasto_plastic_friction"):
+            ent.set_contact_params(prefer_elasto_plastic_friction=True)
+        with pytest.raises(gs.GenesisException, match="should be a valid boolean"):
+            ent.set_contact_params(prefer_elasto_plastic_friction="yes")
     scene_no_ep.destroy()
 
 

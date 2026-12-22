@@ -3764,26 +3764,20 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "prefer_elasto_plastic_friction",
             "presliding_displacement",
         )
-        if params.get("prefer_elasto_plastic_friction") and not self._has_elasto_plastic_friction:
-            gs.raise_exception(
-                "Cannot enable `prefer_elasto_plastic_friction=True` after build when no entity enabled it at build "
-                "time (anchor buffers are allocated at build). Set `prefer_elasto_plastic_friction=True` on at least "
-                "one material before `scene.build()`."
-            )
-        updates = {}
-        values = []
-        for key in keys:
-            value = params.get(key)
-            if value is None:
-                value = getattr(material, key)
-            else:
-                updates[key] = value
-            values.append(float(value))
+        updates = {key: params[key] for key in keys if params.get(key) is not None}
+        updated_material = material
         if updates:
-            # Materials are frozen in Genesis 1.5.1 (#3859): validate an updated copy and rebind the entity's spec.
+            # Materials are frozen in Genesis 1.5.1 (#3859): validate an updated copy before mutating state.
             updated_material = type(material).model_validate({**material.model_dump(), **updates})
+            if updated_material.prefer_elasto_plastic_friction and not self._has_elasto_plastic_friction:
+                gs.raise_exception(
+                    "Cannot enable `prefer_elasto_plastic_friction=True` after build when no entity enabled it at "
+                    "build time (anchor buffers are allocated at build). Set `prefer_elasto_plastic_friction=True` on "
+                    "at least one material before `scene.build()`."
+                )
             entity._spec = entity._spec._held_copy(update={"material": updated_material})
             entity._desc.spec = entity._spec
+        values = [float(getattr(updated_material, key)) for key in keys]
         kernel_soft_set_entity_contact_params(
             entity.idx_in_solver, self._pc_hash_cell, np.array(values, dtype=gs.np_float), self.soft_info
         )
