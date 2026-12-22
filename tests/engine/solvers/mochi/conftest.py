@@ -20,6 +20,7 @@ from eden.engine.solvers.mochi.data import (
     INTEGRATOR,
     LINEAR_TOLERANCE,
     LINESEARCH,
+    PCG_STOPPING_NORM,
     MochiConfig,
 )
 
@@ -104,6 +105,7 @@ def make_config(**overrides):
         "friction_model": FRICTION_MODEL.C1,
         "linesearch_type": LINESEARCH.RESIDUAL_NORM,
         "linear_tolerance": LINEAR_TOLERANCE.CONSTANT,
+        "pcg_stopping_norm": PCG_STOPPING_NORM.PRECONDITIONED_RESIDUAL,
         "use_fitted_friction_hessian": True,
         "friction_with_collider_normal": True,
         "fade_friction": True,
@@ -157,7 +159,7 @@ def kernel_plane_collision_response(
         p_rel = p - p_start
         d_start = d - n.dot(p_rel)
         align_smooth = params[8] if params.shape[0] > 8 else gs.qd_float(0.0)
-        e, f, D, _ = collision_response(
+        e, f, D, _, _, _ = collision_response(
             d,
             n,
             n_colliding,

@@ -199,6 +199,7 @@ def func_zero_assembly(
         if func_is_env_active(i_b, mochi_state, skip_ls_done):
             if qd.static(assem_obj):
                 mochi_state.obj[i_b] = 0.0
+                mochi_state.non_pot_obj[i_b] = 0.0
             if qd.static(record):
                 hit_readback.n_hits_total[i_b] = 0
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -207,6 +208,8 @@ def func_zero_assembly(
         if func_is_env_active(i_b, mochi_state, skip_ls_done):
             if qd.static(assem_res):
                 mochi_state.res[i_d, i_b] = 0.0
+            if qd.static(assem_obj):
+                mochi_state.non_pot_res[i_d, i_b] = 0.0
             if assem_dres:
                 mochi_state.dofs_H_diag[i_d, i_b] = 0.0
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -215,6 +218,8 @@ def func_zero_assembly(
         if func_is_env_active(i_b, mochi_state, skip_ls_done):
             if qd.static(assem_res):
                 mochi_state.links_res[i_l, i_b] = qd.Vector.zero(gs.qd_float, 6)
+            if qd.static(assem_obj):
+                mochi_state.links_non_pot_res[i_l, i_b] = qd.Vector.zero(gs.qd_float, 6)
             if assem_dres:
                 mochi_state.H_diag[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 6, 6)
             if qd.static(record):
@@ -491,6 +496,8 @@ def func_contact_eval_sample(
     w_energy = gs.qd_float(0.0)
     w_force_geom = qd.Vector.zero(gs.qd_float, 3)
     w_D_geom = qd.Matrix.zero(gs.qd_float, 3, 3)
+    w_diss_energy = gs.qd_float(0.0)
+    w_diss_force_geom = qd.Vector.zero(gs.qd_float, 3)
     if is_hit:
         is_valid, d_query, grad_query = query_collider(
             i_gb, pos_geom, dyn_info.geoms, mochi_info.geoms, sdf_info, mochi_config
@@ -527,7 +534,7 @@ def func_contact_eval_sample(
         max_align = mochi_info.geoms.max_alignment_normals[i_gb]
         align_smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
 
-        energy, force_geom, dforce_geom, _ = collision_response(
+        energy, force_geom, dforce_geom, _, e_diss, f_diss_geom = collision_response(
             d,
             grad,
             normal_geom,
@@ -551,6 +558,8 @@ def func_contact_eval_sample(
         w_energy = w * energy
         w_force_geom = w * force_geom
         w_D_geom = -w * dforce_geom
+        w_diss_energy = w * e_diss
+        w_diss_force_geom = w * f_diss_geom
 
         if qd.static(record):
             R_g = gu.qd_quat_to_R(quat_g, EPS)
@@ -572,7 +581,7 @@ def func_contact_eval_sample(
             else:
                 qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
 
-    return is_hit, w_energy, w_force_geom, w_D_geom, pos_geom
+    return is_hit, w_energy, w_force_geom, w_D_geom, pos_geom, w_diss_energy, w_diss_force_geom
 
 
 @qd.func
@@ -590,6 +599,7 @@ def func_contact_eval(
     hit_readback: MochiHitReadback,
     rigid_config: qd.template(),
     mochi_config: qd.template(),
+    assem_obj: qd.template(),
     assem_dres,
     skip_ls_done,
     record: qd.template(),
@@ -624,6 +634,9 @@ def func_contact_eval(
         sum_energy = gs.qd_float(0.0)
         sum_f = qd.Vector.zero(gs.qd_float, 3)
         sum_q = qd.Vector.zero(gs.qd_float, 3)
+        sum_diss_energy = gs.qd_float(0.0)
+        sum_diss_f = qd.Vector.zero(gs.qd_float, 3)
+        sum_diss_q = qd.Vector.zero(gs.qd_float, 3)
         sum_D = qd.Matrix.zero(gs.qd_float, 3, 3)
         sum_SD = qd.Matrix.zero(gs.qd_float, 3, 3)
         sum_SDS = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -653,25 +666,27 @@ def func_contact_eval(
                 if mochi_info.samples.tree_is_leaf[i_node] != 0:
                     i_s_start = mochi_info.samples.tree_first[i_node]
                     for i_s in range(i_s_start, i_s_start + mochi_info.samples.tree_count[i_node]):
-                        is_hit, w_energy, w_force_geom, w_D_geom, pos_geom = func_contact_eval_sample(
-                            i_p,
-                            i_s,
-                            i_b,
-                            i_la,
-                            i_lb,
-                            i_gb,
-                            dyn_state,
-                            dyn_info,
-                            sdf_info,
-                            mochi_info,
-                            mochi_state,
-                            contact_state,
-                            hit_readback,
-                            rigid_config,
-                            mochi_config,
-                            assem_dres,
-                            record,
-                            errno,
+                        is_hit, w_energy, w_force_geom, w_D_geom, pos_geom, w_diss_energy, w_diss_f = (
+                            func_contact_eval_sample(
+                                i_p,
+                                i_s,
+                                i_b,
+                                i_la,
+                                i_lb,
+                                i_gb,
+                                dyn_state,
+                                dyn_info,
+                                sdf_info,
+                                mochi_info,
+                                mochi_state,
+                                contact_state,
+                                hit_readback,
+                                rigid_config,
+                                mochi_config,
+                                assem_dres,
+                                record,
+                                errno,
+                            )
                         )
                         if is_hit:
                             r_b = pos_geom - origin_b_geom
@@ -679,6 +694,10 @@ def func_contact_eval(
                             sum_energy += w_energy
                             sum_f += w_force_geom
                             sum_q += r_b.cross(w_force_geom)
+                            if qd.static(assem_obj):
+                                sum_diss_energy += w_diss_energy
+                                sum_diss_f += w_diss_f
+                                sum_diss_q += r_b.cross(w_diss_f)
                             # The Hessian sums are read by kernel_pairs_to_blocks under the same flag: the line search
                             # re-evaluates contact for the residual alone.
                             if assem_dres:
@@ -693,6 +712,21 @@ def func_contact_eval(
         contact_state.acc_obj[i_p, i_b] = sum_energy
         contact_state.acc_f[i_p, i_b] = R_g @ sum_f
         contact_state.acc_q[i_p, i_b] = R_g @ sum_q
+        if qd.static(assem_obj):  # noqa: SIM102
+            if n_hits > 0:
+                qd.atomic_add(mochi_state.non_pot_obj[i_b], sum_diss_energy)
+                F_diss = R_g @ sum_diss_f
+                Q_diss = R_g @ sum_diss_q
+                if mochi_info.links.is_dynamic[i_la]:
+                    c_ab = dyn_state.links.pos[i_la, i_b] - dyn_state.links.pos[i_lb, i_b]
+                    torque_a_diss = Q_diss - c_ab.cross(F_diss)
+                    for k in qd.static(range(3)):
+                        qd.atomic_add(mochi_state.links_non_pot_res[i_la, i_b][k], -F_diss[k])
+                        qd.atomic_add(mochi_state.links_non_pot_res[i_la, i_b][3 + k], -torque_a_diss[k])
+                if mochi_info.links.is_dynamic[i_lb]:
+                    for k in qd.static(range(3)):
+                        qd.atomic_add(mochi_state.links_non_pot_res[i_lb, i_b][k], F_diss[k])
+                        qd.atomic_add(mochi_state.links_non_pot_res[i_lb, i_b][3 + k], Q_diss[k])
         if assem_dres:
             contact_state.acc_D[i_p, i_b] = func_mat3_to_sym6(R_g @ sum_D @ R_g.transpose())
             contact_state.acc_SD[i_p, i_b] = R_g @ sum_SD @ R_g.transpose()
@@ -710,6 +744,7 @@ def kernel_contact_eval(
     hit_readback: MochiHitReadback,
     rigid_config: qd.template(),
     mochi_config: qd.template(),
+    assem_obj: qd.template(),
     assem_dres: qd.i32,
     skip_ls_done: qd.i32,
     record: qd.template(),
@@ -729,6 +764,7 @@ def kernel_contact_eval(
         hit_readback,
         rigid_config,
         mochi_config,
+        assem_obj,
         assem_dres,
         skip_ls_done,
         record,

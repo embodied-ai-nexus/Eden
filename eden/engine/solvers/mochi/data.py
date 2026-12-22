@@ -71,11 +71,26 @@ class LINESEARCH(IntEnum):
     NONE = 0
     RESIDUAL_NORM = 1
     ARMIJO = 2
+    WOLFE_WEAK = 3
+    WOLFE_STRONG = 4
+
+
+def linesearch_uses_merit(linesearch_type: int) -> bool:
+    return linesearch_type in (LINESEARCH.ARMIJO, LINESEARCH.WOLFE_WEAK, LINESEARCH.WOLFE_STRONG)
+
+
+def linesearch_is_wolfe(linesearch_type: int) -> bool:
+    return linesearch_type in (LINESEARCH.WOLFE_WEAK, LINESEARCH.WOLFE_STRONG)
 
 
 class LINEAR_TOLERANCE(IntEnum):
     CONSTANT = 0
     ADAPTIVE = 1
+
+
+class PCG_STOPPING_NORM(IntEnum):
+    PRECONDITIONED_RESIDUAL = 0
+    RESIDUAL_PER_ACTOR_WEIGHTED = 1
 
 
 class SOLVE_STATUS(IntEnum):
@@ -106,6 +121,7 @@ class MochiConfig(Config):
     friction_model: int
     linesearch_type: int
     linear_tolerance: int
+    pcg_stopping_norm: int
     use_fitted_friction_hessian: bool
     friction_with_collider_normal: bool
     fade_friction: bool
@@ -288,6 +304,7 @@ class MochiInfo:
     explosion_rel_tol: qd.Tensor
     linesearch_alpha: qd.Tensor
     linesearch_wolfe1: qd.Tensor
+    linesearch_wolfe2: qd.Tensor
     pcg_rel_tol: qd.Tensor
     pcg_abs_tol: qd.Tensor
     n_newton_iterations: qd.Tensor
@@ -319,6 +336,7 @@ def get_mochi_info(solver):
         explosion_rel_tol=_scalar(gs.qd_float, options.explosion_rel_tol),
         linesearch_alpha=_scalar(gs.qd_float, options.linesearch_alpha),
         linesearch_wolfe1=_scalar(gs.qd_float, options.linesearch_wolfe1),
+        linesearch_wolfe2=_scalar(gs.qd_float, options.linesearch_wolfe2),
         pcg_rel_tol=_scalar(gs.qd_float, options.pcg_rel_tol),
         pcg_abs_tol=_scalar(gs.qd_float, options.pcg_abs_tol),
         n_newton_iterations=_scalar(gs.qd_int, options.n_newton_iterations),
@@ -368,6 +386,8 @@ class MochiIslandState:
     # environment converges when every one of its entities does, as in mochi.
     nodes_res_w_sq: qd.Tensor
     nodes_res_norm0_w: qd.Tensor
+    # Per-actor scaling factors for PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED (previous iteration's scales).
+    nodes_pcg_scale: qd.Tensor
     # Sleeping (allocated only when enabled): consecutive steps at rest of every node, whether it sleeps, whether it
     # moved too fast or is actuated this step, and whether an island holds an awake node (scratch of the island-wise
     # decisions, indexed by island).
@@ -382,6 +402,7 @@ def get_mochi_island_state(solver, links_node, dofs_node):
     n_nodes_ = max(1, len(solver._entities) + len(solver._soft_entities))
     n_dofs_ = solver.n_dofs_total_
     use_sleeping = solver._options.use_sleeping
+    use_actor_pcg_norm = solver._options.pcg_stopping_norm == "residual_per_actor_weighted"
     state = MochiIslandState(
         links_node=V(dtype=gs.qd_int, shape=(solver.n_links_,)),
         dofs_node=V(dtype=gs.qd_int, shape=(n_dofs_,)),
@@ -396,6 +417,7 @@ def get_mochi_island_state(solver, links_node, dofs_node):
         uses_dense=V(dtype=gs.qd_bool, shape=(_B,)),
         nodes_res_w_sq=V(dtype=gs.qd_float, shape=(n_nodes_, _B)),
         nodes_res_norm0_w=V(dtype=gs.qd_float, shape=(n_nodes_, _B)),
+        nodes_pcg_scale=V(dtype=gs.qd_float, shape=(n_nodes_, _B) if use_actor_pcg_norm else (1, 1)),
         nodes_rest_steps=V(dtype=gs.qd_int, shape=_state_shape(use_sleeping, n_nodes_, _B)),
         nodes_is_asleep=V(dtype=gs.qd_bool, shape=_state_shape(use_sleeping, n_nodes_, _B)),
         nodes_is_restless=V(dtype=gs.qd_bool, shape=(n_nodes_, _B) if use_sleeping else (1, 1)),
@@ -451,6 +473,10 @@ class MochiState:
     # to the residual and to the diagonal of the projected Hessian directly.
     links_res: qd.Tensor
     res: qd.Tensor
+    # Non-potential terms' link-space and DOF-space residuals and energy (contact dissipation, Newton-Euler inertia),
+    # used by merit-based line searches to replace approximate non-potential energy with trapezoidal work along -dx.
+    links_non_pot_res: qd.Tensor
+    non_pot_res: qd.Tensor
     dx: qd.Tensor
     conv_w: qd.Tensor
     dofs_H_diag: qd.Tensor
@@ -480,16 +506,29 @@ class MochiState:
     res_w_sq: qd.Tensor
     res_norm0: qd.Tensor
     ls_alpha: qd.Tensor
+    ls_alpha_min: qd.Tensor
+    ls_alpha_max: qd.Tensor
+    ls_accept_next: qd.Tensor
     ls_ref_norm_sq: qd.Tensor
     ls_is_done: qd.Tensor
     ls_slope: qd.Tensor
+    ls_trial_slope: qd.Tensor
+    ls_non_pot_obj_ref: qd.Tensor
+    ls_non_pot_slope_ref: qd.Tensor
+    ls_trial_non_pot_slope: qd.Tensor
+    ls_dx_norm_sq: qd.Tensor
+    ls_x_norm_sq: qd.Tensor
     obj: qd.Tensor
     obj_ref: qd.Tensor
+    non_pot_obj: qd.Tensor
     # Residual norm of the previous Newton iterate, driving the adaptive linear tolerance.
     res_norm_prev: qd.Tensor
     # Preconditioned conjugate gradient scratch. The stopping criterion monitors the preconditioned residual
-    # z = M^-1 r, whose squared norm starts at pcg_zTz0; pcg_rTz_cross holds r_new . z_old for the Polak-Ribiere beta.
+    # z = M^-1 r (or per-actor weighted residual r when PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED), whose squared
+    # norm starts at pcg_zTz0; pcg_rTz_cross holds r_new . z_old for the Polak-Ribiere beta.
     pcg_rel_tol: qd.Tensor
+    pcg_abs_tol_eff: qd.Tensor
+    pcg_res_w: qd.Tensor
     pcg_diag: qd.Tensor
     pcg_r: qd.Tensor
     pcg_z: qd.Tensor
@@ -514,6 +553,8 @@ def get_mochi_state(solver, max_pairs, has_dense):
     # Rigid degrees of freedom of the kinematic tree, then 3 per vertex of the deformable bodies.
     n_dofs_rigid_, n_dofs_ = solver.n_dofs_, solver.n_dofs_total_
     H_dense_shape = (_B, n_dofs_, n_dofs_) if has_dense else ()
+    uses_merit = solver._options.linesearch_type in ("armijo", "wolfe_weak", "wolfe_strong")
+    use_actor_pcg_norm = solver._options.pcg_stopping_norm == "residual_per_actor_weighted"
     return MochiState(
         qpos_prev=V(dtype=gs.qd_float, shape=(N_HISTORY, n_qs_, _B)),
         dofs_vel_prev=V(dtype=gs.qd_float, shape=(N_HISTORY, n_dofs_rigid_, _B)),
@@ -539,6 +580,8 @@ def get_mochi_state(solver, max_pairs, has_dense):
         dt_stage=V(dtype=gs.qd_float, shape=(_B,)),
         links_res=V(dtype=gs.qd_vec6, shape=(n_links_, _B)),
         res=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
+        links_non_pot_res=V(dtype=gs.qd_vec6, shape=(n_links_, _B) if uses_merit else (1, 1)),
+        non_pot_res=V(dtype=gs.qd_float, shape=(n_dofs_, _B) if uses_merit else (1, 1)),
         dx=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
         conv_w=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
         dofs_H_diag=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
@@ -565,13 +608,25 @@ def get_mochi_state(solver, max_pairs, has_dense):
         res_w_sq=V(dtype=gs.qd_float, shape=(_B,)),
         res_norm0=V(dtype=gs.qd_float, shape=(_B,)),
         ls_alpha=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_alpha_min=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_alpha_max=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_accept_next=V(dtype=gs.qd_bool, shape=(_B,)),
         ls_ref_norm_sq=V(dtype=gs.qd_float, shape=(_B,)),
         ls_is_done=V(dtype=gs.qd_bool, shape=(_B,)),
         ls_slope=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_trial_slope=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_non_pot_obj_ref=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_non_pot_slope_ref=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_trial_non_pot_slope=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_dx_norm_sq=V(dtype=gs.qd_float, shape=(_B,)),
+        ls_x_norm_sq=V(dtype=gs.qd_float, shape=(_B,)),
         obj=V(dtype=gs.qd_float, shape=(_B,)),
         obj_ref=V(dtype=gs.qd_float, shape=(_B,)),
+        non_pot_obj=V(dtype=gs.qd_float, shape=(_B,)),
         res_norm_prev=V(dtype=gs.qd_float, shape=(_B,)),
         pcg_rel_tol=V(dtype=gs.qd_float, shape=(_B,)),
+        pcg_abs_tol_eff=V(dtype=gs.qd_float, shape=(_B,)),
+        pcg_res_w=V(dtype=gs.qd_float, shape=(n_dofs_, _B) if use_actor_pcg_norm else (1, 1)),
         pcg_diag=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
         pcg_r=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
         pcg_z=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),

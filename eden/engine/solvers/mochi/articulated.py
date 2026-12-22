@@ -131,9 +131,10 @@ def func_project_links_residual(
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     rigid_config: qd.template(),
+    assem_obj: qd.template(),
     skip_ls_done,
 ):
-    """Res += J_l^T links_res_l for every moving link."""
+    """Res += J_l^T links_res_l for every moving link (and non_pot_res += J_l^T links_non_pot_res_l under merit)."""
     n_links = dyn_state.links.pos.shape[0]
     _B = dyn_state.links.pos.shape[1]
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -144,6 +145,16 @@ def func_project_links_residual(
         func_jacobian_transpose_add(
             i_l, i_b, mochi_state.links_res[i_l, i_b], mochi_state.res, dyn_state, dyn_info, rigid_config
         )
+        if qd.static(assem_obj):
+            func_jacobian_transpose_add(
+                i_l,
+                i_b,
+                mochi_state.links_non_pot_res[i_l, i_b],
+                mochi_state.non_pot_res,
+                dyn_state,
+                dyn_info,
+                rigid_config,
+            )
 
 
 @qd.kernel
@@ -153,6 +164,7 @@ def kernel_project_links_residual(
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     rigid_config: qd.template(),
+    assem_obj: qd.template(),
     skip_ls_done: qd.i32,
 ):
     func_project_links_residual(
@@ -165,6 +177,7 @@ def kernel_project_links_residual(
         mochi_info,
         mochi_state,
         rigid_config,
+        assem_obj,
         skip_ls_done,
     )
 
@@ -290,6 +303,15 @@ def func_assemble_joints(
                 force = dyn_state.dofs.ctrl_force[i_d, i_b]
                 energy -= force * dq
                 grad -= force
+                # External torque on SO(3) (rotational DOFs of free/spherical joints) has no global potential; report
+                # it as a non-potential term so merit-based line searches integrate its work along the step.
+                if qd.static(assem_obj):
+                    is_rot_torque = (joint_type == gs.JOINT_TYPE.SPHERICAL) or (
+                        joint_type == gs.JOINT_TYPE.FREE and i_d_ >= 3
+                    )
+                    if is_rot_torque:
+                        qd.atomic_add(mochi_state.non_pot_obj[i_b], -force * dq)
+                        mochi_state.non_pot_res[i_d, i_b] -= force
 
             if qd.static(assem_obj):
                 qd.atomic_add(mochi_state.obj[i_b], energy)
@@ -363,16 +385,17 @@ def func_update_conv_weights(
             continue
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         mass = mochi_info.links.mass[i_l]
-        R_c = gu.qd_quat_to_R(dyn_state.links.quat[i_l, i_b], EPS) @ gu.qd_quat_to_R(
-            dyn_info.links.inertial_quat[I_l], EPS
-        )
+        R = gu.qd_quat_to_R(dyn_state.links.quat[i_l, i_b], EPS)
+        r_c = R @ dyn_info.links.inertial_pos[I_l]
+        R_c = R @ gu.qd_quat_to_R(dyn_info.links.inertial_quat[I_l], EPS)
         I_w = R_c @ mochi_info.links.inertia[i_l] @ R_c.transpose()
         i_a = i_l
         while i_a != -1:
             I_a = [i_a, i_b] if qd.static(rigid_config.batch_links_info) else i_a
             for i_d in range(dyn_info.links.dof_start[I_a], dyn_info.links.dof_end[I_a]):
                 vel, ang = func_link_dof_jacobian(i_l, i_d, i_b, dyn_state)
-                qd.atomic_add(mochi_state.conv_w[i_d, i_b], mass * vel.norm_sqr() + ang.dot(I_w @ ang))
+                vel_c = vel + ang.cross(r_c)
+                qd.atomic_add(mochi_state.conv_w[i_d, i_b], mass * vel_c.norm_sqr() + ang.dot(I_w @ ang))
             i_a = dyn_info.links.parent_idx[I_a]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -386,7 +409,16 @@ def func_update_conv_weights(
         w = gs.qd_float(1.0)
         if generalized_mass > 0.0 and entity_mass > 0.0:
             a_ref = qd.max(1.0, mochi_info.gravity[i_b].norm())
-            w = 1.0 / (a_ref * a_ref * entity_mass * generalized_mass)
+            # Joint armature D shares the residual with the links' generalized inertia M_ii, so only the fraction
+            # g = M_ii / (M_ii + D) accelerates the links (SuperDex v1.2.0: scales weight by g^2 to avoid over-solving
+            # high-armature joints).
+            link_fraction = gs.qd_float(1.0)
+            if i_d < dyn_info.dofs.armature.shape[0]:
+                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                armature = dyn_info.dofs.armature[I_d]
+                if armature > 0.0:
+                    link_fraction = generalized_mass / (generalized_mass + armature)
+            w = (link_fraction * link_fraction) / (a_ref * a_ref * entity_mass * generalized_mass)
         mochi_state.conv_w[i_d, i_b] = w
 
 

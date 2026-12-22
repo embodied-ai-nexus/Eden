@@ -32,7 +32,6 @@ from eden.engine.solvers.mochi.contact import (
     func_zero_assembly,
 )
 from eden.engine.solvers.mochi.data import (
-    LINESEARCH,
     MochiContactState,
     MochiHitReadback,
     MochiInfo,
@@ -40,6 +39,8 @@ from eden.engine.solvers.mochi.data import (
     MochiSoftInfo,
     MochiSoftState,
     MochiState,
+    linesearch_is_wolfe,
+    linesearch_uses_merit,
 )
 from eden.engine.solvers.mochi.equalities import (
     MochiEqualitiesInfo,
@@ -141,7 +142,7 @@ def func_assemble(
     errno: qd.Tensor,
 ):
     """Residual and/or Hessian of the environments of the list at their current iterate (contact re-detected)."""
-    assem_obj = qd.static(mochi_config.linesearch_type == LINESEARCH.ARMIJO)
+    assem_obj = qd.static(linesearch_uses_merit(mochi_config.linesearch_type))
     func_zero_assembly(
         i_b_env,
         per_env,
@@ -185,6 +186,7 @@ def func_assemble(
         hit_readback,
         rigid_config,
         mochi_config,
+        assem_obj,
         assem_dres,
         skip_ls_done,
         False,
@@ -207,6 +209,7 @@ def func_assemble(
             rigid_config,
             mochi_config,
             max_samples_per_soft_entity,
+            assem_obj,
             assem_res,
             assem_dres,
             skip_ls_done,
@@ -440,6 +443,7 @@ def func_assemble(
                 soft_info,
                 soft_state,
                 rigid_config,
+                assem_obj,
                 skip_ls_done,
             )
         func_project_links_residual(
@@ -452,6 +456,7 @@ def func_assemble(
             mochi_info,
             mochi_state,
             rigid_config,
+            assem_obj,
             skip_ls_done,
         )
         func_residual_norms(
@@ -541,6 +546,7 @@ def func_linear_solve_env(
             mochi_state.n_envs_all,
             mochi_info,
             mochi_state,
+            island_state,
             rigid_config,
             mochi_config,
         )
@@ -815,9 +821,10 @@ def kernel_step_monolith(
                     soft_state,
                     rigid_config,
                 )
+        n_trials_loop = n_trials + (1 if qd.static(linesearch_is_wolfe(mochi_config.linesearch_type)) else 0)
         i_ls = 0
         is_first = True
-        for _ in range(n_newton * (n_trials + 1) + 2):
+        for _ in range(n_newton * (n_trials_loop + 1) + 2):
             if not mochi_state.is_active[i_b]:
                 break
             if i_ls > 0:
@@ -956,6 +963,7 @@ def kernel_step_monolith(
                         rigid_info,
                         mochi_state,
                         rigid_config,
+                        mochi_config,
                     )
                     if qd.static(mochi_config.has_soft):
                         func_soft_store_ls_ref(
@@ -989,9 +997,11 @@ def kernel_step_monolith(
                     rigid_info,
                     mochi_info,
                     mochi_state,
+                    soft_state,
                     rigid_config,
                     mochi_config,
-                    i_ls == n_trials,
+                    has_rod,
+                    i_ls >= n_trials,
                 )
                 if qd.static(mochi_config.has_soft):
                     func_soft_store_ls_ref(

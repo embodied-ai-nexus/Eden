@@ -957,9 +957,10 @@ def func_soft_dirichlet(
     soft_info: MochiSoftInfo,
     soft_state: MochiSoftState,
     rigid_config: qd.template(),
+    assem_obj: qd.template(),
     skip_ls_done,
 ):
-    """Zero the residual of the fixed vertices (their rows of the Newton system are identities)."""
+    """Zero the residual (and non-potential residual under merit) of the fixed vertices."""
     n_verts = soft_state.verts_pos.shape[0]
     _B = soft_state.verts_pos.shape[1]
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -967,7 +968,10 @@ def func_soft_dirichlet(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         if func_is_env_active(i_b, mochi_state, skip_ls_done) and soft_state.verts_is_fixed[i_v, i_b]:
             for k in qd.static(range(3)):
-                mochi_state.res[func_soft_dof(i_v, k, soft_info), i_b] = 0.0
+                dof = func_soft_dof(i_v, k, soft_info)
+                mochi_state.res[dof, i_b] = 0.0
+                if qd.static(assem_obj):
+                    mochi_state.non_pot_res[dof, i_b] = 0.0
 
 
 @qd.kernel
@@ -976,6 +980,7 @@ def kernel_soft_dirichlet(
     soft_info: MochiSoftInfo,
     soft_state: MochiSoftState,
     rigid_config: qd.template(),
+    assem_obj: qd.template(),
     skip_ls_done: qd.i32,
 ):
     func_soft_dirichlet(
@@ -987,6 +992,7 @@ def kernel_soft_dirichlet(
         soft_info,
         soft_state,
         rigid_config,
+        assem_obj,
         skip_ls_done,
     )
 
@@ -1189,6 +1195,7 @@ def func_soft_contact_eval(
     rigid_config: qd.template(),
     mochi_config: qd.template(),
     max_samples_per_entity: int,
+    assem_obj: qd.template(),
     assem_res: qd.template(),
     assem_dres,
     skip_ls_done,
@@ -1275,7 +1282,7 @@ def func_soft_contact_eval(
         max_align = mochi_info.geoms.max_alignment_normals[i_gb]
         align_smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
 
-        energy, force_geom, dforce_geom, _ = collision_response(
+        energy, force_geom, dforce_geom, _, e_diss, f_diss_geom = collision_response(
             d,
             grad,
             normal_geom,
@@ -1305,6 +1312,17 @@ def func_soft_contact_eval(
         if qd.static(assem_res):
             for i in qd.static(range(sample_verts.n)):
                 func_add_soft_vec(mochi_state.res, sample_verts[i], i_b, -(w * bary[i]) * force, soft_info)
+        if qd.static(assem_obj):
+            force_diss = R_g @ f_diss_geom
+            qd.atomic_add(mochi_state.non_pot_obj[i_b], w * e_diss)
+            for i in qd.static(range(sample_verts.n)):
+                func_add_soft_vec(mochi_state.non_pot_res, sample_verts[i], i_b, -(w * bary[i]) * force_diss, soft_info)
+            if not is_static_b:
+                wf_diss = w * force_diss
+                wq_diss = w * r_b.cross(force_diss)
+                for kk in qd.static(range(3)):
+                    qd.atomic_add(mochi_state.links_non_pot_res[i_lb, i_b][kk], wf_diss[kk])
+                    qd.atomic_add(mochi_state.links_non_pot_res[i_lb, i_b][3 + kk], wq_diss[kk])
         qd.atomic_add(soft_state.acc_f[i_p, i_b], w * force)
         qd.atomic_add(soft_state.acc_q[i_p, i_b], w * r_b.cross(force))
         qd.atomic_add(soft_state.acc_obj[i_p, i_b], w * energy)
@@ -1352,6 +1370,7 @@ def kernel_soft_contact_eval(
     rigid_config: qd.template(),
     mochi_config: qd.template(),
     max_samples_per_entity: int,
+    assem_obj: qd.template(),
     assem_res: qd.template(),
     assem_dres: qd.i32,
     skip_ls_done: qd.i32,
@@ -1374,6 +1393,7 @@ def kernel_soft_contact_eval(
         rigid_config,
         mochi_config,
         max_samples_per_entity,
+        assem_obj,
         assem_res,
         assem_dres,
         skip_ls_done,
@@ -2798,7 +2818,7 @@ def func_soft_collider_eval(
                         c_ndamp = qd.sqrt(c_ndamp_a * soft_info.entities_normal_viscous_damping[e_b])
                         max_align = soft_info.entities_max_alignment_normals[e_b]
                         align_smooth = soft_info.entities_alignment_smoothing_fraction[e_b]
-                        energy, force, dforce, _ = collision_response(
+                        energy, force, dforce, _, e_diss, f_diss = collision_response(
                             d,
                             grad,
                             normal_a,
@@ -2824,6 +2844,25 @@ def func_soft_collider_eval(
 
                         if qd.static(assem_obj):
                             qd.atomic_add(mochi_state.obj[i_b], w * energy)
+                            qd.atomic_add(mochi_state.non_pot_obj[i_b], w * e_diss)
+                            wf_diss = w * f_diss
+                            if kind_a == 0:
+                                if is_dynamic_a:
+                                    torque_diss = r_a.cross(wf_diss)
+                                    for kk in qd.static(range(3)):
+                                        qd.atomic_add(mochi_state.links_non_pot_res[i_la, i_b][kk], -wf_diss[kk])
+                                        qd.atomic_add(
+                                            mochi_state.links_non_pot_res[i_la, i_b][3 + kk], -torque_diss[kk]
+                                        )
+                            else:
+                                sample_verts = soft_info.samples_verts[i_sample]
+                                bary = soft_info.samples_bary[i_sample]
+                                for i in qd.static(range(sample_verts.n)):
+                                    func_add_soft_vec(
+                                        mochi_state.non_pot_res, sample_verts[i], i_b, -(bary[i]) * wf_diss, soft_info
+                                    )
+                            for j in qd.static(range(4)):
+                                func_add_soft_vec(mochi_state.non_pot_res, v[j], i_b, bary_b[j] * wf_diss, soft_info)
                         if qd.static(assem_res):
                             if kind_a == 0:
                                 if is_dynamic_a:
@@ -3971,7 +4010,7 @@ def func_pc_collider_eval(
             c_ndamp = qd.sqrt(c_ndamp_a * soft_info.entities_normal_viscous_damping[e_b])
             max_align = soft_info.entities_max_alignment_normals[e_b]
             align_smooth = soft_info.entities_alignment_smoothing_fraction[e_b]
-            energy, force, dforce, _ = collision_response(
+            energy, force, dforce, _, e_diss, f_diss = collision_response(
                 d,
                 grad,
                 normal_a,
@@ -3997,6 +4036,22 @@ def func_pc_collider_eval(
 
             if qd.static(assem_obj):
                 qd.atomic_add(mochi_state.obj[i_b], w * energy)
+                qd.atomic_add(mochi_state.non_pot_obj[i_b], w * e_diss)
+                wf_diss = w * f_diss
+                if kind_a == 0:
+                    if is_dynamic_a:
+                        torque_diss = r_a.cross(wf_diss)
+                        for kk in qd.static(range(3)):
+                            qd.atomic_add(mochi_state.links_non_pot_res[i_la, i_b][kk], -wf_diss[kk])
+                            qd.atomic_add(mochi_state.links_non_pot_res[i_la, i_b][3 + kk], -torque_diss[kk])
+                else:
+                    sample_verts = soft_info.samples_verts[i_sample]
+                    bary = soft_info.samples_bary[i_sample]
+                    for i in qd.static(range(sample_verts.n)):
+                        func_add_soft_vec(
+                            mochi_state.non_pot_res, sample_verts[i], i_b, -(bary[i]) * wf_diss, soft_info
+                        )
+                func_add_soft_vec(mochi_state.non_pot_res, i_vb, i_b, wf_diss, soft_info)
             if qd.static(assem_res):
                 if kind_a == 0:
                     if is_dynamic_a:

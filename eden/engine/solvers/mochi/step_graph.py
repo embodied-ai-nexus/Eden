@@ -37,6 +37,7 @@ from eden.engine.solvers.mochi.data import (
     MochiSoftInfo,
     MochiSoftState,
     MochiState,
+    linesearch_is_wolfe,
 )
 from eden.engine.solvers.mochi.equalities import MochiEqualitiesInfo, MochiEqualitiesState, func_equalities_stage_start
 from eden.engine.solvers.mochi.integration import func_post_stage, func_step_start, func_store_stage_start_poses
@@ -90,14 +91,16 @@ def func_graph_prime(
 
 
 @qd.func
-def func_round_begin(round_counter: qd.types.ndarray(), mochi_state: MochiState):
-    """Kind of the round (round_counter 1 = S, 2 = last trial) and the gates of its phases."""
+def func_round_begin(round_counter: qd.types.ndarray(), mochi_state: MochiState, is_wolfe: qd.template()):
+    """Kind of the round (round_counter 1 = S, <= 3 for Wolfe / 2 otherwise = last trial) and the gates of its phases."""
     _B = mochi_state.is_active.shape[0]
     for _ in range(1):
         is_s = round_counter[None] == 1
         mochi_state.graph_round_is_s[None] = 1 if is_s else 0
         mochi_state.graph_round_is_l[None] = 0 if is_s else 1
-        mochi_state.graph_round_is_last_trial[None] = 1 if round_counter[None] == 2 else 0
+        mochi_state.graph_round_is_last_trial[None] = (
+            1 if ((not is_s) and round_counter[None] <= (3 if qd.static(is_wolfe) else 2)) else 0
+        )
         mochi_state.gate_ls[None] = 0 if is_s else _B
         mochi_state.gate_newton[None] = _B if is_s else 0
         mochi_state.gate_first[None] = _B if (is_s and mochi_state.graph_is_first[None] == 1) else 0
@@ -406,11 +409,13 @@ def kernel_step_graph(
                 soft_state,
                 rigid_config,
             )
+    is_wolfe = qd.static(linesearch_is_wolfe(mochi_config.linesearch_type))
+    n_trials_loop = n_trials + (1 if is_wolfe else 0)
     func_graph_prime(newton_counter, round_counter, mochi_state, n_newton)
 
     while qd.graph.do_while(newton_counter):
         while qd.graph.do_while(round_counter):
-            func_round_begin(round_counter, mochi_state)
+            func_round_begin(round_counter, mochi_state, is_wolfe)
             # [L] the trial iterate
             func_apply_increment(
                 0,
@@ -582,6 +587,7 @@ def kernel_step_graph(
                 mochi_state.gate_newton,
                 mochi_info,
                 mochi_state,
+                island_state,
                 rigid_config,
                 mochi_config,
             )
@@ -609,8 +615,10 @@ def kernel_step_graph(
                 rigid_info,
                 mochi_info,
                 mochi_state,
+                soft_state,
                 rigid_config,
                 mochi_config,
+                has_rod,
                 mochi_state.graph_round_is_last_trial[None] == 1,
             )
             if qd.static(mochi_config.has_soft):
@@ -650,7 +658,7 @@ def kernel_step_graph(
             func_pcg_round_end(pcg_counter, mochi_state)
         # [S] the line search of this iteration starts
         func_linesearch_begin(
-            0, False, mochi_state.all_envs, mochi_state.gate_newton, rigid_info, mochi_state, rigid_config
+            0, False, mochi_state.all_envs, mochi_state.gate_newton, rigid_info, mochi_state, rigid_config, mochi_config
         )
         if qd.static(mochi_config.has_soft):
             func_soft_store_ls_ref(
@@ -667,7 +675,7 @@ def kernel_step_graph(
                     rigid_config,
                     False,
                 )
-        func_newton_end(newton_counter, round_counter, mochi_state, rigid_config, n_trials)
+        func_newton_end(newton_counter, round_counter, mochi_state, rigid_config, n_trials_loop)
 
     # ---- epilogue: finite-difference velocities, history, final kinematics with the joint-space velocities ----
     func_post_stage(

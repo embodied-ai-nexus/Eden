@@ -147,6 +147,8 @@ def collision_response(
 
     has_dissipation = mu > 0.0 or c_visc > 0.0 or c_ndamp > 0.0
     normal = qd.Vector.zero(gs.qd_float, 3)
+    e_diss = gs.qd_float(0.0)
+    f_diss = qd.Vector.zero(gs.qd_float, 3)
     if has_dissipation and f_n > 0.0:
         # A collapsed sample or a flat distance field can leave the preferred normal undefined.
         primary, fallback = grad, -n_colliding
@@ -186,7 +188,7 @@ def collision_response(
                 smoother, _, ddsmoother, dsmoother_x = ipc_step_c1(p_rel_t_norm, falloff)
             energy_factor += mu * smoother
             tmp = mu * f_n * dsmoother_x
-            force -= tmp * p_rel_t
+            f_diss -= tmp * p_rel_t
             eig_p = -tmp
             if qd.static(not mochi_config.use_fitted_friction_hessian):  # noqa: SIM102
                 if p_rel_t_norm > 1e-11:
@@ -198,19 +200,21 @@ def collision_response(
             visc = c_visc / dt_stage
             energy_factor += 0.5 * visc * p_rel_t_norm * p_rel_t_norm
             tmp = visc * f_n
-            force -= tmp * p_rel_t
+            f_diss -= tmp * p_rel_t
             eig_p -= tmp
 
         if c_ndamp > 0.0:
             ndamp = c_ndamp / dt_stage
             energy_factor += 0.5 * ndamp * p_rel_n_scalar * p_rel_n_scalar
             tmp = ndamp * f_n
-            force -= tmp * p_rel_n
+            f_diss -= tmp * p_rel_n
             eig_n = -tmp
 
         dforce += eig_p * qd.Matrix.identity(gs.qd_float, 3) + (eig_n - eig_p) * normal.outer_product(normal)
         if qd.static(not mochi_config.use_fitted_friction_hessian):
             dforce += eig_delta_t * tangent.outer_product(tangent)
-        energy += f_n * energy_factor
+        e_diss = f_n * energy_factor
+        force += f_diss
+        energy += e_diss
 
-    return energy, force, dforce, f_n
+    return energy, force, dforce, f_n, e_diss, f_diss

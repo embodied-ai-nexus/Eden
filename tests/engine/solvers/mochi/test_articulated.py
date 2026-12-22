@@ -552,3 +552,50 @@ def test_articulated_self_contact_blocks_folding_link(tmp_path, show_viewer, sel
         assert q2 < math.pi - 0.25
     else:
         assert abs(q2 - math.pi) < 0.05
+
+
+@pytest.mark.precision("64")
+def test_armature_convergence_weights_scale_by_link_fraction(pendulum_urdf_path, show_viewer):
+    """Joint armature D scales the DOF convergence weight by g^2 = (M_ii / (M_ii + D))^2 (SuperDex v1.2.0)."""
+    dt = 0.005
+    gravity = 10.0
+    armature = 10.0
+    scene = _mochi_scene(
+        show_viewer,
+        dt,
+        gravity=(0.0, 0.0, -gravity),
+        integrator="bdf2",
+        linesearch_type="wolfe_strong",
+        n_linesearch_iterations=8,
+        newton_rel_tol=0.0,
+        n_newton_iterations=8,
+    )
+    pend_zero = scene.add_entity(
+        gs.morphs.URDF(file=pendulum_urdf_path, pos=(0.0, 0.0, 2.0), fixed=True, default_armature=0.0),
+        material=mochi_materials.Rigid(),
+    )
+    pend_arm = scene.add_entity(
+        gs.morphs.URDF(file=pendulum_urdf_path, pos=(2.0, 0.0, 2.0), fixed=True, default_armature=armature),
+        material=mochi_materials.Rigid(),
+    )
+    scene.build()
+    pend_zero.set_dofs_position([0.1])
+    pend_arm.set_dofs_position([0.1])
+    scene.step()
+
+    conv_w = scene.mochi_solver.mochi_state.conv_w.to_numpy()[:, 0]
+    m_ii = 1.0 + 1e-6  # m * L^2 + I_xx about pivot
+    expected_g = m_ii / (m_ii + armature)
+    assert_allclose(conv_w[1] / conv_w[0], expected_g**2, rtol=1e-6, atol=0.0)
+    # High-armature pendulum converges cleanly with the expected slowed oscillation period.
+    info = scene.mochi_solver.get_convergence_info()
+    assert int(info["status"][0]) == 1
+    period = 2.0 * math.pi * math.sqrt((1.0 + armature) / gravity)
+    angles = [float(tensor_to_array(pend_arm.get_dofs_position())[0])]
+    for _ in range(round(0.6 * period / dt)):
+        scene.step()
+        angles.append(float(tensor_to_array(pend_arm.get_dofs_position())[0]))
+    crossings = np.flatnonzero(np.diff(np.sign(angles)))
+    assert len(crossings) >= 1
+    # First zero crossing occurs at T / 4.
+    assert_allclose((crossings[0] + 1) * dt, 0.25 * period, rtol=0.03, atol=dt)

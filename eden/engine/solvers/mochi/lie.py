@@ -187,21 +187,60 @@ def sym_eig3(A):
 
 
 @qd.func
+def is_spd3(A):
+    """Strict symmetric positive-definiteness test via 3x3 LDLt pivots (avoids squaring off-diagonal terms)."""
+    ok = False
+    d0 = A[0, 0]
+    if d0 > 0.0:
+        inv_d0 = 1.0 / d0
+        a10 = A[1, 0]
+        l10 = a10 * inv_d0
+        d1 = A[1, 1] - l10 * a10
+        if d1 > 0.0:
+            a20 = A[2, 0]
+            l20 = a20 * inv_d0
+            l21d1 = A[2, 1] - l20 * a10
+            ok = (A[2, 2] - l20 * a20 - l21d1 * (l21d1 / d1)) > 0.0
+    return ok
+
+
+@qd.func
 def project_sym_psd3(A, eps):
     """Clamp the eigenvalues of a symmetric 3x3 matrix to at least eps. A matrix that is already positive definite
-    (strict Sylvester test) is returned untouched, sparing the decomposition and its rounding.
+    (strict LDLt test) is returned untouched, sparing the decomposition and its rounding.
     """
-    m1 = A[0, 0]
-    m2 = A[0, 0] * A[1, 1] - A[0, 1] * A[1, 0]
-    m3 = A.determinant()
     B = A
-    if not (m1 > 0.0 and m2 > 0.0 and m3 > 0.0):
+    if not is_spd3(A):
         eigenvalues, Q = sym_eig3(A)
         L = qd.Matrix.zero(gs.qd_float, 3, 3)
         for k in qd.static(range(3)):
             L[k, k] = qd.max(eigenvalues[k], eps)
         B = Q @ L @ Q.transpose()
     return B
+
+
+@qd.func
+def project_sym_above3(S, F):
+    """Project a symmetric 3x3 matrix S above a symmetric positive-definite floor F (matching SuperDex v1.2.0
+    ProjectSymAbove): returns S untouched when S - F is strictly positive definite beyond rounding error, otherwise
+    raises the eigenvalues of S - F above a small positive rounding margin.
+    """
+    eps = gs.qd_float(1.1920929e-07) if qd.static(gs.qd_float == qd.f32) else gs.qd_float(2.220446049250313e-16)
+    k_rel_tol = 16.0 * eps
+    I3 = qd.Matrix.identity(gs.qd_float, 3)
+    trace_F = F.trace()
+    margin = k_rel_tol * (S.trace() + trace_F)
+    excess = S - F
+    out = S
+    if not is_spd3(excess - margin * I3):
+        eigvals, Q = sym_eig3(excess)
+        pos_sum = qd.max(eigvals[0], 0.0) + qd.max(eigvals[1], 0.0) + qd.max(eigvals[2], 0.0)
+        raised_margin = 2.0 * k_rel_tol * (2.0 * trace_F + pos_sum)
+        L = qd.Matrix.zero(gs.qd_float, 3, 3)
+        for k in qd.static(range(3)):
+            L[k, k] = qd.max(eigvals[k], raised_margin)
+        out = F + Q @ L @ Q.transpose()
+    return out
 
 
 @qd.func

@@ -20,6 +20,7 @@ from eden.engine.solvers.mochi.articulated import (
     func_link_dof_jacobian,
 )
 from eden.engine.solvers.mochi.data import (
+    PCG_STOPPING_NORM,
     REDUCE_BLOCK,
     REDUCE_CHUNKS,
     REDUCE_LANES,
@@ -476,7 +477,10 @@ def func_pcg_init(
             z = mochi_state.pcg_z[i_d, i_b]
             mochi_state.pcg_p[i_d, i_b] = z
             qd.atomic_add(mochi_state.pcg_rTz[i_b], r * z)
-            qd.atomic_add(mochi_state.pcg_zTz[i_b], z * z)
+            if qd.static(mochi_config.pcg_stopping_norm == PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED):
+                qd.atomic_add(mochi_state.pcg_zTz[i_b], mochi_state.pcg_res_w[i_d, i_b] * r * r)
+            else:
+                qd.atomic_add(mochi_state.pcg_zTz[i_b], z * z)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_slot in range(n_envs[None]) if qd.static(not per_env) else range(1):
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
@@ -538,7 +542,6 @@ def func_pcg_iter(
 ):
     n_dofs = mochi_state.res.shape[0]
     _B = mochi_state.is_active.shape[0]
-    abs_tol = mochi_info.pcg_abs_tol[None]
 
     func_matvec(
         i_b_env,
@@ -704,9 +707,13 @@ def func_pcg_iter(
                 for k in range(REDUCE_TILE // REDUCE_CHUNKS):
                     i_d = d0 + REDUCE_CHUNKS * k + chunk
                     if i_d < n_dofs:
+                        r = mochi_state.pcg_r[i_d, i_b]
                         z = mochi_state.pcg_z[i_d, i_b]
-                        acc_rz += mochi_state.pcg_r[i_d, i_b] * z
-                        acc_zz += z * z
+                        acc_rz += r * z
+                        if qd.static(mochi_config.pcg_stopping_norm == PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED):
+                            acc_zz += mochi_state.pcg_res_w[i_d, i_b] * r * r
+                        else:
+                            acc_zz += z * z
             sh_rz[tid] = acc_rz
             sh_zz[tid] = acc_zz
             qd.simt.block.sync()
@@ -730,14 +737,19 @@ def func_pcg_iter(
         for i_d, i_slot in qd.ndrange(n_dofs, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_dofs, 1):
             i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
             if mochi_state.pcg_is_active[i_b]:
+                r = mochi_state.pcg_r[i_d, i_b]
                 z = mochi_state.pcg_z[i_d, i_b]
-                qd.atomic_add(mochi_state.pcg_rTz_new[i_b], mochi_state.pcg_r[i_d, i_b] * z)
-                qd.atomic_add(mochi_state.pcg_zTz[i_b], z * z)
+                qd.atomic_add(mochi_state.pcg_rTz_new[i_b], r * z)
+                if qd.static(mochi_config.pcg_stopping_norm == PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED):
+                    qd.atomic_add(mochi_state.pcg_zTz[i_b], mochi_state.pcg_res_w[i_d, i_b] * r * r)
+                else:
+                    qd.atomic_add(mochi_state.pcg_zTz[i_b], z * z)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_slot in range(n_envs[None]) if qd.static(not per_env) else range(1):
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         if mochi_state.pcg_is_active[i_b]:
             rel_tol = mochi_state.pcg_rel_tol[i_b]
+            abs_tol = mochi_state.pcg_abs_tol_eff[i_b]
             zTz0 = mochi_state.pcg_zTz0[i_b]
             zTz = mochi_state.pcg_zTz[i_b]
             is_converged = not (zTz > zTz0 * rel_tol * rel_tol) or zTz <= abs_tol * abs_tol
