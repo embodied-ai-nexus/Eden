@@ -95,8 +95,8 @@ def func_residual_norms(
     mochi_config: qd.template(),
     skip_ls_done,
 ):
-    """Plain and convergence-weighted squared norms of the residual of every running environment, the weighted one
-    also per entity. The residual of a sleeping entity is zeroed first, which keeps it in place (see sleep.py).
+    """Plain squared residual norm per running environment and convergence-weighted squared norm per entity.
+    The residual of a sleeping entity is zeroed first, which keeps it in place (see sleep.py).
     """
     n_dofs = mochi_state.res.shape[0]
     n_nodes = island_state.nodes_res_w_sq.shape[0]
@@ -106,7 +106,6 @@ def func_residual_norms(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         if func_is_env_active(i_b, mochi_state, skip_ls_done):
             mochi_state.res_norm_sq[i_b] = 0.0
-            mochi_state.res_w_sq[i_b] = 0.0
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_n, i_slot in qd.ndrange(n_nodes, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_nodes, 1):
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
@@ -133,7 +132,6 @@ def func_residual_norms(
                         mochi_state.non_pot_res[i_d, i_b] = 0.0
             r_w_sq = mochi_state.conv_w[i_d, i_b] * r * r
             qd.atomic_add(mochi_state.res_norm_sq[i_b], r * r)
-            qd.atomic_add(mochi_state.res_w_sq[i_b], r_w_sq)
             qd.atomic_add(island_state.nodes_res_w_sq[island_state.dofs_node[i_d], i_b], r_w_sq)
 
 
@@ -380,6 +378,15 @@ def func_is_finite(val):
 
 
 @qd.func
+def func_is_diverged(res_norm, initial_norm, abs_limit, rel_limit):
+    """Use the same unweighted limits for trial rejection and the final convergence check."""
+    diverged = qd.math.isnan(res_norm)
+    if abs_limit > 0.0:
+        diverged = not func_is_finite(res_norm) or res_norm > qd.min(rel_limit * initial_norm, abs_limit)
+    return diverged
+
+
+@qd.func
 def func_linesearch_decide(
     i_b_env,
     per_env: qd.template(),
@@ -519,10 +526,7 @@ def func_linesearch_decide(
                 and (trial_slope <= slope_bound)
             )
             res_norm = qd.sqrt(mochi_state.res_norm_sq[i_b])
-            within_div_limit = True
-            if div_abs_tol > 0.0:
-                div_limit = qd.min(div_rel_tol * mochi_state.res_norm0[i_b], div_abs_tol)
-                within_div_limit = func_is_finite(res_norm) and (res_norm <= div_limit)
+            within_div_limit = not func_is_diverged(res_norm, mochi_state.res_norm0[i_b], div_abs_tol, div_rel_tol)
             # Adding a small required decrease to a large objective can round it away and accept an uphill tie.
             meets_armijo = (
                 finite_start
@@ -642,11 +646,9 @@ def func_convergence_check(
         if increment_iter:
             mochi_state.n_iter[i_b] = mochi_state.n_iter[i_b] + 1
         res_norm = qd.sqrt(mochi_state.res_norm_sq[i_b])
-        res_norm_w = qd.sqrt(mochi_state.res_w_sq[i_b])
-        is_diverged = qd.math.isnan(res_norm)
-        if div_abs_tol > 0.0:
-            is_diverged |= res_norm > div_abs_tol
-            is_diverged |= (res_norm > div_rel_tol * mochi_state.res_norm0[i_b]) and (res_norm_w > abs_tol)
+        # The last trial may be kept after the search budget runs out. A small weighted residual
+        # cannot override explosion control on that fallback.
+        is_diverged = func_is_diverged(res_norm, mochi_state.res_norm0[i_b], div_abs_tol, div_rel_tol)
         is_converged = True
         for i_n in range(n_nodes):
             node_norm_w = qd.sqrt(island_state.nodes_res_w_sq[i_n, i_b])
@@ -700,12 +702,13 @@ def func_update_linear_tolerance(
     rigid_config: qd.template(),
     mochi_config: qd.template(),
 ):
-    """Relative tolerance and per-actor residual weights for the coming linear solve."""
+    """Linear tolerances and per-actor residual weights for the coming linear solve."""
     _B = mochi_state.is_active.shape[0]
     EPS = mochi_info.EPS[None]
     n_nodes = island_state.nodes_res_w_sq.shape[0]
     n_dofs = mochi_state.res.shape[0]
     abs_tol_nl = mochi_info.newton_abs_tol[None]
+    abs_tol_lin = mochi_info.pcg_abs_tol[None]
     float_max = gs.qd_float(3.4028235e38) if qd.static(gs.qd_float == qd.f32) else gs.qd_float(1.7976931348623157e308)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_slot in range(n_envs[None]) if qd.static(not per_env) else range(1):
@@ -716,6 +719,10 @@ def func_update_linear_tolerance(
             max_actor_norm = gs.qd_float(0.0)
             for i_n in range(n_nodes):
                 max_actor_norm = qd.max(max_actor_norm, qd.sqrt(island_state.nodes_res_w_sq[i_n, i_b]))
+            # Each actor's weighted residual is bounded by its scale times the normalized norm.
+            # Dividing by the largest scale enforces the absolute tolerance for every actor.
+            max_scale = qd.max(max_actor_norm, abs_tol_nl)
+            mochi_state.pcg_abs_tol_eff[i_b] = abs_tol_lin / max_scale if max_scale > 0.0 else abs_tol_lin
             res_sq = gs.qd_float(0.0)
             weighted_res_sq = gs.qd_float(0.0)
             for i_n in range(n_nodes):
@@ -742,6 +749,7 @@ def func_update_linear_tolerance(
             else:
                 mochi_state.pcg_rel_tol[i_b] = mochi_info.pcg_rel_tol[None]
         else:
+            mochi_state.pcg_abs_tol_eff[i_b] = abs_tol_lin
             if qd.static(mochi_config.linear_tolerance == LINEAR_TOLERANCE.ADAPTIVE):
                 res_norm = qd.sqrt(mochi_state.res_norm_sq[i_b])
                 eta = gs.qd_float(EW_MAX_ETA)

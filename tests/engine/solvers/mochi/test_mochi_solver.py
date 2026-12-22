@@ -13,7 +13,8 @@ from genesis.utils.misc import qd_to_torch, tensor_to_array
 
 from eden.engine.solvers.mochi import MochiOptions, create_mochi_scene
 from eden.engine.solvers.mochi import materials as mochi_materials
-from eden.engine.solvers.mochi.newton import kernel_linesearch_decide
+from eden.engine.solvers.mochi.data import SOLVE_STATUS
+from eden.engine.solvers.mochi.newton import kernel_convergence_check, kernel_linesearch_decide, kernel_residual_norms
 from tests.engine.solvers.mochi.benchmark import scenes
 from tests.engine.solvers.mochi.conftest import load_reference, mochi_to_genesis
 from tests.support.asserts import assert_allclose, assert_array_equal
@@ -486,13 +487,24 @@ def _normal_damping_for_restitution(restitution, impact_speed):
 
 
 @pytest.mark.precision("64")
-@pytest.mark.parametrize("restitution, speed", [(0.3, 1.0), (0.6, 3.0), (1.0, 1.0)])
-def test_coefficient_of_restitution_from_normal_damping(restitution, speed, show_viewer):
+@pytest.mark.parametrize(
+    "restitution, speed, linesearch_type",
+    [
+        (0.3, 1.0, "residual_norm"),
+        (0.6, 3.0, "residual_norm"),
+        (1.0, 1.0, "residual_norm"),
+        (0.6, 3.0, "armijo"),
+        (0.6, 3.0, "wolfe_weak"),
+        (0.6, 3.0, "wolfe_strong"),
+    ],
+)
+def test_coefficient_of_restitution_from_normal_damping(restitution, speed, linesearch_type, show_viewer):
     scene = _mochi_scene(
         show_viewer,
         1e-4,
         gravity=(0.0, 0.0, 0.0),
         integrator="bdf2",
+        linesearch_type=linesearch_type,
         implicit_normal_force_for_dissipation=True,
         n_newton_iterations=8,
     )
@@ -750,10 +762,58 @@ def test_armijo_rejects_rounded_tie_with_uphill_slope(show_viewer):
 
 
 @pytest.mark.precision("64")
-@pytest.mark.parametrize(("abs_tol", "stop_after_one"), [(0.2, True), (0.01, False)])
+@pytest.mark.parametrize("linesearch_type", ["armijo", "wolfe_weak", "wolfe_strong"])
+def test_final_trial_respects_relative_explosion_limit(linesearch_type, show_viewer):
+    scene = _mochi_scene(show_viewer, 0.01, linesearch_type=linesearch_type, explosion_rel_tol=2.0)
+    scene.add_entity(gs.morphs.Box(size=(1.0, 1.0, 1.0)), material=mochi_materials.Rigid())
+    scene.build()
+    solver = scene.mochi_solver
+    state = solver.mochi_state
+    # The residual moves to a low-weight direction. Its weighted norm passes the absolute
+    # convergence test (0.0003 < 0.001), but its unweighted norm triples.
+    state.is_active.fill(True)
+    state.ls_is_done.fill(False)
+    state.ls_accept_next.fill(False)
+    state.ls_alpha.fill(1.0)
+    state.ls_alpha_min.fill(0.0)
+    state.obj_ref.fill(20.0)
+    state.obj.fill(19.5)
+    state.ls_slope.fill(-1.0)
+    state.ls_dx_norm_sq.fill(1.0)
+    state.dx.fill(0.0)
+    state.dx[0, 0] = -1.0
+    state.res_norm0.fill(1.0)
+    state.conv_w.fill(1.0)
+    state.conv_w[1, 0] = 1e-8
+    state.res.fill(0.0)
+    state.res[1, 0] = 3.0
+    state.non_pot_res.fill(0.0)
+    state.non_pot_obj.fill(0.0)
+    state.ls_non_pot_obj_ref.fill(0.0)
+    state.ls_non_pot_slope_ref.fill(0.0)
+    solver.island_state.nodes_res_norm0_w.fill(1.0)
+    kernel_residual_norms(state, solver.island_state, solver.rigid_config, solver.mochi_config, True)
+    kernel_linesearch_decide(
+        solver.rigid_info,
+        solver.mochi_info,
+        state,
+        solver.soft_state,
+        solver.rigid_config,
+        solver.mochi_config,
+        False,
+        True,
+    )
+    assert state.ls_is_done.to_numpy()[0]
+    kernel_convergence_check(solver.mochi_info, state, solver.island_state, solver.rigid_config, True, solver._errno)
+    assert int(state.status.to_numpy()[0]) == SOLVE_STATUS.DIVERGED
+    assert solver.get_error_envs_mask()[0]
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize(("abs_tol", "stop_after_one"), [(20.0, True), (0.2, False)])
 def test_weighted_pcg_absolute_tolerance(show_viewer, abs_tol, stop_after_one):
     # Off-center contact couples translation and rotation. After one PCG step the normalized
-    # residual is about 0.08, despite a much larger initial actor norm.
+    # residual is about 0.08, but the actor's weighted residual before normalization is about 10.8.
     scene = _mochi_scene(
         show_viewer,
         0.01,
@@ -771,7 +831,12 @@ def test_weighted_pcg_absolute_tolerance(show_viewer, abs_tol, stop_after_one):
     )
     scene.build()
     scene.step()
-    iterations = int(scene.mochi_solver.get_convergence_info()["n_pcg_iter"][0])
+    solver = scene.mochi_solver
+    iterations = int(solver.get_convergence_info()["n_pcg_iter"][0])
+    # The plane has no DOFs, so all residual entries belong to the box.
+    residual = solver.mochi_state.pcg_r.to_numpy()[:, 0]
+    weights = solver.mochi_state.conv_w.to_numpy()[:, 0]
+    assert np.sqrt(weights @ (residual**2)) <= abs_tol
     if stop_after_one:
         assert iterations == 1
     else:
@@ -782,7 +847,7 @@ def test_weighted_pcg_absolute_tolerance(show_viewer, abs_tol, stop_after_one):
 @pytest.mark.parametrize("linesearch_type", ["armijo", "wolfe_weak", "wolfe_strong"])
 def test_merit_line_searches_with_dissipation_and_newton_euler(linesearch_type, show_viewer):
     """Armijo, WolfeWeak, and WolfeStrong with work-corrected non-potential merit converge cleanly on sliding
-    friction, normal-damping restitution, and Newton-Euler free rotation.
+    friction and Newton-Euler rotation under an applied torque.
     """
     # 1. Sliding Coulomb friction + stopping distance.
     dt = 0.01

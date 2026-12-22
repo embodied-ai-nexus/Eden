@@ -749,7 +749,7 @@ def func_pcg_iter(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         if mochi_state.pcg_is_active[i_b]:
             rel_tol = mochi_state.pcg_rel_tol[i_b]
-            abs_tol = mochi_info.pcg_abs_tol[None]
+            abs_tol = mochi_state.pcg_abs_tol_eff[i_b]
             zTz0 = mochi_state.pcg_zTz0[i_b]
             zTz = mochi_state.pcg_zTz[i_b]
             is_converged = not (zTz > zTz0 * rel_tol * rel_tol) or zTz <= abs_tol * abs_tol

@@ -407,6 +407,10 @@ disable the relative check), the line search (`linesearch_type`: `"residual_norm
 blows up is flagged: the env is put back to its previous pose with zero velocity and the error reaches Eden's
 solver-error handling below.
 
+With `pcg_stopping_norm="residual_per_actor_weighted"`, the absolute PCG test bounds each actor's weighted
+residual by `pcg_abs_tol` before normalization. The solver divides the tolerance by the largest actor scale
+when testing the normalized norm. The relative stopping criterion can end the solve independently.
+
 The scripts in `examples/recipes/mochi/` cover each body type, articulated grasps, cloth and rods; the
 [Mochi tasks](../tasks/mochi.md) are trainable examples.
 

@@ -65,7 +65,8 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         bracket if exhausted), "none" always takes the full Newton step. Defaults to "residual_norm".
     n_linesearch_iterations : int, optional
         Maximum number of step trials per Newton iteration. The last trial is kept even if it did not improve (for
-        Wolfe searches, the longest lower-bounded Armijo trial is taken if one was found). Defaults to 4.
+        Wolfe searches, the longest lower-bounded Armijo trial is taken if one was found). Explosion control still
+        applies to the final trial. Defaults to 4.
     linesearch_alpha : float, optional
         Step size reduction factor between two line search trials. Defaults to 0.5.
     linesearch_wolfe1 : float, optional
@@ -90,14 +91,14 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         Relative tolerance of the conjugate gradient solve. Ignored under the "adaptive" tolerance strategy.
         Defaults to 1e-5.
     pcg_abs_tol : float, optional
-        Absolute floor of the conjugate gradient stopping test, on the chosen `pcg_stopping_norm` (the preconditioned
-        residual norm by default, or the per-actor weighted residual norm under `"residual_per_actor_weighted"`). A
-        solve stops as soon as that norm drops below the floor, whatever the relative tolerance asks for; mochi's
-        default. Set to 0 to disable. Defaults to 1e-9.
+        Absolute stopping tolerance for conjugate gradients. With "preconditioned_residual" it bounds the norm
+        of the preconditioned residual. With "residual_per_actor_weighted" it bounds each actor's weighted residual
+        before normalization, so the solver divides this tolerance by the largest actor scale. The relative test
+        can stop the solve independently. Set to 0 to disable the absolute test. Defaults to 1e-9.
     pcg_stopping_norm : str, optional
         Norm monitored by the conjugate gradient stopping test: `"preconditioned_residual"` (L2 norm of `M^-1 r`,
-        default) or `"residual_per_actor_weighted"` (per-actor convergence-weighted residual norm, each actor scaled by
-        its own nonlinear residual so light/stiff bodies coupled to heavy ones are not under-solved). Defaults to
+        default) or `"residual_per_actor_weighted"` (per-actor convergence-weighted residual norm, each actor divided by
+        the larger of its nonlinear weighted residual norm and `newton_abs_tol`). Defaults to
         `"preconditioned_residual"`.
     linear_tolerance_strategy : str, optional
         How tightly each Newton step solves its linear system: "constant" always solves to `pcg_rel_tol`, so the

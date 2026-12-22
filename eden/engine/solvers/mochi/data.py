@@ -503,7 +503,6 @@ class MochiState:
     gate_post_ls: qd.Tensor
     gate_pcg: qd.Tensor
     res_norm_sq: qd.Tensor
-    res_w_sq: qd.Tensor
     res_norm0: qd.Tensor
     ls_alpha: qd.Tensor
     ls_alpha_min: qd.Tensor
@@ -527,6 +526,7 @@ class MochiState:
     # z = M^-1 r (or per-actor weighted residual r when PCG_STOPPING_NORM.RESIDUAL_PER_ACTOR_WEIGHTED), whose squared
     # norm starts at pcg_zTz0; pcg_rTz_cross holds r_new . z_old for the Polak-Ribiere beta.
     pcg_rel_tol: qd.Tensor
+    pcg_abs_tol_eff: qd.Tensor
     pcg_res_w: qd.Tensor
     pcg_diag: qd.Tensor
     pcg_r: qd.Tensor
@@ -604,7 +604,6 @@ def get_mochi_state(solver, max_pairs, has_dense):
         gate_post_ls=_scalar(gs.qd_int, 0),
         gate_pcg=_scalar(gs.qd_int, 0),
         res_norm_sq=V(dtype=gs.qd_float, shape=(_B,)),
-        res_w_sq=V(dtype=gs.qd_float, shape=(_B,)),
         res_norm0=V(dtype=gs.qd_float, shape=(_B,)),
         ls_alpha=V(dtype=gs.qd_float, shape=(_B,)),
         ls_alpha_min=V(dtype=gs.qd_float, shape=(_B,)),
@@ -624,6 +623,7 @@ def get_mochi_state(solver, max_pairs, has_dense):
         non_pot_obj=V(dtype=gs.qd_float, shape=(_B,)),
         res_norm_prev=V(dtype=gs.qd_float, shape=(_B,)),
         pcg_rel_tol=V(dtype=gs.qd_float, shape=(_B,)),
+        pcg_abs_tol_eff=V(dtype=gs.qd_float, shape=(_B,)),
         pcg_res_w=V(dtype=gs.qd_float, shape=(n_dofs_, _B) if use_actor_pcg_norm else (1, 1)),
         pcg_diag=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
         pcg_r=V(dtype=gs.qd_float, shape=(n_dofs_, _B)),
