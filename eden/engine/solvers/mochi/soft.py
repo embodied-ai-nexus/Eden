@@ -1096,11 +1096,18 @@ def func_soft_conservative_bounds(
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
         i_e = soft_info.verts_entity_idx[i_v]
         pos = soft_state.verts_pos_stage_start[i_v, i_b]
+        lower = pos
+        upper = pos
         speed = soft_state.verts_vel_stage_start[i_v, i_b].norm()
         bone_pad = gs.qd_float(0.0)
         if qd.static(mochi_config.has_nested_soft):  # noqa: SIM102
             if skinned_info.soft_is_nested[i_e]:
-                pos = skinned_state.soft_verts_posed_pos_stage_start[i_v, i_b]
+                # The posed vertices already include prescribed targets. Their displacement can exceed
+                # the velocity prediction even at rest, so bound both poses before adding motion padding.
+                start = skinned_state.soft_verts_posed_pos_stage_start[i_v, i_b]
+                current = skinned_state.soft_verts_posed_pos[i_v, i_b]
+                lower = qd.min(start, current)
+                upper = qd.max(start, current)
                 speed = skinned_state.soft_verts_posed_vel_stage_start[i_v, i_b].norm()
                 for kb in range(skinned_info.soft_vert_bone_start[i_v], skinned_info.soft_vert_bone_end[i_v]):
                     bone_pad = qd.max(bone_pad, contact_state.links_step_pad[skinned_info.soft_bone_link[kb], i_b])
@@ -1109,8 +1116,8 @@ def func_soft_conservative_bounds(
             speed += mochi_info.gravity[i_b].norm() * dt
         pad = margin + speed * dt + bone_pad
         for k in qd.static(range(3)):
-            qd.atomic_min(soft_state.entities_step_aabb_min[i_e, i_b][k], pos[k] - pad)
-            qd.atomic_max(soft_state.entities_step_aabb_max[i_e, i_b][k], pos[k] + pad)
+            qd.atomic_min(soft_state.entities_step_aabb_min[i_e, i_b][k], lower[k] - pad)
+            qd.atomic_max(soft_state.entities_step_aabb_max[i_e, i_b][k], upper[k] + pad)
     # A contact-skin sample outside the tetrahedral mesh extrapolates from its tetrahedron, out of the vertex bounds.
     # Its speed is at most the weighted sum of the vertex speeds.
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
