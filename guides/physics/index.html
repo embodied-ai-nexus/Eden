@@ -6130,6 +6130,15 @@ adjacency. Pass links from the same solver or their global indices to <code>enab
 Disabling either the layer pair or the entity pair suspends link overrides. Re-enabling both restores them.
 A tetrahedral solid collider only detects samples inside its volume. Positive thresholds stop at the surface,
 and negative thresholds delay activation by the specified depth in the rest shape.</p>
+<p>An articulated <code>MochiRigidEntity</code> also supports <strong>articulated LBS skins</strong>, <strong>nested soft actors</strong>, and <strong>blended outer
+skins</strong> (configured from a pre-build hook before <code>env.build()</code>, see <a href="../entities/#mochi-entities">Entities</a>):
+an LBS surface attached via <code>attach_skinned_mesh</code> deforms with the skeleton and projects contact forces and
+Gauss-Newton Hessians into joint DOFs; a tetrahedral <code>MochiSoftEntity</code> attached via <code>attach_nested</code> /
+<code>attach_nested_soft_actor</code> is solved directly in the skeleton's skinned coordinate frame with Dirichlet attachment
+nodes and exact 2×2 coupled Hessians (selecting <code>"auto"</code>, <code>"posed"</code>, or <code>"unposed"</code> stress and <code>"posed"</code> or
+<code>"unposed"</code> inertia); and passing <code>blend_soft_entities</code> / <code>blend_soft_verts</code> / <code>blend_weights</code> to
+<code>attach_skinned_mesh</code> wraps nested soft pads in a continuous outer skin (<code>x = T(q)(x_0 + alpha u)</code>) whose contact
+forces and stiffness propagate into both soft-pad DOFs and articulated joint DOFs.</p>
 <h3 id="solver-options">Solver options<a class="headerlink" href="#solver-options" title="Permanent link">&para;</a></h3>
 <p><code>MochiOptions</code> carries the Newton loop (<code>n_newton_iterations</code>, default 4; <code>newton_abs_tol</code>, <code>newton_rel_tol</code> — set <code>0</code> to
 disable the relative check), the line search (<code>linesearch_type</code>: <code>"residual_norm"</code>, <code>"armijo"</code>, <code>"wolfe_weak"</code>,

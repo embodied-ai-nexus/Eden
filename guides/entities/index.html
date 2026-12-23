@@ -7316,6 +7316,28 @@ tetrahedra by barycentric coordinates, which then carry it along when the rest g
 raises. <code>set_contact_skin</code> (same placement arguments as <code>set_visual_mesh</code>) moves a solid's contact samples onto a
 detailed triangle surface; the solver embeds the skin only at build, so it and <code>set_rest_positions</code> each raise
 after the other. Place a skinned body through <code>default_root_pos</code> / <code>default_root_quat</code> instead.</p>
+<p><strong>Articulated LBS skins, nested soft actors, and blended outer skins.</strong> Rather than tying a compliant pad to a robot
+link through penalty springs (<code>attach_to_link</code>), you can solve a tetrahedral <code>MochiSoftEntity</code> directly in an
+articulated <code>MochiRigidEntity</code>'s skinned coordinate frame from a pre-build hook:</p>
+<ul>
+<li><code>hand.attach_nested_soft_actor(pad, constrained_verts, link=...)</code> (or <code>pad.attach_nested(hand, constrained_verts,
+  bone_links=..., bone_weights=...)</code>): fixes <code>constrained_verts</code> in the link/LBS frame (<code>u = 0</code>) and couples the pad's
+  contact, posed inertia, posed gravity, and (for multi-link pads or <code>stress_mode="posed"</code>) elastic stress directly
+  into the articulated joint DOFs. <code>stress_mode="auto"</code> (the default) uses unposed stress when every bound link shares
+  one fixed/welded group and posed stress when the pad spans a movable joint. By default
+  (<code>disable_parent_link_contact=True</code>), contact is disabled between the pad and the links skinning its constrained
+  nodes, their weld group, and immediate joint neighbors. Nested pads can sample other solids’ deformable
+  distance fields. The resulting forces act on the pad, its parent joints and the other solid.
+  Vertex positions and velocities are read and set in world coordinates. The solver converts them at the
+  current parent pose, including the parent’s motion for velocities. Pinned targets follow the parent after
+  conversion. A singular blend cannot be inverted, so change the pose or bone weights before setting values.
+  <code>pad.get_unposed_vertex_positions()</code> returns unposed coordinates <code>x_0 + u</code>.</li>
+<li><code>hand.attach_skinned_mesh(verts, faces, link=... | bone_links=..., bone_weights=...)</code>: attaches a Linear Blend
+  Skinned collision and render surface to an articulated <code>MochiRigidEntity</code> (<code>get_skinned_vertices_position(skin_idx)</code>
+  reads its world vertices). Passing <code>blend_soft_entities</code>, <code>blend_soft_verts</code>, and <code>blend_weights</code> (<code>alpha in [0, 1]</code>)
+  turns it into a continuous blended outer skin (<code>x = T(q)(x_0 + alpha u)</code>) over one or more nested soft pads,
+  propagating outer glove contact into both pad DOFs and joint DOFs (see <code>examples/recipes/mochi/wuji_hand_soft_glove.py</code>).</li>
+</ul>
 <p><strong>Contact.</strong> Mochi contact is sample points of one body against the other's distance field, and four
 consequences shape a manipulation scene:</p>
 <ul>
