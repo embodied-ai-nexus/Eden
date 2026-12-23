@@ -1089,7 +1089,11 @@ articulated `MochiRigidEntity`'s skinned coordinate frame from a pre-build hook:
   into the articulated joint DOFs. `stress_mode="auto"` (the default) uses unposed stress when every bound link shares
   one fixed/welded group and posed stress when the pad spans a movable joint. By default
   (`disable_parent_link_contact=True`), contact is disabled between the pad and the links skinning its constrained
-  nodes, their weld group, and immediate joint neighbors. `pad.get_vertex_positions()` returns posed world coordinates;
+  nodes, their weld group, and immediate joint neighbors. Nested pads can sample other solids’ deformable
+  distance fields. The resulting forces act on the pad, its parent joints and the other solid.
+  Vertex positions and velocities are read and set in world coordinates. The solver converts them at the
+  current parent pose, including the parent’s motion for velocities. Pinned targets follow the parent after
+  conversion. A singular blend cannot be inverted, so change the pose or bone weights before setting values.
   `pad.get_unposed_vertex_positions()` returns unposed coordinates `x_0 + u`.
 - `hand.attach_skinned_mesh(verts, faces, link=... | bone_links=..., bone_weights=...)`: attaches a Linear Blend
   Skinned collision and render surface to an articulated `MochiRigidEntity` (`get_skinned_vertices_position(skin_idx)`

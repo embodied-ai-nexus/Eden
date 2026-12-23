@@ -342,6 +342,8 @@ def func_assemble(
                 mochi_state,
                 soft_info,
                 soft_state,
+                skinned_info,
+                skinned_state,
                 hit_readback,
                 rigid_config,
                 mochi_config,

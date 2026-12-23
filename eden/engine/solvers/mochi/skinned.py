@@ -169,14 +169,14 @@ class MochiSkinnedState:
 
     # Articulated LBS / blended outer skin vertex poses, Jacobians, broadphase, contact hits, and friction anchors.
     skin_verts_pos: qd.Tensor
-    skin_verts_pos_stage_start: qd.Tensor
+    skin_verts_pos_stage_start: qd.Tensor = field(kind=DataKind.STATE)
     skin_verts_skin_J: qd.Tensor
     skins_step_aabb_min: qd.Tensor
     skins_step_aabb_max: qd.Tensor
-    n_skin_pairs: qd.Tensor
-    skin_pair_skin_a: qd.Tensor
-    skin_pair_link_b: qd.Tensor
-    skin_pair_geom_b: qd.Tensor
+    n_skin_pairs: qd.Tensor = field(kind=DataKind.STATE)
+    skin_pair_skin_a: qd.Tensor = field(kind=DataKind.STATE)
+    skin_pair_link_b: qd.Tensor = field(kind=DataKind.STATE)
+    skin_pair_geom_b: qd.Tensor = field(kind=DataKind.STATE)
     n_skin_hits: qd.Tensor
     n_skin_hits_max: qd.Tensor
     skin_hit_sample: qd.Tensor
@@ -290,14 +290,14 @@ def get_mochi_skinned_state(solver):
             n=12, m=12, dtype=gs.qd_float, shape=(n_nested_posed_elems_, _B) if has_nested else (1,)
         ),
         skin_verts_pos=V_VEC(3, dtype=gs.qd_float, shape=(n_skin_verts_, _B) if has_skinned else (1,)),
-        skin_verts_pos_stage_start=V_VEC(3, dtype=gs.qd_float, shape=(n_skin_verts_, _B) if has_skinned else (1,)),
+        skin_verts_pos_stage_start=V_VEC(3, dtype=gs.qd_float, shape=_state_shape(has_skinned, n_skin_verts_, _B)),
         skin_verts_skin_J=V_MAT(n=3, m=3, dtype=gs.qd_float, shape=(n_skin_verts_, _B) if has_skinned else (1,)),
         skins_step_aabb_min=V_VEC(3, dtype=gs.qd_float, shape=(n_skins_, _B) if has_skinned else (1,)),
         skins_step_aabb_max=V_VEC(3, dtype=gs.qd_float, shape=(n_skins_, _B) if has_skinned else (1,)),
-        n_skin_pairs=V(dtype=gs.qd_int, shape=(_B,) if has_skinned else (1,)),
-        skin_pair_skin_a=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
-        skin_pair_link_b=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
-        skin_pair_geom_b=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
+        n_skin_pairs=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, _B)),
+        skin_pair_skin_a=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
+        skin_pair_link_b=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
+        skin_pair_geom_b=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
         n_skin_hits=V(dtype=gs.qd_int, shape=(_B,) if has_skinned else (1,)),
         n_skin_hits_max=_scalar(gs.qd_int, 0),
         skin_hit_sample=V(dtype=gs.qd_int, shape=(max_skin_hits, _B) if has_skinned else (1,)),
@@ -855,6 +855,84 @@ def kernel_nested_soft_post_stage(
     )
 
 
+@qd.func
+def _nested_frame_velocity(
+    p,
+    i_v,
+    i_b,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    mochi_info: MochiInfo,
+    skinned_info: MochiSkinnedInfo,
+    rigid_config: qd.template(),
+):
+    """Velocity induced by the parent at a fixed unposed coordinate."""
+    vel = qd.Vector.zero(gs.qd_float, 3)
+    for k in range(skinned_info.soft_vert_bone_start[i_v], skinned_info.soft_vert_bone_end[i_v]):
+        i_l = skinned_info.soft_bone_link[k]
+        if mochi_info.links.is_dynamic[i_l]:
+            r = func_bone_lever_arm(p, i_l, i_b, dyn_state, skinned_info, mochi_info.EPS[None])
+            vel += skinned_info.soft_bone_weight[k] * func_link_point_displacement(
+                i_l, i_b, r, dyn_state.dofs.vel, dyn_state, dyn_info, rigid_config
+            )
+    return vel
+
+
+@qd.kernel
+def kernel_nested_world_to_local(
+    envs: qd.types.ndarray(),
+    vertices: qd.types.ndarray(),
+    indexed: qd.template(),
+    v_start: qd.i32,
+    world: qd.types.ndarray(),
+    local: qd.types.ndarray(),
+    velocity: qd.template(),
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    mochi_info: MochiInfo,
+    soft_state: MochiSoftState,
+    skinned_info: MochiSkinnedInfo,
+    rigid_config: qd.template(),
+):
+    """Convert only the requested vertices. A singular blend leaves a nonfinite result for the caller to reject."""
+    eps = mochi_info.EPS[None]
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for row, col in qd.ndrange(envs.shape[0], world.shape[1]):
+        i_b = envs[row]
+        v = col
+        if qd.static(indexed):
+            v = vertices[row, col]
+        if v < 0:
+            for k in qd.static(range(3)):
+                local[row, col, k] = 0.0
+            continue
+        i_v = v_start + v
+        p = soft_state.verts_pos[i_v, i_b]
+        x, J = func_lbs_pose_and_J(
+            p,
+            skinned_info.soft_vert_bone_start[i_v],
+            skinned_info.soft_vert_bone_end[i_v],
+            skinned_info.soft_bone_link,
+            skinned_info.soft_bone_weight,
+            i_b,
+            dyn_state,
+            skinned_info,
+            eps,
+        )
+        target = qd.Vector([world[row, col, k] for k in qd.static(range(3))], dt=gs.qd_float)
+        if qd.abs(J.determinant()) > eps:
+            result = qd.Vector.zero(gs.qd_float, 3)
+            if qd.static(velocity):
+                frame_vel = _nested_frame_velocity(
+                    p, i_v, i_b, dyn_state, dyn_info, mochi_info, skinned_info, rigid_config
+                )
+                result = J.inverse() @ (target - frame_vel)
+            else:
+                result = p + J.inverse() @ (target - x)
+            for k in qd.static(range(3)):
+                local[row, col, k] = result[k]
+
+
 @qd.kernel
 def kernel_reset_nested_history(
     envs_idx: qd.types.ndarray(),
@@ -891,16 +969,9 @@ def kernel_reset_nested_history(
             skinned_info,
             EPS,
         )
-        vel = J @ soft_state.verts_vel[i_v, i_b]
-        for k in range(skinned_info.soft_vert_bone_start[i_v], skinned_info.soft_vert_bone_end[i_v]):
-            i_l = skinned_info.soft_bone_link[k]
-            w = skinned_info.soft_bone_weight[k]
-            if mochi_info.links.is_dynamic[i_l]:
-                r_l = func_bone_lever_arm(p, i_l, i_b, dyn_state, skinned_info, EPS)
-                v6 = func_jacobian_times_dofs(i_l, i_b, dyn_state.dofs.vel, dyn_state, dyn_info, rigid_config)
-                v_l = qd.Vector([v6[0], v6[1], v6[2]], dt=gs.qd_float)
-                w_l = qd.Vector([v6[3], v6[4], v6[5]], dt=gs.qd_float)
-                vel += w * (v_l + w_l.cross(r_l))
+        vel = J @ soft_state.verts_vel[i_v, i_b] + _nested_frame_velocity(
+            p, i_v, i_b, dyn_state, dyn_info, mochi_info, skinned_info, rigid_config
+        )
         skinned_state.soft_verts_posed_pos[i_v, i_b] = x
         skinned_state.soft_verts_posed_vel[i_v, i_b] = vel
         skinned_state.soft_verts_skin_J[i_v, i_b] = J
@@ -2042,6 +2113,41 @@ def func_skinned_hit_counts_max(
 
 
 @qd.func
+def _nested_hit(
+    index,
+    i_b,
+    soft_info: MochiSoftInfo,
+    soft_state: MochiSoftState,
+    skinned_info: MochiSkinnedInfo,
+    mochi_config: qd.template(),
+):
+    """Read a nested sample against a rigid link or a tetrahedron. Skip unrelated and padded hits."""
+    sample = -1
+    link = -1
+    tet = -1
+    lever = qd.Vector.zero(gs.qd_float, 3)
+    weights = qd.Vector.zero(gs.qd_float, 4)
+    D = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if index < soft_state.n_soft_hits[i_b]:
+        sample = soft_state.hit_sample[index, i_b]
+        link = soft_state.hit_link_b[index, i_b]
+        lever = soft_state.hit_r_b[index, i_b]
+        D = func_sym6_to_mat3(soft_state.hit_D[index, i_b])
+    if qd.static(mochi_config.has_soft_colliders):
+        h = index - soft_state.n_soft_hits_max[None]
+        if 0 <= h and h < soft_state.n_sc_hits[i_b]:
+            if soft_state.sc_hit_kind_a[h, i_b] == 1:
+                sample = soft_state.sc_hit_sample_a[h, i_b]
+                tet = soft_state.sc_hit_elem_b[h, i_b]
+                weights = soft_state.sc_hit_bary_b[h, i_b]
+                D = func_sym6_to_mat3(soft_state.sc_hit_D[h, i_b])
+    if sample >= 0:
+        if not skinned_info.soft_is_nested[soft_info.samples_entity_idx[sample]]:
+            sample = -1
+    return sample, link, lever, tet, weights, D
+
+
+@qd.func
 def func_skinned_pcg_diag(
     i_b_env,
     per_env: qd.template(),
@@ -2095,22 +2201,18 @@ def func_skinned_pcg_diag(
                         )
 
         # 2. Nested soft contact hits (both bones and collider link).
+        n_hits = soft_state.n_soft_hits_max[None] + soft_state.n_sc_hits_max[None]
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_h, i_slot in (
-            qd.ndrange(soft_state.n_soft_hits_max[None], n_envs[None])
-            if qd.static(not per_env)
-            else qd.ndrange(soft_state.n_soft_hits_max[None], 1)
-        ):
+        for i_h, i_slot in qd.ndrange(n_hits, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_hits, 1):
             i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
-            if not mochi_state.pcg_is_active[i_b] or i_h >= soft_state.n_soft_hits[i_b]:
+            if not mochi_state.pcg_is_active[i_b]:
                 continue
-            i_s = soft_state.hit_sample[i_h, i_b]
-            i_e = soft_info.samples_entity_idx[i_s]
-            if not skinned_info.soft_is_nested[i_e]:
+            i_s, i_lb, r_b, tet, weights, D = _nested_hit(i_h, i_b, soft_info, soft_state, skinned_info, mochi_config)
+            if i_s < 0:
                 continue
             sample_verts = soft_info.samples_verts[i_s]
             bary = soft_info.samples_bary[i_s]
-            D = func_sym6_to_mat3(soft_state.hit_D[i_h, i_b])
+
             for a in qd.static(range(sample_verts.n)):
                 i_v = sample_verts[a]
                 p_v = soft_state.verts_pos[i_v, i_b]
@@ -2122,11 +2224,9 @@ def func_skinned_pcg_diag(
                         _add_link_point_diag(
                             i_l, r_l, (c_b * c_b) * D, i_b, mochi_state.pcg_diag, dyn_state, dyn_info, rigid_config
                         )
-            i_lb = soft_state.hit_link_b[i_h, i_b]
+
             if i_lb >= 0:
-                _add_link_point_diag(
-                    i_lb, soft_state.hit_r_b[i_h, i_b], D, i_b, mochi_state.pcg_diag, dyn_state, dyn_info, rigid_config
-                )
+                _add_link_point_diag(i_lb, r_b, D, i_b, mochi_state.pcg_diag, dyn_state, dyn_info, rigid_config)
 
     if qd.static(mochi_config.has_skinned):
         func_skinned_hit_counts_max(i_b_env, per_env, envs, n_envs, skinned_state, rigid_config)
@@ -2249,24 +2349,17 @@ def func_skinned_matvec(
                         func_link_point_force_add(i_l, i_b, r_l, w * q_from_tot, dst, dyn_state, dyn_info, rigid_config)
 
         # 2. Nested soft contact hits (full symmetric (dp_s - dp_b)^T D (dp_s - dp_b)).
+        n_hits = soft_state.n_soft_hits_max[None] + soft_state.n_sc_hits_max[None]
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_h, i_slot in (
-            qd.ndrange(soft_state.n_soft_hits_max[None], n_envs[None])
-            if qd.static(not per_env)
-            else qd.ndrange(soft_state.n_soft_hits_max[None], 1)
-        ):
+        for i_h, i_slot in qd.ndrange(n_hits, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_hits, 1):
             i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
-            if not mochi_state.pcg_is_active[i_b] or i_h >= soft_state.n_soft_hits[i_b]:
+            if not mochi_state.pcg_is_active[i_b]:
                 continue
-            i_s = soft_state.hit_sample[i_h, i_b]
-            i_e = soft_info.samples_entity_idx[i_s]
-            if not skinned_info.soft_is_nested[i_e]:
+            i_s, i_lb, r_b, tet, weights, D = _nested_hit(i_h, i_b, soft_info, soft_state, skinned_info, mochi_config)
+            if i_s < 0:
                 continue
             sample_verts = soft_info.samples_verts[i_s]
             bary = soft_info.samples_bary[i_s]
-            D = func_sym6_to_mat3(soft_state.hit_D[i_h, i_b])
-            i_lb = soft_state.hit_link_b[i_h, i_b]
-            r_b = soft_state.hit_r_b[i_h, i_b]
 
             dp = qd.Vector.zero(gs.qd_float, 3)
             for a in qd.static(range(sample_verts.n)):
@@ -2285,6 +2378,13 @@ def func_skinned_matvec(
             if i_lb >= 0:
                 dp -= func_link_point_displacement(i_lb, i_b, r_b, src, dyn_state, dyn_info, rigid_config)
 
+            if qd.static(mochi_config.has_soft_colliders):
+                if tet >= 0:
+                    verts = soft_info.elems_v[tet]
+                    for j in qd.static(range(4)):
+                        if not soft_state.verts_is_fixed[verts[j], i_b]:
+                            dp -= weights[j] * _read_soft_vec(src, verts[j], i_b, soft_info)
+
             g = D @ dp
             for a in qd.static(range(sample_verts.n)):
                 i_v = sample_verts[a]
@@ -2301,6 +2401,12 @@ def func_skinned_matvec(
                         func_link_point_force_add(i_l, i_b, r_l, c_b * g, dst, dyn_state, dyn_info, rigid_config)
             if i_lb >= 0:
                 func_link_point_force_add(i_lb, i_b, r_b, -g, dst, dyn_state, dyn_info, rigid_config)
+            if qd.static(mochi_config.has_soft_colliders):
+                if tet >= 0:
+                    for j in qd.static(range(4)):
+                        v = soft_info.elems_v[tet][j]
+                        if not soft_state.verts_is_fixed[v, i_b]:
+                            _add_soft_vec(dst, v, i_b, -weights[j] * g, soft_info)
 
     if qd.static(mochi_config.has_skinned):
         # 3. Articulated LBS / blended outer skin contact hits.
@@ -2464,24 +2570,17 @@ def func_skinned_condense_dense(
                         i_anc = dyn_info.links.parent_idx[I_anc]
 
         # 2. Nested soft contact hits.
+        n_hits = soft_state.n_soft_hits_max[None] + soft_state.n_sc_hits_max[None]
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_h, i_slot in (
-            qd.ndrange(soft_state.n_soft_hits_max[None], n_envs[None])
-            if qd.static(not per_env)
-            else qd.ndrange(soft_state.n_soft_hits_max[None], 1)
-        ):
+        for i_h, i_slot in qd.ndrange(n_hits, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_hits, 1):
             i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
-            if not (mochi_state.is_active[i_b] and island_state.uses_dense[i_b]) or i_h >= soft_state.n_soft_hits[i_b]:
+            if not (mochi_state.is_active[i_b] and island_state.uses_dense[i_b]):
                 continue
-            i_s = soft_state.hit_sample[i_h, i_b]
-            i_e = soft_info.samples_entity_idx[i_s]
-            if not skinned_info.soft_is_nested[i_e]:
+            i_s, i_lb, r_b, tet, weights, D = _nested_hit(i_h, i_b, soft_info, soft_state, skinned_info, mochi_config)
+            if i_s < 0:
                 continue
             sample_verts = soft_info.samples_verts[i_s]
             bary = soft_info.samples_bary[i_s]
-            D = func_sym6_to_mat3(soft_state.hit_D[i_h, i_b])
-            i_lb = soft_state.hit_link_b[i_h, i_b]
-            r_b = soft_state.hit_r_b[i_h, i_b]
 
             # Soft-soft: bary_a bary_b J_a^T D J_b.
             for a in qd.static(range(sample_verts.n)):
@@ -2497,6 +2596,16 @@ def func_skinned_condense_dense(
                             blk = (bary[a] * bary[b]) * (J_a.transpose() @ D @ J_b)
                             for r, c in qd.static(qd.ndrange(3, 3)):
                                 qd.atomic_add(mochi_state.H_dense[i_b, a_d + r, b_d + c], blk[r, c])
+                    if qd.static(mochi_config.has_soft_colliders):
+                        if tet >= 0:
+                            for j in qd.static(range(4)):
+                                v = soft_info.elems_v[tet][j]
+                                if not soft_state.verts_is_fixed[v, i_b]:
+                                    d = _soft_dof(v, 0, soft_info)
+                                    cross = (-bary[a] * weights[j]) * (J_a.transpose() @ D)
+                                    for r, c in qd.static(qd.ndrange(3, 3)):
+                                        qd.atomic_add(mochi_state.H_dense[i_b, a_d + r, d + c], cross[r, c])
+                                        qd.atomic_add(mochi_state.H_dense[i_b, d + c, a_d + r], cross[r, c])
 
             # Bone-bone, bone-collider, bone-soft.
             for a in qd.static(range(sample_verts.n)):
@@ -2573,6 +2682,15 @@ def func_skinned_condense_dense(
                                     for r in qd.static(range(3)):
                                         qd.atomic_add(mochi_state.H_dense[i_b, b_d + r, k_d], col_b[r])
                                         qd.atomic_add(mochi_state.H_dense[i_b, k_d, b_d + r], col_b[r])
+                            if qd.static(mochi_config.has_soft_colliders):
+                                if tet >= 0:
+                                    for j in qd.static(range(4)):
+                                        v = soft_info.elems_v[tet][j]
+                                        if not soft_state.verts_is_fixed[v, i_b]:
+                                            d = _soft_dof(v, 0, soft_info)
+                                            for r in qd.static(range(3)):
+                                                qd.atomic_add(mochi_state.H_dense[i_b, d + r, k_d], -weights[j] * Dv[r])
+                                                qd.atomic_add(mochi_state.H_dense[i_b, k_d, d + r], -weights[j] * Dv[r])
                         i_anc = dyn_info.links.parent_idx[I_anc]
 
             # Collider-collider and collider-soft.

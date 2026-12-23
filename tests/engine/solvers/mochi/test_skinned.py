@@ -830,7 +830,7 @@ def test_blended_outer_skin_kinematics_and_fd(tmp_path):
     du = np.zeros_like(pad_verts)
     free_verts = np.setdiff1d(np.arange(len(pad_verts)), top)
     du[free_verts, 2] = -0.0005  # mild downward tension keeps every tet strictly SPD (no elastic eigenvalue clamping)
-    pad.set_position(pad_verts + du)
+    pad.set_position(pad_verts + du + np.array([0.0, 0.0, -0.0205]))
     actual_skin = tensor_to_array(slider.get_skinned_vertices_position(0))
     expected_skin = skin_verts + alpha[:, None] * du + np.array([0.0, 0.0, -0.0205])
     assert_allclose(actual_skin, expected_skin, atol=1e-12)
@@ -1323,8 +1323,132 @@ def test_nested_velocity_immediate_readback(tmp_path):
     scene.build()
     slider.set_dofs_velocity(np.array([0.5]))
     pad.set_velocity((0.25, 0.0, 0.0))
-    expected = np.tile([0.25, 0.0, 0.5], (pad.n_vertices, 1))
+    expected = np.tile([0.25, 0.0, 0.0], (pad.n_vertices, 1))
     assert_allclose(tensor_to_array(pad.get_vertices_velocity()), expected, atol=1e-12)
     pad.set_velocity((0.5, 0.0, 0.0))
     expected[:, 0] = 0.5
     assert_allclose(tensor_to_array(pad.get_state().vel)[0], expected, atol=1e-12)
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("linear_solver,step_kernel", [("ldlt", "pipeline"), ("pcg", "monolith")])
+def test_nested_tet_contact_in_world_frame(tmp_path, linear_solver, step_kernel):
+    """Only the posed pad penetrates the solid. Its reaction must reach the slide and the soft DOFs."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(linear_solver=linear_solver, step_kernel=step_kernel, linesearch_type="armijo"),
+        show_viewer=False,
+    )
+    slider = scene.add_entity(gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)), material=mochi_materials.Rigid())
+    params = dict(
+        E=1e5,
+        nu=0.35,
+        rho=1000.0,
+        penalty_coefficient=1e6,
+        friction=0.0,
+        normal_viscous_damping=0.0,
+        viscous_friction=0.0,
+    )
+    solid = scene.add_entity(
+        gs.morphs.Box(size=(0.2, 0.2, 0.1), pos=(0.0, 0.0, 0.05), maxvolume=0.0005, nobisect=False),
+        material=mochi_materials.Elastic(**params),
+    )
+    pad = scene.add_entity(
+        gs.morphs.Box(size=(0.05, 0.05, 0.05), pos=(0.0, 0.0, 0.2), maxvolume=0.0005, nobisect=False),
+        material=mochi_materials.Elastic(collider_type="none", **params),
+    )
+    top = np.flatnonzero(pad.init_positions[:, 2] > 0.22)
+    pad.attach_nested(slider, top, link="slider")
+    scene.build()
+    slider.set_dofs_position(np.array([-0.08]))
+    scene.step()
+    solver = scene.mochi_solver
+    contacts = pad.get_contacts(with_entity=solid)
+    force_z = tensor_to_array(contacts["force_a"])[:, 2].sum()
+    assert force_z > 0.0
+    _, coupled = _assemble_obj_res(solver, assem_dres=True)
+    if linear_solver == "ldlt":
+        H = _condense_full_H(solver)
+        # The pad and slide share the same world Z displacement, so both have cross terms with the solid.
+        solid_slice = slice(solver.n_dofs, solver.n_dofs + 3 * solid.n_vertices)
+        assert np.linalg.norm(H[0, solid_slice]) > 0.0
+        assert np.linalg.norm(H[solid_slice.stop :, solid_slice]) > 0.0
+        v = np.random.default_rng(5).standard_normal(len(H))
+        v[(solver.n_dofs + 3 * (pad.v_start + top[:, None]) + np.arange(3)).reshape(-1)] = 0.0
+        assert_allclose(_eval_matvec(solver, v), H @ v, atol=1e-9 * np.abs(H).max())
+    # Isolate the slide reaction from the inertia of the deforming pad at the same configuration.
+    solver.enable_entity_contact(pad, solid, False)
+    _, uncoupled = _assemble_obj_res(solver)
+    assert_allclose(uncoupled[0] - coupled[0], force_z, atol=1e-9)
+    solver.enable_entity_contact(pad, solid, True)
+    slider.set_dofs_position(np.array([0.0]))
+    scene.step()
+    assert len(pad.get_contacts(with_entity=solid)["force_a"]) == 0
+
+
+@pytest.mark.precision("64")
+def test_nested_world_setters_rotating_subset(tmp_path):
+    scene = create_mochi_scene(sim_options=gs.options.SimOptions(), mochi_options=MochiOptions(), show_viewer=False)
+    arm = scene.add_entity(
+        gs.morphs.MJCF(file=_two_link_revolute_mjcf(tmp_path, with_collision=False)), material=mochi_materials.Rigid()
+    )
+    pad = scene.add_entity(
+        gs.morphs.Box(size=(0.05, 0.05, 0.05), pos=(0.25, 0.0, 0.25), maxvolume=5e-4, nobisect=False),
+        material=mochi_materials.Elastic(E=2e4, nu=0.35, rho=1000.0, collider_type="none"),
+    )
+    pad.attach_nested(
+        arm,
+        [0],
+        bone_links=np.tile(["base", "tip"], (pad.n_vertices, 1)),
+        bone_weights=np.tile([0.25, 0.75], (pad.n_vertices, 1)),
+    )
+    scene.build(n_envs=2)
+    arm.set_dofs_position(np.array([[0.2], [0.7]]))
+    arm.set_dofs_velocity(np.array([[0.4], [1.2]]))
+    before = tensor_to_array(pad.get_vertices_position()).copy()
+    vel = tensor_to_array(pad.get_vertices_velocity()).copy()
+    assert np.linalg.norm(vel[1]) > 0
+    pad.set_position(before[1], envs_idx=[1])
+    assert_allclose(pad.get_vertices_position(), before, atol=1e-12)
+    vel[1] = [0.3, -0.2, 0.1]
+    pad.set_velocity(vel[1], envs_idx=[1])
+    assert_allclose(pad.get_vertices_velocity(), vel, atol=1e-12)
+    before[1, 1, 2] += 0.01
+    pad.set_position(before[1], envs_idx=[1])
+    assert_allclose(pad.get_vertices_position(), before, atol=1e-12)
+    pad.set_vertices_target([[1, -1]], before[1:2, 1:3], envs_idx=[1])
+    target = qd_to_numpy(scene.mochi_solver.soft_state.verts_target)[pad.v_start + 1, 1]
+    assert_allclose(target, pad.get_unposed_vertices_position()[1, 1], atol=1e-12)
+
+
+@pytest.mark.precision("64")
+def test_skin_contacts_immediately_after_restore(tmp_path):
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(record_contacts=True),
+        show_viewer=False,
+    )
+    block = scene.add_entity(
+        gs.morphs.Box(size=(0.2, 0.2, 0.1), pos=(0.0, 0.0, 0.05), fixed=True), material=mochi_materials.Rigid()
+    )
+    slider = scene.add_entity(
+        gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)), material=mochi_materials.Rigid(penalty_coefficient=1e5)
+    )
+    verts, faces = _box_surface_mesh(center=(0.0, 0.0, 0.12), size=(0.05, 0.05, 0.05))
+    slider.attach_skinned_mesh(verts, faces, link="slider")
+    scene.build()
+    scene.step()
+    solver = scene.mochi_solver
+    checkpoint = solver.save_checkpoint()
+
+    def resultant():
+        return tensor_to_array(slider.get_contacts(with_entity=block)["force_a"]).sum(axis=0)
+
+    expected = resultant()
+    assert expected[2] > 0
+    slider.set_dofs_position(np.array([0.5]))
+    scene.step()
+    assert_allclose(resultant(), np.zeros(3), atol=0.0)
+    assert qd_to_numpy(solver.skinned_state.n_skin_pairs)[0] == 0
+    solver.set_state(checkpoint)
+    assert_allclose(resultant(), expected, atol=1e-12)

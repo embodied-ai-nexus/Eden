@@ -153,6 +153,7 @@ from eden.engine.solvers.mochi.skinned import (
     kernel_nested_soft_assemble_elements,
     kernel_nested_soft_post_stage,
     kernel_nested_soft_step_start,
+    kernel_nested_world_to_local,
     kernel_reset_nested_history,
     kernel_skinned_broadphase,
     kernel_skinned_condense_dense,
@@ -3178,6 +3179,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.mochi_state,
                     self.soft_info,
                     self.soft_state,
+                    self.skinned_info,
+                    self.skinned_state,
                     self.hit_readback,
                     self.rigid_config,
                     self.mochi_config,
@@ -3747,6 +3750,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     "hit_readback",
                 )
                 for item in iter_data(self, name, getattr(type(struct), "kind", None)):
+                    # Skin readback after restore needs the same relative motion as the contact solve.
+                    if self._has_skinned and item.name in (
+                        "mochi_state.geoms_pos_stage_start",
+                        "mochi_state.geoms_quat_stage_start",
+                        "mochi_state.dt_stage",
+                    ):
+                        item = item._replace(kind=DataKind.STATE)
                     if isinstance(item, ArrayItem) and len(item.array.shape) > 0:
                         if item.name in ("mochi_state.H_dense", "mochi_info.gravity"):
                             item = item._replace(envs_axis=0)
@@ -4669,8 +4679,39 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._record_contacts()
         return self._soft_field_of_entity(entity, self.soft_state.verts_contact_force, envs_idx)
 
+    def _nested_world_to_local(self, entity, envs_idx, values, *, velocity=False, vertices=None):
+        """Invert the per-vertex affine map at the current parent pose.
+
+        At fixed q and qdot, world position and velocity changes both have Jacobian sum(w R).
+        Using the instantaneous velocity as the reference removes parent translation and spin.
+        """
+        local = torch.full_like(values, float("nan"), memory_format=torch.contiguous_format)
+        kernel_nested_world_to_local(
+            envs_idx,
+            vertices if vertices is not None else envs_idx[:, None],
+            vertices is not None,
+            entity.v_start,
+            values.contiguous(),
+            local,
+            velocity,
+            self.dyn_state,
+            self.dyn_info,
+            self.mochi_info,
+            self.soft_state,
+            self.skinned_info,
+            self.rigid_config,
+        )
+        if not torch.isfinite(local).all():
+            gs.raise_exception(
+                f"Cannot convert world coordinates for '{entity.name}'. Check for nonfinite inputs or a singular "
+                "skin transform at the current pose. Adjust the pose or bone weights if necessary."
+            )
+        return local
+
     def set_soft_vertices_position(self, entity, pos, envs_idx=None):
         envs_idx, pos = self._soft_values_of_entity(entity, pos, envs_idx)
+        if entity.is_nested:
+            pos = self._nested_world_to_local(entity, envs_idx, pos)
         kernel_soft_set_vertices_positions(envs_idx, entity.v_start, pos, self.soft_state, self.rigid_config)
         self._mark_external_state_dirty(envs_idx)
         self._external_geometry_dirty_mask[tensor_to_array(envs_idx)] = True
@@ -4680,6 +4721,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def set_soft_vertices_velocity(self, entity, vel, envs_idx=None):
         envs_idx, vel = self._soft_values_of_entity(entity, vel, envs_idx)
+        if entity.is_nested:
+            vel = self._nested_world_to_local(entity, envs_idx, vel, velocity=True)
         kernel_soft_set_vertices_velocities(envs_idx, entity.v_start, vel, self.soft_state, self.rigid_config)
         self._mark_external_state_dirty(envs_idx)
 
@@ -4719,6 +4762,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 + (f" or ({n_verts}, 3)" if is_shared else "")
                 + f", got {tuple(pos.shape)}."
             )
+        if entity.is_nested:
+            pos = self._nested_world_to_local(entity, envs_idx, pos, vertices=verts_idx)
         kernel_soft_set_vertices_target(
             envs_idx, verts_idx, entity.v_start, pos.contiguous(), self.soft_state, self.rigid_config
         )
