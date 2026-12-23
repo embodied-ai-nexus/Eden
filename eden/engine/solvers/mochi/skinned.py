@@ -161,7 +161,7 @@ class MochiSkinnedState:
     soft_verts_posed_pos_prev: qd.Tensor = field(kind=DataKind.STATE)
     soft_verts_posed_vel_prev: qd.Tensor = field(kind=DataKind.STATE)
     soft_verts_posed_pos_step_start: qd.Tensor
-    soft_verts_posed_pos_stage_start: qd.Tensor
+    soft_verts_posed_pos_stage_start: qd.Tensor = field(kind=DataKind.STATE)
     soft_verts_posed_vel_stage_start: qd.Tensor
     soft_verts_skin_J: qd.Tensor
     nested_elems_F_posed_stage_start: qd.Tensor
@@ -173,10 +173,10 @@ class MochiSkinnedState:
     skin_verts_skin_J: qd.Tensor
     skins_step_aabb_min: qd.Tensor
     skins_step_aabb_max: qd.Tensor
-    n_skin_pairs: qd.Tensor = field(kind=DataKind.STATE)
-    skin_pair_skin_a: qd.Tensor = field(kind=DataKind.STATE)
-    skin_pair_link_b: qd.Tensor = field(kind=DataKind.STATE)
-    skin_pair_geom_b: qd.Tensor = field(kind=DataKind.STATE)
+    n_skin_pairs: qd.Tensor
+    skin_pair_skin_a: qd.Tensor
+    skin_pair_link_b: qd.Tensor
+    skin_pair_geom_b: qd.Tensor
     n_skin_hits: qd.Tensor
     n_skin_hits_max: qd.Tensor
     skin_hit_sample: qd.Tensor
@@ -280,7 +280,7 @@ def get_mochi_skinned_state(solver):
             3, dtype=gs.qd_float, shape=_state_shape(has_nested, N_HISTORY, n_soft_verts_, _B)
         ),
         soft_verts_posed_pos_step_start=V_VEC(3, dtype=gs.qd_float, shape=(n_soft_verts_, _B) if has_nested else (1,)),
-        soft_verts_posed_pos_stage_start=V_VEC(3, dtype=gs.qd_float, shape=(n_soft_verts_, _B) if has_nested else (1,)),
+        soft_verts_posed_pos_stage_start=V_VEC(3, dtype=gs.qd_float, shape=_state_shape(has_nested, n_soft_verts_, _B)),
         soft_verts_posed_vel_stage_start=V_VEC(3, dtype=gs.qd_float, shape=(n_soft_verts_, _B) if has_nested else (1,)),
         soft_verts_skin_J=V_MAT(n=3, m=3, dtype=gs.qd_float, shape=(n_soft_verts_, _B) if has_nested else (1,)),
         nested_elems_F_posed_stage_start=V_MAT(
@@ -294,10 +294,10 @@ def get_mochi_skinned_state(solver):
         skin_verts_skin_J=V_MAT(n=3, m=3, dtype=gs.qd_float, shape=(n_skin_verts_, _B) if has_skinned else (1,)),
         skins_step_aabb_min=V_VEC(3, dtype=gs.qd_float, shape=(n_skins_, _B) if has_skinned else (1,)),
         skins_step_aabb_max=V_VEC(3, dtype=gs.qd_float, shape=(n_skins_, _B) if has_skinned else (1,)),
-        n_skin_pairs=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, _B)),
-        skin_pair_skin_a=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
-        skin_pair_link_b=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
-        skin_pair_geom_b=V(dtype=gs.qd_int, shape=_state_shape(has_skinned, max_skin_pairs, _B)),
+        n_skin_pairs=V(dtype=gs.qd_int, shape=(_B,) if has_skinned else (1,)),
+        skin_pair_skin_a=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
+        skin_pair_link_b=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
+        skin_pair_geom_b=V(dtype=gs.qd_int, shape=(max_skin_pairs, _B) if has_skinned else (1,)),
         n_skin_hits=V(dtype=gs.qd_int, shape=(_B,) if has_skinned else (1,)),
         n_skin_hits_max=_scalar(gs.qd_int, 0),
         skin_hit_sample=V(dtype=gs.qd_int, shape=(max_skin_hits, _B) if has_skinned else (1,)),
@@ -563,7 +563,7 @@ def func_skin_vertex_unposed(
     i_sv,
     i_b,
     soft_info: MochiSoftInfo,
-    soft_state: MochiSoftState,
+    verts_pos: qd.Tensor,
     skinned_info: MochiSkinnedInfo,
     mochi_config: qd.template(),
 ):
@@ -573,7 +573,7 @@ def func_skin_vertex_unposed(
         i_soft_v = skinned_info.skin_verts_blend_soft_vert[i_sv]
         if i_soft_v >= 0:
             alpha = skinned_info.skin_verts_blend_weight[i_sv]
-            u = soft_state.verts_pos[i_soft_v, i_b] - soft_info.verts_rest[i_soft_v]
+            u = verts_pos[i_soft_v, i_b] - soft_info.verts_rest[i_soft_v]
             p = p + alpha * u
     return p
 
@@ -605,7 +605,7 @@ def func_update_skinned_verts(
         if qd.static(not all_envs_unconditional):  # noqa: SIM102
             if not func_is_env_active(i_b, mochi_state, skip_ls_done):
                 continue
-        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
         x, J = func_lbs_pose_and_J(
             p,
             skinned_info.skin_verts_bone_start[i_sv],
@@ -1270,7 +1270,8 @@ def func_skinned_store_stage_start(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_sv, i_slot in qd.ndrange(n_verts, n_envs[None]) if qd.static(not per_env) else qd.ndrange(n_verts, 1):
         i_b = envs[i_slot] if qd.static(not per_env) else i_b_env
-        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+        # Prescribed vertices already hold their targets. Friction needs the pose before that motion.
+        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos_stage_start, skinned_info, mochi_config)
         x, J = func_lbs_pose_and_J(
             p,
             skinned_info.skin_verts_bone_start[i_sv],
@@ -1351,7 +1352,7 @@ def func_skinned_conservative_bounds(
         i_sk = skinned_info.skin_verts_skin_idx[i_sv]
         pos = skinned_state.skin_verts_pos_stage_start[i_sv, i_b]
         pad = margin + CONSERVATIVE_MAX_ACCEL * dt * dt
-        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
         for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
             i_l = skinned_info.skin_bone_link[kb]
             pad = qd.max(pad, contact_state.links_step_pad[i_l, i_b])
@@ -1377,7 +1378,13 @@ def func_skinned_conservative_bounds(
             i_soft_v = skinned_info.skin_verts_blend_soft_vert[i_sv]
             if i_soft_v >= 0:
                 speed = soft_state.verts_vel_stage_start[i_soft_v, i_b].norm()
-                pad += skinned_info.skin_verts_blend_weight[i_sv] * (CONSERVATIVE_SPEED_SCALE * speed * dt)
+                # A prescribed displacement can exceed the velocity prediction.
+                displacement = (
+                    soft_state.verts_pos[i_soft_v, i_b] - soft_state.verts_pos_stage_start[i_soft_v, i_b]
+                ).norm()
+                pad += skinned_info.skin_verts_blend_weight[i_sv] * (
+                    displacement + CONSERVATIVE_SPEED_SCALE * speed * dt
+                )
         for k in qd.static(range(3)):
             qd.atomic_min(skinned_state.skins_step_aabb_min[i_sk, i_b][k], pos[k] - pad)
             qd.atomic_max(skinned_state.skins_step_aabb_max[i_sk, i_b][k], pos[k] + pad)
@@ -1447,6 +1454,7 @@ def func_skinned_broadphase(
     skinned_state: MochiSkinnedState,
     rigid_config: qd.template(),
     errno: qd.Tensor,
+    readback: qd.template(),
 ):
     """Enumerate candidate (skin, rigid collider geom) pairs whose conservative bounds overlap."""
     n_skins = skinned_info.n_skins[None]
@@ -1476,7 +1484,9 @@ def func_skinned_broadphase(
             continue
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
             thr, _, _, _ = _skin_contact_params(i_sk, i_gb, skinned_info, mochi_info)
-            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(thr, 0.0)
+            band = qd.max(thr, 0.0)
+            if qd.static(not readback):
+                band += contact_state.links_step_pad[i_lb, i_b]
             geom_min = dyn_state.geoms.aabb_min[i_gb, i_b] - band
             geom_max = dyn_state.geoms.aabb_max[i_gb, i_b] + band
             if (skinned_state.skins_step_aabb_max[i_sk, i_b] < geom_min).any():
@@ -1508,7 +1518,19 @@ def kernel_skinned_broadphase(
     skinned_state: MochiSkinnedState,
     rigid_config: qd.template(),
     errno: qd.Tensor,
+    readback: qd.template(),
 ):
+    if qd.static(readback):
+        # Fixed colliders can move between steps. Refit from current positions without changing friction history.
+        for i_sk, i_b in qd.ndrange(skinned_info.n_skins[None], mochi_state.n_envs_all[None]):
+            lower = qd.Vector([gs.qd_float(1e30)] * 3, dt=gs.qd_float)
+            upper = -lower
+            for i_sv in range(skinned_info.skins_vert_start[i_sk], skinned_info.skins_vert_end[i_sk]):
+                pos = skinned_state.skin_verts_pos[i_sv, i_b]
+                lower = qd.min(lower, pos)
+                upper = qd.max(upper, pos)
+            skinned_state.skins_step_aabb_min[i_sk, i_b] = lower
+            skinned_state.skins_step_aabb_max[i_sk, i_b] = upper
     func_skinned_broadphase(
         0,
         False,
@@ -1523,6 +1545,7 @@ def kernel_skinned_broadphase(
         skinned_state,
         rigid_config,
         errno,
+        readback,
     )
 
 
@@ -1764,7 +1787,7 @@ def func_skinned_contact_eval(
             for a in qd.static(range(3)):
                 i_sv = sverts[a]
                 g_diss_a = -bary[a] * wf_diss
-                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
                 for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
                     i_l = skinned_info.skin_bone_link[kb]
                     if mochi_info.links.is_dynamic[i_l]:
@@ -1793,7 +1816,7 @@ def func_skinned_contact_eval(
             for a in qd.static(range(3)):
                 i_sv = sverts[a]
                 g_a = -bary[a] * wf
-                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
                 for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
                     i_l = skinned_info.skin_bone_link[kb]
                     if mochi_info.links.is_dynamic[i_l]:
@@ -2245,7 +2268,7 @@ def func_skinned_pcg_diag(
             D = func_sym6_to_mat3(skinned_state.skin_hit_D[i_h, i_b])
             for a in qd.static(range(3)):
                 i_sv = sverts[a]
-                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
                 for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
                     i_l = skinned_info.skin_bone_link[kb]
                     if mochi_info.links.is_dynamic[i_l]:
@@ -2436,7 +2459,7 @@ def func_skinned_matvec(
                         dp += c_a * (
                             skinned_state.skin_verts_skin_J[i_sv, i_b] @ _read_soft_vec(src, i_soft_v, i_b, soft_info)
                         )
-                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
                 for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
                     i_l = skinned_info.skin_bone_link[kb]
                     if mochi_info.links.is_dynamic[i_l]:
@@ -2460,7 +2483,7 @@ def func_skinned_matvec(
                             c_a * (skinned_state.skin_verts_skin_J[i_sv, i_b].transpose() @ g),
                             soft_info,
                         )
-                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sv = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config)
                 for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
                     i_l = skinned_info.skin_bone_link[kb]
                     if mochi_info.links.is_dynamic[i_l]:
@@ -2756,7 +2779,9 @@ def func_skinned_condense_dense(
 
             for a in qd.static(range(3)):
                 i_sva = sverts[a]
-                p_sva = func_skin_vertex_unposed(i_sva, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                p_sva = func_skin_vertex_unposed(
+                    i_sva, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config
+                )
                 for kb_a in range(skinned_info.skin_verts_bone_start[i_sva], skinned_info.skin_verts_bone_end[i_sva]):
                     i_la = skinned_info.skin_bone_link[kb_a]
                     if not mochi_info.links.is_dynamic[i_la]:
@@ -2766,7 +2791,9 @@ def func_skinned_condense_dense(
 
                     for b in qd.static(range(3)):
                         i_svb = sverts[b]
-                        p_svb = func_skin_vertex_unposed(i_svb, i_b, soft_info, soft_state, skinned_info, mochi_config)
+                        p_svb = func_skin_vertex_unposed(
+                            i_svb, i_b, soft_info, soft_state.verts_pos, skinned_info, mochi_config
+                        )
                         for kb_b in range(
                             skinned_info.skin_verts_bone_start[i_svb], skinned_info.skin_verts_bone_end[i_svb]
                         ):

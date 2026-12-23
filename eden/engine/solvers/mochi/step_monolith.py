@@ -978,6 +978,7 @@ def kernel_step_monolith(
                 skinned_state,
                 rigid_config,
                 errno,
+                False,
             )
         func_build_islands(
             i_b,

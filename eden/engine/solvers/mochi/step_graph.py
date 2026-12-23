@@ -448,6 +448,7 @@ def kernel_step_graph(
             skinned_state,
             rigid_config,
             errno,
+            False,
         )
     func_build_islands(
         0,

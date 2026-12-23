@@ -2897,17 +2897,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 self.mochi_config,
             )
-            kernel_skinned_broadphase(
-                self.dyn_state,
-                self.dyn_info,
-                self.mochi_info,
-                self.mochi_state,
-                self.contact_state,
-                self.skinned_info,
-                self.skinned_state,
-                self.rigid_config,
-                self._errno,
-            )
+            self._skinned_broadphase(readback=False)
         kernel_build_islands(
             self.dyn_info,
             self.mochi_info,
@@ -3059,6 +3049,20 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         self._is_contacts_recorded = False
 
+    def _skinned_broadphase(self, readback):
+        kernel_skinned_broadphase(
+            self.dyn_state,
+            self.dyn_info,
+            self.mochi_info,
+            self.mochi_state,
+            self.contact_state,
+            self.skinned_info,
+            self.skinned_state,
+            self.rigid_config,
+            self._errno,
+            readback,
+        )
+
     def _assemble(self, *, assem_res, assem_dres, skip_ls_done, record=False):
         assem_obj = linesearch_uses_merit(self.mochi_config.linesearch_type) and not record
         if self._has_nested_soft:
@@ -3088,6 +3092,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 skip_ls_done,
                 False,
             )
+            if record:
+                kernel_update_geom_aabbs(self.geoms_init_AABB, self.dyn_state, self.dyn_info, self.rigid_config)
+                self._skinned_broadphase(readback=True)
         kernel_zero_assembly(
             self.dyn_state,
             self.mochi_state,
@@ -3750,11 +3757,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     "hit_readback",
                 )
                 for item in iter_data(self, name, getattr(type(struct), "kind", None)):
-                    # Skin readback after restore needs the same relative motion as the contact solve.
-                    if self._has_skinned and item.name in (
+                    # Contact readback needs the same relative motion as the contact solve.
+                    if (self._has_skinned or self._has_nested_soft) and item.name in (
                         "mochi_state.geoms_pos_stage_start",
                         "mochi_state.geoms_quat_stage_start",
                         "mochi_state.dt_stage",
+                    ):
+                        item = item._replace(kind=DataKind.STATE)
+                    if self._has_nested_soft and item.name in (
+                        "soft_state.verts_pos_stage_start",
+                        "soft_state.n_pairs",
+                        "soft_state.pair_entity_a",
+                        "soft_state.pair_link_b",
+                        "soft_state.pair_geom_b",
                     ):
                         item = item._replace(kind=DataKind.STATE)
                     if isinstance(item, ArrayItem) and len(item.array.shape) > 0:

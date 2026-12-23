@@ -1422,14 +1422,16 @@ def test_nested_world_setters_rotating_subset(tmp_path):
 
 
 @pytest.mark.precision("64")
-def test_skin_contacts_immediately_after_restore(tmp_path):
+@pytest.mark.parametrize("move_block", [False, True])
+def test_skin_contacts_immediately_after_restore(tmp_path, move_block):
     scene = create_mochi_scene(
         sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
         mochi_options=MochiOptions(record_contacts=True),
         show_viewer=False,
     )
     block = scene.add_entity(
-        gs.morphs.Box(size=(0.2, 0.2, 0.1), pos=(0.0, 0.0, 0.05), fixed=True), material=mochi_materials.Rigid()
+        gs.morphs.Box(size=(0.2, 0.2, 0.1), pos=(1.0 if move_block else 0.0, 0.0, 0.05), fixed=True),
+        material=mochi_materials.Rigid(),
     )
     slider = scene.add_entity(
         gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)), material=mochi_materials.Rigid(penalty_coefficient=1e5)
@@ -1439,11 +1441,15 @@ def test_skin_contacts_immediately_after_restore(tmp_path):
     scene.build()
     scene.step()
     solver = scene.mochi_solver
-    checkpoint = solver.save_checkpoint()
 
     def resultant():
         return tensor_to_array(slider.get_contacts(with_entity=block)["force_a"]).sum(axis=0)
 
+    if move_block:
+        assert_allclose(resultant(), np.zeros(3), atol=0.0)
+        assert qd_to_numpy(solver.skinned_state.n_skin_pairs)[0] == 0
+        block.set_pos(np.array([0.0, 0.0, 0.05]))
+    checkpoint = solver.save_checkpoint()
     expected = resultant()
     assert expected[2] > 0
     slider.set_dofs_position(np.array([0.5]))
@@ -1452,3 +1458,62 @@ def test_skin_contacts_immediately_after_restore(tmp_path):
     assert qd_to_numpy(solver.skinned_state.n_skin_pairs)[0] == 0
     solver.set_state(checkpoint)
     assert_allclose(resultant(), expected, atol=1e-12)
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("blended", [False, True], ids=["nested", "blended"])
+def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(record_contacts=True, step_kernel="pipeline"),
+        show_viewer=False,
+    )
+    block = scene.add_entity(
+        gs.morphs.Box(size=(0.2, 0.2, 0.1), pos=(0.0, 0.0, 0.05), fixed=True),
+        material=mochi_materials.Rigid(friction=0.6),
+    )
+    slider = scene.add_entity(
+        gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)),
+        material=mochi_materials.Rigid(penalty_coefficient=1e5, friction=0.6),
+    )
+    pad = scene.add_entity(
+        gs.morphs.Box(size=(0.05,) * 3, pos=(0.0, 0.0, 0.12), maxvolume=5e-4, nobisect=False),
+        material=mochi_materials.Elastic(
+            E=2e4, nu=0.35, rho=1000.0, penalty_coefficient=1e5, friction=0.6, collider_type="none"
+        ),
+    )
+    ids = np.arange(pad.n_vertices, dtype=np.int32)
+    pad.attach_nested(slider, ids, link="slider")
+    start = pad.init_positions.copy()
+    if blended:
+        slider.attach_skinned_mesh(
+            start,
+            pad.surface_triangles.copy(),
+            link="slider",
+            blend_soft_entities=pad,
+            blend_soft_verts=ids,
+            blend_weights=np.ones(len(ids)),
+            friction=0.6,
+        )
+    scene.build()
+    solver = scene.mochi_solver
+    if blended:
+        solver.enable_entity_contact(pad, block, False)
+
+    def resultant():
+        contacts = (slider if blended else pad).get_contacts(with_entity=block)
+        return tensor_to_array(contacts["force_a"]).sum(axis=0)
+
+    pad.set_vertices_target(ids, start + np.array([0.001, 0.0, 0.0]))
+    scene.step()
+    checkpoint = solver.save_checkpoint()
+    expected = resultant()
+    assert expected[2] > 0
+    assert expected[0] < -1e-8
+    if blended:
+        assert_allclose(qd_to_numpy(solver.skinned_state.skin_verts_pos_stage_start)[:, 0], start, atol=1e-12)
+    slider.set_dofs_position(np.array([0.5]))
+    scene.step()
+    assert_allclose(resultant(), np.zeros(3), atol=0.0)
+    solver.set_state(checkpoint)
+    assert_allclose(resultant(), expected, atol=1e-10)
