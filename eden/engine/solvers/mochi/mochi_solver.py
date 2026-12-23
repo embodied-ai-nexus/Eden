@@ -2873,17 +2873,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 self.mochi_config,
             )
-            kernel_soft_broadphase(
-                self.dyn_state,
-                self.dyn_info,
-                self.mochi_info,
-                self.mochi_state,
-                self.contact_state,
-                self.soft_info,
-                self.soft_state,
-                self.rigid_config,
-                self._errno,
-            )
+            self._soft_broadphase(readback=False)
         if self._has_skinned:
             kernel_skinned_conservative_bounds(
                 self.dyn_info,
@@ -3049,6 +3039,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         self._is_contacts_recorded = False
 
+    def _soft_broadphase(self, readback):
+        kernel_soft_broadphase(
+            self.dyn_state,
+            self.dyn_info,
+            self.mochi_info,
+            self.mochi_state,
+            self.contact_state,
+            self.soft_info,
+            self.soft_state,
+            self.skinned_info,
+            self.skinned_state,
+            self.rigid_config,
+            self._errno,
+            readback,
+        )
+
     def _skinned_broadphase(self, readback):
         kernel_skinned_broadphase(
             self.dyn_state,
@@ -3092,8 +3098,11 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 skip_ls_done,
                 False,
             )
-            if record:
-                kernel_update_geom_aabbs(self.geoms_init_AABB, self.dyn_state, self.dyn_info, self.rigid_config)
+        if record and (self._has_nested_soft or self._has_skinned):
+            kernel_update_geom_aabbs(self.geoms_init_AABB, self.dyn_state, self.dyn_info, self.rigid_config)
+            if self._has_nested_soft:
+                self._soft_broadphase(readback=True)
+            if self._has_skinned:
                 self._skinned_broadphase(readback=True)
         kernel_zero_assembly(
             self.dyn_state,
@@ -3576,17 +3585,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_shell_expand_bounds_air(
                     self._air_load, self.mochi_info, self.soft_info, state, self.rigid_config
                 )
-                kernel_soft_broadphase(
-                    self.dyn_state,
-                    self.dyn_info,
-                    self.mochi_info,
-                    self.mochi_state,
-                    self.contact_state,
-                    self.soft_info,
-                    state,
-                    self.rigid_config,
-                    self._errno,
-                )
+                self._soft_broadphase(readback=False)
             kernel_shell_restart(active.int(), self.mochi_state, state, self.rigid_config, False)
             self._newton_solve()
             failure = kernel_shell_failure_flags(self.mochi_state, self.rigid_config)
@@ -3757,22 +3756,18 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     "hit_readback",
                 )
                 for item in iter_data(self, name, getattr(type(struct), "kind", None)):
-                    # Contact readback needs the same relative motion as the contact solve.
-                    if (self._has_skinned or self._has_nested_soft) and item.name in (
-                        "mochi_state.geoms_pos_stage_start",
-                        "mochi_state.geoms_quat_stage_start",
-                        "mochi_state.dt_stage",
-                    ):
-                        item = item._replace(kind=DataKind.STATE)
-                    if self._has_nested_soft and item.name in (
-                        "soft_state.verts_pos_stage_start",
-                        "soft_state.n_pairs",
-                        "soft_state.pair_entity_a",
-                        "soft_state.pair_link_b",
-                        "soft_state.pair_geom_b",
-                    ):
-                        item = item._replace(kind=DataKind.STATE)
                     if isinstance(item, ArrayItem) and len(item.array.shape) > 0:
+                        # Rebuild candidates on readback, but retain the relative motion of the contact solve.
+                        if (
+                            (self._has_skinned or self._has_nested_soft)
+                            and item.name
+                            in (
+                                "mochi_state.geoms_pos_stage_start",
+                                "mochi_state.geoms_quat_stage_start",
+                                "mochi_state.dt_stage",
+                            )
+                        ) or (self._has_nested_soft and item.name == "soft_state.verts_pos_stage_start"):
+                            item = item._replace(kind=DataKind.STATE)
                         if item.name in ("mochi_state.H_dense", "mochi_info.gravity"):
                             item = item._replace(envs_axis=0)
                         elif (
@@ -4447,17 +4442,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Enable or disable contact between two contact layers (symmetric)."""
         i_a, i_b = self._layers.index(layer_a), self._layers.index(layer_b)
         self._layers_pair_enabled[i_a, i_b] = self._layers_pair_enabled[i_b, i_a] = is_enabled
-        kernel_set_links_pair_enabled(self._compute_links_pair_enabled(), self.mochi_info, self.rigid_config)
-        if self.has_soft:
-            kernel_soft_set_links_pair_enabled(
-                self._compute_soft_links_pair_enabled(), self.soft_info, self.rigid_config
-            )
-            kernel_soft_set_pair_enabled(self._compute_soft_pair_enabled(), self.soft_info, self.rigid_config)
-        if self._has_skinned:
-            kernel_skinned_set_links_pair_enabled(
-                self._compute_skins_links_pair_enabled(), self.skinned_info, self.rigid_config
-            )
-        self._wake_nodes(self._nodes_idx, self._nodes_idx, self._envs_idx)
+        self._update_contact_filters()
 
     @mutates
     def enable_entity_contact(self, entity_a, entity_b, is_enabled: bool = True):
@@ -4473,6 +4458,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self._soft_rigid_entities_pair_enabled[i_b, i_a] = is_enabled
         else:
             self._entities_pair_enabled[i_a, i_b] = self._entities_pair_enabled[i_b, i_a] = is_enabled
+        self._update_contact_filters()
+
+    def _update_contact_filters(self):
+        self._is_contacts_recorded = False
         kernel_set_links_pair_enabled(self._compute_links_pair_enabled(), self.mochi_info, self.rigid_config)
         if self.has_soft:
             kernel_soft_set_links_pair_enabled(

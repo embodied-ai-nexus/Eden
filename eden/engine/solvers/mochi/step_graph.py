@@ -416,6 +416,7 @@ def kernel_step_graph(
             soft_state,
             rigid_config,
             errno,
+            False,
         )
     if qd.static(mochi_config.has_skinned):
         func_skinned_conservative_bounds(

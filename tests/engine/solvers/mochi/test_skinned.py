@@ -1310,6 +1310,18 @@ def test_skin_contact_readback_and_overrides(tmp_path, mount_weight):
     assert_allclose(totals[slider.get_link("slider").idx], (1.0 - mount_weight) * force.sum(axis=0), atol=1e-12)
     assert_allclose(totals[plane.base_link.idx], -force.sum(axis=0), atol=1e-12)
 
+    # Changing either filter must invalidate the recorded contacts without advancing the scene.
+    solver = scene.mochi_solver
+    expected = force.sum(axis=0)
+    solver.enable_entity_contact(slider, plane, False)
+    assert len(slider.get_contacts(with_entity=plane)["force_a"]) == 0
+    solver.enable_entity_contact(slider, plane, True)
+    assert_allclose(
+        tensor_to_array(slider.get_contacts(with_entity=plane)["force_a"]).sum(axis=0), expected, atol=1e-12
+    )
+    solver.enable_layer_contact(slider.material.contact_layer, plane.material.contact_layer, False)
+    assert len(slider.get_contacts(with_entity=plane)["force_a"]) == 0
+
 
 @pytest.mark.precision("64")
 def test_nested_velocity_immediate_readback(tmp_path):
@@ -1517,3 +1529,10 @@ def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
     assert_allclose(resultant(), np.zeros(3), atol=0.0)
     solver.set_state(checkpoint)
     assert_allclose(resultant(), expected, atol=1e-10)
+
+    # Cull the block for a full step, then move it back into the pad before the next step.
+    block.set_pos(np.array([1.0, 0.0, 0.05]))
+    scene.step()
+    assert_allclose(resultant(), np.zeros(3), atol=0.0)
+    block.set_pos(np.array([0.0, 0.0, 0.05]))
+    assert resultant()[2] > 0

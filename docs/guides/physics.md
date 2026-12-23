@@ -405,7 +405,7 @@ A tetrahedral solid collider only detects samples inside its volume. Positive th
 and negative thresholds delay activation by the specified depth in the rest shape.
 
 An articulated `MochiRigidEntity` also supports **articulated LBS skins**, **nested soft actors**, and **blended outer
-skins** (configured from a pre-build hook before `env.build()`, see [Entities](entities.md#mochi-deformable-bodies)):
+skins** (configured from a pre-build hook before `env.build()`, see [Entities](entities.md#mochi-entities)):
 an LBS surface attached via `attach_skinned_mesh` deforms with the skeleton and projects contact forces and
 Gauss-Newton Hessians into joint DOFs; a tetrahedral `MochiSoftEntity` attached via `attach_nested` /
 `attach_nested_soft_actor` is solved directly in the skeleton's skinned coordinate frame with Dirichlet attachment

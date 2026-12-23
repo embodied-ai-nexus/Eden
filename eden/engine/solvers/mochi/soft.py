@@ -1180,6 +1180,7 @@ def func_soft_broadphase(
     soft_state: MochiSoftState,
     rigid_config: qd.template(),
     errno: qd.Tensor,
+    readback: qd.template(),
 ):
     """Enumerate the (deformable entity, collider geom) pairs whose conservative bounds overlap within the step."""
     n_entities = soft_state.entities_step_aabb_min.shape[0]
@@ -1207,7 +1208,9 @@ def func_soft_broadphase(
         if not soft_info.entities_links_pair_enabled[i_e, i_lb]:
             continue
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(mochi_info.geoms.penalty_threshold[i_gb], 0.0)
+            band = qd.max(mochi_info.geoms.penalty_threshold[i_gb], 0.0)
+            if qd.static(not readback):
+                band += contact_state.links_step_pad[i_lb, i_b]
             geom_min = dyn_state.geoms.aabb_min[i_gb, i_b] - band
             geom_max = dyn_state.geoms.aabb_max[i_gb, i_b] + band
             if (soft_state.entities_step_aabb_max[i_e, i_b] < geom_min).any():
@@ -1237,9 +1240,28 @@ def kernel_soft_broadphase(
     contact_state: MochiContactState,
     soft_info: MochiSoftInfo,
     soft_state: MochiSoftState,
+    skinned_info: MochiSkinnedInfo,
+    skinned_state: MochiSkinnedState,
     rigid_config: qd.template(),
     errno: qd.Tensor,
+    readback: qd.template(),
 ):
+    if qd.static(readback):
+        # A pose edit can bring a previously culled pair into contact. Bound the current samples,
+        # including embedded contact skins whose samples can lie outside the tetrahedral mesh.
+        for i_e, i_b in qd.ndrange(soft_state.entities_step_aabb_min.shape[0], mochi_state.n_envs_all[None]):
+            lower = qd.Vector([gs.qd_float(1e30)] * 3, dt=gs.qd_float)
+            upper = -lower
+            for i_s in range(soft_info.entities_sample_start[i_e], soft_info.entities_sample_end[i_e]):
+                pos = qd.Vector.zero(gs.qd_float, 3)
+                if skinned_info.soft_is_nested[i_e]:
+                    pos = func_soft_sample_pos(i_s, skinned_state.soft_verts_posed_pos, i_b, soft_info)
+                else:
+                    pos = func_soft_sample_pos(i_s, soft_state.verts_pos, i_b, soft_info)
+                lower = qd.min(lower, pos)
+                upper = qd.max(upper, pos)
+            soft_state.entities_step_aabb_min[i_e, i_b] = lower
+            soft_state.entities_step_aabb_max[i_e, i_b] = upper
     func_soft_broadphase(
         0,
         False,
@@ -1254,6 +1276,7 @@ def kernel_soft_broadphase(
         soft_state,
         rigid_config,
         errno,
+        readback,
     )
 
 

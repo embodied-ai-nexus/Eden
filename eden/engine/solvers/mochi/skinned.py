@@ -90,7 +90,7 @@ _CONSISTENT_MASS = ((2.0, 1.0, 1.0, 1.0), (1.0, 2.0, 1.0, 1.0), (1.0, 1.0, 2.0, 
 # =========================================== data structs ===========================================
 
 
-@dataclasses.dataclass(eq=True, kw_only=False, frozen=True)
+@dataclasses.dataclass(eq=True, kw_only=True, frozen=True)
 class MochiSkinnedInfo:
     kind: ClassVar[DataKind] = DataKind.CONSTANT
     # Build-time world pose (t_{l,0}, q_{l,0}) of every rigid link: LBS maps unposed p via
@@ -152,7 +152,7 @@ class MochiSkinnedInfo:
     skin_samples_skin_idx: qd.Tensor
 
 
-@dataclasses.dataclass(eq=True, kw_only=False, frozen=True)
+@dataclasses.dataclass(eq=True, kw_only=True, frozen=True)
 class MochiSkinnedState:
     kind: ClassVar[DataKind] = DataKind.SCRATCH
     # Nested soft actor posed world coordinates, posed velocities, BDF2 history, and LBS vertex Jacobians J_u.
