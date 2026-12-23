@@ -192,7 +192,7 @@ def test_v1_2_combined_three_kernel_parity(tmp_path):
     results = {}
     for kernel in ("pipeline", "monolith", "graph"):
         scene, box, arm, pad, skin_idx, shell, rod = _build_raw_combined_scene(tmp_path, step_kernel=kernel)
-        for _ in range(12):
+        for _ in range(15):
             scene.step()
         results[kernel] = {
             "box_pos": box.get_pos().cpu().numpy(),
@@ -204,6 +204,13 @@ def test_v1_2_combined_three_kernel_parity(tmp_path):
         }
         for name, arr in results[kernel].items():
             assert np.all(np.isfinite(arr)), f"{kernel}: non-finite values in {name}"
+        if kernel == "pipeline":
+            # Confirm key v1.2.0 features actually activated during the run (not silently bypassed).
+            solver_chk = scene.mochi_solver
+            assert int((solver_chk.contact_state.anchor_geom.to_numpy() >= 0).sum()) > 0
+            assert int(solver_chk.island_state.nodes_rest_steps.to_numpy().max()) > 0
+            pad_disp = np.linalg.norm(results[kernel]["pad_verts"][0] - np.asarray(pad.init_positions), axis=-1).max()
+            assert pad_disp > 1e-3
 
     ref = results["pipeline"]
     for kernel in ("monolith", "graph"):
@@ -214,8 +221,10 @@ def test_v1_2_combined_three_kernel_parity(tmp_path):
 def test_v1_2_combined_checkpoint_restore(tmp_path):
     """Checkpoint/restore preserves combined v1.2.0 state (anchors, sleep counters, BDF2, nested pad)."""
     scene, box, arm, pad, skin_idx, shell, rod = _build_raw_combined_scene(tmp_path, step_kernel="pipeline")
-    for _ in range(10):
+    for _ in range(16):
         scene.step()
+    assert int((scene.mochi_solver.contact_state.anchor_geom.to_numpy() >= 0).sum()) > 0
+    assert int(scene.mochi_solver.island_state.nodes_rest_steps.to_numpy().max()) > 0
 
     ckpt = scene.mochi_solver.get_state()
     ref_step = 8
@@ -273,6 +282,7 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
                 sleep_min_steps=5,
                 sleep_min_time=0.05,
                 joint_friction_presliding_displacement=1e-4,
+                step_kernel="pipeline",
             ),
         ),
         scene_options=SceneOptions(
@@ -392,12 +402,20 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
     assert torch.all(torch.isfinite(arm.get_skinned_vertices_position(skin_holder["idx"])))
     assert float((arm.get_dofs_pos() - init_arm_q).abs().max()) > 1e-2
 
-    # Partial reset on env 0 only should restore env 0 cleanly while leaving env 1 moved.
+    # Partial reset on env 0 only should restore env 0 cleanly while leaving env 1 moved,
+    # and subsequent steps must stay finite and error-free on both envs.
     env.reset(envs_idx=torch.tensor([0], device=env.device))
     assert_allclose(arm.get_dofs_pos()[0], init_arm_q[0], atol=1e-5, rtol=1e-5)
     assert_allclose(pad.get_vertex_positions()[0], init_pad_v[0], atol=1e-5, rtol=1e-5)
     assert_allclose(box.get_pos()[0], init_box_p[0], atol=1e-5, rtol=1e-5)
     assert float((arm.get_dofs_pos()[1] - init_arm_q[1]).abs().max()) > 1e-2
+
+    for _ in range(5):
+        env.step()
+        assert not bool(env.get_solver_error_envs_mask().any()), "Solver error after partial reset"
+    assert torch.all(torch.isfinite(arm.get_dofs_pos()))
+    assert torch.all(torch.isfinite(pad.get_vertex_positions()))
+    assert torch.all(torch.isfinite(box.get_pos()))
 
 
 def test_v1_2_eden_env_fp64(tmp_path):
@@ -412,32 +430,83 @@ def test_v1_2_eden_env_fp32(tmp_path):
 
 
 def test_skinned_mesh_uvs_and_visibility(tmp_path):
-    """attach_skinned_mesh validates optional UVs and forwards UVs / visibility to render shapes."""
-    mjcf = _write_two_link_mjcf(tmp_path)
-    scene = create_mochi_scene(
-        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
-        mochi_options=MochiOptions(step_kernel="pipeline"),
-        show_viewer=False,
-    )
-    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
-    arm = scene.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+    """attach_skinned_mesh validates uvs/visible, forwards them to DynamicMesh, and rejects DynamicTexture."""
+    from genesis.engine.render_context import DynamicMesh
 
+    mjcf = _write_two_link_mjcf(tmp_path)
     verts = np.array([[0.12, 0.0, 0.22], [0.18, 0.0, 0.22], [0.15, 0.04, 0.22]], dtype=np.float64)
     faces = np.array([[0, 1, 2]], dtype=np.int32)
     uvs = np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], dtype=np.float32)
 
-    with pytest.raises(gs.GenesisException, match="uvs"):
-        arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.zeros((2, 2), dtype=np.float32))
-    with pytest.raises(gs.GenesisException, match="finite"):
-        arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.full((3, 2), np.nan, dtype=np.float32))
+    # 1. Fail-fast validation + Eden MochiRigidEntity wrapper + actual DynamicMesh render shapes
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1, sim_dt=1.0 / 60.0, mochi_options=MochiOptions(step_kernel="pipeline")),
+        scene_options=SceneOptions(
+            plane=PlaneOptions(material=MochiRigidMaterialOptions()),
+            arm=EntityOptions(
+                file=mjcf,
+                is_fixed_base=True,
+                is_articulated=True,
+                dofs_name=["j1"],
+                material=MochiRigidMaterialOptions(),
+            ),
+        ),
+        show_viewer=False,
+    )
 
-    # Physics-only invisible collision skin + visual-only UV-mapped render skin
-    arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=True, visible=False)
-    arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=False, visible=True, uvs=uvs)
-    scene.build(n_envs=1)
+    def _pre_build():
+        arm = env.entities["arm"]
+        with pytest.raises(gs.GenesisException, match="uvs"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.zeros((2, 2), dtype=np.float32))
+        with pytest.raises(gs.GenesisException, match="finite"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.full((3, 2), np.nan, dtype=np.float32))
+        with pytest.raises(gs.GenesisException, match="visible"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", visible="false")
 
-    solver = scene.mochi_solver
-    assert len(solver._skinned_entries) == 2
-    assert solver._skinned_entries[0]["visible"] is False
-    assert solver._skinned_entries[1]["visible"] is True
-    assert_allclose(solver._skinned_entries[1]["uvs"], uvs, atol=1e-7)
+        # Physics-only invisible collision skin + visual-only UV-mapped render skin
+        arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=True, visible=False)
+        arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=False, visible=True, uvs=uvs)
+
+    env.register_pre_build_hook(_pre_build)
+    env.build()
+
+    render_ctx = env.mochi_solver.render_context
+    assert render_ctx._has_skinned_shapes is True
+    dyn_meshes = [s for s in render_ctx._shapes if isinstance(s, DynamicMesh)]
+    assert len(dyn_meshes) == 1
+    assert_allclose(dyn_meshes[0].uvs, uvs, atol=1e-7)
+
+    # 2. All-invisible skins skip skinned render updates entirely (_has_skinned_shapes is False)
+    scene_invis = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
+        mochi_options=MochiOptions(step_kernel="pipeline"),
+        show_viewer=False,
+    )
+    scene_invis.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    arm_invis = scene_invis.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+    arm_invis.attach_skinned_mesh(verts, faces, link="tip", enable_collision=True, visible=False)
+    scene_invis.build(n_envs=1)
+    rc_invis = scene_invis.mochi_solver.render_context
+    assert rc_invis._has_skinned_shapes is False
+    assert [s for s in rc_invis._shapes if isinstance(s, DynamicMesh)] == []
+
+    # 3. DynamicTexture on a visible skinned mesh fails fast at build (matching soft entities)
+    scene_dyn = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
+        mochi_options=MochiOptions(step_kernel="pipeline"),
+        show_viewer=False,
+    )
+    scene_dyn.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    arm_dyn = scene_dyn.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+    dyn_tex = gs.textures.DynamicTexture(resolution=(4, 4))
+    arm_dyn.attach_skinned_mesh(
+        verts,
+        faces,
+        link="tip",
+        enable_collision=False,
+        visible=True,
+        uvs=uvs,
+        surface=gs.surfaces.Default(diffuse_texture=dyn_tex),
+    )
+    with pytest.raises(gs.GenesisException, match="DynamicTexture"):
+        scene_dyn.build(n_envs=1)

@@ -483,6 +483,8 @@ def _prepare_superdex_scene(superdex_right: pathlib.Path, workdir: pathlib.Path)
                 b_vert[mask] = idx[mask]
                 b_w[mask] = w[mask]
 
+        render_glb = superdex_right / "render" / "soft_glove_render.glb"
+        has_knit_render = render_glb.is_file()
         hand.attach_skinned_mesh(
             gv,
             gf,
@@ -497,8 +499,53 @@ def _prepare_superdex_scene(superdex_right: pathlib.Path, workdir: pathlib.Path)
             penalty_threshold=2.0e-4,
             friction=1.0,
             prefer_elasto_plastic_friction=True,
+            visible=not has_knit_render,
             surface=gs.surfaces.Default(color=(0.24, 0.26, 0.30), smooth=True, roughness=0.48),
         )
+        if has_knit_render:
+            from PIL import Image
+            from scipy.spatial import cKDTree
+
+            sc_ren = trimesh.load(str(render_glb))
+            g_ren = next(iter(sc_ren.geometry.values())) if isinstance(sc_ren, trimesh.Scene) else sc_ren
+            r_yup_to_zup = Rotation.from_euler("x", 90.0, degrees=True).as_matrix()
+            vr_world = (np.asarray(g_ren.vertices, dtype=np.float64) @ r_yup_to_zup.T) @ HAND_ROT.T + HAND_START_POS
+            fr_faces = np.asarray(g_ren.faces, dtype=np.int32)
+            uv_raw = np.asarray(g_ren.visual.uv, dtype=np.float32)
+            uv_gl = np.column_stack([uv_raw[:, 0], 1.0 - uv_raw[:, 1]]).astype(np.float32)
+            _, nn = cKDTree(gv).query(vr_world)
+
+            mat = g_ren.visual.material
+            tex_kwargs: dict[str, object] = {"smooth": True}
+            if getattr(mat, "baseColorTexture", None) is not None:
+                diff_path = workdir / "soft_glove_diffuse.png"
+                Image.fromarray(np.asarray(mat.baseColorTexture.convert("RGB"))).save(diff_path)
+                tex_kwargs["diffuse_texture"] = gs.textures.ImageTexture(image_path=str(diff_path), encoding="srgb")
+            if getattr(mat, "normalTexture", None) is not None:
+                norm_path = workdir / "soft_glove_normal.png"
+                Image.fromarray(np.asarray(mat.normalTexture.convert("RGB"))).save(norm_path)
+                tex_kwargs["normal_texture"] = gs.textures.ImageTexture(image_path=str(norm_path), encoding="linear")
+            if getattr(mat, "metallicRoughnessTexture", None) is not None:
+                rough_path = workdir / "soft_glove_roughness.png"
+                mr = np.asarray(mat.metallicRoughnessTexture.convert("RGB"))
+                Image.fromarray(mr[..., 1]).save(rough_path)
+                tex_kwargs["roughness_texture"] = gs.textures.ImageTexture(
+                    image_path=str(rough_path), encoding="linear"
+                )
+            hand.attach_skinned_mesh(
+                vr_world,
+                fr_faces,
+                bone_links=g_bl[nn],
+                bone_weights=g_sw[nn],
+                blend_soft_entities=pad_entities,
+                blend_soft_entity_idx=b_ent[nn],
+                blend_soft_verts=b_vert[nn],
+                blend_weights=b_w[nn],
+                enable_collision=False,
+                visible=True,
+                uvs=uv_gl,
+                surface=gs.surfaces.Default(**tex_kwargs),
+            )
 
     pad_names = tuple(name for name, *_ in pad_meta)
     return xml_runtime, pad_opts, pad_names, bind

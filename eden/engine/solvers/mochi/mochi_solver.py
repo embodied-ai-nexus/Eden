@@ -4830,7 +4830,12 @@ class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         super().build()
         solver = self.owner
         self._has_soft_shapes = solver.is_active and solver.has_soft and solver.n_soft_vverts > 0
-        self._has_skinned_shapes = solver.is_active and solver._has_skinned and solver._n_skin_verts > 0
+        self._has_skinned_shapes = (
+            solver.is_active
+            and solver._has_skinned
+            and solver._n_skin_verts > 0
+            and any(entry["visible"] for entry in solver._skinned_entries)
+        )
         extra_shapes = []
         if self._has_soft_shapes:
             # Every surface views the render vertices of the whole solver, so that a renderer reads them once for all
@@ -4866,6 +4871,11 @@ class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 surface = entry["surface"] if entry["surface"] is not None else entity.surface
                 if surface is None:
                     surface = gs.surfaces.Default()
+                if any(isinstance(texture, gs.textures.DynamicTexture) for _, texture in surface):
+                    gs.raise_exception(
+                        f"Skinned mesh on Mochi entity '{entity.name}' declares a gs.textures.DynamicTexture on its "
+                        "surface, which the MochiSolver does not draw. Give it a static texture or a color instead."
+                    )
                 faces_t = torch.as_tensor(entry["faces"], dtype=gs.tc_int, device=gs.device)
                 extra_shapes.append(
                     DynamicMesh(

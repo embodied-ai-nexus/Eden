@@ -101,10 +101,17 @@ class MochiEntity(RigidEntity):
         maximum normal alignment and alignment smoothing overrides replace the corresponding collider settings.
         Omitted fields retain the collider defaults.
 
+        Optional ``uvs`` of shape ``(V, 2)`` supply per-vertex texture coordinates (top-left image V convention,
+        matching Genesis's ``ImageTexture`` and ``DynamicMesh``; flip ``1 - v`` when importing glTF UVs) for textured
+        surfaces. Set ``visible=False`` to attach a physics-only collision skin without creating a render shape (for
+        instance, when pairing a coarse collision skin with a higher-resolution ``enable_collision=False`` visual skin).
+
         Returns the entity-local skin index.
         """
         if self._is_built:
             gs.raise_exception("Skinned meshes must be attached before the scene is built.")
+        if not isinstance(visible, bool):
+            gs.raise_exception(f"`visible` must be a bool, got {type(visible).__name__} ({visible!r}).")
         verts_arr = np.asarray(verts, dtype=gs.np_float)
         faces_arr = np.asarray(faces, dtype=gs.np_int)
         if verts_arr.ndim != 2 or verts_arr.shape[1] != 3 or len(verts_arr) == 0:
