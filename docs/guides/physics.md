@@ -382,9 +382,10 @@ rigid/articulated colliders to eliminate static creep), `presliding_displacement
 radius when elasto-plastic contact friction is active), `viscous_friction`, `normal_viscous_damping` (the restitution
 knob), `max_alignment_normals`, `alignment_smoothing_fraction` (default `0.1`, smoothstep transition width around
 `max_alignment_normals`), `boundary_subsampling_density` (default `1.0`; fraction in `(0, 1]` of boundary faces kept
-as active contact samples, reweighted by `total_area / active_area` so subsampled surfaces preserve total area without
-extra sink-in — unsupported on rods), `boundary_subsampling_strategy` (`"uniform"` jittered stratified sampling or
-`"area_proportional"` A-Res weighted reservoir sampling), `has_gravity` and `contact_layer`.
+as active contact samples, unsupported on rods), `boundary_subsampling_strategy`, `has_gravity` and `contact_layer`.
+Both sampling strategies preserve total area. `"uniform"` gives each face the same chance of selection and rescales
+the retained areas together. `"area_proportional"` samples by area and divides each selected area by its inclusion
+probability. Large faces selected with certainty keep their original area.
 `MochiRigidMaterialOptions` enables non-adjacent articulated self-contact by
 default (`self_contact=True`, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
 pairs); `MochiElasticMaterialOptions` and `MochiShellMaterialOptions` add `reorder_for_locality` (default `False`;
@@ -426,7 +427,8 @@ dry joint friction via `default_dofs_frictionloss` / `set_dofs_frictionloss`), c
 (`boundary_element_type`), soft joint limits (`joint_limit_stiffness`, default `1e4`), steady-state island sleeping
 (`use_sleeping`, default `False`; `sleep_min_steps`, default 20; `sleep_min_time`, default `0.2` s; `sleep_max_speed`,
 default `2e-5` m/s; `sleep_max_displacement`, default `1e-6` m; `sleep_rounding_noise_steps`, default `8.0` — checks
-both per-step speed and net window displacement with rounding-noise tolerance so slow creep stays awake while settled
+both per-step speed and net window displacement with a separate rounding tolerance for each world axis.
+Rigid links use full collision bounds even when contact samples are subsampled. Slow creep stays awake while settled
 rigid stacks, articulated robots with shapeless mass links, deformables, and rods sleep and clear multistep history),
 divergence handling (`explosion_control`, default `True`) and the step kernel (`step_kernel`). The
 [API reference](../api/options/envs.md) documents every field. With `explosion_control`, a substep whose residual

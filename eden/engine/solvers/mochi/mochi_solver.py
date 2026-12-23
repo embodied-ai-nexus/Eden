@@ -16,7 +16,7 @@ import quadrants as qd
 import torch
 from genesis.constants import link_ref_frame
 from genesis.engine.entities.rigid_entity import RigidLink
-from genesis.engine.render_context import ArrayRef, DynamicMesh, Shape, ShapeRoles
+from genesis.engine.render_context import ArrayRef, DynamicMesh, ScopedRenderContext, Shape, ShapeRoles
 from genesis.engine.solvers.base_solver import GravityMixin, TimeBasedMixin
 from genesis.engine.solvers.kinematic_solver import KinematicScopedRenderContext, KinematicSolver
 from genesis.engine.solvers.rigid.abd.accessor import (
@@ -997,12 +997,23 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         links_sample_end = np.zeros(self.n_links, dtype=gs.np_int)
         links_samples_aabb_min = np.zeros((self.n_links, 3), dtype=gs.np_float)
         links_samples_aabb_max = np.zeros((self.n_links, 3), dtype=gs.np_float)
+        if options.use_sleeping:
+            # Contact quadrature may retain just one point. Sleep needs the entire collision geometry.
+            sleep_min = np.zeros((self.n_links_, 3), dtype=gs.np_float)
+            sleep_max = np.zeros_like(sleep_min)
         n_samples = 0
         for link in links:
             links_sample_start[link.idx] = n_samples
             for geom in link.geoms:
                 if geom.type == gs.GEOM_TYPE.PLANE or not (geom.contype or geom.conaffinity):
                     continue
+                if options.use_sleeping and len(geom.init_verts):
+                    verts = gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat)
+                    lo, hi = verts.min(axis=0), verts.max(axis=0)
+                    if n_samples > links_sample_start[link.idx]:
+                        lo = np.minimum(lo, sleep_min[link.idx])
+                        hi = np.maximum(hi, sleep_max[link.idx])
+                    sleep_min[link.idx], sleep_max[link.idx] = lo, hi
                 pos, normal, weight = build_geom_samples(
                     geom,
                     options.boundary_element_type,
@@ -1138,6 +1149,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             has_attachments=self.n_attachments > 0,
         )
         self.mochi_info = get_mochi_info(self)
+        if options.use_sleeping:
+            self.mochi_info.links.sleep_aabb_min.from_numpy(sleep_min)
+            self.mochi_info.links.sleep_aabb_max.from_numpy(sleep_max)
         self._build_gravity(self.mochi_info.gravity)
         self.mochi_state = get_mochi_state(self, self._max_pairs, has_dense)
         self.mochi_state.all_envs.from_numpy(np.arange(self.n_envs_, dtype=gs.np_int))
@@ -4749,7 +4763,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._is_contacts_recorded = False
 
 
-class MochiScopedRenderContext(KinematicScopedRenderContext):
+# Like Genesis's RigidScopedRenderContext, we must repeat the generic base with the concrete owner.
+# Genesis reads __orig_bases__ at runtime. Omitting it replaces the renderer for every KinematicSolver.
+class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[MochiSolver]):  # ty: ignore[invalid-generic-class]
     """The visual geoms of the MochiSolver's rigid bodies, posed by their link as a kinematic solver's are, and the
     surfaces of its deformable bodies.
 

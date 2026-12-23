@@ -169,15 +169,8 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
         can sleep. Both `sleep_min_steps` and `sleep_min_time` must be satisfied. Defaults to 0.2.
     sleep_max_speed : float, optional
         Speed in m/s at or below which an actor's geometry (or mass for shapeless dynamic links, plus twist speed for
-        rods) counts as at rest at the end of a step, raised to `sleep_rounding_noise_steps * eps * max_abs_coord / dt`
-        to tolerate floating-point rounding jitter far from the origin. Defaults to 2e-5.
-    sleep_max_displacement : float, optional
-        Maximum net displacement in meters that any point of an actor's geometry may move from its recorded rest pose
-        over the rest window before restarting the window (catching slow creep below `sleep_max_speed`), raised to
-        `sleep_rounding_noise_steps * eps * max_abs_coord`. Defaults to 1e-6.
-    sleep_rounding_noise_steps : float, optional
-        Number of machine-epsilon rounding steps of an actor's world coordinates per step (speed) or per window
-        (displacement) tolerated as rest noise. Defaults to 8.0.
+        rods) counts as at rest at the end of a step. Each velocity component within
+        `sleep_rounding_noise_steps * eps * abs(coordinate) / dt` is ignored before measuring speed. Defaults to 2e-5.
     step_kernel : str, optional
         How a step is executed: "monolith" runs the whole step of every environment in one kernel (one thread per
         environment, one launch per step, no host round trips), "pipeline" runs each stage as its own kernel with the
@@ -269,7 +262,16 @@ class MochiOptions(GravityMixin, TimeBasedMixin):
     sleep_min_time: NonNegativeFloat = 0.2
     sleep_max_speed: NonNegativeFloat = 2e-5
     sleep_max_displacement: NonNegativeFloat = 1e-6
+    """Maximum net displacement in meters from the recorded rest pose before the rest window restarts.
+    Each displacement component within `sleep_rounding_noise_steps * eps * abs(coordinate)` is ignored
+    before measuring distance. Defaults to 1e-6.
+    """
+
     sleep_rounding_noise_steps: NonNegativeFloat = 8.0
+    """Number of machine-epsilon rounding steps tolerated per world coordinate per step (speed)
+    or per rest window (displacement). Defaults to 8.0.
+    """
+
     step_kernel: Literal["auto", "monolith", "pipeline", "graph"] = "auto"
     graph_pcg_unroll: PositiveInt = 1
     joint_limit_stiffness: PositiveFloat = 1e4
