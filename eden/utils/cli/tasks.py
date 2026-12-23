@@ -532,33 +532,6 @@ def _apply_fast_training_flags(
     return enabled
 
 
-def _disable_fast_training_flags(config) -> list[str]:
-    """Disable CUDA fast-path training settings on ``config`` for ``eden train --no_fast``.
-
-    Returns human-readable descriptions of the fields that were changed.
-    """
-    disabled: list[str] = []
-    if config.env_options.cuda_graph_options is not None:
-        config.env_options.cuda_graph_options = None
-        disabled.append("env_options.cuda_graph_options=None")
-
-    runner = config.runner_options
-    if runner is None:
-        return disabled
-    if hasattr(runner, "check_for_nan") and not runner.check_for_nan:
-        runner.check_for_nan = True
-        disabled.append("runner_options.check_for_nan=True")
-    alg = getattr(runner, "algorithm", None)
-    if alg is not None:
-        if hasattr(alg, "use_cuda_graph") and alg.use_cuda_graph:
-            alg.use_cuda_graph = False
-            disabled.append("algorithm.use_cuda_graph=False")
-        if hasattr(alg, "use_mixed_precision") and alg.use_mixed_precision:
-            alg.use_mixed_precision = False
-            disabled.append("algorithm.use_mixed_precision=False")
-    return disabled
-
-
 def train_task(extra_args: list[str]) -> None:
     """``eden train --task <name> [task-mod flags]`` — train a registered task.
 
@@ -605,12 +578,6 @@ def train_task(extra_args: list[str]) -> None:
         help="wandb group for this run (defaults to the task name). Ablation arms sharing "
         "a group are compared together in the wandb UI. Ignored unless --logger wandb.",
     )
-    parser.add_argument(
-        "--no_fast",
-        action="store_true",
-        help="Disable CUDA fast-path defaults (env CUDA graphs, PPO CUDA graphs + bf16 mixed precision) "
-        "and re-enable per-step NaN checks for debugging or eager FP32 baselines.",
-    )
     args = parser.parse_args(extra_args)
     _validate_task_arg(args, parser)
     if args.num_envs is not None and args.num_envs <= 0:
@@ -652,11 +619,7 @@ def train_task(extra_args: list[str]) -> None:
         )
     if args.num_envs is not None:
         config.env_options.num_envs = args.num_envs
-    if args.no_fast:
-        disabled = _disable_fast_training_flags(config)
-        if disabled:
-            en.logger.info(f"--no_fast: {', '.join(disabled)}")
-    elif not args.cpu:
+    if not args.cpu:
         from eden.tasks.parser import overrides_from_args, read_config_arg
 
         explicit_overrides: list[dict[str, Any]] = []

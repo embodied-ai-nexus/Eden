@@ -109,7 +109,7 @@ def test_sync_free_command_terms_opt_in_to_empty_mask_resample():
         assert cls._resample_accepts_empty_mask is True, f"{cls.__name__} missing _resample_accepts_empty_mask"
 
 
-def test_apply_and_disable_fast_training_flags():
+def test_apply_fast_training_flags():
     from eden.options.envs import CudaGraphOptions
     from eden.options.learning.rsl_rl import (
         RslRlActorOptions,
@@ -117,7 +117,7 @@ def test_apply_and_disable_fast_training_flags():
         RslRlOnPolicyRunnerOptions,
         RslRlPpoAlgorithmOptions,
     )
-    from eden.utils.cli.tasks import _apply_fast_training_flags, _disable_fast_training_flags
+    from eden.utils.cli.tasks import _apply_fast_training_flags
     from eden.utils.configs import EdenRLConfig, EnvOptions
 
     def _make_cfg(*, cuda_graph_options=None, class_name="PPO"):
@@ -199,14 +199,6 @@ def test_apply_and_disable_fast_training_flags():
     assert cfg_custom.runner_options.algorithm.use_cuda_graph is False
     assert cfg_custom.runner_options.algorithm.use_mixed_precision is False
     assert len(changes_custom) == 1
-
-    # --no_fast disables all fast-path flags and re-enables NaN checks
-    disabled = _disable_fast_training_flags(cfg_bf16)
-    assert cfg_bf16.env_options.cuda_graph_options is None
-    assert cfg_bf16.runner_options.check_for_nan is True
-    assert cfg_bf16.runner_options.algorithm.use_cuda_graph is False
-    assert cfg_bf16.runner_options.algorithm.use_mixed_precision is False
-    assert len(disabled) == 4
 
 
 def test_observation_phase_graph_term_fingerprint_tracks_scale_and_clip():
