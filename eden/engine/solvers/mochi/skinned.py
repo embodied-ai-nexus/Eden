@@ -61,6 +61,7 @@ from eden.engine.solvers.mochi.data import (
     V_MAT,
     V_VEC,
     MochiContactState,
+    MochiHitReadback,
     MochiInfo,
     MochiIslandState,
     MochiSoftInfo,
@@ -124,6 +125,7 @@ class MochiSkinnedInfo:
     skins_sample_end: qd.Tensor
     skins_enable_collision: qd.Tensor
     skins_has_blending: qd.Tensor
+    skins_contact_override: qd.Tensor
     skins_penalty_coefficient: qd.Tensor = field(kind=DataKind.INFO)
     skins_penalty_smoothing_half_distance: qd.Tensor = field(kind=DataKind.INFO)
     skins_penalty_threshold: qd.Tensor = field(kind=DataKind.INFO)
@@ -227,6 +229,7 @@ def get_mochi_skinned_info(solver):
         skins_sample_end=V(dtype=gs.qd_int, shape=(n_skins_,)),
         skins_enable_collision=V(dtype=gs.qd_bool, shape=(n_skins_,)),
         skins_has_blending=V(dtype=gs.qd_bool, shape=(n_skins_,)),
+        skins_contact_override=V(dtype=gs.qd_bool, shape=(n_skins_, 4)),
         skins_penalty_coefficient=V(dtype=gs.qd_float, shape=(n_skins_,)),
         skins_penalty_smoothing_half_distance=V(dtype=gs.qd_float, shape=(n_skins_,)),
         skins_penalty_threshold=V(dtype=gs.qd_float, shape=(n_skins_,)),
@@ -863,6 +866,7 @@ def kernel_reset_nested_history(
     skinned_info: MochiSkinnedInfo,
     skinned_state: MochiSkinnedState,
     rigid_config: qd.template(),
+    reset_history: qd.template(),
 ):
     """Rebuild posed positions and posed velocities of nested soft vertices from current (qpos, dofs.vel, verts_pos,
     verts_vel) after external state edits or initialization.
@@ -900,9 +904,10 @@ def kernel_reset_nested_history(
         skinned_state.soft_verts_posed_pos[i_v, i_b] = x
         skinned_state.soft_verts_posed_vel[i_v, i_b] = vel
         skinned_state.soft_verts_skin_J[i_v, i_b] = J
-        for j in qd.static(range(N_HISTORY)):
-            skinned_state.soft_verts_posed_pos_prev[j, i_v, i_b] = x
-            skinned_state.soft_verts_posed_vel_prev[j, i_v, i_b] = vel
+        if qd.static(reset_history):
+            for j in qd.static(range(N_HISTORY)):
+                skinned_state.soft_verts_posed_pos_prev[j, i_v, i_b] = x
+                skinned_state.soft_verts_posed_vel_prev[j, i_v, i_b] = vel
 
 
 # =========================================== 5b: nested soft element assembly ===========================================
@@ -1246,6 +1251,9 @@ def func_skinned_conservative_bounds(
     per_env: qd.template(),
     envs: qd.Tensor,
     n_envs: qd.Tensor,
+    dyn_info: DynInfo,
+    mochi_state: MochiState,
+    soft_info: MochiSoftInfo,
     mochi_info: MochiInfo,
     contact_state: MochiContactState,
     soft_state: MochiSoftState,
@@ -1272,9 +1280,28 @@ def func_skinned_conservative_bounds(
         i_sk = skinned_info.skin_verts_skin_idx[i_sv]
         pos = skinned_state.skin_verts_pos_stage_start[i_sv, i_b]
         pad = margin + CONSERVATIVE_MAX_ACCEL * dt * dt
+        p = func_skin_vertex_unposed(i_sv, i_b, soft_info, soft_state, skinned_info, mochi_config)
         for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
             i_l = skinned_info.skin_bone_link[kb]
             pad = qd.max(pad, contact_state.links_step_pad[i_l, i_b])
+            if mochi_info.links.is_dynamic[i_l]:
+                # The rigid sample cloud may be empty or much smaller than the skin.
+                # Bound the lever arm about the COM in the bone's rest frame.
+                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                com = dyn_info.links.inertial_pos[I_l]
+                rest_com = (
+                    skinned_info.links_rest_pos[i_l]
+                    + gu.qd_quat_to_R(skinned_info.links_rest_quat[i_l], mochi_info.EPS[None]) @ com
+                )
+                spin = (
+                    mochi_state.links_ang_stage_start[i_l, i_b].norm()
+                    + mochi_state.links_vsym_stage_start[i_l, i_b].norm()
+                )
+                speed = mochi_state.links_vel_stage_start[i_l, i_b].norm() + spin * (p - rest_com).norm()
+                accel = CONSERVATIVE_MAX_ACCEL
+                if mochi_info.links.has_gravity[i_l]:
+                    accel += mochi_info.gravity[i_b].norm()
+                pad = qd.max(pad, margin + (CONSERVATIVE_SPEED_SCALE * speed + accel * dt) * dt)
         if qd.static(mochi_config.has_blended_skin):
             i_soft_v = skinned_info.skin_verts_blend_soft_vert[i_sv]
             if i_soft_v >= 0:
@@ -1287,6 +1314,8 @@ def func_skinned_conservative_bounds(
 
 @qd.kernel
 def kernel_skinned_conservative_bounds(
+    dyn_info: DynInfo,
+    soft_info: MochiSoftInfo,
     mochi_info: MochiInfo,
     mochi_state: MochiState,
     contact_state: MochiContactState,
@@ -1301,6 +1330,9 @@ def kernel_skinned_conservative_bounds(
         False,
         mochi_state.all_envs,
         mochi_state.n_envs_all,
+        dyn_info,
+        mochi_state,
+        soft_info,
         mochi_info,
         contact_state,
         soft_state,
@@ -1309,6 +1341,24 @@ def kernel_skinned_conservative_bounds(
         rigid_config,
         mochi_config,
     )
+
+
+@qd.func
+def _skin_contact_params(i_sk, i_gb, skinned_info: MochiSkinnedInfo, mochi_info: MochiInfo):
+    """Explicit skin overrides take precedence over the collider, independently per field."""
+    thr = mochi_info.geoms.penalty_threshold[i_gb]
+    h = mochi_info.geoms.penalty_smoothing_half_distance[i_gb]
+    max_align = mochi_info.geoms.max_alignment_normals[i_gb]
+    smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
+    if skinned_info.skins_contact_override[i_sk, 0]:
+        thr = skinned_info.skins_penalty_threshold[i_sk]
+    if skinned_info.skins_contact_override[i_sk, 1]:
+        h = skinned_info.skins_penalty_smoothing_half_distance[i_sk]
+    if skinned_info.skins_contact_override[i_sk, 2]:
+        max_align = skinned_info.skins_max_alignment_normals[i_sk]
+    if skinned_info.skins_contact_override[i_sk, 3]:
+        smooth = skinned_info.skins_alignment_smoothing_fraction[i_sk]
+    return thr, h, max_align, smooth
 
 
 @qd.func
@@ -1354,7 +1404,8 @@ def func_skinned_broadphase(
         if not skinned_info.skins_links_pair_enabled[i_sk, i_lb]:
             continue
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
-            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(mochi_info.geoms.penalty_threshold[i_gb], 0.0)
+            thr, _, _, _ = _skin_contact_params(i_sk, i_gb, skinned_info, mochi_info)
+            band = contact_state.links_step_pad[i_lb, i_b] + qd.max(thr, 0.0)
             geom_min = dyn_state.geoms.aabb_min[i_gb, i_b] - band
             geom_max = dyn_state.geoms.aabb_max[i_gb, i_b] + band
             if (skinned_state.skins_step_aabb_max[i_sk, i_b] < geom_min).any():
@@ -1457,6 +1508,8 @@ def func_skinned_contact_eval(
     assem_res: qd.template(),
     assem_dres,
     skip_ls_done,
+    hit_readback: MochiHitReadback,
+    record: qd.template(),
     errno: qd.Tensor,
 ):
     """Evaluate articulated LBS / blended skin contact samples against rigid colliders.
@@ -1484,7 +1537,7 @@ def func_skinned_contact_eval(
         i_ss = skinned_info.skins_sample_start[i_sk] + i_s_
         if i_ss >= skinned_info.skins_sample_end[i_sk]:
             continue
-        if qd.static(mochi_config.use_sleeping):  # noqa: SIM102
+        if qd.static(mochi_config.use_sleeping and not record):  # noqa: SIM102
             if island_state.nodes_is_asleep[skinned_info.skins_parent_entity[i_sk], i_b]:
                 continue
         i_lb = skinned_state.skin_pair_link_b[i_p, i_b]
@@ -1497,8 +1550,8 @@ def func_skinned_contact_eval(
         x2 = skinned_state.skin_verts_pos[sverts[2], i_b]
         pos = bary[0] * x0 + bary[1] * x1 + bary[2] * x2
 
-        thr = mochi_info.geoms.penalty_threshold[i_gb]
-        h = mochi_info.geoms.penalty_smoothing_half_distance[i_gb]
+        thr, h, max_align, align_smooth = _skin_contact_params(i_sk, i_gb, skinned_info, mochi_info)
+
         aabb_pad = qd.max(thr, 0.0)
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
             if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - aabb_pad).any():
@@ -1537,8 +1590,7 @@ def func_skinned_contact_eval(
         c_ndamp = qd.sqrt(
             skinned_info.skins_normal_viscous_damping[i_sk] * mochi_info.geoms.normal_viscous_damping[i_gb]
         )
-        max_align = mochi_info.geoms.max_alignment_normals[i_gb]
-        align_smooth = mochi_info.geoms.alignment_smoothing_fraction[i_gb]
+
         use_elasto_plastic = False
         presliding = gs.qd_float(1e-4)
         anchor_offset = qd.Vector.zero(gs.qd_float, 3)
@@ -1591,6 +1643,42 @@ def func_skinned_contact_eval(
         R_g = gu.qd_quat_to_R(quat_g, EPS)
         wf = w * (R_g @ force_geom)
         D = -w * (R_g @ dforce_geom @ R_g.transpose())
+        if qd.static(record):
+            # One contact per quadrature point. Split the resultant across its bone links.
+            i_la = skinned_info.skin_bone_link[skinned_info.skin_verts_bone_start[sverts[0]]]
+            multi = False
+            for a in qd.static(range(3)):
+                i_sv = sverts[a]
+                for kb in range(skinned_info.skin_verts_bone_start[i_sv], skinned_info.skin_verts_bone_end[i_sv]):
+                    i_l = skinned_info.skin_bone_link[kb]
+                    multi = multi or i_l != i_la
+                    qd.atomic_add(
+                        mochi_state.links_contact_force[i_l, i_b], bary[a] * skinned_info.skin_bone_weight[kb] * wf
+                    )
+                if qd.static(mochi_config.has_blended_skin):
+                    i_v = skinned_info.skin_verts_blend_soft_vert[i_sv]
+                    if i_v >= 0:
+                        qd.atomic_add(
+                            soft_state.verts_contact_force[i_v, i_b],
+                            bary[a] * skinned_info.skin_verts_blend_weight[i_sv] * wf,
+                        )
+            qd.atomic_add(mochi_state.links_contact_force[i_lb, i_b], -wf)
+            idx = qd.atomic_add(hit_readback.n_hits_total[i_b], 1)
+            if idx < hit_readback.hit_sample.shape[0]:
+                hit_readback.hit_link_a[idx, i_b] = i_la
+                hit_readback.hit_multi_link[idx, i_b] = multi
+                hit_readback.hit_geom_a[idx, i_b] = -1
+                hit_readback.hit_link_b[idx, i_b] = i_lb
+                hit_readback.hit_geom_b[idx, i_b] = i_gb
+                hit_readback.hit_sample[idx, i_b] = i_ss
+                hit_readback.hit_pos[idx, i_b] = pos
+                hit_readback.hit_normal[idx, i_b] = gu.qd_normalize(R_g @ grad, EPS)
+                hit_readback.hit_force[idx, i_b] = wf
+                hit_readback.hit_distance[idx, i_b] = d
+                hit_readback.hit_weight[idx, i_b] = w
+            else:
+                qd.atomic_or(errno[i_b], MochiErrorCode.OVERFLOW_MOCHI_CONTACTS)
+
         r_b = pos - dyn_state.links.pos[i_lb, i_b]
 
         if qd.static(assem_obj):
@@ -1692,6 +1780,8 @@ def kernel_skinned_contact_eval(
     assem_res: qd.template(),
     assem_dres: qd.i32,
     skip_ls_done: qd.i32,
+    hit_readback: MochiHitReadback,
+    record: qd.template(),
     errno: qd.Tensor,
 ):
     func_skinned_contact_eval(
@@ -1716,6 +1806,8 @@ def kernel_skinned_contact_eval(
         assem_res,
         assem_dres,
         skip_ls_done,
+        hit_readback,
+        record,
         errno,
     )
 
@@ -1783,7 +1875,7 @@ def func_skinned_update_friction_anchors(
         x1 = skinned_state.skin_verts_pos[sverts[1], i_b]
         x2 = skinned_state.skin_verts_pos[sverts[2], i_b]
         pos = bary[0] * x0 + bary[1] * x1 + bary[2] * x2
-        thr = mochi_info.geoms.penalty_threshold[i_gb]
+        thr, _, max_align, align_smooth = _skin_contact_params(i_sk, i_gb, skinned_info, mochi_info)
         aabb_pad = qd.max(thr, 0.0)
         if mochi_info.geoms.collider_type[i_gb] != COLLIDER_TYPE.PLANE:
             if (pos < dyn_state.geoms.aabb_min[i_gb, i_b] - aabb_pad).any():
@@ -1801,8 +1893,8 @@ def func_skinned_update_friction_anchors(
         _, mask, _ = compute_alignment_gate(
             grad,
             normal_geom,
-            mochi_info.geoms.max_alignment_normals[i_gb],
-            mochi_info.geoms.alignment_smoothing_fraction[i_gb],
+            max_align,
+            align_smooth,
         )
         if mask <= 0.0:
             continue
@@ -2822,10 +2914,15 @@ def parse_skinning_weights(n_verts: int, parent_entity, *, link=None, bone_links
             gs.raise_exception(
                 f"Vertex {i_v} has no positive skinning weights (every vertex must be bound to at least one link)."
             )
+        total = sum(merged.values())
+        if not np.isclose(total, 1.0, rtol=0.0, atol=1e-6):
+            gs.raise_exception(
+                f"Vertex {i_v} bone weights must sum to 1, got {total}. Normalize each row of `bone_weights`."
+            )
         bone_start[i_v] = len(out_links)
         for g_idx in sorted(merged):
             out_links.append(g_idx)
-            out_weights.append(merged[g_idx])
+            out_weights.append(merged[g_idx] / total)
         bone_end[i_v] = len(out_links)
 
     return (

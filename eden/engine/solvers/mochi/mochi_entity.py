@@ -95,6 +95,10 @@ class MochiEntity(RigidEntity):
         nested soft actor vertices (Phase 5c). Contact samples on the triangle surface probe rigid colliders and pull
         residuals and Gauss-Newton Hessians back into both joint DOFs and blended nested soft DOFs.
 
+        Each row of bone weights must sum to one within 1e-6. Explicit penalty threshold, smoothing half-distance,
+        maximum normal alignment and alignment smoothing overrides replace the corresponding collider settings.
+        Omitted fields retain the collider defaults.
+
         Returns the entity-local skin index.
         """
         if self._is_built:
@@ -270,6 +274,9 @@ class MochiEntity(RigidEntity):
         on an entity whose move carries a fixed link with collision geoms, a state restore, and the soft vertex and
         soft contact-parameter setters. After any other setter (`set_qpos`, `set_pos` on a free body or on a fixed base
         carrying only movable geoms) the geoms, and so the contacts, follow at the next step.
+
+        Skin samples report their parent entity and geom_a = -1. A sample influenced by multiple links has
+        link_a = -1 and contributes to each link's contact force according to its interpolated bone weights.
 
         A contact point is a sample of the collision surface of side A pressed into the distance field of side B
         (a rigid geom, or a deformable body). The returned dict has the keys 'entity_a', 'entity_b' (scene entity

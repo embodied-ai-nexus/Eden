@@ -837,6 +837,10 @@ def test_blended_outer_skin_kinematics_and_fd(tmp_path):
 
     # 2. Step so outer skin presses into the z = 0 plane and deforms the nested pad through blending.
     scene.step()
+    contacts = slider.get_contacts(with_entity=scene.entities[0])
+    assert tensor_to_array(contacts["force_a"])[:, 2].sum() > 0
+    assert tensor_to_array(pad.get_vertices_contact_force())[:, 2].sum() > 0
+
     _, res0 = _assemble_obj_res(solver, assem_dres=True)
     assert int(qd_to_numpy(solver.skinned_state.n_skin_hits)[0]) > 0
     assert int(qd_to_numpy(solver.soft_state.n_soft_hits)[0]) == 0
@@ -1234,3 +1238,93 @@ def test_phase5_eden_wrapper_api(tmp_path):
     assert torch.isfinite(posed).all() and torch.isfinite(skin).all()
     # Since the tip link rotated, posed world coordinates differ from unposed coordinates.
     assert float((posed - unposed).abs().max()) > 0.02
+
+
+@pytest.mark.precision("64")
+def test_skin_weights_and_rotating_bounds(tmp_path):
+    """A distant tip can sweep well beyond the rigid link's own sample cloud in one step."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(step_kernel="pipeline"),
+        show_viewer=False,
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(file=_two_link_revolute_mjcf(tmp_path, with_collision=False)), material=mochi_materials.Rigid()
+    )
+    verts, faces = _box_surface_mesh(center=(1.15, 0.0, 0.25), size=(0.05, 0.05, 0.05))
+    links = np.full((len(verts), 2), "tip")
+    weights = np.full(links.shape, 0.5)
+    weights[2] *= 2
+    with pytest.raises(Exception, match="Vertex 2.*sum to 1"):
+        arm.attach_skinned_mesh(verts, faces, bone_links=links, bone_weights=weights)
+    weights[2] *= 0.5
+    arm.attach_skinned_mesh(verts, faces, bone_links=links, bone_weights=weights)
+    scene.build()
+    arm.set_dofs_velocity(np.array([20.0]))
+    scene.step()
+    lower = qd_to_numpy(scene.mochi_solver.skinned_state.skins_step_aabb_min)[0, 0]
+    assert lower[2] <= tensor_to_array(arm.get_skinned_vertices_position())[:, 2].min()
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("mount_weight", [0.0, 0.25])
+def test_skin_contact_readback_and_overrides(tmp_path, mount_weight):
+    """Only the upward-facing skin with explicit range and alignment overrides reaches the plane."""
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
+        mochi_options=MochiOptions(record_contacts=True),
+        show_viewer=False,
+    )
+    plane = scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    slider = scene.add_entity(
+        gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)),
+        material=mochi_materials.Rigid(penalty_coefficient=1e4, friction=0.0, normal_viscous_damping=0.0),
+    )
+    verts = np.array([[0.0, 0.0, 0.005], [0.05, 0.0, 0.005], [0.0, 0.05, 0.005]])
+    faces = np.array([[0, 1, 2]])
+    slider.attach_skinned_mesh(
+        verts,
+        faces,
+        bone_links=np.tile(["mount", "slider"], (3, 1)),
+        bone_weights=np.tile([mount_weight, 1.0 - mount_weight], (3, 1)),
+        penalty_threshold=0.01,
+        penalty_smoothing_half_distance=0.0,
+        max_alignment_normals=1.0,
+        alignment_smoothing_fraction=0.0,
+    )
+    slider.attach_skinned_mesh(verts, faces, link="slider")
+    scene.build()
+    scene.step()
+    contacts = slider.get_contacts(with_entity=plane)
+    force = tensor_to_array(contacts["force_a"])
+    assert len(force) > 0
+    assert (contacts["geom_a"] == -1).all()
+    expected_link = -1 if mount_weight else slider.get_link("slider").idx
+    assert (contacts["link_a"] == expected_link).all()
+    weight = tensor_to_array(contacts["weight"])
+    assert_allclose(weight.sum(), 0.05**2 / 2, atol=1e-12)
+    assert_allclose(force[:, 2], 1e4 * weight * (0.01 - tensor_to_array(contacts["distance"])), rtol=1e-6)
+    assert force[:, 2].sum() > 0
+    totals = tensor_to_array(scene.mochi_solver.get_links_net_contact_force())
+    assert_allclose(totals[slider.get_link("mount").idx], mount_weight * force.sum(axis=0), atol=1e-12)
+    assert_allclose(totals[slider.get_link("slider").idx], (1.0 - mount_weight) * force.sum(axis=0), atol=1e-12)
+    assert_allclose(totals[plane.base_link.idx], -force.sum(axis=0), atol=1e-12)
+
+
+@pytest.mark.precision("64")
+def test_nested_velocity_immediate_readback(tmp_path):
+    scene = create_mochi_scene(sim_options=gs.options.SimOptions(), mochi_options=MochiOptions(), show_viewer=False)
+    slider = scene.add_entity(gs.morphs.MJCF(file=_single_slide_mjcf(tmp_path)), material=mochi_materials.Rigid())
+    pad = scene.add_entity(
+        gs.morphs.Box(size=(0.05, 0.05, 0.05), maxvolume=5e-4, nobisect=False),
+        material=mochi_materials.Elastic(E=2e4, nu=0.35, rho=1000.0, collider_type="none"),
+    )
+    pad.attach_nested(slider, [0], link="slider")
+    scene.build()
+    slider.set_dofs_velocity(np.array([0.5]))
+    pad.set_velocity((0.25, 0.0, 0.0))
+    expected = np.tile([0.25, 0.0, 0.5], (pad.n_vertices, 1))
+    assert_allclose(tensor_to_array(pad.get_vertices_velocity()), expected, atol=1e-12)
+    pad.set_velocity((0.5, 0.0, 0.0))
+    expected[:, 0] = 0.5
+    assert_allclose(tensor_to_array(pad.get_state().vel)[0], expected, atol=1e-12)

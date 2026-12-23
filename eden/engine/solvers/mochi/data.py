@@ -762,6 +762,7 @@ class MochiHitReadback:
     # rigid samples on rigid colliders
     n_hits_total: qd.Tensor
     hit_link_a: qd.Tensor
+    hit_multi_link: qd.Tensor
     hit_geom_a: qd.Tensor
     hit_link_b: qd.Tensor
     hit_geom_b: qd.Tensor
@@ -794,6 +795,7 @@ def get_mochi_hit_readback(solver, max_hits, max_soft_hits, max_sc_hits, max_pc_
     return MochiHitReadback(
         n_hits_total=V(dtype=gs.qd_int, shape=(_B,)),
         hit_link_a=V(dtype=gs.qd_int, shape=(max_hits, _B)),
+        hit_multi_link=V(dtype=gs.qd_bool, shape=(max_hits, _B)),
         hit_geom_a=V(dtype=gs.qd_int, shape=(max_hits, _B)),
         hit_link_b=V(dtype=gs.qd_int, shape=(max_hits, _B)),
         hit_geom_b=V(dtype=gs.qd_int, shape=(max_hits, _B)),

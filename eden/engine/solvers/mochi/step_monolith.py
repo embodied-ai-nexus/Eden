@@ -375,6 +375,8 @@ def func_assemble(
             assem_res,
             assem_dres,
             skip_ls_done,
+            hit_readback,
+            False,
             errno,
         )
     func_pairs_to_blocks(
@@ -949,6 +951,9 @@ def kernel_step_monolith(
                 True,
                 mochi_state.all_envs,
                 mochi_state.n_envs_all,
+                dyn_info,
+                mochi_state,
+                soft_info,
                 mochi_info,
                 contact_state,
                 soft_state,

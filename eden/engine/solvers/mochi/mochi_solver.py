@@ -752,6 +752,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.skinned_info,
                 self.skinned_state,
                 self.rigid_config,
+                True,
             )
         if self._has_skinned:
             kernel_update_skinned_verts(
@@ -1648,6 +1649,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         skins_sample_start, skins_sample_end = [], []
         skins_enable_collision, skins_has_blending = [], []
         skins_param_rows = []
+        skin_overrides = []
 
         skin_vert_offset = 0
         skin_bone_offset = 0
@@ -1719,6 +1721,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 skins_sample_end.append(s_end)
                 skins_enable_collision.append(bool(skin["enable_collision"] and s_end > s_start))
                 skins_has_blending.append(blend is not None)
+                skin_overrides.append(
+                    tuple(
+                        key in cp
+                        for key in (
+                            "penalty_threshold",
+                            "penalty_smoothing_half_distance",
+                            "max_alignment_normals",
+                            "alignment_smoothing_fraction",
+                        )
+                    )
+                )
                 skins_param_rows.append(
                     (
                         cp.get("penalty_coefficient", mat.penalty_coefficient),
@@ -1794,6 +1807,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.skinned_info.skins_sample_end.from_numpy(np.asarray(skins_sample_end, dtype=gs.np_int))
             self.skinned_info.skins_enable_collision.from_numpy(np.asarray(skins_enable_collision, dtype=gs.np_bool))
             self.skinned_info.skins_has_blending.from_numpy(np.asarray(skins_has_blending, dtype=gs.np_bool))
+            self.skinned_info.skins_contact_override.from_numpy(np.asarray(skin_overrides, dtype=gs.np_bool))
             self.skinned_info.skins_penalty_coefficient.from_numpy(
                 np.asarray([r[0] for r in skins_param_rows], dtype=gs.np_float)
             )
@@ -2572,16 +2586,17 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Record the environments whose state was set from outside the solver, from an already sanitized index."""
         self._external_state_dirty_mask[tensor_to_array(envs_idx)] = True
 
+    def _dirty_envs_idx(self):
+        if self._external_state_dirty_mask.all():
+            return self._envs_idx
+        return self._sim.sanitize_envs_idx(np.flatnonzero(self._external_state_dirty_mask))
+
     def _sync_external_state(self):
         # State set from outside the solver invalidates the multistep history and the rotation-derivative correction
         # of the environments it touched. Untouched environments keep theirs, so that setting the state of one
         # environment leaves the trajectories of the others unchanged.
         if self._external_state_dirty_mask.any():
-            envs_idx = (
-                self._envs_idx
-                if self._external_state_dirty_mask.all()
-                else self._sim.sanitize_envs_idx(np.nonzero(self._external_state_dirty_mask)[0])
-            )
+            envs_idx = self._dirty_envs_idx()
             kernel_reset_history(
                 envs_idx,
                 self.dyn_state,
@@ -2601,6 +2616,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.skinned_info,
                     self.skinned_state,
                     self.rigid_config,
+                    True,
                 )
             if self._has_skinned:
                 kernel_update_skinned_verts(
@@ -2855,6 +2871,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         if self._has_skinned:
             kernel_skinned_conservative_bounds(
+                self.dyn_info,
+                self.soft_info,
                 self.mochi_info,
                 self.mochi_state,
                 self.contact_state,
@@ -3156,7 +3174,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     record,
                     self._errno,
                 )
-        if self._has_skinned and not record:
+        if self._has_skinned:
             kernel_skinned_contact_eval(
                 self.dyn_state,
                 self.dyn_info,
@@ -3175,6 +3193,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 assem_res,
                 assem_dres,
                 skip_ls_done,
+                self.hit_readback,
+                record,
                 self._errno,
             )
         kernel_pairs_to_blocks(
@@ -3897,7 +3917,11 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception("Contact readback requires MochiSolver option 'record_contacts=True'.")
         if not self._is_hit_readback_allocated:
             self.hit_readback = get_mochi_hit_readback(
-                self, self._max_hits, self._max_soft_hits, self._max_sc_hits, self._max_pc_hits
+                self,
+                self._max_hits + (self._max_skin_hits if self._has_skinned else 0),
+                self._max_soft_hits,
+                self._max_sc_hits,
+                self._max_pc_hits,
             )
             self._is_hit_readback_allocated = True
         _kernel_activate_all_envs(self.mochi_state, self.rigid_config)
@@ -4564,10 +4588,27 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         return envs_idx, values.contiguous()
 
+    def _refresh_nested_state(self):
+        """Recompute externally edited environments without advancing their integration history."""
+        if self._external_state_dirty_mask.any():
+            envs = self._dirty_envs_idx()
+            kernel_reset_nested_history(
+                envs,
+                self.dyn_state,
+                self.dyn_info,
+                self.mochi_info,
+                self.soft_info,
+                self.soft_state,
+                self.skinned_info,
+                self.skinned_state,
+                self.rigid_config,
+                False,
+            )
+
     def get_soft_entity_state(self, entity, pos, vel):
         if entity.is_nested:
-            if self._external_state_dirty_mask.any():
-                self._refresh_skinned_kinematics()
+            self._refresh_nested_state()
+
             envs_idx = self._envs_idx
             kernel_soft_get_vertices_field(
                 envs_idx, entity.v_start, pos, self.skinned_state.soft_verts_posed_pos, self.rigid_config
@@ -4591,6 +4632,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def get_soft_vertices_velocity(self, entity, envs_idx=None):
         if entity.is_nested:
+            self._refresh_nested_state()
             return self._soft_field_of_entity(entity, self.skinned_state.soft_verts_posed_vel, envs_idx)
         return self._soft_field_of_entity(entity, self.soft_state.verts_vel, envs_idx)
 
