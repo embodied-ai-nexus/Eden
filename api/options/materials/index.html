@@ -5123,6 +5123,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_density" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;boundary_subsampling_density
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;boundary_subsampling_strategy
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5334,6 +5356,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiElasticMaterialOptions.reorder_for_locality" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;reorder_for_locality
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5538,6 +5571,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;self_contact_exclusion_ratio
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiShellMaterialOptions.reorder_for_locality" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;reorder_for_locality
       
     </span>
   </a>
@@ -9206,6 +9250,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_density" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;boundary_subsampling_density
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_strategy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;boundary_subsampling_strategy
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -9417,6 +9483,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiElasticMaterialOptions.reorder_for_locality" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;reorder_for_locality
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -9621,6 +9698,17 @@
     <span class="md-ellipsis">
       
         <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;self_contact_exclusion_ratio
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#eden.options.materials.MochiShellMaterialOptions.reorder_for_locality" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-attribute"></code>&nbsp;reorder_for_locality
       
     </span>
   </a>
@@ -15642,6 +15730,57 @@ around <code>max_alignment_normals</code>. Set to 0 for an abrupt cutoff. Taken 
 
 </div>
 
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiMaterialOptions.boundary_subsampling_density" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">boundary_subsampling_density</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_density" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">boundary_subsampling_density</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#float">float</a></span> <span class="o">=</span> <span class="n"><span title="pydantic.Field">Field</span></span><span class="p">(</span><span class="n"><span title="pydantic.Field(default)">default</span></span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n"><span title="pydantic.Field(gt)">gt</span></span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n"><span title="pydantic.Field(le)">le</span></span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Fraction in (0, 1] of boundary collision triangles kept as active contact samples, reweighted
+to preserve total surface area. Default is 1.0 (no subsampling).</p>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiMaterialOptions.boundary_subsampling_strategy" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">boundary_subsampling_strategy</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiMaterialOptions.boundary_subsampling_strategy" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">boundary_subsampling_strategy</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" title="&lt;code&gt;typing.Literal&lt;/code&gt;" href="https://docs.python.org/3/library/typing.html#typing.Literal">Literal</a></span><span class="p">[</span><span class="s1">'uniform'</span><span class="p">,</span> <span class="s1">'area_proportional'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'uniform'</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Boundary faces are sampled with equal probabilities or by area with inverse-probability weights.</p>
+
+    </div>
+
+</div>
+
 
 
 
@@ -16385,6 +16524,31 @@ interpenetration remain), or nothing. Default is "auto".</p>
 
 </div>
 
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiElasticMaterialOptions.reorder_for_locality" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">reorder_for_locality</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiElasticMaterialOptions.reorder_for_locality" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">reorder_for_locality</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">False</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Reorder tet mesh nodes (RCM) and elements (lexicographic) for memory locality at build time. Default is False.</p>
+
+    </div>
+
+</div>
+
 
 
 
@@ -17096,6 +17260,31 @@ rest configuration are excluded from self-contact. Default is 1.5.</p>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h5 id="eden.options.materials.MochiShellMaterialOptions.reorder_for_locality" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-attribute"></code>            <span class="doc doc-object-name doc-attribute-name">reorder_for_locality</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-class-attribute"><code>class-attribute</code></small>
+      <small class="doc doc-label doc-label-instance-attribute"><code>instance-attribute</code></small>
+  </span>
+
+<a href="#eden.options.materials.MochiShellMaterialOptions.reorder_for_locality" class="headerlink" title="Permanent link">&para;</a></h5>
+<div class="language-python doc-signature highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">reorder_for_locality</span><span class="p">:</span> <span class="n"><a class="autorefs autorefs-external" href="https://docs.python.org/3/builtins/functions.html#bool">bool</a></span> <span class="o">=</span> <span class="kc">False</span>
+</span></code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Reorder shell nodes (RCM) and triangles (lexicographic) for memory locality at build time. Default is False.</p>
 
     </div>
 

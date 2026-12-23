@@ -7280,7 +7280,10 @@ it.</p>
 legacy ASCII <code>.vtk</code>, which only a <code>MochiElasticMaterialOptions</code> entity may do. A tetgen box meshes into a handful
 of tetrahedra, too few to deform, so <code>eden.utils.procedural_meshes</code> writes regular meshes to the cache:
 <code>box_tet_lattice_file(size, cells)</code> (a 5-tet-per-cell lattice) and <code>grid_sheet_file(size, cells)</code> (a flat sheet
-for a shell).</p>
+for a shell). Set <code>reorder_for_locality=True</code> on <code>MochiElasticMaterialOptions</code> or <code>MochiShellMaterialOptions</code> to apply
+Reverse Cuthill-McKee node/element reordering at creation time for better memory locality, and
+<code>boundary_subsampling_density</code> / <code>boundary_subsampling_strategy</code> on any non-rod Mochi material for area-preserving
+contact sample subsampling.</p>
 <p><strong>Pinning and driving vertices.</strong> <code>set_vertices_fixed</code> / <code>set_vertices_target</code> take one vertex set for every env,
 <code>(n,)</code>, or one per env: an <code>(n_envs, n)</code> tensor padded with <code>-1</code>, which stays on the device. This is how a
 gripper carries whichever vertices it closed on in each env (<code>SettledGraspLatch</code> / <code>FeatureGraspLatch</code> in

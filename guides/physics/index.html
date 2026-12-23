@@ -6109,10 +6109,18 @@ geometric mean), <code>penalty_coefficient</code> (<code>1e9</code> Pa/m), <code
 rigid/articulated colliders to eliminate static creep), <code>presliding_displacement</code> (<code>1e-4</code> m; elastic presliding
 radius when elasto-plastic contact friction is active), <code>viscous_friction</code>, <code>normal_viscous_damping</code> (the restitution
 knob), <code>max_alignment_normals</code>, <code>alignment_smoothing_fraction</code> (default <code>0.1</code>, smoothstep transition width around
-<code>max_alignment_normals</code>), <code>has_gravity</code> and <code>contact_layer</code>. <code>MochiRigidMaterialOptions</code> enables non-adjacent articulated self-contact by
+<code>max_alignment_normals</code>), <code>boundary_subsampling_density</code> (default <code>1.0</code>; fraction in <code>(0, 1]</code> of boundary faces kept
+as active contact samples, unsupported on rods), <code>boundary_subsampling_strategy</code>, <code>has_gravity</code> and <code>contact_layer</code>.
+Both sampling strategies preserve total area. <code>"uniform"</code> gives each face the same chance of selection and rescales
+the retained areas together. <code>"area_proportional"</code> samples by area and divides each selected area by its inclusion
+probability. Large faces selected with certainty keep their original area.
+<code>MochiRigidMaterialOptions</code> enables non-adjacent articulated self-contact by
 default (<code>self_contact=True</code>, excluding adjacent, fixed-joint/shapeless-bridged, equality-joined and MJCF-excluded link
-pairs); <code>MochiShellMaterialOptions</code> adds <code>membrane_collapse_barrier_scale</code> (<code>1e-3</code>) and
-<code>membrane_strain_stiffening_scale</code> (<code>0.0</code>); <code>MochiRodMaterialOptions</code> adds <code>axial_collapse_barrier_scale</code> (<code>1e-3</code>).
+pairs); <code>MochiElasticMaterialOptions</code> and <code>MochiShellMaterialOptions</code> add <code>reorder_for_locality</code> (default <code>False</code>;
+reorders mesh nodes by Reverse Cuthill-McKee and sorts elements lexicographically at entity creation for better memory
+locality while preserving orientation, winding, and visual-mesh mapping); <code>MochiShellMaterialOptions</code> adds
+<code>membrane_collapse_barrier_scale</code> (<code>1e-3</code>) and <code>membrane_strain_stiffening_scale</code> (<code>0.0</code>); <code>MochiRodMaterialOptions</code>
+adds <code>axial_collapse_barrier_scale</code> (<code>1e-3</code>).
 Contact between two layers or two rigid links is switched at runtime with
 <code>env.mochi_solver.enable_layer_contact(layer_a, layer_b, is_enabled)</code> /
 <code>env.mochi_solver.enable_link_contact(link_a, link_b, is_enabled)</code> (or <code>entity.set_link_contact_enabled(...)</code>), and
@@ -6131,8 +6139,13 @@ disable the relative check), the line search (<code>linesearch_type</code>: <cod
 (<code>integrator</code>: <code>"backward_euler"</code> or <code>"bdf2"</code>), friction regularization (<code>max_friction_anchors_per_sample</code>, default 4,
 for elasto-plastic contact anchors; <code>joint_friction_presliding_displacement</code>, default <code>1e-4</code> m/rad, for elasto-plastic
 dry joint friction via <code>default_dofs_frictionloss</code> / <code>set_dofs_frictionloss</code>), contact quadrature
-(<code>boundary_element_type</code>), soft joint limits (<code>joint_limit_stiffness</code>, default <code>1e4</code>), body sleeping
-(<code>use_sleeping</code>), divergence handling (<code>explosion_control</code>, default <code>True</code>) and the step kernel (<code>step_kernel</code>). The
+(<code>boundary_element_type</code>), soft joint limits (<code>joint_limit_stiffness</code>, default <code>1e4</code>), steady-state island sleeping
+(<code>use_sleeping</code>, default <code>False</code>; <code>sleep_min_steps</code>, default 20; <code>sleep_min_time</code>, default <code>0.2</code> s; <code>sleep_max_speed</code>,
+default <code>2e-5</code> m/s; <code>sleep_max_displacement</code>, default <code>1e-6</code> m; <code>sleep_rounding_noise_steps</code>, default <code>8.0</code> — checks
+both per-step speed and net window displacement with a separate rounding tolerance for each world axis.
+Rigid links use full collision bounds even when contact samples are subsampled. Slow creep stays awake while settled
+rigid stacks, articulated robots with shapeless mass links, deformables, and rods sleep and clear multistep history),
+divergence handling (<code>explosion_control</code>, default <code>True</code>) and the step kernel (<code>step_kernel</code>). The
 <a href="../../api/options/envs/">API reference</a> documents every field. With <code>explosion_control</code>, a substep whose residual
 blows up is flagged: the env is put back to its previous pose with zero velocity and the error reaches Eden's
 solver-error handling below.</p>
