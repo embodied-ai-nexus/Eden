@@ -409,3 +409,35 @@ def test_v1_2_eden_env_fp64(tmp_path):
 def test_v1_2_eden_env_fp32(tmp_path):
     """Combined v1.2.0 Eden EnvBase runs cleanly in fp32 at RL-style 1e7 stiffness."""
     _run_eden_env_combined_v1_2(tmp_path, stiffness=1e7)
+
+
+def test_skinned_mesh_uvs_and_visibility(tmp_path):
+    """attach_skinned_mesh validates optional UVs and forwards UVs / visibility to render shapes."""
+    mjcf = _write_two_link_mjcf(tmp_path)
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
+        mochi_options=MochiOptions(step_kernel="pipeline"),
+        show_viewer=False,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    arm = scene.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+
+    verts = np.array([[0.12, 0.0, 0.22], [0.18, 0.0, 0.22], [0.15, 0.04, 0.22]], dtype=np.float64)
+    faces = np.array([[0, 1, 2]], dtype=np.int32)
+    uvs = np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], dtype=np.float32)
+
+    with pytest.raises(gs.GenesisException, match="uvs"):
+        arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.zeros((2, 2), dtype=np.float32))
+    with pytest.raises(gs.GenesisException, match="finite"):
+        arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.full((3, 2), np.nan, dtype=np.float32))
+
+    # Physics-only invisible collision skin + visual-only UV-mapped render skin
+    arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=True, visible=False)
+    arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=False, visible=True, uvs=uvs)
+    scene.build(n_envs=1)
+
+    solver = scene.mochi_solver
+    assert len(solver._skinned_entries) == 2
+    assert solver._skinned_entries[0]["visible"] is False
+    assert solver._skinned_entries[1]["visible"] is True
+    assert_allclose(solver._skinned_entries[1]["uvs"], uvs, atol=1e-7)

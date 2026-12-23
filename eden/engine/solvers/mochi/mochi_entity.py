@@ -80,6 +80,8 @@ class MochiEntity(RigidEntity):
         contact_layer: str | None = None,
         enable_collision: bool = True,
         surface=None,
+        uvs=None,
+        visible: bool = True,
         blend_soft_entities=None,
         blend_soft_verts=None,
         blend_soft_entity_idx=None,
@@ -113,6 +115,13 @@ class MochiEntity(RigidEntity):
             gs.raise_exception(f"`faces` must have shape (F, 3) with F >= 1, got {faces_arr.shape}.")
         if faces_arr.min() < 0 or faces_arr.max() >= len(verts_arr):
             gs.raise_exception(f"`faces` indices must lie in [0, {len(verts_arr)}).")
+        uvs_arr = None
+        if uvs is not None:
+            uvs_arr = np.asarray(uvs, dtype=np.float32)
+            if uvs_arr.shape != (len(verts_arr), 2):
+                gs.raise_exception(f"`uvs` must have shape ({len(verts_arr)}, 2), got {uvs_arr.shape}.")
+            if not np.isfinite(uvs_arr).all():
+                gs.raise_exception("`uvs` must contain finite texture coordinates.")
 
         bone_start, bone_end, bone_link, bone_weight = parse_skinning_weights(
             len(verts_arr), self, link=link, bone_links=bone_links, bone_weights=bone_weights
@@ -220,6 +229,8 @@ class MochiEntity(RigidEntity):
                 "contact_layer": contact_layer,
                 "enable_collision": bool(enable_collision),
                 "surface": surface,
+                "uvs": None if uvs_arr is None else uvs_arr.copy(),
+                "visible": bool(visible),
                 "contact_params": dict(contact_params),
                 "blend": blend_spec,
             }

@@ -1770,6 +1770,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         "v_end": v_end,
                         "faces": faces,
                         "surface": skin["surface"],
+                        "uvs": skin["uvs"],
+                        "visible": skin["visible"],
                         "contact_layer": skin["contact_layer"]
                         if skin["contact_layer"] is not None
                         else mat.contact_layer,
@@ -4858,6 +4860,8 @@ class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         if self._has_skinned_shapes:
             skin_verts = ArrayRef(solver._skinned_vverts_render)
             for entry in solver._skinned_entries:
+                if not entry["visible"]:
+                    continue
                 entity = entry["entity"]
                 surface = entry["surface"] if entry["surface"] is not None else entity.surface
                 if surface is None:
@@ -4868,7 +4872,7 @@ class MochiScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                         faces_t,
                         surface,
                         skin_verts,
-                        None,
+                        entry["uvs"],
                         None,
                         verts_idx=torch.arange(entry["v_start"], entry["v_end"], dtype=gs.tc_int, device=gs.device),
                         roles=ShapeRoles.of(entity.idx, is_looks=True, is_debug=False),
