@@ -1472,9 +1472,7 @@ def test_skin_contacts_immediately_after_restore(tmp_path, move_block):
     assert_allclose(resultant(), expected, atol=1e-12)
 
 
-@pytest.mark.precision("64")
-@pytest.mark.parametrize("blended", [False, True], ids=["nested", "blended"])
-def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
+def _prescribed_pad_scene(tmp_path, *, height, blended=False, has_inertia=True):
     scene = create_mochi_scene(
         sim_options=gs.options.SimOptions(dt=0.001, gravity=(0.0, 0.0, 0.0)),
         mochi_options=MochiOptions(record_contacts=True, step_kernel="pipeline"),
@@ -1489,13 +1487,13 @@ def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
         material=mochi_materials.Rigid(penalty_coefficient=1e5, friction=0.6),
     )
     pad = scene.add_entity(
-        gs.morphs.Box(size=(0.05,) * 3, pos=(0.0, 0.0, 0.12), maxvolume=5e-4, nobisect=False),
+        gs.morphs.Box(size=(0.05,) * 3, pos=(0.0, 0.0, height), maxvolume=5e-4, nobisect=False),
         material=mochi_materials.Elastic(
             E=2e4, nu=0.35, rho=1000.0, penalty_coefficient=1e5, friction=0.6, collider_type="none"
         ),
     )
     ids = np.arange(pad.n_vertices, dtype=np.int32)
-    pad.attach_nested(slider, ids, link="slider")
+    pad.attach_nested(slider, ids, link="slider", has_inertia=has_inertia)
     start = pad.init_positions.copy()
     if blended:
         slider.attach_skinned_mesh(
@@ -1511,6 +1509,26 @@ def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
     solver = scene.mochi_solver
     if blended:
         solver.enable_entity_contact(pad, block, False)
+    return scene, block, slider, pad, ids, start
+
+
+@pytest.mark.precision("64")
+def test_nested_pad_target_enters_contact_from_rest(tmp_path):
+    # A 50 mm target move closes a 45 mm gap. Without pad inertia, only contact can move the slide.
+    scene, block, slider, pad, ids, start = _prescribed_pad_scene(tmp_path, height=0.17, has_inertia=False)
+    pad.set_vertices_target(ids, start - np.array([0.0, 0.0, 0.05]))
+    scene.step()
+
+    # Readback rebuilds candidates, so check the actual solve before querying contacts.
+    assert tensor_to_array(slider.get_dofs_position()).item() > 0.0
+    assert tensor_to_array(pad.get_contacts(with_entity=block)["force_a"])[:, 2].sum() > 0.0
+
+
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("blended", [False, True], ids=["nested", "blended"])
+def test_prescribed_pad_motion_and_contact_restore(tmp_path, blended):
+    scene, block, slider, pad, ids, start = _prescribed_pad_scene(tmp_path, height=0.12, blended=blended)
+    solver = scene.mochi_solver
 
     def resultant():
         contacts = (slider if blended else pad).get_contacts(with_entity=block)
