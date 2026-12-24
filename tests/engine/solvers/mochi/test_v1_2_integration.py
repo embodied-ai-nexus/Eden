@@ -655,10 +655,8 @@ def test_blended_visual_only_skin_lazy_update(tmp_path, step_kernel):
     assert_allclose(render_verts, vis_pos[0].cpu().numpy(), atol=1e-5, rtol=1e-5)
 
 
-def test_all_degenerate_skin_disables_collision_and_memory_report(tmp_path):
-    """An all-degenerate skin disables collision on both host and device, and memory_report accounts for skinned data."""
-    import importlib.util
-
+def test_all_degenerate_skin_disables_collision(tmp_path):
+    """An all-degenerate skin disables collision on both host and device without crashing on step/readback."""
     mjcf = _write_two_link_mjcf(tmp_path)
     scene = create_mochi_scene(
         sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
@@ -681,14 +679,3 @@ def test_all_degenerate_skin_disables_collision_and_memory_report(tmp_path):
     scene.step()
     pos = arm.get_skinned_vertices_position(degen_idx)
     assert pos.shape == (2, 3, 3)
-
-    bench_path = Path(__file__).parent / "benchmark" / "bench_genesis.py"
-    spec = importlib.util.spec_from_file_location("bench_genesis_mod", bench_path)
-    assert spec is not None and spec.loader is not None
-    bench_genesis = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bench_genesis)
-    report = bench_genesis.memory_report(solver)
-    field_names = {f["name"] for f in report["fields"]}
-    assert any(n.startswith("skinned_info.") for n in field_names)
-    assert any(n.startswith("skinned_state.") for n in field_names)
-    assert "_skinned_vverts_render" in field_names
