@@ -68,7 +68,7 @@ primitive, which covers a solid or a shell but not a rod (`Rod` is a polyline an
 `Morph` alone), and an unexported entity is dropped silently, then surfaces as a `TypeError` on a `None`
 UUID deep in the renderer's reference table, naming nothing.
 
-Four recipes have no counterpart in the fork:
+Five recipes have no counterpart in the fork:
 
 | Eden script | What it shows |
 | --- | --- |

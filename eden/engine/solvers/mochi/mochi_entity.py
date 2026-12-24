@@ -104,14 +104,30 @@ class MochiEntity(RigidEntity):
         Optional ``uvs`` of shape ``(V, 2)`` supply per-vertex texture coordinates (top-left image V convention,
         matching Genesis's ``ImageTexture`` and ``DynamicMesh``; flip ``1 - v`` when importing glTF UVs) for textured
         surfaces. Set ``visible=False`` to attach a physics-only collision skin without creating a render shape (for
-        instance, when pairing a coarse collision skin with a higher-resolution ``enable_collision=False`` visual skin).
+        instance, when pairing a coarse collision skin with a higher-resolution ``enable_collision=False`` visual skin,
+        whose vertex positions update lazily on render or readback rather than every Newton iteration). At least one of
+        ``enable_collision`` or ``visible`` must be True.
 
         Returns the entity-local skin index.
         """
         if self._is_built:
             gs.raise_exception("Skinned meshes must be attached before the scene is built.")
-        if not isinstance(visible, bool):
+        if not isinstance(enable_collision, (bool, np.bool_)):
+            gs.raise_exception(
+                f"`enable_collision` must be a bool, got {type(enable_collision).__name__} ({enable_collision!r})."
+            )
+        if not isinstance(visible, (bool, np.bool_)):
             gs.raise_exception(f"`visible` must be a bool, got {type(visible).__name__} ({visible!r}).")
+        if not enable_collision and not visible:
+            gs.raise_exception(
+                "At least one of `enable_collision` or `visible` must be True in `attach_skinned_mesh`; "
+                "a skin with both False neither collides nor renders."
+            )
+        if surface is not None and not isinstance(surface, gs.surfaces.Surface):
+            gs.raise_exception(
+                f"`surface` must be a gs.surfaces.Surface or None, got {type(surface).__name__} ({surface!r}). "
+                "Pass gs.surfaces.Default(...) or another gs.surfaces.Surface subclass."
+            )
         verts_arr = np.asarray(verts, dtype=gs.np_float)
         faces_arr = np.asarray(faces, dtype=gs.np_int)
         if verts_arr.ndim != 2 or verts_arr.shape[1] != 3 or len(verts_arr) == 0:

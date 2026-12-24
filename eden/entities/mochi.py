@@ -231,7 +231,8 @@ class MochiRigidEntity(RigidEntity):
         Call from an ``env.register_pre_build_hook(...)`` callback. Optional ``uvs`` of shape ``(V, 2)`` supply
         per-vertex texture coordinates (top-left image V convention, matching Genesis's ``ImageTexture``), and
         ``visible=False`` keeps a collision skin out of the renderer when pairing it with a separate visual skin
-        (``enable_collision=False``). Returns the entity-local skin index.
+        (``enable_collision=False``). At least one of ``enable_collision`` or ``visible`` must be True. Returns the
+        entity-local skin index.
         """
         raw_soft = None
         if blend_soft_entities is not None:

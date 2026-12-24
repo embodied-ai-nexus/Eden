@@ -209,8 +209,12 @@ def test_v1_2_combined_three_kernel_parity(tmp_path):
             solver_chk = scene.mochi_solver
             assert int((solver_chk.contact_state.anchor_geom.to_numpy() >= 0).sum()) > 0
             assert int(solver_chk.island_state.nodes_rest_steps.to_numpy().max()) > 0
-            pad_disp = np.linalg.norm(results[kernel]["pad_verts"][0] - np.asarray(pad.init_positions), axis=-1).max()
-            assert pad_disp > 1e-3
+            assert bool(solver_chk.island_state.nodes_is_asleep.to_numpy().any())
+            unposed_disp = np.linalg.norm(
+                pad.get_unposed_vertices_position().cpu().numpy()[0] - np.asarray(pad.init_positions), axis=-1
+            ).max()
+            assert unposed_disp > 1e-5
+        results[kernel]["asleep"] = scene.mochi_solver.island_state.nodes_is_asleep.to_numpy().astype(np.float64)
 
     ref = results["pipeline"]
     for kernel in ("monolith", "graph"):
@@ -225,6 +229,7 @@ def test_v1_2_combined_checkpoint_restore(tmp_path):
         scene.step()
     assert int((scene.mochi_solver.contact_state.anchor_geom.to_numpy() >= 0).sum()) > 0
     assert int(scene.mochi_solver.island_state.nodes_rest_steps.to_numpy().max()) > 0
+    assert bool(scene.mochi_solver.island_state.nodes_is_asleep.to_numpy().any())
 
     ckpt = scene.mochi_solver.get_state()
     ref_step = 8
@@ -388,9 +393,14 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
     arm = env.entities["arm"]
     pad = env.entities["pad"]
     box = env.entities["box"]
+    sheet = env.entities["sheet"]
+    rod = env.entities["rod"]
     init_arm_q = arm.get_dofs_pos().clone()
     init_pad_v = pad.get_vertex_positions().clone()
+    init_skin_v = arm.get_skinned_vertices_position(skin_holder["idx"]).clone()
     init_box_p = box.get_pos().clone()
+    init_sheet_v = sheet.get_vertex_positions().clone()
+    init_rod_v = rod.get_vertex_positions().clone()
 
     arm.control_dofs_pos(torch.tensor([[0.4], [0.2]], device=env.device))
     for _ in range(15):
@@ -400,6 +410,8 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
     assert torch.all(torch.isfinite(arm.get_dofs_pos()))
     assert torch.all(torch.isfinite(pad.get_vertex_positions()))
     assert torch.all(torch.isfinite(arm.get_skinned_vertices_position(skin_holder["idx"])))
+    assert torch.all(torch.isfinite(sheet.get_vertex_positions()))
+    assert torch.all(torch.isfinite(rod.get_vertex_positions()))
     assert float((arm.get_dofs_pos() - init_arm_q).abs().max()) > 1e-2
 
     # Partial reset on env 0 only should restore env 0 cleanly while leaving env 1 moved,
@@ -407,7 +419,10 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
     env.reset(envs_idx=torch.tensor([0], device=env.device))
     assert_allclose(arm.get_dofs_pos()[0], init_arm_q[0], atol=1e-5, rtol=1e-5)
     assert_allclose(pad.get_vertex_positions()[0], init_pad_v[0], atol=1e-5, rtol=1e-5)
+    assert_allclose(arm.get_skinned_vertices_position(skin_holder["idx"])[0], init_skin_v[0], atol=1e-5, rtol=1e-5)
     assert_allclose(box.get_pos()[0], init_box_p[0], atol=1e-5, rtol=1e-5)
+    assert_allclose(sheet.get_vertex_positions()[0], init_sheet_v[0], atol=1e-5, rtol=1e-5)
+    assert_allclose(rod.get_vertex_positions()[0], init_rod_v[0], atol=1e-5, rtol=1e-5)
     assert float((arm.get_dofs_pos()[1] - init_arm_q[1]).abs().max()) > 1e-2
 
     for _ in range(5):
@@ -415,7 +430,10 @@ def _run_eden_env_combined_v1_2(tmp_path: Path, *, stiffness: float):
         assert not bool(env.get_solver_error_envs_mask().any()), "Solver error after partial reset"
     assert torch.all(torch.isfinite(arm.get_dofs_pos()))
     assert torch.all(torch.isfinite(pad.get_vertex_positions()))
+    assert torch.all(torch.isfinite(arm.get_skinned_vertices_position(skin_holder["idx"])))
     assert torch.all(torch.isfinite(box.get_pos()))
+    assert torch.all(torch.isfinite(sheet.get_vertex_positions()))
+    assert torch.all(torch.isfinite(rod.get_vertex_positions()))
 
 
 def test_v1_2_eden_env_fp64(tmp_path):
@@ -430,15 +448,17 @@ def test_v1_2_eden_env_fp32(tmp_path):
 
 
 def test_skinned_mesh_uvs_and_visibility(tmp_path):
-    """attach_skinned_mesh validates uvs/visible, forwards them to DynamicMesh, and rejects DynamicTexture."""
+    """attach_skinned_mesh validates uvs/visible/surface, defers visual-only LBS updates, and rejects DynamicTexture."""
     from genesis.engine.render_context import DynamicMesh
 
     mjcf = _write_two_link_mjcf(tmp_path)
     verts = np.array([[0.12, 0.0, 0.22], [0.18, 0.0, 0.22], [0.15, 0.04, 0.22]], dtype=np.float64)
     faces = np.array([[0, 1, 2]], dtype=np.int32)
     uvs = np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]], dtype=np.float32)
+    checker = np.array([[[20, 20, 20], [220, 220, 220]], [[220, 220, 220], [20, 20, 20]]], dtype=np.uint8)
+    tex_surface = gs.surfaces.Default(diffuse_texture=gs.textures.ImageTexture(image_array=checker, encoding="srgb"))
 
-    # 1. Fail-fast validation + Eden MochiRigidEntity wrapper + actual DynamicMesh render shapes
+    # 1. Fail-fast validation + Eden MochiRigidEntity wrapper + lazy visual-only LBS updates + DynamicMesh UVs
     env = EnvBase(
         env_options=EnvOptions(num_envs=1, sim_dt=1.0 / 60.0, mochi_options=MochiOptions(step_kernel="pipeline")),
         scene_options=SceneOptions(
@@ -448,27 +468,49 @@ def test_skinned_mesh_uvs_and_visibility(tmp_path):
                 is_fixed_base=True,
                 is_articulated=True,
                 dofs_name=["j1"],
+                default_dofs_kp={"j1": 4.0},
+                default_dofs_kd={"j1": 0.2},
                 material=MochiRigidMaterialOptions(),
             ),
         ),
         show_viewer=False,
     )
+    skin_ids = {}
 
     def _pre_build():
         arm = env.entities["arm"]
         with pytest.raises(gs.GenesisException, match="uvs"):
             arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.zeros((2, 2), dtype=np.float32))
+        with pytest.raises(gs.GenesisException, match="uvs"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.zeros((6,), dtype=np.float32))
         with pytest.raises(gs.GenesisException, match="finite"):
             arm.attach_skinned_mesh(verts, faces, link="tip", uvs=np.full((3, 2), np.nan, dtype=np.float32))
         with pytest.raises(gs.GenesisException, match="visible"):
             arm.attach_skinned_mesh(verts, faces, link="tip", visible="false")
+        with pytest.raises(gs.GenesisException, match="enable_collision"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision="false")
+        with pytest.raises(gs.GenesisException, match="At least one"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=False, visible=False)
+        with pytest.raises(gs.GenesisException, match="surface"):
+            arm.attach_skinned_mesh(verts, faces, link="tip", surface="not_a_surface")
 
-        # Physics-only invisible collision skin + visual-only UV-mapped render skin
-        arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=True, visible=False)
-        arm.attach_skinned_mesh(verts, faces, link="tip", enable_collision=False, visible=True, uvs=uvs)
+        # Physics-only invisible collision skin (accepts np.bool_) + visual-only UV-mapped textured render skin
+        skin_ids["col"] = arm.attach_skinned_mesh(
+            verts, faces, link="tip", enable_collision=np.bool_(True), visible=np.bool_(False)
+        )
+        skin_ids["vis"] = arm.attach_skinned_mesh(
+            verts,
+            faces,
+            link="tip",
+            enable_collision=False,
+            visible=True,
+            uvs=uvs,
+            surface=tex_surface,
+        )
 
     env.register_pre_build_hook(_pre_build)
     env.build()
+    env.reset()
 
     render_ctx = env.mochi_solver.render_context
     assert render_ctx._has_skinned_shapes is True
@@ -476,7 +518,29 @@ def test_skinned_mesh_uvs_and_visibility(tmp_path):
     assert len(dyn_meshes) == 1
     assert_allclose(dyn_meshes[0].uvs, uvs, atol=1e-7)
 
-    # 2. All-invisible skins skip skinned render updates entirely (_has_skinned_shapes is False)
+    # Stepping marks the visual-only skin dirty without computing its LBS inside Newton iterations;
+    # update_shapes and get_skinned_vertices_position both refresh it lazily to match the colliding skin.
+    arm = env.entities["arm"]
+    arm.control_dofs_pos(torch.tensor([[0.45]], device=env.device))
+    for _ in range(5):
+        env.step()
+    assert env.mochi_solver._visual_skinned_dirty is True
+    render_ctx.update_shapes(torch.tensor([0], device=env.device), "looks")
+    assert env.mochi_solver._visual_skinned_dirty is False
+    col_pos = arm.get_skinned_vertices_position(skin_ids["col"])
+    vis_pos = arm.get_skinned_vertices_position(skin_ids["vis"])
+    assert_allclose(vis_pos, col_pos, atol=1e-6, rtol=1e-6)
+    render_verts = env.mochi_solver._skinned_vverts_render.to_numpy()[3:6, 0]
+    assert_allclose(render_verts, col_pos[0].cpu().numpy(), atol=1e-5, rtol=1e-5)
+
+    # A second step followed by direct readback (without rendering) also refreshes visual-only skin vertices.
+    env.step()
+    assert env.mochi_solver._visual_skinned_dirty is True
+    vis_pos2 = arm.get_skinned_vertices_position(skin_ids["vis"])
+    assert env.mochi_solver._visual_skinned_dirty is False
+    assert_allclose(vis_pos2, arm.get_skinned_vertices_position(skin_ids["col"]), atol=1e-6, rtol=1e-6)
+
+    # 2. All-invisible skins skip render buffer allocation and updates entirely
     scene_invis = create_mochi_scene(
         sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
         mochi_options=MochiOptions(step_kernel="pipeline"),
@@ -488,6 +552,7 @@ def test_skinned_mesh_uvs_and_visibility(tmp_path):
     scene_invis.build(n_envs=1)
     rc_invis = scene_invis.mochi_solver.render_context
     assert rc_invis._has_skinned_shapes is False
+    assert scene_invis.mochi_solver._skinned_vverts_render is None
     assert [s for s in rc_invis._shapes if isinstance(s, DynamicMesh)] == []
 
     # 3. DynamicTexture on a visible skinned mesh fails fast at build (matching soft entities)
