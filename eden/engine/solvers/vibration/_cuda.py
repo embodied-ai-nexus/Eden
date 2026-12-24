@@ -24,14 +24,14 @@ def _step(
     SUB: tl.constexpr,
     CONTACT: tl.constexpr,
 ):
-    pid = tl.program_id(0)
+    pid = tl.program_id(0).to(tl.int64)
     batch = pid // COUNT
     s = pid % COUNT
     i = tl.arange(0, BLOCK)
     interior = (i > 0) & (i < N - 1)
     left = tl.maximum(i - 1, 0)
     right = tl.minimum(i + 1, N - 1)
-    base = state + pid * 4 * N + i
+    base = state + pid * (4 * N) + i
     y = tl.load(base, interior, 0.0)
     z = tl.load(base + N, interior, 0.0)
     vy = tl.load(base + 2 * N, interior, 0.0)
@@ -77,10 +77,13 @@ def _step(
                 tx = -sx - vn * nx
                 ty = vy - sy - vn * ny
                 tz = vz - sz - vn * nz
-                friction = mu / tl.sqrt(tx * tx + ty * ty + tz * tz + 1e-6)
+                slip = tl.sqrt(tx * tx + ty * ty + tz * tz + 1e-6)
                 load = tl.where(r < radius, tl.maximum(k * (radius - r) - d * vn, 0.0), 0.0)
-                ay += load * (ny - friction * ty)
-                az += load * (nz - friction * tz)
+                fric = load * mu
+                # Semi-implicit tangential friction prevents explicit stick-slip chatter.
+                drag = fric / (slip + dt * fric)
+                ay += load * ny - drag * ty
+                az += load * nz - drag * tz
             vy = tl.where(interior, vy + dt * ay, 0.0)
             vz = tl.where(interior, vz + dt * az, 0.0)
             y += dt * vy

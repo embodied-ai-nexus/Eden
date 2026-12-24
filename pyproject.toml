@@ -432,6 +432,7 @@ allowed-unresolved-imports = [
   "televuer.**",
   "tensorboard.compat.proto.summary_pb2.Summary",
   "threadpoolctl.**",
+  "triton.**",
   "unitree_sdk2py.**",
   "viser.**",
   "warp.**",

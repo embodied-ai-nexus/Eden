@@ -65,7 +65,7 @@ def motion(case, t, notes=None):
         return [[X, float(np.interp(t, [0, 0.25, 0.5, 1.35, 1.56], [-0.04, -0.04, 0.04, 0.04, -0.04])), Z, 1, 0, 0, 0]]
     if notes:
         # Route the raised fingertip to one string, lower, pluck and lift.
-        # The notes control joint targets only. Excitation comes entirely from contact.
+        # The notes control prescribed joint positions only. Excitation comes entirely from contact.
         beat = min(int(t / BEAT), len(notes) - 1)
         phase = t - BEAT * beat
         target = tuple(HARP).index(notes[beat]) * SPACING
@@ -100,7 +100,7 @@ def simulate(case, steps, device, notes=None):
             with TemporaryDirectory() as folder:
                 path = Path(folder) / "pick.xml"
                 path.write_text(mechanism(case))
-                driver = scene.add_entity(gs.morphs.MJCF(file=str(path), default_armature=0.0, align=False))
+                driver = scene.add_entity(gs.morphs.MJCF(file=str(path), default_armature=0.0))
                 scene.build(n_envs=1)
             tip = LinkTip(driver.get_link("pick"), RADIUS, (0.0, 0.0, -ARM if case == "harp" else 0.0))
         forces = []
@@ -115,7 +115,7 @@ def simulate(case, steps, device, notes=None):
                     scene.step()
                 current = tip.center()
                 centers.append(current[0])
-                pivots.append(tip.link.get_pos(relative=False)[0])
+                pivots.append(tip.link.get_pos(relative=True)[0])
             if i:
                 block = (
                     solver.advance(BLOCK)
@@ -128,15 +128,15 @@ def simulate(case, steps, device, notes=None):
         def stack(xs):
             return torch.stack(xs).cpu().numpy() if xs else np.empty((0, 3))
 
-        return dict(
-            force=stack(forces).reshape(-1, len(strings), 2),
-            displacement=stack(shapes),
-            tip=stack(centers),
-            pivot=stack(pivots),
-            pitch=np.array([s.pitch for s in strings]),
-            origin=np.array([s.origin for s in strings]),
-            length=np.array([s.length for s in strings]),
-        )
+        return {
+            "force": stack(forces).reshape(-1, len(strings), 2),
+            "displacement": stack(shapes),
+            "tip": stack(centers),
+            "pivot": stack(pivots),
+            "pitch": np.array([s.pitch for s in strings]),
+            "origin": np.array([s.origin for s in strings]),
+            "length": np.array([s.length for s in strings]),
+        }
     finally:
         if scene is not None:
             scene.destroy()
@@ -151,7 +151,7 @@ def main():
         nargs="+",
         help="Pluck a sequence with the harp finger, one note every half-second",
     )
-    parser.add_argument("-s", "--steps", type=int, help="Limit the number of 2 ms physics steps")
+    parser.add_argument("-s", "--steps", type=int, help="Number of 2 ms physics steps to simulate")
     parser.add_argument("-c", "--cpu", action="store_true", help="Use the slow CPU reference")
     parser.add_argument("-o", "--output-dir", type=Path, default=Path("renders/vibration"), help="Recording directory")
     parser.add_argument("-r", "--record", action="store_true", help="Save NPZ and stereo WAV")
@@ -175,16 +175,17 @@ def main():
                 data = dict(f)
         else:
             duration = len(args.notes) * BEAT + 1 if args.notes else DURATIONS[case]
-            steps = round(duration / DT)
-            data = simulate(case, 3 if en.is_smoke() else min(args.steps or steps, steps), gs.device, args.notes)
+            default_steps = round(duration / DT)
+            steps = 3 if en.is_smoke() else (args.steps if args.steps is not None else default_steps)
+            data = simulate(case, steps, gs.device, args.notes)
         sound = render_bridge(data["force"])
         print(
             json.dumps(
-                dict(
-                    case=case,
-                    seconds=len(sound) / SAMPLE_RATE,
-                    peak_N=np.max(np.abs(data["force"]), axis=(0, 2)).tolist(),
-                )
+                {
+                    "case": case,
+                    "seconds": len(sound) / SAMPLE_RATE,
+                    "peak_N": np.max(np.abs(data["force"]), axis=(0, 2)).tolist(),
+                }
             )
         )
         if args.record or args.video or args.replay:

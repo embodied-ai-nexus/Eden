@@ -16,8 +16,10 @@ def render_bridge(force):
     relative levels until export so silence and cancellation remain testable.
     """
     force = np.asarray(force, dtype=np.float64)
-    if force.ndim != 3 or not force.size or force.shape[-1] != 2 or not np.isfinite(force).all():
-        raise ValueError(f"Expected finite bridge forces [sample,string,2], got {force.shape}.")
+    if force.ndim != 3 or not force.size or force.shape[-1] != 2:
+        raise ValueError(f"Expected non-empty bridge forces of shape [sample, string, 2], got {force.shape}.")
+    if not np.isfinite(force).all():
+        raise ValueError("Bridge forces must be finite (found NaN or Inf).")
     n = force.shape[1]
     angle = np.pi / 4 + np.linspace(-0.55, 0.55, n) if n > 1 else np.array([np.pi / 4])
     mix = (force @ np.array([0.35, 1.0])) @ np.stack([np.cos(angle), np.sin(angle)], axis=1)
@@ -28,11 +30,17 @@ def render_bridge(force):
 def write_wav(path, samples):
     """Peak-normalize one stereo recording, fade its last 15 ms, and save 48 kHz PCM."""
     x = np.array(samples, dtype=np.float64, copy=True)
-    if x.ndim != 2 or not x.size or x.shape[1] != 2 or not np.isfinite(x).all():
-        raise ValueError(f"Expected finite stereo samples [time,2], got {x.shape}.")
+    if x.ndim != 2 or not x.size or x.shape[1] != 2:
+        raise ValueError(f"Expected non-empty stereo samples of shape [time, 2], got {x.shape}.")
+    if not np.isfinite(x).all():
+        raise ValueError("Stereo samples must be finite (found NaN or Inf).")
     n = min(len(x), int(0.015 * SAMPLE_RATE))
-    x[-n:] *= np.linspace(1, 0, n)[:, None]
-    gain = 0.85 / max(float(np.abs(x).max()), 1e-8)
+    if n > 1:
+        x[-n:] *= np.linspace(1.0, 0.0, n)[:, None]
+    else:
+        x[-1:] = 0.0
+    peak = float(np.abs(x).max())
+    gain = 0.85 / peak if peak > 1e-8 else 0.0
     with wave.open(str(path), "wb") as out:
         out.setparams((2, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         out.writeframes(np.rint(x * gain * 32767).astype("<i2").tobytes())

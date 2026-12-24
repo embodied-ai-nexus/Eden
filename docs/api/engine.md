@@ -152,6 +152,15 @@ Incompressible air coupling on a periodic MAC grid for Mochi shells, native Gene
     options:
       show_root_heading: false
 
+## Vibration
+
+High-rate stiff-string vibration solver with one-way contact against native Genesis links, explicitly stepped beside a
+scene. See the [vibrating strings and bridge audio guide](../guides/vibration.md).
+
+::: eden.engine.solvers.vibration.solver
+    options:
+      show_root_heading: false
+
 ## See also
 
 - [Engine addons guide](../guides/engine-addons.md)
@@ -159,4 +168,5 @@ Incompressible air coupling on a periodic MAC grid for Mochi shells, native Gene
 - [Mochi shells in air](../guides/aero-sheet.md)
 - [Rigid bodies in air](../guides/aero-rigid.md)
 - [Shells and robots in air](../guides/aero-mixed.md)
+- [Vibrating strings and bridge audio](../guides/vibration.md)
 - [Sensors and rendering guide](../guides/sensors-and-rendering.md)

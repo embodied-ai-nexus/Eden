@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from eden.engine.solvers.vibration import SAMPLE_RATE, String, VibrationSolver
+from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver
 from eden.extensions.acoustics import render_bridge, write_wav
 from examples.recipes.physics.vibration import ARM, BLOCK, simulate
 
@@ -19,12 +19,31 @@ def test_invalid_string(kwargs):
         String(**{"pitch": 220, **kwargs})
 
 
+def test_invalid_link_tip():
+    with pytest.raises(ValueError, match="radius"):
+        LinkTip(link=None, radius=0.0)
+    with pytest.raises(ValueError, match="radius"):
+        LinkTip(link=None, radius=float("nan"))
+    with pytest.raises(ValueError, match="offset"):
+        LinkTip(link=None, radius=0.009, offset=(0.0, 0.0))
+    with pytest.raises(ValueError, match="offset"):
+        LinkTip(link=None, radius=0.009, offset=(0.0, float("inf"), 0.0))
+
+
 def test_validation():
+    with pytest.raises(TypeError, match="String"):
+        VibrationSolver(["not-a-string"], device="cpu")
     with pytest.raises(ValueError, match="oversample"):
         VibrationSolver([String(2000)], device="cpu", oversample=1)
     solver = VibrationSolver([String(220)], device="cpu")
     with pytest.raises(ValueError, match="radius"):
         solver.advance(1, start=[[0, 0, 0]])
+    with pytest.raises(ValueError, match="finite"):
+        solver.advance(1, start=[[0, float("nan"), 0]], end=[[0, 0, 0]], radius=0.009)
+    with pytest.raises(ValueError, match="index"):
+        solver.pluck(-1)
+    with pytest.raises(ValueError, match="index"):
+        solver.pluck(1)
     with pytest.raises(ValueError, match="fraction"):
         solver.pluck(0, fraction=1.0)
 
@@ -52,6 +71,55 @@ def test_contact_transfer_and_miss():
     force = solver.advance(96, start=start, end=end, radius=0.009)
     assert force[0].abs().max() > 0.01 and not force[1].any()
     assert not force[0, 0].any()  # the wave must travel from the contact to the anchor
+
+
+def test_stationary_contact_friction_no_chatter():
+    """Semi-implicit tangential friction must damp slow slip rather than limit-cycling."""
+    start = [[0.14, 0.0, 0.007]]
+    end = [[0.14, 0.0, 0.007]]
+    solver = VibrationSolver([String(220)], device="cpu", friction=0.18)
+    solver.state[0, 0, 2, 16] = 1e-4
+    force = solver.advance(200, start=start, end=end, radius=0.009)
+    assert solver.state[0, 0, 2].abs().max().item() < 2e-4
+    assert force[0, :, 0, 0].abs().max().item() < 2e-4
+
+
+def test_contact_mesh_invariance():
+    """Distributed contact stiffness/damping converges across mesh refinement when the sphere is resolved."""
+    start = [[0.14, -0.007, 0.004]]
+    end = [[0.14, -0.003, 0.004]]
+    coarse = VibrationSolver([String(220)], device="cpu", intervals=64, oversample=4)
+    fine = VibrationSolver([String(220)], device="cpu", intervals=128, oversample=4)
+    f_coarse = coarse.advance(96, start=start, end=end, radius=0.02)
+    f_fine = fine.advance(96, start=start, end=end, radius=0.02)
+    assert f_coarse.abs().max() > 0.01
+    ratio = (f_fine.norm() / f_coarse.norm()).item()
+    assert 0.95 < ratio < 1.05
+
+
+def test_link_tip_uses_authored_frame(tmp_path):
+    """LinkTip.center() uses the authored link frame (relative=True) even when Genesis aligns CoM."""
+    import genesis as gs
+
+    xml = tmp_path / "offset_pick.xml"
+    xml.write_text(
+        '<mujoco><worldbody><body name="pick" pos="0 0 0"><freejoint/>'
+        '<geom type="sphere" pos="0 0 -0.05" size="0.009" mass="0.02"/>'
+        "</body></worldbody></mujoco>"
+    )
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=0.002, gravity=(0.0, 0.0, 0.0)), show_viewer=False)
+    scene.options.profiling.show_FPS = False
+    try:
+        driver = scene.add_entity(gs.morphs.MJCF(file=str(xml), default_armature=0.0))
+        scene.build(n_envs=1)
+        link = driver.get_link("pick")
+        # Confirm align=True shifted the internal solver frame to the off-center CoM.
+        torch.testing.assert_close(link.get_pos(relative=False).cpu(), torch.tensor([[0.0, 0.0, -0.05]]))
+        # LinkTip must still return the authored geom center, not double-apply the offset.
+        tip = LinkTip(link, radius=0.009, offset=(0.0, 0.0, -0.05))
+        torch.testing.assert_close(tip.center().cpu(), torch.tensor([[0.0, 0.0, -0.05]]))
+    finally:
+        scene.destroy()
 
 
 @cuda
@@ -103,6 +171,18 @@ def test_stereo_and_pcm(tmp_path):
         assert 26000 < np.max(abs(samples)) < 30000
     with pytest.raises(ValueError, match="finite"):
         render_bridge(force * np.nan)
+    with pytest.raises(ValueError, match="shape"):
+        render_bridge(np.zeros((10, 2)))
+    # Near-silent residual below the floor must stay silent rather than normalizing noise to 85% FS.
+    silent_path = tmp_path / "silent.wav"
+    write_wav(silent_path, np.full((64, 2), 1e-9))
+    with wave.open(str(silent_path), "rb") as f:
+        assert not np.frombuffer(f.readframes(64), dtype="<i2").any()
+    # Single-sample WAV fades cleanly without error.
+    one_path = tmp_path / "one.wav"
+    write_wav(one_path, np.array([[0.5, -0.5]]))
+    with wave.open(str(one_path), "rb") as f:
+        assert f.getnframes() == 1 and not np.frombuffer(f.readframes(1), dtype="<i2").any()
 
 
 @cuda

@@ -3,6 +3,7 @@
 import math
 import subprocess
 from functools import lru_cache
+from itertools import pairwise
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -37,7 +38,7 @@ def frames(case, data, sound):
     waveform = sound.mean(1)
     waveform /= max(1e-8, abs(waveform).max())
     bins = np.linspace(0, len(waveform), 1701, dtype=int)
-    envelope = np.array([abs(waveform[a : max(a + 1, b)]).max() for a, b in zip(bins, bins[1:])])
+    envelope = np.array([abs(waveform[a : max(a + 1, b)]).max() for a, b in pairwise(bins)])
     background = Image.new("RGB", (1920, 1080), INK)
     d = ImageDraw.Draw(background)
 
@@ -169,6 +170,7 @@ def render(path, case, data, sound):
         str(path.with_suffix(".mp4")),
     ]
     with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+        assert proc.stdin is not None
         with proc.stdin as stream:
             for frame in frames(case, data, sound):
                 stream.write(frame.tobytes())

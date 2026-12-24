@@ -257,6 +257,7 @@ nav:
           - Learning: api/learning.md
           - Extensions:
               - Overview: api/extensions/index.md
+              - Acoustics: api/extensions/acoustics.md
               - Deployment: api/extensions/deployment.md
               - Policies: api/extensions/policies.md
               - Retargeting: api/extensions/retargeting.md

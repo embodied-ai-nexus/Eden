@@ -47,11 +47,17 @@ class LinkTip:
     radius: float
     offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
+    def __post_init__(self):
+        if not math.isfinite(self.radius) or self.radius <= 0:
+            raise ValueError(f"Expected a positive finite pick radius in metres, got {self.radius}.")
+        if len(self.offset) != 3 or not all(math.isfinite(x) for x in self.offset):
+            raise ValueError(f"Expected a finite XYZ link offset in metres, got {self.offset}.")
+
     def center(self):
         from genesis.utils.geom import transform_by_quat
 
-        p = self.link.get_pos(relative=False).reshape(-1, 3)
-        q = self.link.get_quat(relative=False).reshape(-1, 4)
+        p = self.link.get_pos(relative=True).reshape(-1, 3)
+        q = self.link.get_quat(relative=True).reshape(-1, 4)
         return p + transform_by_quat(p.new_tensor(self.offset).expand_as(p), q)
 
 
@@ -60,13 +66,17 @@ class VibrationSolver:
 
     Advance once per scene step with the sphere centres before and after the step.
     The pick motion is prescribed. No impulse is applied to the driving link.
+    Contact ``stiffness`` (N/m²) and ``damping`` (N·s/m²) are distributed per metre
+    of string length so contact forces and stability stay invariant to ``intervals``.
     The CPU path is a slow reference for checking the GPU integrator.
     """
 
     def __init__(
-        self, strings, *, device, batch=1, intervals=64, oversample=3, stiffness=6000.0, damping=0.08, friction=0.18
+        self, strings, *, device, batch=1, intervals=64, oversample=3, stiffness=7e5, damping=9.0, friction=0.18
     ):
         self.strings = tuple(strings)
+        if not all(isinstance(s, String) for s in self.strings):
+            raise TypeError("Every element of strings must be a String instance.")
         if (
             not self.strings
             or not all(type(n) is int and n > 0 for n in (batch, intervals, oversample))
@@ -86,9 +96,12 @@ class VibrationSolver:
             wave = s.tension / (mass * dx)
             bend = s.rigidity / (mass * dx**3)
             visc = 2 * s.diffusion / dx**2
+            # Distributed contact stiffness/damping per unit length: dx cancels in (c * dx) / (rho * dx).
+            contact_k = stiffness / s.linear_density
+            contact_d = damping / s.linear_density
             # Highest frequency of the discrete string plus the local contact spring.
-            omega2 = 4 * wave + 16 * bend + stiffness / mass
-            drag = 2 * s.loss + 4 * visc + damping / mass
+            omega2 = 4 * wave + 16 * bend + contact_k
+            drag = 2 * s.loss + 4 * visc + contact_d
             if self.dt**2 * omega2 + 2 * self.dt * drag >= 3.6:
                 raise ValueError(
                     f"Unstable step for {s.pitch} Hz at {oversample}x. Increase oversample or reduce intervals."
@@ -101,8 +114,8 @@ class VibrationSolver:
                     bend,
                     2 * s.loss,
                     visc,
-                    stiffness / mass,
-                    damping / mass,
+                    contact_k,
+                    contact_d,
                     friction,
                     s.tension / dx,
                 ]
@@ -118,6 +131,8 @@ class VibrationSolver:
 
     def pluck(self, index, *, fraction=0.3, displacement=(0.0, 0.003), envs=slice(None)):
         """Set a triangular initial displacement and release from rest."""
+        if type(index) is not int or not 0 <= index < len(self.strings):
+            raise ValueError(f"Expected a string index in [0, {len(self.strings) - 1}], got {index!r}.")
         if not 0 < fraction < 1 or len(displacement) != 2 or not all(math.isfinite(d) for d in displacement):
             raise ValueError("Use a fraction strictly between 0 and 1 and a finite (Y, Z) displacement.")
         u = torch.linspace(0, 1, self.intervals + 1, device=self.state.device, dtype=self.state.dtype)
@@ -126,8 +141,12 @@ class VibrationSolver:
         self.state[envs, index, 2:] = 0
 
     @torch.no_grad()
-    def advance(self, samples, *, start=None, end=None, radius=0.0):
-        """Return bridge forces in N as [batch, sample, string, Y/Z]. Interpolate one moving sphere per environment."""
+    def advance(self, samples, *, start=None, end=None, radius=0.0, check_finite=None):
+        """Return bridge forces in N as [batch, sample, string, Y/Z]. Interpolate one moving sphere per environment.
+
+        ``check_finite`` defaults to ``True`` on CPU and ``False`` on CUDA so GPU stepping stays
+        asynchronous and CUDA-graph compatible. Pass ``check_finite=True`` to validate CUDA tips.
+        """
         if type(samples) is not int or samples <= 0:
             raise ValueError(f"Expected a positive integer audio sample count, got {samples}.")
         if start is None and end is None and radius == 0:
@@ -138,8 +157,11 @@ class VibrationSolver:
             tips = torch.stack(
                 [torch.as_tensor(x, device=self.state.device, dtype=self.state.dtype) for x in (start, end)], dim=1
             )
-            if tips.shape != (self.batch, 2, 3) or not torch.isfinite(tips).all():
-                raise ValueError(f"Expected finite start and end positions of shape ({self.batch}, 3).")
+            if tips.shape != (self.batch, 2, 3):
+                raise ValueError(f"Expected start and end positions of shape ({self.batch}, 3), got {tips.shape}.")
+            should_check = (not self.state.is_cuda) if check_finite is None else bool(check_finite)
+            if should_check and not torch.isfinite(tips).all():
+                raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")
         out = self.state.new_empty(self.batch, samples, len(self.strings), 2)
         if self.state.is_cuda:
             from eden.engine.solvers.vibration._cuda import integrate
@@ -157,7 +179,7 @@ class VibrationSolver:
 
         u, v = self.state.split(2, dim=2)
         p = self.params
-        x = p[:, 0, None] + p[:, 3, None] * torch.arange(self.intervals + 1)
+        x = p[:, 0, None] + p[:, 3, None] * torch.arange(self.intervals + 1, device=p.device, dtype=p.dtype)
         origin = p[:, 1:3, None]
         wave, bend, loss, visc, k, d, mu, scale = p[:, 4:, None, None].unbind(1)
         steps = out.shape[1] * self.oversample
@@ -178,10 +200,12 @@ class VibrationSolver:
                     normal = (n * rel).sum(2, keepdim=True) - (dx / distance * speed[:, None, 0, None]).unsqueeze(2)
                     tangent = rel - normal * n
                     tx = -speed[:, None, 0, None] - normal.squeeze(2) * dx / distance
-                    slip = (tangent.square().sum(2) + tx.square() + 1e-6).sqrt()
+                    slip = (tangent.square().sum(2) + tx.square() + 1e-6).sqrt().unsqueeze(2)
                     depth = (radius - distance).unsqueeze(2)
                     load = (k * depth - d * normal).clamp_min(0) * (depth > 0)
-                    a += load * (n - mu * tangent / slip.unsqueeze(2))
+                    fric = load * mu
+                    # Semi-implicit tangential friction prevents explicit stick-slip chatter.
+                    a += load * n - (fric / (slip + self.dt * fric)) * tangent
                 v[..., 1:-1] += self.dt * a[..., 1:-1]
                 u += self.dt * v
             out[:, i] = force / self.oversample

@@ -2,7 +2,7 @@
 
 Pluck a string with a Genesis link and hear the force at its fixed end.
 The audio comes from two transverse components of the string tension.
-Joint targets determine where the finger moves. There is no note trigger,
+Prescribed joint positions determine where the finger moves. There is no note trigger,
 synthesizer or sample library.
 
 ## Play the examples
@@ -50,9 +50,9 @@ both the saved geometry and the video can alias fast motion.
 ## Drive a string bank from a scene
 
 Construct the bank after building the scene. The following example assumes
-one environment and a 2 ms step. The tip offset is in the internal link frame.
-For a different step size, choose an integer number of samples per step so
-the audio clock stays aligned.
+one environment and a 2 ms step. The tip offset is in the authored link frame
+(`relative=True`). For a different step size, choose an integer number of
+samples per step so the audio clock stays aligned.
 
 ```python
 from eden.engine.solvers.vibration import LinkTip, String, VibrationSolver
@@ -94,8 +94,12 @@ can move partials away from integer multiples of the nominal pitch.
 
 A CUDA program advances one string in one environment. The spherical tip's
 centre moves linearly between successive poses. Contact uses a unilateral
-spring, normal damping and regularized Coulomb friction at nodes. Keep the
-node spacing smaller than the pick diameter and resolve the tip trajectory.
+distributed spring (`stiffness` in N/m², `damping` in N·s/m² per metre of string
+length so forces stay independent of `intervals`) and semi-implicit regularized
+Coulomb friction at nodes to avoid stick-slip chatter. On CUDA, `advance` skips
+the host-syncing finiteness check on tip positions by default so stepping stays
+asynchronous and CUDA-graph compatible (pass `check_finite=True` to enable it).
+Keep the node spacing smaller than the pick diameter and resolve the tip trajectory.
 A coarse grid can miss contact. The pick has prescribed motion, with no
 reaction on the robot. Strings have fixed tension and do not interact with
 one another. Longitudinal motion, a resonant soundboard, the air cavity and
