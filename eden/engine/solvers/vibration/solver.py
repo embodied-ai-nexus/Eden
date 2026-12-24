@@ -126,19 +126,20 @@ class VibrationSolver:
         # channel order: displacement Y/Z, velocity Y/Z
         self.state = self.params.new_zeros(batch, len(params), 4, intervals + 1)
 
-    def reset(self, envs=slice(None)):
-        self.state[envs] = 0
+    def reset(self, envs=None):
+        self.state[slice(None) if envs is None else envs] = 0
 
-    def pluck(self, index, *, fraction=0.3, displacement=(0.0, 0.003), envs=slice(None)):
+    def pluck(self, index, *, fraction=0.3, displacement=(0.0, 0.003), envs=None):
         """Set a triangular initial displacement and release from rest."""
         if type(index) is not int or not 0 <= index < len(self.strings):
             raise ValueError(f"Expected a string index in [0, {len(self.strings) - 1}], got {index!r}.")
         if not 0 < fraction < 1 or len(displacement) != 2 or not all(math.isfinite(d) for d in displacement):
             raise ValueError("Use a fraction strictly between 0 and 1 and a finite (Y, Z) displacement.")
+        env_idx = slice(None) if envs is None else envs
         u = torch.linspace(0, 1, self.intervals + 1, device=self.state.device, dtype=self.state.dtype)
         profile = torch.minimum(u / fraction, (1 - u) / (1 - fraction))
-        self.state[envs, index, :2] = self.state.new_tensor(displacement)[:, None] * profile
-        self.state[envs, index, 2:] = 0
+        self.state[env_idx, index, :2] = self.state.new_tensor(displacement)[:, None] * profile
+        self.state[env_idx, index, 2:] = 0
 
     @torch.no_grad()
     def advance(self, samples, *, start=None, end=None, radius=0.0, check_finite=None):
@@ -154,11 +155,15 @@ class VibrationSolver:
         else:
             if not math.isfinite(radius) or radius <= 0 or start is None or end is None:
                 raise ValueError("Pass both start and end with positive finite pick radius, or omit all three.")
-            tips = torch.stack(
-                [torch.as_tensor(x, device=self.state.device, dtype=self.state.dtype) for x in (start, end)], dim=1
-            )
-            if tips.shape != (self.batch, 2, 3):
-                raise ValueError(f"Expected start and end positions of shape ({self.batch}, 3), got {tips.shape}.")
+            endpoints = []
+            for name, raw in (("start", start), ("end", end)):
+                tensor = torch.as_tensor(raw, device=self.state.device, dtype=self.state.dtype)
+                if tensor.shape != (self.batch, 3):
+                    raise ValueError(
+                        f"Expected {name} positions of shape ({self.batch}, 3), got {tuple(tensor.shape)}."
+                    )
+                endpoints.append(tensor)
+            tips = torch.stack(endpoints, dim=1)
             should_check = (not self.state.is_cuda) if check_finite is None else bool(check_finite)
             if should_check and not torch.isfinite(tips).all():
                 raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")

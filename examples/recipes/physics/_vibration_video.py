@@ -36,7 +36,8 @@ def frames(case, data, sound):
     notes = ("G3", "A3", "C4", "D4", "E4", "G4", "A4", "C5") if case == "harp" else ("A3",)
     duration = len(sound) / SAMPLE_RATE
     waveform = sound.mean(1)
-    waveform /= max(1e-8, abs(waveform).max())
+    peak = float(np.abs(waveform).max())
+    waveform = waveform / peak if peak > 1e-8 else np.zeros_like(waveform)
     bins = np.linspace(0, len(waveform), 1701, dtype=int)
     envelope = np.array([abs(waveform[a : max(a + 1, b)]).max() for a, b in pairwise(bins)])
     background = Image.new("RGB", (1920, 1080), INK)

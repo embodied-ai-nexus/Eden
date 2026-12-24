@@ -38,6 +38,10 @@ def test_validation():
     solver = VibrationSolver([String(220)], device="cpu")
     with pytest.raises(ValueError, match="radius"):
         solver.advance(1, start=[[0, 0, 0]])
+    with pytest.raises(ValueError, match=r"start.*\(3,\)"):
+        solver.advance(1, start=[0, 0, 0], end=[[0, 0, 0]], radius=0.009)
+    with pytest.raises(ValueError, match=r"end.*\(2, 3\)"):
+        solver.advance(1, start=[[0, 0, 0]], end=[[0, 0, 0], [0, 0, 0]], radius=0.009)
     with pytest.raises(ValueError, match="finite"):
         solver.advance(1, start=[[0, float("nan"), 0]], end=[[0, 0, 0]], radius=0.009)
     with pytest.raises(ValueError, match="index"):
@@ -46,6 +50,11 @@ def test_validation():
         solver.pluck(1)
     with pytest.raises(ValueError, match="fraction"):
         solver.pluck(0, fraction=1.0)
+    # Passing envs=None selects all environments in both pluck and reset.
+    solver.pluck(0, envs=None)
+    assert solver.state[:, 0, :2].any()
+    solver.reset(None)
+    assert not solver.state.any()
 
 
 def test_pinned_endpoints_and_force():
