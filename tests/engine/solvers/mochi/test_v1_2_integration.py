@@ -624,6 +624,13 @@ def test_blended_visual_only_skin_lazy_update(tmp_path, step_kernel):
         enable_collision=False,
         visible=True,
     )
+    rigid_idx = arm.attach_skinned_mesh(
+        skin_verts,
+        skin_faces,
+        link="tip",
+        enable_collision=False,
+        visible=True,
+    )
     scene.build(n_envs=1)
     dof_idx = arm.get_joint("j1").dofs_idx_local
     arm.set_dofs_kp([4.0], dofs_idx_local=dof_idx)
@@ -636,4 +643,52 @@ def test_blended_visual_only_skin_lazy_update(tmp_path, step_kernel):
     vis_pos = arm.get_skinned_vertices_position(vis_idx)
     assert scene.mochi_solver._visual_skinned_dirty is False
     col_pos = arm.get_skinned_vertices_position(col_idx)
+    rigid_pos = arm.get_skinned_vertices_position(rigid_idx)
     assert_allclose(vis_pos, col_pos, atol=1e-6, rtol=1e-6)
+    # Soft-pad deformation under gravity/inertia must make the blended visual skin diverge from pure rigid LBS.
+    assert float(torch.linalg.norm(vis_pos - rigid_pos, dim=-1).max().item()) > 1e-4
+
+    # Render-vertex sync must also copy the blended visual skin into _skinned_vverts_render.
+    scene.mochi_solver._update_skinned_render()
+    vis_entry = next(e for e in scene.mochi_solver._skinned_entries if e["entity"] is arm and e["local_idx"] == vis_idx)
+    render_verts = scene.mochi_solver._skinned_vverts_render.to_numpy()[vis_entry["v_start"] : vis_entry["v_end"], 0]
+    assert_allclose(render_verts, vis_pos[0].cpu().numpy(), atol=1e-5, rtol=1e-5)
+
+
+def test_all_degenerate_skin_disables_collision_and_memory_report(tmp_path):
+    """An all-degenerate skin disables collision on both host and device, and memory_report accounts for skinned data."""
+    import importlib.util
+
+    mjcf = _write_two_link_mjcf(tmp_path)
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
+        mochi_options=MochiOptions(n_newton_iterations=2),
+        show_viewer=False,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    arm = scene.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+    # Three collinear vertices form a zero-area triangle -> zero positive-area contact samples.
+    degen_verts = np.array([[0.18, 0.0, 0.20], [0.19, 0.0, 0.20], [0.20, 0.0, 0.20]], dtype=np.float64)
+    degen_faces = np.array([[0, 1, 2]], dtype=np.int32)
+    degen_idx = arm.attach_skinned_mesh(degen_verts, degen_faces, link="tip", enable_collision=True, visible=True)
+    scene.build(n_envs=2)
+
+    solver = scene.mochi_solver
+    entry = next(e for e in solver._skinned_entries if e["entity"] is arm and e["local_idx"] == degen_idx)
+    assert entry["enable_collision"] is False
+    assert bool(solver.skinned_info.skins_enable_collision.to_numpy()[0]) is False
+
+    scene.step()
+    pos = arm.get_skinned_vertices_position(degen_idx)
+    assert pos.shape == (2, 3, 3)
+
+    bench_path = Path(__file__).parent / "benchmark" / "bench_genesis.py"
+    spec = importlib.util.spec_from_file_location("bench_genesis_mod", bench_path)
+    assert spec is not None and spec.loader is not None
+    bench_genesis = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bench_genesis)
+    report = bench_genesis.memory_report(solver)
+    field_names = {f["name"] for f in report["fields"]}
+    assert any(n.startswith("skinned_info.") for n in field_names)
+    assert any(n.startswith("skinned_state.") for n in field_names)
+    assert "_skinned_vverts_render" in field_names

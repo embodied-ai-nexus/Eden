@@ -488,7 +488,9 @@ def _prepare_superdex_scene(superdex_right: pathlib.Path, workdir: pathlib.Path)
         if render_glb.is_file():
             sc_ren = trimesh.load(str(render_glb))
             raw_meshes = sc_ren.dump(concatenate=False) if isinstance(sc_ren, trimesh.Scene) else [sc_ren]
-            render_meshes = [m for m in raw_meshes if len(m.vertices) > 0 and len(m.faces) > 0]
+            render_meshes = [
+                m for m in raw_meshes if isinstance(m, trimesh.Trimesh) and len(m.vertices) > 0 and len(m.faces) > 0
+            ]
         has_knit_render = bool(render_meshes)
         hand.attach_skinned_mesh(
             gv,

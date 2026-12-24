@@ -2227,13 +2227,15 @@ def _nested_hit(
         D = func_sym6_to_mat3(soft_state.hit_D[index, i_b])
     if qd.static(mochi_config.has_soft_colliders):
         h = index - soft_state.n_soft_hits_max[None]
-        if 0 <= h and h < soft_state.n_sc_hits[i_b] and soft_state.sc_hit_kind_a[h, i_b] == 1:  # noqa: PLR1716
-            sample = soft_state.sc_hit_sample_a[h, i_b]
-            tet = soft_state.sc_hit_elem_b[h, i_b]
-            weights = soft_state.sc_hit_bary_b[h, i_b]
-            D = func_sym6_to_mat3(soft_state.sc_hit_D[h, i_b])
-    if sample >= 0 and not skinned_info.soft_is_nested[soft_info.samples_entity_idx[sample]]:
-        sample = -1
+        if 0 <= h and h < soft_state.n_sc_hits[i_b]:  # noqa: SIM102, PLR1716
+            if soft_state.sc_hit_kind_a[h, i_b] == 1:
+                sample = soft_state.sc_hit_sample_a[h, i_b]
+                tet = soft_state.sc_hit_elem_b[h, i_b]
+                weights = soft_state.sc_hit_bary_b[h, i_b]
+                D = func_sym6_to_mat3(soft_state.sc_hit_D[h, i_b])
+    if sample >= 0:  # noqa: SIM102
+        if not skinned_info.soft_is_nested[soft_info.samples_entity_idx[sample]]:
+            sample = -1
     return sample, link, lever, tet, weights, D
 
 

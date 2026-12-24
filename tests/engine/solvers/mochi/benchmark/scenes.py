@@ -6,6 +6,7 @@ Y-up world. Rigid primitives are meshed by Genesis; their meshes are exported to
 build so that the mochi build carries the very same triangles (run `bench_genesis.py` once before `bench_mochi.py`).
 """
 
+import importlib.util
 import os
 
 import numpy as np
@@ -17,18 +18,17 @@ GENERATED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "
 
 def _asset_path(rel_path: str) -> str:
     """Resolve an Eden asset path, falling back to EDEN_ASSETS_DIR / ~/.cache/eden/assets outside an Eden venv."""
-    try:
+    if importlib.util.find_spec("eden") is not None:
         from eden.utils.assets import get_asset_path
 
         return get_asset_path(rel_path)
-    except ImportError:
-        root = os.environ.get("EDEN_ASSETS_DIR") or os.path.expanduser("~/.cache/eden/assets")
-        path = os.path.join(root, rel_path)
-        if not os.path.exists(path):
-            raise FileNotFoundError(
-                f"Benchmark asset '{path}' not found; run bench_genesis.py once to download it or set EDEN_ASSETS_DIR."
-            ) from None
-        return path
+    root = os.environ.get("EDEN_ASSETS_DIR") or os.path.expanduser("~/.cache/eden/assets")
+    path = os.path.join(root, rel_path)
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"Benchmark asset '{path}' not found; run bench_genesis.py once to download it or set EDEN_ASSETS_DIR."
+        )
+    return path
 
 
 def _bench_files_dir() -> str:
@@ -566,6 +566,16 @@ def _mochi_world_nodes(actor):
     return local @ R.T + np.asarray(transform.translation, dtype=np.float64)
 
 
+def _resolve_physics_attr(physics, name: str):
+    """Resolve a SuperDex physics symbol from top-level ``physics`` (v1.2+) or ``physics.experimental`` (v1.0)."""
+    if hasattr(physics, name):
+        return getattr(physics, name)
+    experimental = getattr(physics, "experimental", None)
+    if experimental is not None and hasattr(experimental, name):
+        return getattr(experimental, name)
+    raise AttributeError(f"SuperDex physics exposes neither 'physics.{name}' nor 'physics.experimental.{name}'")
+
+
 def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
     """Build a benchmark scene in the original mochi engine (call `physics.initialize` first). Returns (scene, probe)."""
     from superdex import physics
@@ -584,13 +594,24 @@ def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
         "wolfe_weak": physics.LineSearchType.WOLFE_WEAK,
         "armijo": physics.LineSearchType.ARMIJO,
     }
+    if line_search not in ls_map:
+        raise ValueError(f"unknown line_search {line_search!r}; expected one of {sorted(ls_map)}")
     params.non_linear_solver.line_search_type = ls_map[line_search]
     if line_search in ("wolfe_strong", "wolfe_weak") and hasattr(params.non_linear_solver, "line_search_max_iter"):
         params.non_linear_solver.line_search_max_iter = 8
-    if hasattr(params.experimental_eval, "use_sleeping"):
-        params.experimental_eval.use_sleeping = bool(use_sleeping)
     if name == "cloth_tshirt":
         params.experimental_eval.implicit_normal_force_for_dissipation = True
+    if hasattr(scene, "get_sleep_params") and hasattr(scene, "set_sleep_params"):
+        sleep_params = scene.get_sleep_params()
+        sleep_params.can_sleep = bool(use_sleeping)
+        scene.set_sleep_params(sleep_params)
+    elif hasattr(params.experimental_eval, "use_sleeping"):
+        params.experimental_eval.use_sleeping = bool(use_sleeping)
+    elif use_sleeping:
+        raise RuntimeError(
+            "SuperDex physics exposes neither 'scene.set_sleep_params' nor 'experimental_eval.use_sleeping'; "
+            "cannot satisfy use_sleeping=True"
+        )
     scene.set_solver_params(params)
 
     def translation(pos_z_up):
@@ -785,13 +806,9 @@ def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
         plane()
         verts, faces = load_obj(get_asset_path(f"{ASSETS}/tshirt_3593.obj"))
         shape = _tri_mesh_shape(physics, verts, faces)
-        shell_mat_fn = getattr(
-            physics,
-            "shell_material_params_from3d_isotropic",
-            getattr(physics.experimental, "shell_material_params_from3d_isotropic", None),
-        )
+        shell_mat_fn = _resolve_physics_attr(physics, "shell_material_params_from3d_isotropic")
         material = shell_mat_fn(TSHIRT_E, TSHIRT_NU, TSHIRT_RHO, TSHIRT_THICKNESS)
-        shell_params_cls = getattr(physics, "ShellActorParams", getattr(physics.experimental, "ShellActorParams", None))
+        shell_params_cls = _resolve_physics_attr(physics, "ShellActorParams")
         shell_params = shell_params_cls(
             name="tshirt", shape=shape, material=material, world_from_local=translation(TSHIRT_POS)
         )
@@ -800,7 +817,7 @@ def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
         if hasattr(scene, "create_shell_actor"):
             shirt = scene.create_shell_actor(shell_params)
         else:
-            shirt = physics.experimental.create_shell_actor(scene, shell_params)
+            shirt = _resolve_physics_attr(physics, "create_shell_actor")(scene, shell_params)
         shirt.register_query(physics.QueryType.NODE_POSITIONS)
 
         def probe():
@@ -818,7 +835,7 @@ def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
             )
         )
         params = rod_material_params()
-        rod_mat_cls = getattr(physics, "RodMaterialParams", getattr(physics.experimental, "RodMaterialParams", None))
+        rod_mat_cls = _resolve_physics_attr(physics, "RodMaterialParams")
         material = rod_mat_cls(
             linear_density=params["linear_density"],
             linear_rotational_inertia=params["linear_rotational_inertia"],
@@ -826,14 +843,14 @@ def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
             torsional_stiffness=params["torsional_stiffness"],
             flexural_stiffness=[params["flexural_stiffness"], params["flexural_stiffness"]],
         )
-        rod_params_cls = getattr(physics, "RodActorParams", getattr(physics.experimental, "RodActorParams", None))
+        rod_params_cls = _resolve_physics_attr(physics, "RodActorParams")
         rod_params = rod_params_cls(
             name="helix", shape=shape, world_from_local=translation(HELIX_POS), material=material
         )
         if hasattr(scene, "create_rod_actor"):
             rod = scene.create_rod_actor(rod_params)
         else:
-            rod = physics.experimental.create_rod_actor(scene, rod_params)
+            rod = _resolve_physics_attr(physics, "create_rod_actor")(scene, rod_params)
         first = list(points[0] + z_up_to_y_up(HELIX_POS))
         scene.create_deformable_node_position_constraint(
             actor=rod.get_handle(), node_index=0, position=first, stiffness=params["axial_stiffness"]
