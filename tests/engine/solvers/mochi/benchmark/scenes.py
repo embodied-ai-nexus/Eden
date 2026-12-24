@@ -10,18 +10,33 @@ import os
 
 import numpy as np
 
-from eden.engine.solvers.mochi import MochiOptions, Rod, create_mochi_scene
-from eden.engine.solvers.mochi import materials as mochi_materials
-from eden.utils.assets import get_asset_path
-from eden.utils.misc import get_cache_dir
-from eden.utils.procedural_meshes import write_atomically
-
 # mochi's deformable meshes, converted to Z-up by `convert_mochi_assets.py`: the Hub directory the Mochi recipes read.
 ASSETS = "objects/mochi"
 GENERATED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "generated")
-# The scenes' inline MJCF models and sheet meshes: fixed content, rewritten in place on each build rather than into a
-# fresh temporary directory that nothing removed.
-BENCH_FILES = get_cache_dir("mochi_benchmark")
+
+
+def _asset_path(rel_path: str) -> str:
+    """Resolve an Eden asset path, falling back to EDEN_ASSETS_DIR / ~/.cache/eden/assets outside an Eden venv."""
+    try:
+        from eden.utils.assets import get_asset_path
+
+        return get_asset_path(rel_path)
+    except ImportError:
+        root = os.environ.get("EDEN_ASSETS_DIR") or os.path.expanduser("~/.cache/eden/assets")
+        path = os.path.join(root, rel_path)
+        if not os.path.exists(path):
+            raise FileNotFoundError(
+                f"Benchmark asset '{path}' not found; run bench_genesis.py once to download it or set EDEN_ASSETS_DIR."
+            ) from None
+        return path
+
+
+def _bench_files_dir() -> str:
+    """Scratch directory for inline MJCF/sheet benchmark files (written in place on each Genesis build)."""
+    from eden.utils.misc import get_cache_dir
+
+    return get_cache_dir("mochi_benchmark")
+
 
 DT = 1.0 / 60.0
 GRAVITY = 9.8
@@ -142,6 +157,8 @@ def rod_material_params(radius=ROD_RADIUS, E=ROD_E, G=ROD_G, rho=ROD_RHO):
 def _sheet_obj(directory, n_cells, size):
     """Square shell mesh of n_cells x n_cells cells (two triangles each) centered at the origin, written as an .obj."""
     import trimesh
+
+    from eden.utils.procedural_meshes import write_atomically
 
     axis = np.linspace(-0.5 * size, 0.5 * size, n_cells + 1)
     X, Y = np.meshgrid(axis, axis, indexing="ij")
@@ -285,6 +302,8 @@ def links_xml():
 
 
 def _write(directory, name, text):
+    from eden.utils.procedural_meshes import write_atomically
+
     path = os.path.join(directory, name)
     write_atomically(path, text)
     return path
@@ -322,6 +341,12 @@ def build_genesis(name, n_envs=1, show_viewer=False, **mochi_kwargs):
     height of the moving body) for sanity checks and trajectory comparisons.
     """
     import genesis as gs
+
+    from eden.engine.solvers.mochi import MochiOptions, Rod, create_mochi_scene
+    from eden.engine.solvers.mochi import materials as mochi_materials
+
+    BENCH_FILES = _bench_files_dir()
+    get_asset_path = _asset_path
 
     SCENES[name]  # an unknown scene name raises here, before anything is built
     kwargs = mochi_options(name)
@@ -541,10 +566,11 @@ def _mochi_world_nodes(actor):
     return local @ R.T + np.asarray(transform.translation, dtype=np.float64)
 
 
-def build_mochi(name):
+def build_mochi(name, *, line_search="residual_norm", use_sleeping=False):
     """Build a benchmark scene in the original mochi engine (call `physics.initialize` first). Returns (scene, probe)."""
     from superdex import physics
 
+    get_asset_path = _asset_path
     spec = SCENES[name]
     if spec.get("genesis_only"):
         raise ValueError(f"scene {name} has no mochi counterpart")
@@ -552,7 +578,17 @@ def build_mochi(name):
     scene.set_gravity([0.0, -GRAVITY, 0.0])
     params = scene.get_solver_params()
     params.non_linear_solver.max_iter = spec["newton_cap"]
-    params.non_linear_solver.line_search_type = physics.LineSearchType.RESIDUAL_NORM
+    ls_map = {
+        "residual_norm": physics.LineSearchType.RESIDUAL_NORM,
+        "wolfe_strong": physics.LineSearchType.WOLFE_STRONG,
+        "wolfe_weak": physics.LineSearchType.WOLFE_WEAK,
+        "armijo": physics.LineSearchType.ARMIJO,
+    }
+    params.non_linear_solver.line_search_type = ls_map[line_search]
+    if line_search in ("wolfe_strong", "wolfe_weak") and hasattr(params.non_linear_solver, "line_search_max_iter"):
+        params.non_linear_solver.line_search_max_iter = 8
+    if hasattr(params.experimental_eval, "use_sleeping"):
+        params.experimental_eval.use_sleeping = bool(use_sleeping)
     if name == "cloth_tshirt":
         params.experimental_eval.implicit_normal_force_for_dissipation = True
     scene.set_solver_params(params)
@@ -749,15 +785,22 @@ def build_mochi(name):
         plane()
         verts, faces = load_obj(get_asset_path(f"{ASSETS}/tshirt_3593.obj"))
         shape = _tri_mesh_shape(physics, verts, faces)
-        material = physics.experimental.shell_material_params_from3d_isotropic(
-            TSHIRT_E, TSHIRT_NU, TSHIRT_RHO, TSHIRT_THICKNESS
+        shell_mat_fn = getattr(
+            physics,
+            "shell_material_params_from3d_isotropic",
+            getattr(physics.experimental, "shell_material_params_from3d_isotropic", None),
         )
-        shell_params = physics.experimental.ShellActorParams(
+        material = shell_mat_fn(TSHIRT_E, TSHIRT_NU, TSHIRT_RHO, TSHIRT_THICKNESS)
+        shell_params_cls = getattr(physics, "ShellActorParams", getattr(physics.experimental, "ShellActorParams", None))
+        shell_params = shell_params_cls(
             name="tshirt", shape=shape, material=material, world_from_local=translation(TSHIRT_POS)
         )
         shell_params.point_cloud_collider.radius = TSHIRT_CONTACT_RADIUS
         shell_params.point_cloud_collider.self_contact = True
-        shirt = physics.experimental.create_shell_actor(scene, shell_params)
+        if hasattr(scene, "create_shell_actor"):
+            shirt = scene.create_shell_actor(shell_params)
+        else:
+            shirt = physics.experimental.create_shell_actor(scene, shell_params)
         shirt.register_query(physics.QueryType.NODE_POSITIONS)
 
         def probe():
@@ -775,17 +818,22 @@ def build_mochi(name):
             )
         )
         params = rod_material_params()
-        material = physics.experimental.RodMaterialParams(
+        rod_mat_cls = getattr(physics, "RodMaterialParams", getattr(physics.experimental, "RodMaterialParams", None))
+        material = rod_mat_cls(
             linear_density=params["linear_density"],
             linear_rotational_inertia=params["linear_rotational_inertia"],
             axial_stiffness=params["axial_stiffness"],
             torsional_stiffness=params["torsional_stiffness"],
             flexural_stiffness=[params["flexural_stiffness"], params["flexural_stiffness"]],
         )
-        rod_params = physics.experimental.RodActorParams(
+        rod_params_cls = getattr(physics, "RodActorParams", getattr(physics.experimental, "RodActorParams", None))
+        rod_params = rod_params_cls(
             name="helix", shape=shape, world_from_local=translation(HELIX_POS), material=material
         )
-        rod = physics.experimental.create_rod_actor(scene, rod_params)
+        if hasattr(scene, "create_rod_actor"):
+            rod = scene.create_rod_actor(rod_params)
+        else:
+            rod = physics.experimental.create_rod_actor(scene, rod_params)
         first = list(points[0] + z_up_to_y_up(HELIX_POS))
         scene.create_deformable_node_position_constraint(
             actor=rod.get_handle(), node_index=0, position=first, stiffness=params["axial_stiffness"]

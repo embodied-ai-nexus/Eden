@@ -21,6 +21,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("scene", choices=sorted(k for k, v in scenes.SCENES.items() if not v.get("genesis_only")))
     parser.add_argument("--threads", type=int, default=0, help="mochi worker threads: 0 single-threaded, -1 auto")
+    parser.add_argument(
+        "--line-search",
+        default="residual_norm",
+        choices=["residual_norm", "wolfe_strong", "wolfe_weak", "armijo"],
+        help="line search type (default residual_norm for apples-to-apples parity)",
+    )
+    parser.add_argument("--use-sleeping", action="store_true", help="enable steady-state island sleeping")
     parser.add_argument("--n-steps", type=int, default=30)
     parser.add_argument("--n-windows", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=5)
@@ -33,7 +40,7 @@ def main():
     physics.initialize(num_worker_threads=args.threads)
     precision = "64" if physics.uses_double_precision() else "32"
     t0 = time.perf_counter()
-    scene, probe = scenes.build_mochi(args.scene)
+    scene, probe = scenes.build_mochi(args.scene, line_search=args.line_search, use_sleeping=args.use_sleeping)
     build_time = time.perf_counter() - t0
     for _ in range(args.warmup):
         scene.step(scenes.DT)
@@ -44,6 +51,9 @@ def main():
             scene.step(scenes.DT)
         windows.append((time.perf_counter() - t0) / args.n_steps * 1e3)
     stats = scene.get_solver_stats()
+    # Read the trajectory probe right after the timed windows (matching bench_genesis.py, which reads probe()
+    # before any extra diagnostic window).
+    probe_val = probe()
 
     # Linear-solver iteration counts: the solver stats do not expose them, the verbose Newton log does. One extra
     # window with verbose logging (untimed), the messages caught by the log callback.
@@ -77,6 +87,8 @@ def main():
         "backend": "cpu",
         "precision": precision,
         "threads": args.threads,
+        "line_search": args.line_search,
+        "use_sleeping": args.use_sleeping,
         "n_envs": 1,
         "n_steps": args.n_steps,
         "n_windows": args.n_windows,
@@ -88,7 +100,7 @@ def main():
         "newton_iterations_last": int(getattr(stats, "max_non_linear_iters", -1)),
         "linear_iterations_per_step": sum(linear_iterations) / max(1, len(linear_iterations)),
         "newton_iterations_per_step": sum(newton_iterations) / max(1, len(newton_iterations)),
-        "probe": probe(),
+        "probe": probe_val,
     }
     os.makedirs(args.out, exist_ok=True)
     tag = f"_{args.tag}" if args.tag else ""

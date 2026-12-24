@@ -530,7 +530,10 @@ def test_skinned_mesh_uvs_and_visibility(tmp_path):
     col_pos = arm.get_skinned_vertices_position(skin_ids["col"])
     vis_pos = arm.get_skinned_vertices_position(skin_ids["vis"])
     assert_allclose(vis_pos, col_pos, atol=1e-6, rtol=1e-6)
-    render_verts = env.mochi_solver._skinned_vverts_render.to_numpy()[3:6, 0]
+    vis_entry = next(
+        e for e in env.mochi_solver._skinned_entries if e["entity"] is arm._entity and e["local_idx"] == skin_ids["vis"]
+    )
+    render_verts = env.mochi_solver._skinned_vverts_render.to_numpy()[vis_entry["v_start"] : vis_entry["v_end"], 0]
     assert_allclose(render_verts, col_pos[0].cpu().numpy(), atol=1e-5, rtol=1e-5)
 
     # A second step followed by direct readback (without rendering) also refreshes visual-only skin vertices.
@@ -575,3 +578,62 @@ def test_skinned_mesh_uvs_and_visibility(tmp_path):
     )
     with pytest.raises(gs.GenesisException, match="DynamicTexture"):
         scene_dyn.build(n_envs=1)
+
+
+@pytest.mark.parametrize("step_kernel", ("pipeline", "monolith", "graph"))
+def test_blended_visual_only_skin_lazy_update(tmp_path, step_kernel):
+    """A blended visual-only skin over a nested soft pad updates lazily across all three step kernels."""
+    mjcf = _write_two_link_mjcf(tmp_path)
+    pad_file = box_tet_lattice_file((0.08, 0.04, 0.03), (2, 1, 1))
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(dt=1.0 / 60.0),
+        mochi_options=MochiOptions(n_newton_iterations=4, step_kernel=step_kernel),
+        show_viewer=False,
+    )
+    scene.add_entity(gs.morphs.Plane(), material=mochi_materials.Rigid())
+    arm = scene.add_entity(gs.morphs.MJCF(file=mjcf), material=mochi_materials.Rigid())
+    pad = scene.add_entity(
+        gs.morphs.Mesh(file=pad_file, pos=(0.18, 0.0, 0.185)),
+        material=mochi_materials.Elastic(E=5e4, nu=0.4, rho=1000.0),
+    )
+    rest_v = np.asarray(pad.init_positions, dtype=np.float64)
+    z_max = float(rest_v[:, 2].max())
+    pinned_mask = rest_v[:, 2] >= (z_max - 1e-4)
+    pinned_verts = np.flatnonzero(pinned_mask).astype(np.int32)
+    arm.attach_nested_soft_actor(pad, pinned_verts, link="tip", stress_mode="auto", inertia_mode="unposed")
+    skin_verts, skin_faces, blend_verts, blend_weights = _pad_outer_skin(
+        rest_v, np.asarray(pad._boundary_triangles(pad.elems), dtype=np.int32), pinned_mask
+    )
+    col_idx = arm.attach_skinned_mesh(
+        skin_verts,
+        skin_faces,
+        link="tip",
+        blend_soft_entities=[pad],
+        blend_soft_verts=[blend_verts],
+        blend_weights=[blend_weights],
+        enable_collision=True,
+        visible=False,
+    )
+    vis_idx = arm.attach_skinned_mesh(
+        skin_verts,
+        skin_faces,
+        link="tip",
+        blend_soft_entities=[pad],
+        blend_soft_verts=[blend_verts],
+        blend_weights=[blend_weights],
+        enable_collision=False,
+        visible=True,
+    )
+    scene.build(n_envs=1)
+    dof_idx = arm.get_joint("j1").dofs_idx_local
+    arm.set_dofs_kp([4.0], dofs_idx_local=dof_idx)
+    arm.set_dofs_kv([0.2], dofs_idx_local=dof_idx)
+    arm.control_dofs_position(torch.tensor([[0.4]], device=gs.device), dofs_idx_local=dof_idx)
+
+    for _ in range(6):
+        scene.step()
+    assert scene.mochi_solver._visual_skinned_dirty is True
+    vis_pos = arm.get_skinned_vertices_position(vis_idx)
+    assert scene.mochi_solver._visual_skinned_dirty is False
+    col_pos = arm.get_skinned_vertices_position(col_idx)
+    assert_allclose(vis_pos, col_pos, atol=1e-6, rtol=1e-6)

@@ -80,9 +80,10 @@ def memory_report(solver):
             if is_tensor(value):
                 n_bytes, shape = tensor_bytes(value)
                 fields.append((f"{prefix}.{name}", n_bytes, shape))
-            elif dataclasses.is_dataclass(value) or type(value).__module__.startswith(("genesis.", "quadrants.")):
-                if not isinstance(value, (str, bytes, np.ndarray, torch.Tensor)):
-                    walk(value, f"{prefix}.{name}", fields, seen)
+            elif (
+                dataclasses.is_dataclass(value) or type(value).__module__.startswith(("genesis.", "quadrants."))
+            ) and not isinstance(value, (str, bytes, np.ndarray, torch.Tensor)):
+                walk(value, f"{prefix}.{name}", fields, seen)
 
     fields = []
     seen = set()
@@ -95,12 +96,15 @@ def memory_report(solver):
         "eq_state",
         "soft_info",
         "soft_state",
+        "skinned_info",
+        "skinned_state",
         "hit_readback",
         "dyn_state",
         "dyn_info",
         "rigid_info",
         "geoms_init_AABB",
         "_soft_vverts_render",
+        "_skinned_vverts_render",
         "_errno",
     ):
         value = getattr(solver, name, None)

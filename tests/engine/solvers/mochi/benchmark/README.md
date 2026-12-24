@@ -371,3 +371,48 @@ scatter-transpose atomics.
 
 Measurement note: the batched GPU numbers of this table were taken while the machine was otherwise idle; a
 concurrent GPU job inflates them 20-40% (best-of-3-windows does not filter a sustained co-tenant).
+
+## SuperDex v1.2.0 vs. Eden Mochi (AMD EPYC 9354 + NVIDIA L40S 46 GB)
+
+Measured after the Project SuperDex v1.2.0 port (`superdex==1.2.0`, `SUPERDEX_PRECISION=fp64` / `fp32`, `T=0` single-threaded
+and `T=8` worker threads) against Eden `MochiSolver` on Babel (`AMD EPYC 9354 32-Core` + `NVIDIA L40S 46 GiB`), using the
+shared protocol (5 warm-up steps, best of 3 windows of 30 steps; `probe` read right after the 95th step in both harnesses).
+
+### Trajectory parity and single-environment CPU (fp64, `residual_norm` unless noted)
+
+| scene | SuperDex v1.2 `fp64` T=0 ms/step (`probe`) | SuperDex v1.2 `fp32` T=0 ms/step (`probe`) | Eden CPU `fp64` ms/step (`probe`) | Eden L40S GPU `probe` | notes (Newton / CG iters) |
+|---|---|---|---|---|---|
+| `rigid` | 0.002 (`+0.999255`) | 0.002 (`+0.999255`) | 0.278 (`+0.999255`) | `+0.999255` | 6-digit exact parity (newton 0) |
+| `articulated` | 0.034 (`+0.150000`) | 0.030 (`+0.150000`) | 0.335 (`+0.150000`) | `+0.150000` | 6-digit exact parity (newton 2) |
+| `equalities` | 0.019 (`+0.250774`) | 0.021 (`+0.250775`) | 0.262 (`+0.125239`) | `+0.125238` | probes measure different quantities; newton 4 / 4 |
+| `soft_duck` | 22.474 (`-0.002272`) | 14.240 (`-0.002272`) | 101.125 (`-0.002268`) | `-0.002268` | 4 um parity; Eden newton 3 / pcg 101 vs SuperDex 5 / 121 (`fp64`), 7 / 150 (`fp32`) |
+| `cloth_tshirt` | 23.572 (`+0.206686`) | 14.475 (`+0.211996`) | 173.216 (`+0.217531`) | `+0.210154` | 1.8 mm vs SuperDex `fp32` (B=1); newton 2 / pcg 74-75 |
+| `rod_helix` (`rn`) | 3.262 (`+0.390105`) | 2.253 (`+0.390175`) | 12.456 (`-0.000569`) | `-0.000540` | newton 20; probes measure different quantities |
+| `rod_helix` (`wolfe_strong`) | 0.710 (`+0.243175`) | 0.627 (`+0.243153`) | 5.496 (`-0.001145`) | `-0.001145` (`fp64`) | Strong Wolfe cuts Newton 20 -> 6-7 (2.3x faster in Eden CPU, 4.6x in SuperDex) |
+
+### GPU batch scalability vs. SuperDex v1.2.0 (`NVIDIA L40S 46 GiB`, best window)
+
+| scene | SuperDex v1.2 `fp32` T=0 (env-steps/s) | Eden L40S B=1 ms/step | Eden L40S best B (ms/step, us/env-step) | Eden peak env-steps/s | speedup vs. SuperDex v1.2 (`fp32` / `fp64`) | MiB/env |
+|---|---|---|---|---|---|---|
+| `rigid` | ~500k (0.002 ms; mean 0.010-0.056) | 0.287 | B=4096 (0.486, 0.1) | **8,429,549** | **16.9x** (best) / **>160x** (mean) | 0.02 |
+| `articulated` | 33,333 (0.030 ms) | 0.961 | B=4096 (1.872, 0.5) | **2,188,011** | **65.6x** / **74.4x** | 0.03 |
+| `equalities` | 47,619 (0.021 ms) | 0.421 | B=4096 (1.413, 0.3) | **2,897,876** | **60.9x** / **55.1x** | 0.01 |
+| `soft_duck` | 70.2 (14.24 ms) | 19.128 | B=64 (21.922, 342.5); B=1024 (375.2, 366.4) | **2,919** | **41.6x** / **65.6x** | 2.20 |
+| `cloth_tshirt` | 69.1 (14.48 ms) | 17.451 | B=256 (153.138, 598.2); B=1024 (633.4, 618.5) | **1,672** | **24.2x** / **39.4x** | 9.99 |
+| `rod_helix` (`wolfe_strong`, GPU `fp64`) | 1,595 (0.627 ms) | 98.4 (`fp32`) | B=1024 (186.950, 182.6, `fp64`) | **5,477** | **3.4x** / **3.9x** | 0.43 |
+| `wuji_soft_glove` (`BDF2`, 10 nested pads + 3,742-tri glove) | 122.8 (8.15 ms) | 219.2 | B=512 (2557.9, 4995.9) | **200.2** | **1.6x** / **2.5x** | 16.71 |
+| `cloth_arm` (RL scene) | - | 17.785 | B=1024 (190.815, 186.3); B=4096 (847.1, 206.8) | **5,366** | - | 2.61 |
+| `soft_gripper` (RL scene) | - | 31.271 | B=1024 (266.652, 260.4); B=4096 (1235.9, 301.7) | **3,840** | - | 3.27 |
+| `rope_arm` (RL scene) | - | 2.011 | B=4096 (4.752, 1.2) | **862,021** | - | 0.18 |
+
+Notes:
+- On `AMD EPYC 9354`, SuperDex v1.2.0 `T=8` is slower than `T=0` on every single-environment scene (`soft_duck` `fp32`:
+  21.15 vs 14.24 ms; `wuji_soft_glove` `fp32`: 9.86 vs 8.15 ms) due to per-iteration threadpool synchronization overhead,
+  so `T=0` is used as SuperDex's strongest single-env baseline above.
+- `rod_helix` at `B >= 64` in GPU `fp32` diverges on stiff axial constraints (`1e8`-scale stiffness); switching to `fp64`
+  with `linesearch_type="wolfe_strong"` eliminates divergence completely and reaches 5,477 env-steps/s at `B=1024`.
+- `wuji_soft_glove` benchmarks Eden's full SuperDex continuous glove setup (`wuji_hand2_2/right`: 2,516 verts / 9,126 tets
+  across 10 nested pads + 1,873-vert / 3,742-tri blended outer skin + 50 mm cylinder power grasp, `P1Q3` quadrature) against
+  SuperDex's `wuji_hand2_2_soft_glove_right.superdex_bot`. Eden matches CPU `fp64` cylinder height (`0.0697 m`) across all
+  batch sizes `B = 1..512`, and scales from 4.6 env-steps/s (`B=1`) to 200.2 env-steps/s (`B=512`), though per-env cost is
+  still dominated by `P1Q3` skin contact sampling (11,226 samples x candidate pairs) and 80 PCG iterations/step.
