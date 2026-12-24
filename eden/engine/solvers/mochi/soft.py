@@ -170,7 +170,8 @@ def build_soft_samples(
     weights = (np.asarray(quadrature_weights)[None, :] * areas_2[:, None]).reshape((-1,))
     samples_verts = np.concatenate((triangles, triangles[:, :1]), axis=1)
     samples_bary = np.concatenate((bary, np.zeros((len(bary), 1))), axis=1)
-    return samples_verts, samples_bary, weights
+    positive = weights > 0.0
+    return samples_verts[positive], samples_bary[positive], weights[positive]
 
 
 def build_skin_samples(

@@ -655,7 +655,8 @@ def test_blended_visual_only_skin_lazy_update(tmp_path, step_kernel):
     assert_allclose(render_verts, vis_pos[0].cpu().numpy(), atol=1e-5, rtol=1e-5)
 
 
-def test_all_degenerate_skin_disables_collision(tmp_path):
+@pytest.mark.parametrize("visible", (True, False))
+def test_all_degenerate_skin_disables_collision(tmp_path, visible):
     """An all-degenerate skin disables collision on both host and device without crashing on step/readback."""
     mjcf = _write_two_link_mjcf(tmp_path)
     scene = create_mochi_scene(
@@ -668,14 +669,25 @@ def test_all_degenerate_skin_disables_collision(tmp_path):
     # Three collinear vertices form a zero-area triangle -> zero positive-area contact samples.
     degen_verts = np.array([[0.18, 0.0, 0.20], [0.19, 0.0, 0.20], [0.20, 0.0, 0.20]], dtype=np.float64)
     degen_faces = np.array([[0, 1, 2]], dtype=np.int32)
-    degen_idx = arm.attach_skinned_mesh(degen_verts, degen_faces, link="tip", enable_collision=True, visible=True)
+    degen_idx = arm.attach_skinned_mesh(degen_verts, degen_faces, link="tip", enable_collision=True, visible=visible)
     scene.build(n_envs=2)
 
     solver = scene.mochi_solver
     entry = next(e for e in solver._skinned_entries if e["entity"] is arm and e["local_idx"] == degen_idx)
     assert entry["enable_collision"] is False
     assert bool(solver.skinned_info.skins_enable_collision.to_numpy()[0]) is False
+    assert solver._has_visual_only_skinned is True
+    assert (solver._skinned_vverts_render is not None) is visible
 
-    scene.step()
+    dof_idx = arm.get_joint("j1").dofs_idx_local
+    arm.set_dofs_kp([4.0], dofs_idx_local=dof_idx)
+    arm.control_dofs_position(torch.full((2, 1), 0.3, device=gs.device), dofs_idx_local=dof_idx)
+    for _ in range(3):
+        scene.step()
+    assert solver._visual_skinned_dirty is True
     pos = arm.get_skinned_vertices_position(degen_idx)
+    assert solver._visual_skinned_dirty is False
     assert pos.shape == (2, 3, 3)
+    assert (
+        float(torch.linalg.norm(pos[0] - torch.tensor(degen_verts, dtype=pos.dtype, device=pos.device)).item()) > 1e-4
+    )

@@ -1729,10 +1729,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         subsampling_density=sub_density,
                         subsampling_strategy=sub_strategy,
                     )
-                    positive = s_weight > 0.0
-                    s_verts = s_verts[positive]
-                    s_bary = s_bary[positive]
-                    s_weight = s_weight[positive]
                     n_s = len(s_weight)
                     if n_s > 0:
                         skin_samples_verts_list.append(s_verts[:, :3].astype(gs.np_int) + v_start)
