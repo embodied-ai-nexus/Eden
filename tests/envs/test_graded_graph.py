@@ -94,6 +94,14 @@ def test_a_task_replays_its_graded_phase_as_its_eager_step_computes_it(task):
 
 @requires_cuda
 @pytest.mark.slow
+def test_g1_contact_views_are_ready_before_capture_in_performance_mode(monkeypatch):
+    """Genesis field-backed contacts need their zero-copy views before CUDA capture starts."""
+    monkeypatch.setenv("GS_ENABLE_NDARRAY", "0")  # Genesis performance mode in the subprocess
+    assert _run("task", "velocity_tracking_flat") == {"captures": 1, "weight_applied": True}
+
+
+@requires_cuda
+@pytest.mark.slow
 @pytest.mark.parametrize("task", ["homie", "extreme_parkour_teacher", "assistmimic_bed", "piano", "omnireset"])
 def test_default_graphs_survive_changing_reset_masks_and_scheduled_updates(task):
     assert _run("task_replay", task) == {"captures": 1, "observation_recaptures": 0}
@@ -402,3 +410,10 @@ def test_masked_scene_reset_matches_genesis_for_empty_partial_and_full_masks():
 @pytest.mark.slow
 def test_observation_replay_matches_eager_history_across_episode_resets():
     assert _run("observation_replay")["replays"] >= 8
+
+
+@requires_cuda
+def test_observation_contact_reset_avoids_recapture_storm():
+    result = _run("observation_contact_reset")
+    assert result["recaptures"] == 0
+    assert result["steps"] == 10

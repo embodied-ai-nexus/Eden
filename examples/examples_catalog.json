@@ -1235,6 +1235,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/aero_benchmarks",
+    "path": "examples/recipes/physics/aero_benchmarks.py",
+    "tier": "recipe",
+    "purpose": "Measure a paper airplane launch, card drop, flutter and A4 landing in still air.",
+    "capabilities": [
+      "solver.aero",
+      "solver.mochi"
+    ],
+    "hardware": "gpu-fp64",
+    "run": "uv run python examples/recipes/physics/aero_benchmarks.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/aero_open_flow",
     "path": "examples/recipes/physics/aero_open_flow.py",
     "tier": "recipe",

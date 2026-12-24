@@ -1657,7 +1657,10 @@ def test_an_auto_resetting_step_stays_within_its_sync_budget(task, wrap, budget)
         timeout=1800,
     )
     line = next((line for line in result.stdout.splitlines() if line.startswith("RESULT ")), None)
-    assert line is not None, f"step_syncs {task} printed no RESULT line; stderr tail:\n{result.stderr[-3000:]}"
+    assert line is not None, (
+        f"step_syncs {task} printed no RESULT line (rc={result.returncode});\n"
+        f"stdout tail:\n{result.stdout[-2000:]}\nstderr tail:\n{result.stderr[-3000:]}"
+    )
     measured = json.loads(line.removeprefix("RESULT "))
     assert max(measured["counts"]) <= budget, (
         f"{task}{' (wrap)' if wrap else ''}: {measured['counts']} syncs per step, budget {budget}; "

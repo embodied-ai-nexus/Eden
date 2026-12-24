@@ -58,8 +58,19 @@ def test_viscosity_decays_shear():
     torch.testing.assert_close(v.sum((2, 3, 4)), u.sum((2, 3, 4)))
 
 
-def test_exchange_adjoint_momentum_and_no_penetration():
-    grid = make_grid(tolerance=1e-10)
+def test_smooth_interface_moments():
+    grid = make_grid(interface_kernel="peskin3", origin=(0, 0, 0))
+    frac = torch.linspace(0, 1, 21, dtype=torch.float64)
+    points = (3 + frac)[None, :, None].expand(2, -1, 3) * grid.dx
+    mapping = Interface(grid, points, points.new_tensor([0.0, 0.0, 1.0]).expand_as(points))
+    grid.velocity[:, 2] = torch.arange(10, dtype=points.dtype) * grid.dx
+    torch.testing.assert_close(mapping.sample(grid.velocity), points[..., 2])
+    torch.testing.assert_close(mapping.weights.square().sum((1, 3)), torch.full_like(points[..., 2], 1 / 8))
+
+
+@pytest.mark.parametrize("kernel", ["linear", "peskin3"])
+def test_exchange_adjoint_momentum_and_no_penetration(kernel):
+    grid = make_grid(tolerance=1e-10, interface_kernel=kernel)
     u = grid.velocity
     points = u.new_tensor([[[-0.15, -0.15, 0.2], [-0.127, -0.151, 0.219]]]).expand(2, -1, -1)
     normals = u.new_tensor([[[0, 0, 1], [0, 0.6, 0.8]]]).expand_as(points)
@@ -82,6 +93,24 @@ def test_exchange_adjoint_momentum_and_no_penetration():
         grid.cell_mass * air.square().sum() + (w.square() * mass[..., None]).sum()
         < (v.square() * mass[..., None]).sum()
     )
+
+
+def test_peskin3_bounded_near_wall_adjoint_and_no_penetration():
+    grid = make_grid(tolerance=1e-10, interface_kernel="peskin3", boundaries=("open",) * 6)
+    # Place one sample within half a cell of the lower boundary so the 3-point stencil clamps.
+    points = grid.velocity.new_tensor([[[-0.148, -0.148, 0.202], [-0.07, -0.06, 0.30]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[0.0, 0.0, 1.0], [0.0, 0.6, 0.8]]]).expand_as(points)
+    mapping = Interface(grid, points, normals)
+    impulse = grid.velocity.new_tensor([[1.0, 2.0], [3.0, 4.0]])
+    field = torch.randn(grid.velocity.shape, dtype=grid.velocity.dtype, generator=torch.Generator().manual_seed(1))
+    torch.testing.assert_close((mapping.sample(field) * impulse).sum(), (mapping.spread(impulse) * field).sum())
+    v = torch.zeros_like(points)
+    v[0, :, 2] = -0.5
+    mass = grid.velocity.new_tensor([[1e-4, 2e-4], [3e-4, 4e-4]])
+    air, w, force, slip = exchange(grid, grid.velocity, points, v, normals, 1 / mass)
+    assert slip.abs().max() < 1e-10
+    assert grid.divergence(air).abs().max() < 1e-10
+    torch.testing.assert_close((w - v) * mass[..., None], force)
 
 
 def test_options_reject_unsupported_configurations():
@@ -118,6 +147,8 @@ def test_fixed_iteration_and_single_subcycle_parity():
         grid_fixed.advance(0.001)
 
 
+@pytest.mark.parametrize("transport", ["donor", "muscl", "particles", "flowmap"])
+@pytest.mark.parametrize("kernel", ["linear", "peskin3"])
 @pytest.mark.parametrize(
     "boundaries,inlet",
     [
@@ -125,11 +156,13 @@ def test_fixed_iteration_and_single_subcycle_parity():
         (("inlet", "open", "wall", "wall", "wall", "wall"), (1.0, 0.0, 0.0)),
     ],
 )
-def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, boundaries, inlet):
+def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, transport, kernel, boundaries, inlet):
     opts = AeroOptions(
         resolution=(8, 8, 8),
         spacing=0.02,
         origin=(-0.15, -0.15, 0.2),
+        transport=transport,
+        interface_kernel=kernel,
         boundaries=boundaries,
         inlet_velocity=inlet,
         max_subcycles=1,
@@ -137,14 +170,27 @@ def test_single_subcycle_and_fixed_pcg_are_sync_free(count_cuda_syncs, boundarie
         iterations=8,
     )
     grid = MACGrid(opts, 2, device="cuda", dtype=torch.float32)
-    points = grid.velocity.new_tensor([[[-0.07, -0.07, 0.28]]]).expand(2, -1, -1)
-    normals = grid.velocity.new_tensor([[[1.0, 0.0, 0.0]]]).expand_as(points)
-    v = torch.zeros_like(points)
-    inv_mass = grid.velocity.new_ones((2, 1))
+    points = grid.velocity.new_tensor([[[-0.07, -0.07, 0.28], [-0.05, -0.05, 0.28]]]).expand(2, -1, -1)
+    normals = grid.velocity.new_tensor([[[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]]).expand_as(points)
+    v = grid.velocity.new_zeros((2, 4, 3))
+    inv_mass = grid.velocity.new_ones((2, 4))
+    faces = torch.tensor([[0, 1, 2], [1, 2, 3]], device="cuda")
     # Warm up cuFFT / cuBLAS handles before measuring syncs.
     grid._advance(0.002)
-    _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)
+    _exchange(grid, grid.velocity, points[:, :1], v[:, :1], normals[:, :1], inv_mass[:, :1], check_bounds=False)
+    _exchange(grid, grid.velocity, points, v, normals, inv_mass, faces, check_bounds=False)
     assert count_cuda_syncs(lambda: grid._advance(0.002)) == 0
     assert (
-        count_cuda_syncs(lambda: _exchange(grid, grid.velocity, points, v, normals, inv_mass, check_bounds=False)) == 0
+        count_cuda_syncs(
+            lambda: _exchange(
+                grid, grid.velocity, points[:, :1], v[:, :1], normals[:, :1], inv_mass[:, :1], check_bounds=False
+            )
+        )
+        == 0
+    )
+    assert (
+        count_cuda_syncs(
+            lambda: _exchange(grid, grid.velocity, points, v, normals, inv_mass, faces, check_bounds=False)
+        )
+        == 0
     )

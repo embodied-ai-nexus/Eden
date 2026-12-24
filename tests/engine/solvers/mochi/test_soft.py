@@ -260,6 +260,7 @@ def test_soft_hessian_finite_difference(show_viewer):
         solver.eq_state,
         solver.rigid_config,
         solver.mochi_config.has_equalities,
+        solver.mochi_config.has_spherical_joints,
     )
     kernel_soft_condense_dense(
         solver.dyn_state,
@@ -268,7 +269,9 @@ def test_soft_hessian_finite_difference(show_viewer):
         solver.soft_info,
         solver.soft_state,
         solver.island_state,
+        solver.skinned_info,
         solver.rigid_config,
+        solver.mochi_config,
     )
     dof_start = solver.n_dofs
     H = qd_to_numpy(solver.mochi_state.H_dense)[0][dof_start:, dof_start:].copy()
@@ -394,6 +397,7 @@ def test_soft_soft_hessian_finite_difference(show_viewer):
         solver.eq_state,
         solver.rigid_config,
         solver.mochi_config.has_equalities,
+        solver.mochi_config.has_spherical_joints,
     )
     kernel_soft_condense_dense(
         solver.dyn_state,
@@ -402,7 +406,9 @@ def test_soft_soft_hessian_finite_difference(show_viewer):
         solver.soft_info,
         solver.soft_state,
         solver.island_state,
+        solver.skinned_info,
         solver.rigid_config,
+        solver.mochi_config,
     )
     n_verts = solver.n_soft_verts
     H = qd_to_numpy(solver.mochi_state.H_dense)[0].copy()

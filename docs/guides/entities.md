@@ -995,8 +995,9 @@ vertex-based solid, shell or rod. Solver settings (`MochiOptions`, precision, pe
     `SceneOptions` rejects a mix at validation, because the solver refuses to run beside another one. Run with
     `en.init(precision="64")` unless every `penalty_coefficient` is lowered from the 1e9 Pa/m default (which
     ill-conditions the Newton system in fp32). `requires_grad` is refused. On a `MochiRigidEntity`,
-    `default_dofs_frictionloss`, `default_dofs_force_limits`, the constraint-solver parameters and support
-    surfaces are rejected at validation (the solver reads none of them), `set_mass` raises (set the material's
+    `default_dofs_force_limits`, the constraint-solver parameters and support
+    surfaces are rejected at validation (the solver reads none of them; `default_dofs_frictionloss` is supported on
+    revolute, prismatic, and spherical joints as elasto-plastic dry joint friction), `set_mass` raises (set the material's
     `rho`), and per-env DOF info is `MochiOptions.batch_dofs_info`, not the `EnvOptions` field of the same name.
     `MochiSoftEntity.set_quat` raises: bake the orientation into `default_root_quat`. `set_pos` / `set_quat` whose
     move carries a fixed link with collision geoms (the entity's own or an attached entity's) place every geom of the
@@ -1033,7 +1034,10 @@ A **rod** (`RodOptions`) is the one morph unique to this solver: the centerline 
 legacy ASCII `.vtk`, which only a `MochiElasticMaterialOptions` entity may do. A tetgen box meshes into a handful
 of tetrahedra, too few to deform, so `eden.utils.procedural_meshes` writes regular meshes to the cache:
 `box_tet_lattice_file(size, cells)` (a 5-tet-per-cell lattice) and `grid_sheet_file(size, cells)` (a flat sheet
-for a shell).
+for a shell). Set `reorder_for_locality=True` on `MochiElasticMaterialOptions` or `MochiShellMaterialOptions` to apply
+Reverse Cuthill-McKee node/element reordering at creation time for better memory locality, and
+`boundary_subsampling_density` / `boundary_subsampling_strategy` on any non-rod Mochi material for area-preserving
+contact sample subsampling.
 
 **Pinning and driving vertices.** `set_vertices_fixed` / `set_vertices_target` take one vertex set for every env,
 `(n,)`, or one per env: an `(n_envs, n)` tensor padded with `-1`, which stays on the device. This is how a
@@ -1075,18 +1079,47 @@ raises. `set_contact_skin` (same placement arguments as `set_visual_mesh`) moves
 detailed triangle surface; the solver embeds the skin only at build, so it and `set_rest_positions` each raise
 after the other. Place a skinned body through `default_root_pos` / `default_root_quat` instead.
 
+**Articulated LBS skins, nested soft actors, and blended outer skins.** Rather than tying a compliant pad to a robot
+link through penalty springs (`attach_to_link`), you can solve a tetrahedral `MochiSoftEntity` directly in an
+articulated `MochiRigidEntity`'s skinned coordinate frame from a pre-build hook:
+
+- `hand.attach_nested_soft_actor(pad, constrained_verts, link=...)` (or `pad.attach_nested(hand, constrained_verts,
+  bone_links=..., bone_weights=...)`): fixes `constrained_verts` in the link/LBS frame (`u = 0`) and couples the pad's
+  contact, posed inertia, posed gravity, and (for multi-link pads or `stress_mode="posed"`) elastic stress directly
+  into the articulated joint DOFs. `stress_mode="auto"` (the default) uses unposed stress when every bound link shares
+  one fixed/welded group and posed stress when the pad spans a movable joint. By default
+  (`disable_parent_link_contact=True`), contact is disabled between the pad and the links skinning its constrained
+  nodes, their weld group, and immediate joint neighbors. Nested pads can sample other solids’ deformable
+  distance fields. The resulting forces act on the pad, its parent joints and the other solid.
+  Vertex positions and velocities are read and set in world coordinates. The solver converts them at the
+  current parent pose, including the parent’s motion for velocities. Pinned targets follow the parent after
+  conversion. A singular blend cannot be inverted, so change the pose or bone weights before setting values.
+  `pad.get_unposed_vertex_positions()` returns unposed coordinates `x_0 + u`.
+- `hand.attach_skinned_mesh(verts, faces, link=... | bone_links=..., bone_weights=...)`: attaches a Linear Blend
+  Skinned collision and render surface to an articulated `MochiRigidEntity` (`get_skinned_vertices_position(skin_idx)`
+  reads its world vertices). Pass `uvs` (shape `(V, 2)`, top-left image V convention) for textured surfaces and
+  `visible=False` to pair a coarse collision skin with a higher-resolution visual-only skin (`enable_collision=False`,
+  whose LBS vertices update lazily on render or readback; at least one of `enable_collision` or `visible` must be True).
+  Passing `blend_soft_entities`, `blend_soft_verts`, and `blend_weights` (`alpha in [0, 1]`)
+  turns it into a continuous blended outer skin (`x = T(q)(x_0 + alpha u)`) over one or more nested soft pads,
+  propagating outer glove contact into both pad DOFs and joint DOFs (see `examples/recipes/mochi/wuji_hand_soft_glove.py`).
+
 **Contact.** Mochi contact is sample points of one body against the other's distance field, and four
 consequences shape a manipulation scene:
 
 - **The activation band is the collider's.** A shell or a rod touches through its mid-surface or centreline, so a
   plane lets it lie on that surface; give the plane `penalty_threshold=radius` and a cable lies on top. The same
   band stops a robot's fingertips that far up; jaws feel a thin body's thickness only through their own band
-  (`MochiRigidMaterialOptions.penalty_threshold` on the robot). `set_contact_enabled(other, False)` switches a
-  pair off.
+  (`MochiRigidMaterialOptions.penalty_threshold` on the robot). `set_contact_enabled(other, False)` switches an entity
+  pair off, and `set_link_contact_enabled(link_a, link_b, enabled)` overrides individual link pairs on an articulated
+  `MochiRigidEntity` (whose non-adjacent self-contact is enabled by default via `self_contact=True`).
 - **Every collision triangle is three samples**, so a finely tessellated primitive is expensive
   (`eden.tasks.mochi.common.yam_mochi_file` drops the YAM's fingertip spheres for this reason).
-- **Friction below `friction_falloff_vel` grows with the slip** (0.01 m/s by default), so a part under a steady
-  load (a bent cable, a sponge in the jaws) creeps. Lower it, for example to `1e-4`, to hold it.
+- **Friction below `friction_falloff_vel` grows with the slip** (0.01 m/s by default), so under velocity-regularized
+  friction a part under a steady load (a bent cable, a sponge in the jaws) creeps unless `friction_falloff_vel` is
+  lowered (e.g. `1e-4`). Set `prefer_elasto_plastic_friction=True` (with `presliding_displacement`, default `1e-4` m)
+  on rigid or soft bodies contacting rigid/articulated colliders for stateful stick-slip anchors that hold static
+  equilibrium with zero drift.
 - **Friction combines by the geometric mean** of the two bodies' coefficients, unlike the rigid solver's `max`.
 
 Worked scripts for every feature above are in `examples/recipes/mochi/`; the Mochi tasks are on

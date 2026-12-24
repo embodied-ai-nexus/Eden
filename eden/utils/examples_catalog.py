@@ -129,6 +129,7 @@ EXCLUDE = frozenset(
         "examples/projects/sysid/xhand1/sim_twin_config.py",
         "examples/recipes/physics/_aero_video.py",
         "examples/recipes/physics/_open_flow_video.py",
+        "examples/recipes/physics/_benchmark_video.py",
         "examples/recipes/physics/_strong_video.py",
         "examples/recipes/physics/_vibration_video.py",
         "examples/recipes/physics/_tunnel_models.py",

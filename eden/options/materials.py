@@ -619,7 +619,12 @@ class MochiMaterialOptions(MaterialOptions):
     """Signed distance (m) at which contact pressure starts to build; positive values form a contact skin above
     the surface. Taken from the collider side of a pair."""
     friction_falloff_vel: float = 1e-2
-    """Sliding speed (m/s) below which Coulomb friction is regularized."""
+    """Sliding speed (m/s) below which velocity-regularized Coulomb friction is regularized."""
+    prefer_elasto_plastic_friction: bool = False
+    """Prefer elasto-plastic Coulomb friction (zero resting creep) against rigid colliders; active when both bodies
+    of a contact pair prefer it."""
+    presliding_displacement: float = 1e-4
+    """Presliding displacement (m) of elasto-plastic Coulomb friction."""
     viscous_friction: float = 0.0
     """Tangential viscous friction coefficient (s/m)."""
     normal_viscous_damping: float = 0.0
@@ -628,10 +633,18 @@ class MochiMaterialOptions(MaterialOptions):
     max_alignment_normals: float = 0.0
     """Cosine threshold above which a contact whose normal aligns with the collider normal is dropped (escape
     hatch for embedded bodies). Taken from the collider side of a pair."""
+    alignment_smoothing_fraction: float = 0.1
+    """Fraction in [0, 1] of [-1, ``max_alignment_normals``] over which the penalty fades smoothly from 1 to 0
+    around ``max_alignment_normals``. Set to 0 for an abrupt cutoff. Taken from the collider side."""
     has_gravity: bool = True
     """Whether gravity acts on this body."""
     contact_layer: str = "default"
     """Contact layer name; pairs of layers are switched with ``env.mochi_solver.enable_layer_contact``."""
+    boundary_subsampling_density: float = Field(default=1.0, gt=0.0, le=1.0)
+    """Fraction in (0, 1] of boundary collision triangles kept as active contact samples, reweighted
+    to preserve total surface area. Default is 1.0 (no subsampling)."""
+    boundary_subsampling_strategy: Literal["uniform", "area_proportional"] = "uniform"
+    """Boundary faces are sampled with equal probabilities or by area with inverse-probability weights."""
 
     def model_post_init(self, context):
         super().model_post_init(context)
@@ -650,8 +663,8 @@ class MochiRigidMaterialOptions(MochiMaterialOptions):
     ``coup_*`` / ``gravity_compensation`` / ``needs_coup`` fields do not exist here (Genesis rejects
     them on ``Mochi.Rigid``; gravity is switched per body with ``has_gravity``). Entities carrying
     this material build as :class:`~eden.entities.mochi.MochiRigidEntity`, which keeps the whole
-    rigid-entity API (DOFs, PD control, IK, ``attach_to``) minus force ranges, friction loss and
-    constraint-solver parameters, which the solver never reads. Inherits shared contact
+    rigid-entity API (DOFs, PD control, dry joint friction loss, IK, ``attach_to``) minus force ranges
+    and constraint-solver parameters, which the solver never reads. Inherits shared contact
     parameters (``friction``, ``penalty_coefficient``, ``has_gravity``, ``contact_layer``, etc.)
     from :class:`MochiMaterialOptions`.
 
@@ -679,6 +692,10 @@ class MochiRigidMaterialOptions(MochiMaterialOptions):
     sdf_cell_size: float = 2.5e-3
     sdf_min_res: int = 32
     sdf_max_res: int = 128
+    self_contact: bool = True
+    """Whether non-adjacent links of an articulated entity collide with each other by default. Adjacent links,
+    links joined only through fixed joints or shapeless links, equality-joined pairs, and MJCF-excluded pairs
+    stay disabled by default and can be overridden with ``set_link_contact_enabled``. Default is True."""
 
     _genesis_material_cls: ClassVar[type] = mochi_materials.Rigid
 
@@ -724,6 +741,8 @@ class MochiElasticMaterialOptions(MochiMaterialOptions):
     mass_damping: float = 0.0
     stiffness_damping: float = 0.0
     collider_type: Literal["auto", "sdf", "none"] = "auto"
+    reorder_for_locality: bool = False
+    """Reorder tet mesh nodes (RCM) and elements (lexicographic) for memory locality at build time. Default is False."""
 
     _genesis_material_cls: ClassVar[type] = mochi_materials.Elastic
 
@@ -787,10 +806,17 @@ class MochiShellMaterialOptions(MochiMaterialOptions):
     bending_beta: float | None = None
     mass_damping: float = 0.0
     stiffness_damping: float = 0.0
+    membrane_collapse_barrier_scale: float = 1e-3
+    """Dimensionless scale of the membrane collapse barrier guarding against triangle collapse under strong
+    in-plane compression. Set to 0 to disable. Default is 1e-3."""
+    membrane_strain_stiffening_scale: float = 0.0
+    """Dimensionless scale of tension-only membrane strain stiffening. Set to 0 to disable. Default is 0.0."""
     collider_type: Literal["auto", "point_cloud", "none"] = "auto"
     collider_radius: float = 1e-2
     self_contact: bool = False
     self_contact_exclusion_ratio: float = 1.5
+    reorder_for_locality: bool = False
+    """Reorder shell nodes (RCM) and triangles (lexicographic) for memory locality at build time. Default is False."""
 
     _genesis_material_cls: ClassVar[type] = mochi_materials.Shell
 
@@ -852,9 +878,20 @@ class MochiRodMaterialOptions(MochiMaterialOptions):
     linear_rotational_inertia: float | None = None
     mass_damping: float = 0.0
     stiffness_damping: float = 0.0
+    axial_collapse_barrier_scale: float = 1e-3
+    """Dimensionless scale of the rod axial collapse barrier guarding against segment collapse under strong
+    compression. Set to 0 to disable. Default is 1e-3."""
     collider_type: Literal["auto", "point_cloud", "none"] = "auto"
     self_contact: bool = False
     self_contact_exclusion_ratio: float = 1.5
+
+    def model_post_init(self, context):
+        super().model_post_init(context)
+        if self.boundary_subsampling_density < 1.0:
+            raise ValueError(
+                "`boundary_subsampling_density` < 1.0 is not supported on MochiRodMaterialOptions: rods place "
+                "contact samples along their centerline segments rather than a triangular surface mesh."
+            )
 
     _genesis_material_cls: ClassVar[type] = mochi_materials.Rod
 
