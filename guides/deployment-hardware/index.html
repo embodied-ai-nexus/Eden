@@ -5957,8 +5957,12 @@ or the backend option <code>network_interface</code>. With no usable interface, 
 variable. The same applies to the Go2.</p>
 <h3 id="connecting">Connecting<a class="headerlink" href="#connecting" title="Permanent link">&para;</a></h3>
 <p><code>connect()</code> first releases any high-level motion mode the robot is running (through the SDK's
-<code>MotionSwitcherClient</code>), then waits up to <code>connect_timeout_s</code> (<code>eden deploy</code> passes 10 s) for the
-first <code>LowState_</code>. Nothing goes on the wire before the first command. <!-- TODO(material): the G1's physical bring-up procedure (hoist, damping/debug mode on the remote) before connect --></p>
+<code>MotionSwitcherClient</code>; a G1 boots in <code>ai</code>) and logs which one it released. The motors are free from that
+moment until the first command, so the robot has to be on its hoist before <code>eden deploy</code> starts. If the robot
+does not answer the query, or the mode is still active after five release requests, <code>connect()</code> raises: with the
+onboard controller still commanding the motors, every joint shakes and holds a fraction of the commanded torque.
+<a href="../../reference/cli/#eden-g1-mode"><code>eden g1 mode</code></a> prints the mode and changes it by hand. <code>connect()</code> then
+waits up to <code>connect_timeout_s</code> (<code>eden deploy</code> passes 10 s) for the first <code>LowState_</code>. Nothing goes on the wire before the first command. <!-- TODO(material): the G1's physical bring-up procedure (hoist, damping/debug mode on the remote) before connect --></p>
 <p>Remote: <strong>A</strong> START, <strong>B</strong> STOP, <strong>Y</strong> INIT, <strong>L1 + R1</strong> KILL, <strong>Select</strong> next policy slot (L1 +
 Select is ignored so it does not collide with other chords). The keyboard keys work alongside it.</p>
 <h3 id="publish-rate-on-the-g1">Publish rate on the G1<a class="headerlink" href="#publish-rate-on-the-g1" title="Permanent link">&para;</a></h3>

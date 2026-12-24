@@ -3413,6 +3413,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden-g1-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        eden g1 mode
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -5930,6 +5941,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#eden-g1-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        eden g1 mode
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -6208,6 +6230,10 @@ Eden is installed.</p>
 <tr>
 <td><a href="#eden-wuji-scan"><code>eden wuji ...</code></a></td>
 <td>Find and monitor Wuji Gloves</td>
+</tr>
+<tr>
+<td><a href="#eden-g1-mode"><code>eden g1 mode</code></a></td>
+<td>Show or change a Unitree G1's onboard motion mode (develop mode for low-level control)</td>
 </tr>
 <tr>
 <td><a href="#eden-view"><code>eden view</code></a> / <a href="#eden-arrange"><code>arrange</code></a> / <a href="#eden-snap"><code>snap</code></a></td>
@@ -7701,10 +7727,44 @@ operator's commands. The body is the Genesis simulator by default. Needs the <co
 </tr>
 </tbody>
 </table>
+<h3 id="eden-g1-mode"><code>eden g1 mode</code><a class="headerlink" href="#eden-g1-mode" title="Permanent link">&para;</a></h3>
+<p>Shows which onboard motion mode a Unitree G1 is running, or changes it and prints what the robot reports
+afterwards. A G1 boots with its own controller active (<code>ai</code>); low-level control, which is what <code>eden deploy</code>
+sends, needs it released. That released state is what the remote calls develop mode. <code>eden deploy</code> releases the
+mode itself at connect and refuses to start if the release does not take; this command does the same step by
+hand, and is the way to check it.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>uv<span class="w"> </span>run<span class="w"> </span>eden<span class="w"> </span>g1<span class="w"> </span>mode<span class="w">        </span><span class="c1"># print the active mode, change nothing</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>uv<span class="w"> </span>run<span class="w"> </span>eden<span class="w"> </span>g1<span class="w"> </span>mode<span class="w"> </span>dev<span class="w">    </span><span class="c1"># release it: no onboard controller, ready for eden deploy</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>uv<span class="w"> </span>run<span class="w"> </span>eden<span class="w"> </span>g1<span class="w"> </span>mode<span class="w"> </span>ai<span class="w">     </span><span class="c1"># hand the motors back to the onboard controller</span>
+</span></code></pre></div>
+<p>Releasing a mode makes the motors go limp at once, so the robot has to hang on a hoist or lie down. A change
+asks for a typed <code>yes</code> first, and refuses when there is no terminal to ask on.</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--interface NAME</code></td>
+<td>The network interface the robot is on. Default: <code>GS_UNITREE_NETWORK_INTERFACE</code>, else the first wired interface that is up.</td>
+</tr>
+<tr>
+<td><code>--timeout S</code></td>
+<td>Seconds to wait for each answer from the robot. Default 5.</td>
+</tr>
+<tr>
+<td><code>--yes</code></td>
+<td>Change the mode without asking.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="viewing-and-utilities">Viewing and utilities<a class="headerlink" href="#viewing-and-utilities" title="Permanent link">&para;</a></h2>
 <h3 id="eden-view"><code>eden view</code><a class="headerlink" href="#eden-view" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>eden<span class="w"> </span>view<span class="w"> </span>Yam<span class="w">                     </span><span class="c1"># an entity options class by name</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>eden<span class="w"> </span>view<span class="w"> </span>scan.ply<span class="w">                </span><span class="c1"># a Gaussian-splat .ply</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>eden<span class="w"> </span>view<span class="w"> </span>Yam<span class="w">                     </span><span class="c1"># an entity options class by name</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>eden<span class="w"> </span>view<span class="w"> </span>scan.ply<span class="w">                </span><span class="c1"># a Gaussian-splat .ply</span>
 </span></code></pre></div>
 <p>Opens an entity, by the name of its options class or a composite rig's name, or a Gaussian-splat <code>.ply</code> file, in a
 viewer.</p>
@@ -7731,7 +7791,7 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-arrange"><code>eden arrange</code><a class="headerlink" href="#eden-arrange" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>eden<span class="w"> </span>arrange<span class="w"> </span>FrankaEmikaPanda<span class="w"> </span>YCB003CrackerBox<span class="w"> </span>-o<span class="w"> </span>scene_snippet.py
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>eden<span class="w"> </span>arrange<span class="w"> </span>FrankaEmikaPanda<span class="w"> </span>YCB003CrackerBox<span class="w"> </span>-o<span class="w"> </span>scene_snippet.py
 </span></code></pre></div>
 <p>Spawns entities (by options class name) with ImGui sliders for each one's base pose and joints, and exports a
 <code>SceneOptions</code> snippet with the arrangement. Needs the <code>vis</code> extra.</p>
@@ -7758,7 +7818,7 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-snap"><code>eden snap</code><a class="headerlink" href="#eden-snap" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>eden<span class="w"> </span>snap<span class="w"> </span>Yam<span class="w"> </span>-o<span class="w"> </span>yam.png
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>eden<span class="w"> </span>snap<span class="w"> </span>Yam<span class="w"> </span>-o<span class="w"> </span>yam.png
 </span></code></pre></div>
 <p>Renders one image of an entity.</p>
 <table>
@@ -7780,12 +7840,12 @@ viewer.</p>
 </tbody>
 </table>
 <h3 id="eden-audit"><code>eden audit</code><a class="headerlink" href="#eden-audit" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w">                         </span><span class="c1"># the task's robot, at the task's physics</span>
-</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>robosuite_lift<span class="w"> </span>--robot<span class="w"> </span>ur5e_2f85<span class="w"> </span>--entity<span class="w"> </span>robot_gripper<span class="w">   </span><span class="c1"># a variant's rig part, by scene name</span>
-</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>eden<span class="w"> </span>audit<span class="w"> </span>ur5e<span class="w"> </span>--cpu<span class="w">                             </span><span class="c1"># an entity by registry key or class name, at EnvOptions()</span>
-</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>eden<span class="w"> </span>audit<span class="w"> </span>OliWuji<span class="w"> </span>--assembled<span class="w"> </span>--cpu<span class="w">              </span><span class="c1"># a composite rig with all parts, welds, covers and gains</span>
-</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/arm.urdf<span class="w"> </span>--fixed-base<span class="w">          </span><span class="c1"># a raw asset file; a URDF arm needs its base pinned</span>
-</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/mug.xml<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--json<span class="w"> </span>mug_audit.json<span class="w">   </span><span class="c1"># a new asset at a task's physics, as JSON</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w">                         </span><span class="c1"># the task's robot, at the task's physics</span>
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>eden<span class="w"> </span>audit<span class="w"> </span>--task<span class="w"> </span>robosuite_lift<span class="w"> </span>--robot<span class="w"> </span>ur5e_2f85<span class="w"> </span>--entity<span class="w"> </span>robot_gripper<span class="w">   </span><span class="c1"># a variant's rig part, by scene name</span>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>eden<span class="w"> </span>audit<span class="w"> </span>ur5e<span class="w"> </span>--cpu<span class="w">                             </span><span class="c1"># an entity by registry key or class name, at EnvOptions()</span>
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>eden<span class="w"> </span>audit<span class="w"> </span>OliWuji<span class="w"> </span>--assembled<span class="w"> </span>--cpu<span class="w">              </span><span class="c1"># a composite rig with all parts, welds, covers and gains</span>
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/arm.urdf<span class="w"> </span>--fixed-base<span class="w">          </span><span class="c1"># a raw asset file; a URDF arm needs its base pinned</span>
+</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>eden<span class="w"> </span>audit<span class="w"> </span>path/to/mug.xml<span class="w"> </span>--task<span class="w"> </span>reacher<span class="w"> </span>--json<span class="w"> </span>mug_audit.json<span class="w">   </span><span class="c1"># a new asset at a task's physics, as JSON</span>
 </span></code></pre></div>
 <p>Builds one entity alone on a ground plane, with one env, and runs these checks on the built model:</p>
 <table>
@@ -7897,7 +7957,7 @@ status 1 when any check fails.</p>
 <code>eden.utils.asset_audit</code> return an <code>AuditReport</code> (<code>render()</code>, <code>as_dict()</code>, <code>to_json(path)</code>); the thresholds are fields
 of <code>AuditThresholds</code>.</p>
 <h3 id="eden-gif"><code>eden gif</code><a class="headerlink" href="#eden-gif" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>eden<span class="w"> </span>gif<span class="w"> </span>video.mp4<span class="w">                </span><span class="c1"># writes video.gif beside it</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>eden<span class="w"> </span>gif<span class="w"> </span>video.mp4<span class="w">                </span><span class="c1"># writes video.gif beside it</span>
 </span></code></pre></div>
 <p>Converts an <code>.mp4</code> to a <code>.gif</code> at 10 fps and 640 px wide. Calls <code>ffmpeg</code>, which must be on your <code>PATH</code>.</p>
 <h3 id="eden-clean"><code>eden clean</code><a class="headerlink" href="#eden-clean" title="Permanent link">&para;</a></h3>
