@@ -7334,7 +7334,10 @@ articulated <code>MochiRigidEntity</code>'s skinned coordinate frame from a pre-
   <code>pad.get_unposed_vertex_positions()</code> returns unposed coordinates <code>x_0 + u</code>.</li>
 <li><code>hand.attach_skinned_mesh(verts, faces, link=... | bone_links=..., bone_weights=...)</code>: attaches a Linear Blend
   Skinned collision and render surface to an articulated <code>MochiRigidEntity</code> (<code>get_skinned_vertices_position(skin_idx)</code>
-  reads its world vertices). Passing <code>blend_soft_entities</code>, <code>blend_soft_verts</code>, and <code>blend_weights</code> (<code>alpha in [0, 1]</code>)
+  reads its world vertices). Pass <code>uvs</code> (shape <code>(V, 2)</code>, top-left image V convention) for textured surfaces and
+  <code>visible=False</code> to pair a coarse collision skin with a higher-resolution visual-only skin (<code>enable_collision=False</code>,
+  whose LBS vertices update lazily on render or readback; at least one of <code>enable_collision</code> or <code>visible</code> must be True).
+  Passing <code>blend_soft_entities</code>, <code>blend_soft_verts</code>, and <code>blend_weights</code> (<code>alpha in [0, 1]</code>)
   turns it into a continuous blended outer skin (<code>x = T(q)(x_0 + alpha u)</code>) over one or more nested soft pads,
   propagating outer glove contact into both pad DOFs and joint DOFs (see <code>examples/recipes/mochi/wuji_hand_soft_glove.py</code>).</li>
 </ul>

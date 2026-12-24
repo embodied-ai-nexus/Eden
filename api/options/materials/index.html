@@ -16120,6 +16120,10 @@ the matching primitive morph (the solver raises at build otherwise). Default is 
 
     <div class="doc doc-contents ">
 
+        <p>Whether non-adjacent links of an articulated entity collide with each other by default. Adjacent links,
+links joined only through fixed joints or shapeless links, equality-joined pairs, and MJCF-excluded pairs
+stay disabled by default and can be overridden with <code>set_link_contact_enabled</code>. Default is True.</p>
+
     </div>
 
 </div>
@@ -17146,6 +17150,9 @@ rest configuration are excluded from self-contact. Default is 1.5.</p>
 
     <div class="doc doc-contents ">
 
+        <p>Dimensionless scale of the membrane collapse barrier guarding against triangle collapse under strong
+in-plane compression. Set to 0 to disable. Default is 1e-3.</p>
+
     </div>
 
 </div>
@@ -17168,6 +17175,8 @@ rest configuration are excluded from self-contact. Default is 1.5.</p>
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Dimensionless scale of tension-only membrane strain stiffening. Set to 0 to disable. Default is 0.0.</p>
 
     </div>
 
@@ -17870,6 +17879,9 @@ configuration are excluded from self-contact; e.g. 3 for segments twice the radi
 </span></code></pre></div>
 
     <div class="doc doc-contents ">
+
+        <p>Dimensionless scale of the rod axial collapse barrier guarding against segment collapse under strong
+compression. Set to 0 to disable. Default is 1e-3.</p>
 
     </div>
 

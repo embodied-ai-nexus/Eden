@@ -1573,6 +1573,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Solver options">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#superdex-defaults-and-opt-in-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SuperDex defaults and opt-in features
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
       </ul>
@@ -5400,6 +5417,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Solver options">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#superdex-defaults-and-opt-in-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SuperDex defaults and opt-in features
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
       </ul>
@@ -6161,8 +6195,82 @@ solver-error handling below.</p>
 <p>With <code>pcg_stopping_norm="residual_per_actor_weighted"</code>, the absolute PCG test bounds each actor's weighted
 residual by <code>pcg_abs_tol</code> before normalization. The solver divides the tolerance by the largest actor scale
 when testing the normalized norm. The relative stopping criterion can end the solve independently.</p>
-<p>The scripts in <code>examples/recipes/mochi/</code> cover each body type, articulated grasps, cloth and rods; the
-<a href="../../tasks/mochi/">Mochi tasks</a> are trainable examples.</p>
+<h4 id="superdex-defaults-and-opt-in-features">SuperDex defaults and opt-in features<a class="headerlink" href="#superdex-defaults-and-opt-in-features" title="Permanent link">&para;</a></h4>
+<p>Eden's Mochi solver tracks Project SuperDex v1.2.0 while preserving backward-compatible defaults for existing
+RL tasks and reference trajectories:</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Default in Eden</th>
+<th>Opt-in / override</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Smooth normal-alignment cutoff (<code>alignment_smoothing_fraction</code>)</td>
+<td><code>0.1</code> (on)</td>
+<td><code>0.0</code> for abrupt cutoff</td>
+</tr>
+<tr>
+<td>Shell &amp; rod collapse barriers (<code>membrane_collapse_barrier_scale</code>, <code>axial_collapse_barrier_scale</code>)</td>
+<td><code>1e-3</code> (on)</td>
+<td><code>0.0</code> to disable</td>
+</tr>
+<tr>
+<td>Articulated non-adjacent self-contact (<code>MochiRigidMaterialOptions.self_contact</code>)</td>
+<td><code>True</code> (on)</td>
+<td><code>False</code>, or per-pair <code>set_link_contact_enabled</code></td>
+</tr>
+<tr>
+<td>SPD rotational inertia/damping Hessians &amp; armature-aware Newton convergence</td>
+<td>always on</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Strong / weak Wolfe line search with dissipation work (<code>linesearch_type</code>)</td>
+<td><code>"residual_norm"</code></td>
+<td><code>"wolfe_strong"</code> (pair with <code>n_linesearch_iterations=8</code>)</td>
+</tr>
+<tr>
+<td>Per-actor weighted PCG stopping (<code>pcg_stopping_norm</code>)</td>
+<td><code>"preconditioned_residual"</code></td>
+<td><code>"residual_per_actor_weighted"</code></td>
+</tr>
+<tr>
+<td>Elasto-plastic Coulomb contact friction (<code>prefer_elasto_plastic_friction</code>)</td>
+<td><code>False</code></td>
+<td><code>True</code> on both contacting bodies (rigid/articulated colliders)</td>
+</tr>
+<tr>
+<td>Elasto-plastic dry joint friction (<code>default_dofs_frictionloss</code>)</td>
+<td><code>0.0</code></td>
+<td>nonzero per-DOF <code>frictionloss</code> on revolute/prismatic/spherical joints</td>
+</tr>
+<tr>
+<td>Steady-state island sleeping (<code>use_sleeping</code>)</td>
+<td><code>False</code></td>
+<td><code>True</code> (with <code>sleep_min_steps=20</code>, <code>sleep_min_time=0.2</code> s)</td>
+</tr>
+<tr>
+<td>Area-reweighted contact subsampling (<code>boundary_subsampling_density</code>)</td>
+<td><code>1.0</code> (all faces)</td>
+<td><code>&lt; 1.0</code> with <code>"uniform"</code> or <code>"area_proportional"</code></td>
+</tr>
+<tr>
+<td>RCM mesh locality reordering (<code>reorder_for_locality</code>)</td>
+<td><code>False</code></td>
+<td><code>True</code> on <code>MochiElasticMaterialOptions</code> / <code>MochiShellMaterialOptions</code></td>
+</tr>
+<tr>
+<td>Articulated LBS skins, nested soft actors &amp; blended outer skins</td>
+<td>opt-in pre-build hooks</td>
+<td><code>attach_skinned_mesh</code>, <code>attach_nested_soft_actor</code> / <code>attach_nested</code></td>
+</tr>
+</tbody>
+</table>
+<p>The scripts in <code>examples/recipes/mochi/</code> cover each body type, articulated grasps, cloth, rods, and soft-glove
+hands; the <a href="../../tasks/mochi/">Mochi tasks</a> are trainable examples.</p>
 <h2 id="solver-errors-and-recovery">Solver errors and recovery<a class="headerlink" href="#solver-errors-and-recovery" title="Permanent link">&para;</a></h2>
 <p>A physics solver, and the SAP coupler, latch an error flag per environment. Eden splits them in two, by the class of
 the error code (<code>_RECOVERABLE_ERRORS</code> in <code>eden/envs/base.py</code>):</p>
