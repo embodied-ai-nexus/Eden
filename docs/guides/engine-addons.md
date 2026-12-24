@@ -29,8 +29,9 @@ Whether a component fits is decided by whether Genesis already has a seam where 
 | Recorder, viewer plugin | none: `@register_recording`, `Viewer.add_plugin` | `eden/engine/`, once the first one arrives |
 | A new solver with its own materials, alone in its scene | `Simulator.__init__` builds a fixed list of solvers | `eden/engine/solvers/`, installed per scene |
 | A standalone solver stepped beside a native scene (no `Simulator` hooks) | none: called explicitly with measured link poses | `eden/engine/solvers/` (e.g. `vibration`) |
+| An explicitly stepped coupler bridging an Eden solver and native Genesis links | none: called explicitly beside `scene.step()` | `eden/engine/couplers/` (e.g. `acoustics`) |
 | A constraint-solver flavor | `RigidSolver` hardcodes its constraint solver | a Genesis fork pin |
-| A coupler | `Simulator.__init__` picks it from a closed `isinstance` chain | a Genesis fork pin |
+| A `Simulator.coupler` replacement | `Simulator.__init__` picks it from a closed `isinstance` chain | a Genesis fork pin |
 
 Genesis has no entry-point or plugin discovery; the open registries above are its whole extension surface, and they
 are what Genesis' own out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.

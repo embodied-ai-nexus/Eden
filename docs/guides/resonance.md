@@ -47,7 +47,7 @@ cannot resolve audio-rate oscillations.
 ```python
 import numpy as np
 
-from eden.extensions.acoustics import Cavity, drumhead, render_body, solve_modes, write_wav
+from eden.engine.solvers.vibration import Cavity, drumhead, render_body, solve_modes, write_wav
 
 modes = solve_modes(drumhead(tension=2400), Cavity(volume=0.014, port_area=0.002, neck_length=0.04))
 force = np.zeros((48000, 1))
@@ -76,7 +76,7 @@ modal storage target short clips.
 ### Nonlinear stick contact
 
 ```python
-from eden.extensions.acoustics import Cavity, drumhead, render_body, solve_modes, strike
+from eden.engine.solvers.vibration import Cavity, drumhead, render_body, solve_modes, strike
 
 modes = solve_modes(drumhead(), Cavity(0.013, 0), rear=drumhead(tension=1700), depth=0.15, count=120)
 point = [0.095, 0.0]

@@ -1,14 +1,36 @@
-"""Explicit multirate coupling of a selected surface patch to native Genesis links."""
+"""Explicit multirate coupling of a vibrating 3D surface patch to native Genesis rigid links."""
 
 from dataclasses import dataclass
 
 import numpy as np
+from genesis.engine.entities.rigid_entity.rigid_entity import RigidEntity
+from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
 from scipy.optimize import brentq
 
-from eden.engine.solvers.vibration import SAMPLE_RATE
-from eden.extensions.acoustics.body import _transition
-from eden.extensions.acoustics.regions import Patch
-from eden.extensions.acoustics.surfaces import _positive
+from eden.engine._surface import require_members
+from eden.engine.solvers.vibration.body import _transition
+from eden.engine.solvers.vibration.regions import Patch
+from eden.engine.solvers.vibration.solver import SAMPLE_RATE
+from eden.engine.solvers.vibration.surfaces import _positive
+
+require_members(
+    __name__,
+    {
+        RigidEntity: ("get_contacts", "apply_links_external_wrench"),
+        RigidLink: (
+            "get_pos",
+            "get_quat",
+            "get_vel",
+            "get_ang",
+            "get_mass",
+            "is_fixed",
+            "idx",
+            "idx_local",
+            "entity",
+            "solver",
+        ),
+    },
+)
 
 
 @dataclass(frozen=True)
@@ -20,8 +42,13 @@ class Block:
     force: np.ndarray
 
 
-class RigidVibration:
-    """One patch, one native link, one environment. Recreate or reset when resetting the scene."""
+class AcousticCoupler:
+    """Couple one vibrating 3D surface patch to a native Genesis rigid link in one environment.
+
+    Call :meth:`contacts` after ``scene.step()`` for one-way native contact sampling, or
+    :meth:`sphere` before ``scene.step()`` (with native collision disabled for that pair)
+    for two-way 48 kHz Hertz coupling. Recreate or call :meth:`reset` when resetting the scene.
+    """
 
     def __init__(self, patch: Patch, link, *, env=0, damping=0.008):
         self.patch = patch

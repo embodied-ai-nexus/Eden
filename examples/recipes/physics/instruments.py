@@ -17,8 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 import eden as en
-from eden.engine.solvers.vibration import SAMPLE_RATE, String, VibrationSolver
-from eden.extensions.acoustics import render_body, strike, write_wav
+from eden.engine.solvers.vibration import SAMPLE_RATE, String, VibrationSolver, render_body, strike, write_wav
 
 if TYPE_CHECKING or __package__:
     from examples.recipes.physics import _instrument_assets as assets

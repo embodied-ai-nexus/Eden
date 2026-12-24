@@ -6,8 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver
-from eden.extensions.acoustics import render_bridge, write_wav
+from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver, render_bridge, write_wav
 from examples.recipes.physics.vibration import ARM, BLOCK, simulate
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA backend")

@@ -6,8 +6,8 @@ import numpy as np
 from scipy.linalg import block_diag, eigh
 from scipy.signal import lfilter
 
-from eden.engine.solvers.vibration import SAMPLE_RATE
-from eden.extensions.acoustics.surfaces import Surface, _positive
+from eden.engine.solvers.vibration.solver import SAMPLE_RATE
+from eden.engine.solvers.vibration.surfaces import Surface, _positive
 
 RHO = 1.2
 C = 343.0

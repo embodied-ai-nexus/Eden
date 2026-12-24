@@ -19,7 +19,7 @@ import numpy as np
 import trimesh as tm
 
 import eden as en
-from eden.extensions.acoustics import Asset, Region, RigidVibration, drumhead, write_wav
+from eden.engine.solvers.vibration import Asset, Region, drumhead, write_wav
 
 if TYPE_CHECKING or __package__:
     from examples.recipes.physics import _instrument_assets as assets
@@ -78,6 +78,8 @@ def simulate(case, patch, steps, *, batch=1):
     import genesis as gs
     import torch
 
+    from eden.engine.couplers import AcousticCoupler
+
     native = case == "plate"
     scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False)
     scene.options.profiling.show_FPS = False
@@ -99,8 +101,8 @@ def simulate(case, patch, steps, *, batch=1):
         velocity[0, 2] = -0.62
         ball.set_dofs_velocity(velocity)
         link = body.links[0]
-        binding = RigidVibration(patch, link, damping=0.003)
-        idle = RigidVibration(patch, link, env=1) if batch > 1 else None
+        binding = AcousticCoupler(patch, link, damping=0.003)
+        idle = AcousticCoupler(patch, link, env=1) if batch > 1 else None
         accel = []
         forces = []
         coords = []

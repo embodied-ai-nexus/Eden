@@ -67,7 +67,7 @@ force = bank.advance(96, start=before, end=tip.center(), radius=tip.radius)
 `advance` returns a float32 tensor with shape
 `(batch, samples, strings, 2)`. Concatenate blocks along the sample axis
 and pass one environment's NumPy array to
-`eden.extensions.acoustics.render_bridge`, then call `write_wav`.
+`eden.engine.solvers.vibration.render_bridge`, then call `write_wav`.
 Filtering the full recording preserves filter history. The stereo pickup
 mixes Z with 0.35 times Y, pans by string order, filters between 35 and
 8500 Hz and normalizes once at WAV export. Use the raw forces for

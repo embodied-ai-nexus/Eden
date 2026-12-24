@@ -9,7 +9,7 @@ from scipy.spatial import Delaunay
 from shapely import Polygon, contains_xy
 from trimesh.exchange.gltf import export_glb
 
-from eden.extensions.acoustics import Cavity, drumhead, mesh_plate, solve_modes, soundboard
+from eden.engine.solvers.vibration import Cavity, drumhead, mesh_plate, solve_modes, soundboard
 
 BRASS = "#ecb451"
 STEEL = "#bcc9d0"

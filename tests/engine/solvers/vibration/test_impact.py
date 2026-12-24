@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from eden.extensions.acoustics import Cavity, drumhead, mesh_plate, render_body, solve_modes, strike
+from eden.engine.solvers.vibration import Cavity, drumhead, mesh_plate, render_body, solve_modes, strike
 
 
 def test_shared_air_splits_identical_heads():

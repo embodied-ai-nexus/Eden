@@ -154,10 +154,46 @@ Incompressible air coupling on a periodic MAC grid for Mochi shells, native Gene
 
 ## Vibration
 
-High-rate stiff-string vibration solver with one-way contact against native Genesis links, explicitly stepped beside a
-scene. See the [vibrating strings and bridge audio guide](../guides/vibration.md).
+High-rate stiff-string vibration, FEM soundboards/membranes/cavities, 3D vibrating asset regions, and offline acoustic
+rendering. See the [vibrating asset regions guide](../guides/vibration-regions.md), the
+[3D instruments and cavities guide](../guides/resonance.md), and the
+[vibrating strings guide](../guides/vibration.md).
+
+### 3D asset regions
+
+::: eden.engine.solvers.vibration.regions
+    options:
+      show_root_heading: false
+
+### FEM surfaces, cavities and impacts
+
+::: eden.engine.solvers.vibration.surfaces
+    options:
+      show_root_heading: false
+
+::: eden.engine.solvers.vibration.body
+    options:
+      show_root_heading: false
+
+::: eden.engine.solvers.vibration.impact
+    options:
+      show_root_heading: false
+
+### Stiff strings and bridge audio
 
 ::: eden.engine.solvers.vibration.solver
+    options:
+      show_root_heading: false
+
+::: eden.engine.solvers.vibration.bridge
+    options:
+      show_root_heading: false
+
+## Couplers
+
+Explicitly stepped couplers that bridge Eden solvers with native Genesis rigid links beside `scene.step()`.
+
+::: eden.engine.couplers.acoustics
     options:
       show_root_heading: false
 
@@ -168,5 +204,7 @@ scene. See the [vibrating strings and bridge audio guide](../guides/vibration.md
 - [Mochi shells in air](../guides/aero-sheet.md)
 - [Rigid bodies in air](../guides/aero-rigid.md)
 - [Shells and robots in air](../guides/aero-mixed.md)
+- [Vibrating asset regions on Genesis links](../guides/vibration-regions.md)
+- [3D instruments, soundboards and cavities](../guides/resonance.md)
 - [Vibrating strings and bridge audio](../guides/vibration.md)
 - [Sensors and rendering guide](../guides/sensors-and-rendering.md)

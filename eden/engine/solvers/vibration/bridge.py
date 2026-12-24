@@ -5,7 +5,7 @@ import wave
 import numpy as np
 from scipy.signal import butter, sosfilt
 
-from eden.engine.solvers.vibration import SAMPLE_RATE
+from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 
 
 def render_bridge(force):

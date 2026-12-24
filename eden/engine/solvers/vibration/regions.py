@@ -10,9 +10,9 @@ from scipy.linalg import eigh
 from scipy.sparse.linalg import eigsh
 from scipy.spatial import cKDTree
 
-from eden.engine.solvers.vibration import SAMPLE_RATE
-from eden.extensions.acoustics.body import RHO, C
-from eden.extensions.acoustics.surfaces import _positive
+from eden.engine.solvers.vibration.body import RHO, C
+from eden.engine.solvers.vibration.solver import SAMPLE_RATE
+from eden.engine.solvers.vibration.surfaces import _positive
 
 
 @dataclass(frozen=True)

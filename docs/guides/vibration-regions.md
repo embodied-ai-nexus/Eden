@@ -32,7 +32,8 @@ two displacement directions. The waveform and normalized stereo WAV use the unsc
 ## Select a region on your asset
 
 ```python
-from eden.extensions.acoustics import Asset, Region, RigidVibration
+from eden.engine.couplers import AcousticCoupler
+from eden.engine.solvers.vibration import Asset, Region
 
 asset = Asset("drum.glb")
 print(list(asset.parts))
@@ -76,7 +77,7 @@ integral and set `substeps=1` for native contact sampling.
 ```python
 import numpy as np
 
-binding = RigidVibration(head, body.links[0], env=0)
+binding = AcousticCoupler(head, body.links[0], env=0)
 blocks = []
 for _ in range(2000):
     scene.step()

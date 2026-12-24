@@ -13,7 +13,6 @@ from eden.options.extensions.deployment import DeploymentOptions
 
 | Extension | Page | CLI | Guide |
 |---|---|---|---|
-| Acoustics | [Acoustics](acoustics.md) | — | [Vibrating asset regions](../../guides/vibration-regions.md), [3D instruments](../../guides/resonance.md), [vibrating strings](../../guides/vibration.md) |
 | Deployment | [Deployment](deployment.md) | `eden deploy` | [Deployment](../../guides/deployment.md) |
 | Policies | [Policies](policies.md) | `eden inference --policy` | [Policy zoo](../../guides/policy-zoo.md), [remote policies](../../guides/remote-policies.md) |
 | Retargeting | [Retargeting](retargeting.md) | `eden retarget` | [Retargeting](../../guides/retargeting.md), [dex retargeting](../../guides/dex-retargeting.md) |

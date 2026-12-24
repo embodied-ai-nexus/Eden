@@ -5,9 +5,9 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import brentq
 
-from eden.engine.solvers.vibration import SAMPLE_RATE
-from eden.extensions.acoustics.body import Modes, _transition
-from eden.extensions.acoustics.surfaces import _positive
+from eden.engine.solvers.vibration.body import Modes, _transition
+from eden.engine.solvers.vibration.solver import SAMPLE_RATE
+from eden.engine.solvers.vibration.surfaces import _positive
 
 
 @dataclass(frozen=True)

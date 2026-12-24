@@ -20,8 +20,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 import eden as en
-from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver
-from eden.extensions.acoustics import render_bridge, write_wav
+from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver, render_bridge, write_wav
 
 BLOCK = 96
 DT = BLOCK / SAMPLE_RATE

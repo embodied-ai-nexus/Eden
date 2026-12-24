@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from eden.extensions.acoustics import Cavity, drumhead, render_body, solve_modes, soundboard
+from eden.engine.solvers.vibration import Cavity, drumhead, render_body, solve_modes, soundboard
 
 
 def test_clamped_plate():
