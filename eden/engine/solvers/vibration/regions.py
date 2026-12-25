@@ -154,9 +154,14 @@ class Patch:
         area = self.mesh.area_faces
         self.areas = np.bincount(faces.ravel(), weights=np.repeat(area / 3, 3))
         self.mass = self.areas * spec.density
+        edges, counts = np.unique(self.mesh.edges_sorted, axis=0, return_counts=True)
+        boundary_edges = edges[counts == 1]
+        self._boundary_edges = {tuple(int(x) for x in edge) for edge in boundary_edges}
+        self._boundary_vertices = np.zeros(len(xyz), dtype=bool)
+        if len(boundary_edges):
+            self._boundary_vertices[boundary_edges.ravel()] = True
         if spec.pins is None:
-            edges, counts = np.unique(self.mesh.edges_sorted, axis=0, return_counts=True)
-            pinned = np.unique(edges[counts == 1])
+            pinned = np.unique(boundary_edges)
         else:
             pinned = np.unique(weld[_mask(spec.pins, len(part.vertices))[ids]])
         free = np.setdiff1d(np.arange(len(xyz)), pinned)
@@ -186,11 +191,26 @@ class Patch:
         self.vectors = np.zeros((len(xyz), len(keep)))
         self.vectors[free] = inv[:, None] * v[:, keep]
 
+    def _project(self, point):
+        """Return closest surface position, face normal, modal weights and whether the point lies on an open boundary."""
+        near, _, face = self._proximity.on_surface(np.asarray(point, dtype=float).reshape(1, 3))
+        tri_verts = self.mesh.faces[face[0]]
+        bary = tm.triangles.points_to_barycentric(self.mesh.triangles[face], near)[0]
+        active = tri_verts[bary > 1.0e-6]
+        if len(active) == 1:
+            on_boundary = bool(self._boundary_vertices[active[0]])
+        elif len(active) == 2:
+            u, v = int(active[0]), int(active[1])
+            on_boundary = (u, v) if u < v else (v, u)
+            on_boundary = on_boundary in self._boundary_edges
+        else:
+            on_boundary = False
+        return near[0], self.mesh.face_normals[face[0]], bary @ self.vectors[tri_verts], on_boundary
+
     def project(self, point):
         """Return closest surface position, outward normal and work-conjugate modal weights."""
-        near, _, face = self._proximity.on_surface(np.asarray(point, dtype=float).reshape(1, 3))
-        bary = tm.triangles.points_to_barycentric(self.mesh.triangles[face], near)[0]
-        return near[0], self.mesh.face_normals[face[0]], bary @ self.vectors[self.mesh.faces[face[0]]]
+        near, normal, weights, _ = self._project(point)
+        return near, normal, weights
 
     def deform(self, vertices, q, *, gain=1.0):
         """Move only selected vertices of a link-local mesh, preserving texture seams."""

@@ -175,10 +175,14 @@ class AcousticCoupler:
         arm = self._read(quat_to_R(tip.get_quat())) @ offset
         center = self._read(tip.get_pos()) + arm
         local = (center - origin) @ rotation
-        p, n_face, weights = self.patch.project(local)
+        p, n_face, weights, on_boundary = self.patch._project(local)
         delta = local - p
         d_norm = float(np.linalg.norm(delta))
         signed = float(delta @ n_face)
+        zero = np.zeros_like(self.q)
+        # Reject spheres overhanging outside an open boundary edge (e.g. over an unselected neighbor region).
+        if on_boundary and float(np.linalg.norm(delta - signed * n_face)) > 1.0e-6:
+            return self._step(zero, 0.0)
         # On curved interior edges/vertices, delta aligns with the bisector normal rather than one face normal.
         if d_norm > 1.0e-12 and signed > 0.0 and signed / d_norm > 0.5:
             n = delta / d_norm
@@ -187,9 +191,8 @@ class AcousticCoupler:
             n = n_face
             dist = signed
         u_curr = float(weights @ self.q)
-        zero = np.zeros_like(self.q)
         tangential = float(np.linalg.norm(delta - dist * n))
-        # Reject spheres outside an open boundary edge or behind the deformed surface.
+        # Reject spheres outside the patch footprint or behind the deformed surface.
         if tangential > radius or dist < min(0.0, u_curr) - radius:
             return self._step(zero, 0.0)
         normal = rotation @ n

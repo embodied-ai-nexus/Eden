@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from eden.engine.couplers import AcousticCoupler
+from eden.engine.solvers.vibration import Asset, Region
 from examples.recipes.physics.vibrating_asset import load, make_asset, simulate
 
 
@@ -47,6 +48,40 @@ def test_sphere_curved_edge_and_mass_compliance(tmp_path):
         # Rebound speed must not exceed incident speed (energy-dissipative impact).
         rebound_vz = ball.get_vel()[0, 2].item()
         assert 0.0 < rebound_vz < 0.62
+    finally:
+        scene.destroy()
+
+
+def test_sphere_ignores_open_boundary_overhang(tmp_path):
+    """A sphere overhanging outside an open sub-patch boundary must not receive a phantom rim wrench."""
+    import genesis as gs
+
+    glb = tmp_path / "plate.glb"
+    make_asset("plate", glb)
+    asset = Asset(glb)
+    part = asset.parts["panel"]
+    right = part.vertices[:, 0] >= 0
+    (patch,) = asset.select(Region("panel", vertices=right, rigidity=64.0, density=5.0))
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=1 / 2000, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False
+    )
+    scene.options.profiling.show_FPS = False
+    try:
+        xml = tmp_path / "panel.xml"
+        xml.write_text(
+            '<mujoco><worldbody><body name="panel"><geom type="box" size=".21 .135 .01" mass="1"/></body></worldbody></mujoco>'
+        )
+        body = scene.add_entity(gs.morphs.MJCF(file=str(xml), default_armature=0.0))
+        # Hover over the unselected left half (x = -0.008), within radius of the x = 0 open boundary seam.
+        ball = scene.add_entity(
+            gs.morphs.Sphere(radius=0.017, pos=(-0.008, 0.0, 0.012), contype=0, conaffinity=0),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        scene.build(n_envs=1)
+        coupler = AcousticCoupler(patch, body.links[0])
+        block = coupler.sphere(ball.links[0], 0.017)
+        assert not block.force.any()
+        assert not block.coordinates.any()
     finally:
         scene.destroy()
 
