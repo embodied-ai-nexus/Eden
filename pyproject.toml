@@ -99,6 +99,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional CUDA cloth graph. Linux CUDA PyTorch provides the matching Triton build.
+# Genesis pins Quadrants. The CUDA adapter checks its launch ABI.
+nedo-warp = ["warp-lang>=1.20.1"]
 # Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
 # downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
 # SMPL/SMPL-X body models are licence-gated. Capped below 2.0 because GVHMR's estimate is
@@ -374,6 +377,8 @@ build_py = "eden_build.build_skills.BuildPy"
 [tool.setuptools.package-data]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
+"eden.engine.solvers.nedo.garment" = ["compat.cpp"]
+"eden.engine.solvers.nedo._warp" = ["LICENSE"]
 
 # Give the build hook an importable name without shipping .github as a package.
 [tool.setuptools.package-dir]
@@ -431,6 +436,7 @@ allowed-unresolved-imports = [
   "televuer.**",
   "tensorboard.compat.proto.summary_pb2.Summary",
   "threadpoolctl.**",
+  "triton.**",
   "unitree_sdk2py.**",
   "viser.**",
   "warp.**",
@@ -480,12 +486,23 @@ include = [
   "eden/engine/sensors/contact_audio.py",
   "eden/engine/solvers/aero/_kernels.py",
   "eden/engine/solvers/mochi/**",
+  "eden/engine/solvers/nedo/**",
   "eden/entities/support_mixin.py",
   "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"
 ]
 
 [tool.ty.overrides.rules]
 invalid-type-form = "ignore"
+
+[[tool.ty.overrides]]
+# Triton consumes launch options separately from the kernel signature.
+include = [
+  "eden/engine/solvers/nedo/network/garment_triton.py",
+  "eden/engine/solvers/nedo/network/triton.py"
+]
+
+[tool.ty.overrides.rules]
+unknown-argument = "ignore"
 
 [[tool.ty.overrides]]
 # Genesis's @assert_built descriptor (_BuildGuard) looks like a non-method attribute to static overrides.
@@ -533,6 +550,10 @@ unsupported-operator = "ignore"
 include = ["eden"]
 
 [tool.uv]
+# SOMA pins Warp 1.12.0 while the recorded NeDO graph requires 1.20.1 or newer.
+conflicts = [
+  [{extra = "nedo-warp"}, {extra = "soma-retargeter"}]
+]
 # pymeshlab<2025.7: pinned for compatibility with the [soma-retargeter] extra; newer pymeshlab
 # wheels conflict with py-soma-x's transitive expectations. Harmless when the extra isn't installed.
 # trimesh[easy]>=5.0.0,<6: genesis-world 1.5.0 requires trimesh>=5.0.0, while eden-soma-retargeter
