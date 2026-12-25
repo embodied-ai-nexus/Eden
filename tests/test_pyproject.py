@@ -39,6 +39,7 @@ def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_p
     """
     plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
     assert not plugin.contains("0.1.13")
+    assert not plugin.contains("0.2.0")
     assert plugin.contains("0.2.1")
 
 
