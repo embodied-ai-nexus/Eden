@@ -21,7 +21,12 @@ from eden.datasets.modifiers import (
 from eden.datasets.oakink2_dataset import OakInk2Dataset
 from eden.datasets.omomo_dataset import OMOMOHolosomaDataset
 from eden.datasets.phuma_dataset import PHUMADataset
-from eden.datasets.seed_dataset import SEEDRetargetedG1Dataset, SEEDRootJointsG1Dataset
+from eden.datasets.seed_dataset import (
+    SEEDRetargetedG1Dataset,
+    SEEDRetargetedOliDataset,
+    SEEDRootJointsG1Dataset,
+    SEEDRootJointsOliDataset,
+)
 from eden.datasets.taco_dataset import TacoDataset
 from eden.datasets.weave_dataset import WeaveG1InspireHOIDataset
 
@@ -49,6 +54,8 @@ __all__ = [
     "PHUMADataset",
     "SEEDRetargetedG1Dataset",
     "SEEDRootJointsG1Dataset",
+    "SEEDRetargetedOliDataset",
+    "SEEDRootJointsOliDataset",
     "TacoDataset",
     "WeaveG1InspireHOIDataset",
 ]
