@@ -1,4 +1,4 @@
-"""What the gymnasium, SB3 and skrl wrappers add on top of :mod:`eden.envs.wrappers.core`.
+"""What the gymnasium, RLinf, SB3 and skrl wrappers add on top of :mod:`eden.envs.wrappers.core`.
 
 :class:`VecEnvMixin` turns an :class:`RLEnvBase` into what every such library needs. What the rsl_rl
 and rl_games wrappers need too — the build, env ownership, clamped actions, gymnasium spaces read off a
@@ -9,6 +9,7 @@ interface:
 
 - :class:`~eden.envs.wrappers.gymnasium_env.GymnasiumVecEnvWrapper`: a gymnasium ``VectorEnv`` of torch
   tensors, for CleanRL or a loop of your own;
+- :class:`~eden.envs.wrappers.rlinf_env.RlinfVecEnvWrapper`: an RLinf ``VectorEnv`` for state policies;
 - :class:`~eden.envs.wrappers.sb3_env.Sb3VecEnvWrapper`: a stable-baselines3 ``VecEnv`` of numpy arrays;
 - :class:`~eden.envs.wrappers.skrl_env.SkrlVecEnvWrapper`: an skrl ``Wrapper`` of flattened tensors.
 """

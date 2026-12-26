@@ -185,7 +185,7 @@ observation, termination, command, event, curriculum, taskmod, profiling) · `re
 viser, green_screen, splat, camera) · `planning` (genesis, graspgen, graspgenx) · `task` (locomotion,
 manipulation, mimic, reaching, sysid, dexterous) · `scene` (libero, placement,
 heterogeneous) · `deploy` (real_robot) · `collision` (mask, contype) · `terrain` (procedural) · `rl`
-(gymnasium, sb3, skrl, cleanrl — training with an RL library other than `eden train`'s).
+(gymnasium, sb3, skrl, rlinf, cleanrl — training with an RL library other than `eden train`'s).
 
 A physics coupling demo carries every solver it uses, e.g. `[solver.mpm, solver.rigid]`.
 Add a leaf freely; add a **namespace** only by updating this list and `CAP_NAMESPACES` in
@@ -194,7 +194,7 @@ Add a leaf freely; add a **namespace** only by updating this list and `CAP_NAMES
 ### Optional-dep set
 
 `libuipc` · `madrona` · `graspgen` · `graspgenx` · `metaquest` · `pico` · `gello` ·
-`wuji` · `spacemouse` · `viser` · `nyx` · `onnx` · `metamotivo` · `sb3` · `skrl`.
+`wuji` · `spacemouse` · `viser` · `nyx` · `onnx` · `metamotivo` · `sb3` · `skrl` · `rlinf`.
 
 The set is `OPTIONAL_DEPS` in `eden/utils/examples_catalog.py`, which binds each tag to the
 module the smoke gate imports to prove it is installed **and** to a one-line install hint the

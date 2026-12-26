@@ -22,6 +22,8 @@ dev = [
 # equal). A group goes once its package is published, and the package becomes an ordinary requirement of the extra.
 # A fork of unitreerobotics/televuer (MIT) with numpy 2 admitted and a websocket-drop fix.
 metaquest-git = ["televuer @ git+https://github.com/Kashu7100/televuer@a1d8d6a0784fb289ddcde9aa108b92c7cf52f41b"]
+# RLinf's public VectorEnv registry is only available from source.
+rlinf-git = ["rlinf @ git+https://github.com/RLinf/RLinf.git@ce1128578c8beaeb17f46dff9e77c2ddeeceab52"]
 # The commit FlashDexRetarget's submodule uses.
 flashsac-git = [
   "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa"
@@ -149,8 +151,9 @@ nyx = [
 rl-games = [
   "rl-games>=1.6"
 ]
-# stable-baselines3 and skrl through the gymnasium vector-env wrapper
-# (`eden/envs/wrappers/{sb3_env,skrl_env}.py`, both built on `gymnasium_env.py`). CleanRL needs no
+# RLinf is installed by the rlinf-git dependency group above.
+rlinf = []
+# SB3, skrl and RLinf share VecEnvMixin with the gymnasium wrapper. CleanRL needs no
 # extra: its single-file loops take the gymnasium wrapper as they are.
 sb3 = [
   # 2.6 is the first release that admits gymnasium 1.1 (see the core `gymnasium` floor).
@@ -419,6 +422,7 @@ allowed-unresolved-imports = [
   "pynput.**",
   "pyvista.**",
   "rl_games.**",
+  "rlinf.**",
   "robot_interface.**",
   "rsl_rl_contrack.**",
   "rsl_rl_flashsac.**",
