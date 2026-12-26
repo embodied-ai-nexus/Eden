@@ -3,7 +3,8 @@
 import pytest
 import torch
 
-from tests.envs.wrappers.conftest import ending
+from tests.envs.conftest import EnvsTraceMetric
+from tests.envs.wrappers.conftest import ending, gym_pendulum_config
 
 
 @pytest.mark.requires_genesis
@@ -44,9 +45,43 @@ def test_rlinf_auto_reset_and_timeout_bootstrap(registered_pendulum, monkeypatch
         assert infos[0]["final_observation"]["states"][1].abs().sum() > 0
         assert infos[0]["_final_observation"].all()
         episode = infos[0]["final_info"]["episode"]
+        assert "success_at_end" not in episode
         assert episode["episode_len"].tolist() == [task.max_episode_length] * 2
         _, _, _, _, next_info = env.chunk_step(actions)
         assert not next_info[0]["_final_info"].any()
         assert episode["episode_len"].tolist() == [task.max_episode_length] * 2
+    finally:
+        env.close()
+
+
+@pytest.mark.requires_genesis
+def test_rlinf_bootstraps_live_rows_and_reports_only_finished_successes(pendulum_file):
+    rlinf = pytest.importorskip("rlinf.envs")
+    if not hasattr(rlinf, "EnvRegistry"):
+        pytest.skip("Requires the RLinf VectorEnv registry")
+
+    from eden.envs.wrappers.rlinf_env import RlinfVecEnvWrapper
+    from eden.options import MetricManagerOptions
+
+    config = gym_pendulum_config(pendulum_file, num_envs=2)
+    config.metric_options = MetricManagerOptions(metric=EnvsTraceMetric.configure())
+    env = RlinfVecEnvWrapper.from_config(config)
+    try:
+        env.reset()
+        env.env.episode_length_buf[0] = env.env.max_episode_length - 1
+        actions = torch.ones(2, 1, 1)
+        obs, _, _, truncated, infos = env.chunk_step(actions)
+        assert truncated.tolist() == [[True], [False]]
+        assert infos[0]["_final_observation"].tolist() == [True, False]
+        final = infos[0]["final_observation"]["states"]
+        assert obs[0]["states"][0].abs().sum() == 0 < final[0].abs().sum()
+        assert final[1].abs().sum() > 0
+        torch.testing.assert_close(final[1], obs[0]["states"][1])
+
+        success = infos[0]["final_info"]["episode"]["success_at_end"]
+        with ending(env.env, [False, True]):
+            _, _, _, _, next_infos = env.chunk_step(actions)
+        assert success.tolist() == [True, False]
+        assert next_infos[0]["final_info"]["episode"]["success_at_end"].tolist() == [False, True]
     finally:
         env.close()

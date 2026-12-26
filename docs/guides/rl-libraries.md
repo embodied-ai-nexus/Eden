@@ -240,8 +240,11 @@ modifiers. Use `is_eval: true` for evaluation.
 
 The extension exposes the flat `policy` group as `states`. It forwards Eden's rewards unchanged.
 An action chunk stops after one action so it cannot cross a reset. A time limit alone bootstraps
-from `final_observation["states"]`. A simultaneous failure is terminal. Episode returns and lengths
-are in `final_info["episode"]`. A positive reward alone does not establish task success.
+from `final_observation["states"]`. A simultaneous failure is terminal. At a partial reset, this
+batch contains the last pre-reset states for valid finished rows and the current states for
+continuing rows. This preserves the latter's value estimates at a rollout boundary.
+`final_info["episode"]` reports the return and length. Tasks with an Eden success metric also
+report `success_at_end` for finished episodes. Solver errors never count as successes.
 
 ## What these entry points do not do
 

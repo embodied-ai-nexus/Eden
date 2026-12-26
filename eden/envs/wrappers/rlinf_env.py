@@ -86,14 +86,23 @@ class RlinfVecEnvWrapper(VecEnvMixin, VectorEnv):
 
     def step(self, actions: Any):
         obs, reward, terminated, truncated, info = self._step_env(actions)
-        episode = info["episode"]
+        states = self._states(obs)
+        done = info["_episode"]
+        # RLinf bootstraps the entire batch at a rollout boundary. Keep live rows intact
+        # when another row resets, and leave invalid solver rows masked by VecEnvMixin.
+        final_states = info["final_obs"]["policy"].float().where(done[:, None], states["states"])
+        episode = {"return": info["episode"]["r"], "episode_len": info["episode"]["l"]}
+        if self.env.metric_manager is not None:
+            metrics, healthy = self.env.metric_manager.last_episode()
+            if "Metrics/Success" in metrics:
+                episode["success_at_end"] = done & healthy & metrics["Metrics/Success"].bool()
         final = {
-            "final_observation": self._states(info["final_obs"]),
+            "final_observation": {"states": final_states},
             "_final_observation": info["_final_obs"],
-            "final_info": {"episode": {"return": episode["r"], "episode_len": episode["l"]}},
-            "_final_info": info["_episode"],
+            "final_info": {"episode": episode},
+            "_final_info": done,
         }
-        return self._states(obs), reward.float(), terminated, time_outs(terminated, truncated), final
+        return states, reward.float(), terminated, time_outs(terminated, truncated), final
 
     def close(self) -> None:
         self._close_env()
