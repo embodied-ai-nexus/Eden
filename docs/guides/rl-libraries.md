@@ -2,13 +2,14 @@
 
 `eden train` drives rsl_rl and rl_games through a task's `runner_options` ([Training Runs](training-runs.md)). Any
 other RL library reaches an Eden task through a wrapper around the `RLEnvBase`. This page covers the gymnasium vector
-env (for CleanRL or a loop of your own), stable-baselines3 and skrl, and how to add a wrapper for another library.
+env (for CleanRL or a loop of your own), stable-baselines3, skrl and RLinf, and how to add a wrapper for another library.
 
 | Library | Entry point | Install |
 |---------|-------------|---------|
 | CleanRL, or any loop of your own | `gym.make_vec("Eden/<task>", num_envs=N)` or `GymnasiumVecEnvWrapper` (a gymnasium `VectorEnv` of torch tensors) | core |
 | stable-baselines3 | `Sb3VecEnvWrapper` (numpy, one observation group) | `pip install 'eden-world[sb3]'` |
 | skrl | `SkrlVecEnvWrapper` (torch, optional critic state) | `pip install 'eden-world[skrl]'` |
+| RLinf | `RLINF_EXT_MODULE=examples.recipes.rl_libraries.rlinf_env` | [Source install](#rlinf) |
 
 In a checkout, install the extras with `uv sync --inexact --extra sb3` or `uv sync --inexact --extra skrl`.
 
@@ -187,6 +188,54 @@ Runner(env, cfg).run("train")   # cfg: skrl's YAML layout, as a dict
 CleanRL is a set of single-file algorithms, not a library, so there is nothing to adapt: its continuous PPO runs on
 `gym.make_vec(...)` as it is, once it indexes `obs["policy"]`. The tensors never leave the device, as in CleanRL's
 `ppo_continuous_action_isaacgym.py`, which `cleanrl_ppo.py` follows.
+
+## RLinf
+
+The [RLinf extension](../../examples/recipes/rl_libraries/rlinf_env.py) registers one batched environment
+called `eden`. Each RLinf environment worker builds a registered Eden task in its own process. The
+extension uses `GymnasiumVecEnvWrapper` for clipping, episode statistics and same-step resets.
+
+Use an Eden checkout and the RLinf source revision below. It provides the public `VectorEnv` registry
+that RLinf 0.3.0 lacks. Keep the checkout on the Python path of both the launcher and the workers.
+
+```bash
+# From the Eden repository root in an environment with Eden installed
+uv pip install 'rlinf @ git+https://github.com/RLinf/RLinf.git@ce1128578c8beaeb17f46dff9e77c2ddeeceab52'
+uv run --no-sync python examples/recipes/rl_libraries/rlinf_env.py -c -b 4 -s 5
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+export RLINF_EXT_MODULE=examples.recipes.rl_libraries.rlinf_env
+uv run --no-sync python -c 'from rlinf.envs import EnvRegistry; assert EnvRegistry.get("eden").batched'
+```
+
+The script rolls out an untrained MLP. For training, use RLinf's embodied runner. Set the following
+fields on each train or evaluation environment and configure the MLP for the selected task. Reacher
+uses 25 state features, six actions and one action per control step (`num_action_chunks: 1`).
+
+```yaml
+env_type: eden
+seed: 23
+total_num_envs: 32
+auto_reset: true
+ignore_terminations: false
+use_rel_reward: false
+use_fixed_reset_state_ids: false
+enable_offload: false
+max_episode_steps: 900
+video_cfg:
+  save_video: false
+init_params:
+  task: reacher
+  clip_actions: 1.0
+```
+
+`init_params.modifiers` passes keyword arguments to `TASK_REGISTRY.build`. Set `init_params.cpu: true`
+for CPU simulation. Eden owns the time limit. Match `max_episode_steps` to the task after applying
+modifiers. Use `is_eval: true` for evaluation.
+
+The extension exposes the flat `policy` group as `states`. It forwards Eden's rewards unchanged.
+An action chunk stops after one action so it cannot cross a reset. A time limit alone bootstraps
+from `final_observation["states"]`. A simultaneous failure is terminal. Episode returns and lengths
+are in `final_info["episode"]`. A positive reward alone does not establish task success.
 
 ## What these entry points do not do
 

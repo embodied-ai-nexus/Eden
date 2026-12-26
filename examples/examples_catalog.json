@@ -2015,6 +2015,23 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/rl_libraries/rlinf_env",
+    "path": "examples/recipes/rl_libraries/rlinf_env.py",
+    "tier": "recipe",
+    "purpose": "RLinf extension for state-based control of registered Eden tasks.",
+    "capabilities": [
+      "rl.rlinf",
+      "rl.gymnasium",
+      "task.reaching",
+      "robot.yam"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/rl_libraries/rlinf_env.py -c",
+    "optional_deps": [
+      "rlinf"
+    ]
+  },
+  {
     "key": "recipes/rl_libraries/sb3_ppo",
     "path": "examples/recipes/rl_libraries/sb3_ppo.py",
     "tier": "recipe",
