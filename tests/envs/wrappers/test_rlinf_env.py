@@ -17,11 +17,15 @@ def test_rlinf_auto_reset_and_timeout_bootstrap(registered_pendulum, monkeypatch
     assert manifest.batched
     assert not rlinf.EnvRegistry.get_config_policy("eden").supports_offload
     cfg = {"auto_reset": True, "init_params": {"task": registered_pendulum, "cpu": True}}
-    env = manifest.resolve_env_cls(cfg)(cfg=cfg, num_envs=2, seed_offset=1)
+    factory = manifest.resolve_env_cls(cfg)
+    with pytest.raises(ValueError, match="precision"):
+        factory(cfg={**cfg, "init_params": {**cfg["init_params"], "precision": "16"}}, num_envs=2)
+    env = factory(cfg=cfg, num_envs=2, seed_offset=1)
     try:
         assert isinstance(env, rlinf.VectorEnv)
         obs, _ = env.reset()
         assert obs["states"].shape == (2, 2)
+        assert obs["states"].dtype == torch.float32
         with pytest.raises(ValueError, match="num_action_chunks=1"):
             env.chunk_step(torch.ones(2, 2, 1))
 
@@ -32,6 +36,8 @@ def test_rlinf_auto_reset_and_timeout_bootstrap(registered_pendulum, monkeypatch
         with ending(task, [True, False]):
             observations, rewards, terminated, truncated, infos = env.chunk_step(actions)
         assert rewards.shape == (2, 1)
+        assert rewards.dtype == observations[0]["states"].dtype == torch.float32
+        assert infos[0]["final_observation"]["states"].dtype == torch.float32
         assert terminated.tolist() == [[True], [False]]
         assert truncated.tolist() == [[False], [True]]
         assert observations[0]["states"].abs().sum() == 0

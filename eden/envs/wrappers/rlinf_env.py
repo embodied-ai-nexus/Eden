@@ -68,7 +68,12 @@ class RlinfVecEnvWrapper(VecEnvMixin, VectorEnv):
         if env_ids is not None or options:
             raise ValueError("Eden resets individual environments automatically. Use reset(seed=...) for a full reset.")
         obs, log = self._reset_env(seed)
-        return {"states": obs["policy"]}, {"log": log}
+        return self._states(obs), {"log": log}
+
+    @staticmethod
+    def _states(obs):
+        # RLinf's state policy runs in float32 even for a double-precision physics worker.
+        return {"states": obs["policy"].float()}
 
     def prepare_actions(self, raw_chunk_actions: Any, context: ActionContext) -> Any:
         """Preserve device tensors. VecEnvMixin handles dtype, device and clipping."""
@@ -83,12 +88,12 @@ class RlinfVecEnvWrapper(VecEnvMixin, VectorEnv):
         obs, reward, terminated, truncated, info = self._step_env(actions)
         episode = info["episode"]
         final = {
-            "final_observation": {"states": info["final_obs"]["policy"]},
+            "final_observation": self._states(info["final_obs"]),
             "_final_observation": info["_final_obs"],
             "final_info": {"episode": {"return": episode["r"], "episode_len": episode["l"]}},
             "_final_info": info["_episode"],
         }
-        return {"states": obs["policy"]}, reward, terminated, time_outs(terminated, truncated), final
+        return self._states(obs), reward.float(), terminated, time_outs(terminated, truncated), final
 
     def close(self) -> None:
         self._close_env()
@@ -101,14 +106,20 @@ def make_vec_env(cfg: Mapping[str, Any], num_envs: int, seed_offset: int = 0) ->
     if num_envs < 1:
         raise ValueError("num_envs must be positive.")
 
-    import genesis as gs
-
     import eden as en
+    import genesis as gs
+    import torch
+
     from eden.tasks import TASK_REGISTRY
 
     params = cfg["init_params"]
+    precision = str(params.get("precision", "32"))
+    if precision not in ("32", "64"):
+        raise ValueError(f"Expected init_params.precision '32' or '64', got {precision!r}.")
     if not getattr(gs, "_initialized", False):
-        en.init(backend=gs.cpu if params.get("cpu", False) else gs.gpu)
+        en.init(backend=gs.cpu if params.get("cpu", False) else gs.gpu, precision=precision)
+    elif "precision" in params and gs.tc_float != (torch.float64 if precision == "64" else torch.float32):
+        raise ValueError(f"Genesis already uses {gs.tc_float}. Start a fresh worker for precision={precision}.")
     task = TASK_REGISTRY.build(params["task"], **params.get("modifiers", {}))
     task.env_options.num_envs = num_envs
     return RlinfVecEnvWrapper.from_config(

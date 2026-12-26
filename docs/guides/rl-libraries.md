@@ -234,7 +234,8 @@ init_params:
 ```
 
 `init_params.modifiers` passes keyword arguments to `TASK_REGISTRY.build`. Set `init_params.cpu: true`
-for CPU simulation. Eden owns the time limit. Match `max_episode_steps` to the task after applying
+for CPU simulation. Set `init_params.precision: "64"` for tasks requiring double-precision physics.
+The default for a new worker is `"32"`. A running worker cannot switch Genesis precision. Eden owns the time limit. Match `max_episode_steps` to the task after applying
 modifiers. Use `is_eval: true` for evaluation.
 
 The extension exposes the flat `policy` group as `states`. It forwards Eden's rewards unchanged.
