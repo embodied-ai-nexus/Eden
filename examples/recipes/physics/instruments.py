@@ -69,7 +69,7 @@ def strings(case, path, smoke):
     if path:
         with np.load(path) as trace:
             if not np.allclose(trace["length"], length):
-                raise ValueError("Use the eight-string harp trace from vibration.py.")
+                raise ValueError("Expected an eight-string harp trace whose string lengths match the instrument.")
             force = trace["force"][:, :, 1]
             shape = trace["displacement"][:-1:10]
     else:
@@ -80,7 +80,7 @@ def strings(case, path, smoke):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--case", choices=("drum", "harp", "guitar"), default="drum", help="Instrument to simulate")
-    parser.add_argument("--input", type=Path, help="Optional eight-string vibration.py recording for the harp")
+    parser.add_argument("--input", type=Path, help="Optional eight-string harp trace NPZ")
     parser.add_argument(
         "-o", "--output-dir", type=Path, default=Path("renders/instruments"), help="Asset and recording directory"
     )

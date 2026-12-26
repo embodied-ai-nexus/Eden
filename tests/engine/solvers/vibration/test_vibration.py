@@ -1,15 +1,98 @@
 """Physical and signal checks for the independently stepped vibration solver."""
 
 import wave
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pytest
 import torch
 
 from eden.engine.solvers.vibration import SAMPLE_RATE, LinkTip, String, VibrationSolver, render_bridge, write_wav
-from examples.recipes.physics.vibration import ARM, BLOCK, simulate
+
+BLOCK = 96
+DT = BLOCK / SAMPLE_RATE
+RADIUS = 0.009
+ARM = 0.058
+HARP = {"G3": 196.0, "A3": 220.0, "C4": 261.63, "D4": 293.66, "E4": 329.63, "G4": 392.0, "A4": 440.0, "C5": 523.25}
+SPACING = 0.042
+BEAT = 0.5
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA backend")
+
+
+def _simulate_pick(case, steps, device, notes=None):
+    """Drive a native Genesis free sphere or hinged finger across a string bank."""
+    import genesis as gs
+
+    x, z = 0.14, 0.0055
+    strings = (
+        [String(220)]
+        if case != "harp"
+        else [String(f, (0, i * SPACING, 0), length=0.76 * (196 / f) ** 0.75) for i, f in enumerate(HARP.values())]
+    )
+    if case == "pick":
+        body = (
+            f'<body name="pick" pos="{x} -0.04 {z}"><freejoint/><geom type="sphere" size="{RADIUS}" mass=".02"/></body>'
+        )
+    else:
+        body = (
+            f'<body name="carriage" pos="{x} 0 {z + ARM}"><joint type="slide" axis="0 1 0"/>'
+            '<geom type="box" size=".016 .016 .01" mass=".1"/><body name="pick"><joint type="hinge" axis="1 0 0"/>'
+            f'<geom type="capsule" fromto="0 0 0 0 0 {-ARM}" size=".004" mass=".01"/>'
+            f'<geom type="sphere" pos="0 0 {-ARM}" size="{RADIUS}" mass=".01"/></body></body>'
+        )
+    solver = VibrationSolver(strings, device=device)
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, gravity=(0.0, 0.0, 0.0)), show_viewer=False)
+    scene.options.profiling.show_FPS = False
+    try:
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "pick.xml"
+            path.write_text(f"<mujoco><worldbody>{body}</worldbody></mujoco>")
+            driver = scene.add_entity(gs.morphs.MJCF(file=str(path), default_armature=0.0))
+            scene.build(n_envs=1)
+        tip = LinkTip(driver.get_link("pick"), RADIUS, (0.0, 0.0, -ARM if case == "harp" else 0.0))
+        forces, centers, pivots = [], [], []
+        for i in range(steps + 1):
+            t = i * DT
+            if case == "pick":
+                qpos = [
+                    [
+                        x,
+                        float(np.interp(t, [0, 0.25, 0.5, 1.35, 1.56], [-0.04, -0.04, 0.04, 0.04, -0.04])),
+                        z,
+                        1,
+                        0,
+                        0,
+                        0,
+                    ]
+                ]
+            elif notes:
+                beat = min(int(t / BEAT), len(notes) - 1)
+                phase = t - BEAT * beat
+                target = tuple(HARP).index(notes[beat]) * SPACING
+                prev = tuple(HARP).index(notes[beat - 1]) * SPACING + 0.016 if beat else -0.04
+                y = np.interp(phase, [0, 0.18, 0.26, 0.41], [prev, target - 0.016, target - 0.016, target + 0.016])
+                angle = np.interp(phase, [0, 0.18, 0.26, 0.41, 0.5], [0.8, 0.8, 0, 0, 0.8])
+                qpos = [[y - ARM * np.sin(angle), angle]]
+            else:
+                y = np.interp(t, [0, 0.15, 2.25], [-0.04, -0.04, 0.334])
+                qpos = [[y, 0.0]]
+            driver.set_qpos(torch.tensor(qpos, device=gs.device, dtype=gs.tc_float), zero_velocity=True)
+            if i:
+                scene.step()
+            current = tip.center()
+            centers.append(current[0])
+            pivots.append(tip.link.get_pos(relative=True)[0])
+            if i:
+                forces.append(solver.advance(BLOCK, start=centers[-2][None], end=current, radius=tip.radius)[0])
+        return {
+            "force": torch.stack(forces).cpu().numpy().reshape(-1, len(strings), 2),
+            "tip": torch.stack(centers).cpu().numpy(),
+            "pivot": torch.stack(pivots).cpu().numpy(),
+        }
+    finally:
+        scene.destroy()
 
 
 @pytest.mark.parametrize("kwargs", [{"pitch": 0}, {"linear_density": -1}, {"rigidity": float("nan")}, {"loss": -1}])
@@ -196,7 +279,7 @@ def test_stereo_and_pcm(tmp_path):
 @cuda
 @pytest.mark.parametrize("case", ["pick", "harp"])
 def test_genesis_pick(case):
-    data = simulate(case, 300, "cuda")
+    data = _simulate_pick(case, 300, "cuda")
     assert data["tip"][:, 1].min() < -0.03 and data["tip"][:, 1].max() > 0.01
     assert not data["force"][: BLOCK * 50].any()
     assert abs(data["force"][:, 0]).max() > 0.01
@@ -207,7 +290,7 @@ def test_genesis_pick(case):
 
 @cuda
 def test_selected_notes_only():
-    data = simulate("harp", 500, "cuda", ["E4", "A3"])
+    data = _simulate_pick("harp", 500, "cuda", ["E4", "A3"])
     peaks = np.abs(data["force"]).max(axis=2)
     np.testing.assert_array_equal(np.flatnonzero(peaks.max(0) > 0.001), [1, 4])
     assert np.argmax(peaks[:, 4] > 0.001) < SAMPLE_RATE // 2 < np.argmax(peaks[:, 1] > 0.001)

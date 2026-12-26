@@ -13,10 +13,9 @@ uv run python examples/recipes/physics/instruments.py --case harp --video
 ```
 
 These examples generate original instrument geometry locally. They run on CPU, including the
-string solver. For the articulated harp performance, append
-`--input renders/vibration/vibration_harp.npz` to the harp command (recorded with
-`examples/recipes/physics/vibration.py --case harp -r`). With no input the string
-instruments play a sequence of individual releases. The six guitar strings use standard open
+string solver. With no `--input` trace the string instruments play a sequence of individual
+releases (pass `--input path/to/trace.npz` with `--case harp` to replay a pre-recorded
+eight-string bridge-force trace). The six guitar strings use standard open
 tuning. Each independent response is shifted in time before driving the shared board.
 
 Open the animated GLB under `renders/instruments` in a viewer supporting morph targets.

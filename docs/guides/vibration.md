@@ -2,57 +2,19 @@
 
 Pluck a string with a Genesis link and hear the force at its fixed end.
 The audio comes from two transverse components of the string tension.
-Prescribed joint positions determine where the finger moves. There is no note trigger,
-synthesizer or sample library.
+There is no note trigger, synthesizer or sample library.
 
-## Play the examples
-
-Run on Linux with CUDA and Triton (included with the Linux CUDA build of
-PyTorch). MP4 export needs FFmpeg with libx264 and AAC. The CPU reference
-is much slower, so start with a few milliseconds if using `--cpu`.
-
-```bash
-uv run python examples/recipes/physics/vibration.py --case all --video
-uv run python examples/recipes/physics/vibration.py --case harp --notes C4 G4 E4 A4 G4 E4 D4 C4 --video -o renders/melody
-uv run python examples/recipes/physics/vibration.py --case release --cpu --steps 5
-```
-
-| Case | What to look and listen for |
-| --- | --- |
-| `release` | A triangular initial displacement rings down at A3 (220 Hz). |
-| `pick` | A sphere on a prescribed free joint crosses the string in both directions. Sound starts when a wave reaches the anchor. |
-| `harp` | A carriage slides along the bank. Its hinged finger sweeps, lifts clear of the strings and returns for shorter runs. |
-
-The harp accepts G3, A3, C4, D4, E4, G4, A4 and C5. With `--notes` each
-half-second beat moves the raised finger to a new position, lowers it,
-sweeps the target string and raises it again. Repeated notes encounter the
-string in its current moving state.
-
-Use `--record` on a compute node and copy the NPZ to a machine with FFmpeg.
-Replace `--record` with `--replay` and give the same case and directory
-(default `renders/vibration`). Replay needs only the recording, including
-for a custom melody. Use a new directory to keep multiple harp takes.
-
-Each recording has the following arrays in SI units.
-
-| Key | Layout |
-| --- | --- |
-| `force` | 48 kHz × string × (Y, Z), in newtons |
-| `displacement` | 500 Hz, including the initial state, × string × (Y, Z) × node |
-| `tip`, `pivot` | 500 Hz world XYZ, empty for the release case |
-| `origin`, `length`, `pitch` | Left anchor, speaking length and nominal frequency per string |
-
-The videos replay real time at 50 fps. They show sampled shapes with
-exaggerated vertical motion and short trails. The 30 ms bridge-force meter
-uses both components. Use the audio-rate force for pitch analysis because
-both the saved geometry and the video can alias fast motion.
+For runnable 3D examples combining strings, soundboards and native Genesis rigid bodies, see
+[Vibrating asset regions on Genesis links](vibration-regions.md) (`examples/recipes/physics/vibrating_asset.py`)
+and [3D instruments, soundboards and cavities](resonance.md) (`examples/recipes/physics/instruments.py`).
 
 ## Drive a string bank from a scene
 
-Construct the bank after building the scene. The following example assumes
-one environment and a 2 ms step. The tip offset is in the authored link frame
-(`relative=True`). For a different step size, choose an integer number of
-samples per step so the audio clock stays aligned.
+Run on Linux with CUDA and Triton (included with the Linux CUDA build of PyTorch); a slower
+PyTorch CPU reference is also available for testing. Construct the bank after building the scene.
+The following example assumes one environment and a 2 ms step. The tip offset is in the authored
+link frame (`relative=True`). For a different step size, choose an integer number of samples per
+step so the audio clock stays aligned.
 
 ```python
 from eden.engine.solvers.vibration import LinkTip, String, VibrationSolver
