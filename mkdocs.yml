@@ -173,6 +173,9 @@ nav:
           - Open Air Boundaries and Flow Sources: guides/aero-open-flow.md
           - Rigid Bodies in Air: guides/aero-rigid.md
           - Shells and Robots in Air: guides/aero-mixed.md
+          - Vibrating Strings and Bridge Audio: guides/vibration.md
+          - Vibrating Asset Regions on Genesis Links: guides/vibration-regions.md
+          - 3D Instruments and Acoustic Cavities: guides/resonance.md
           - Sensors and Rendering: guides/sensors-and-rendering.md
           - Engine Add-ons: guides/engine-addons.md
       - Motion and Data:

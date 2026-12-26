@@ -15,9 +15,11 @@ The package is a plain home, not a framework. There is no registry and nothing t
   hardcoded list, so a solver here ships a ``hosting`` module that appends it to one scene's simulator and binds,
   on that scene's instances only, what upstream names solver by solver (entity dispatch, rendering, reset). A
   scene that never installs it runs the upstream code.
-- **Couplers, constraint solvers** are not hosted here: they change a solver every scene uses, which cannot be
-  done without replacing Genesis code for every scene in the process. Pin a Genesis fork that carries it and wrap
-  it in ``eden.entities`` / ``eden.options`` instead, or push it upstream.
+- **Couplers** (:mod:`eden.engine.couplers`) hold explicitly stepped couplers called beside ``scene.step()`` (such as
+  :class:`eden.engine.couplers.AcousticCoupler` bridging vibrating 3D patches with native Genesis rigid links).
+  ``Simulator.coupler`` replacements and constraint-solver flavors that replace Genesis code for every scene in the
+  process are not hosted here — pin a Genesis fork and wrap it in ``eden.entities`` / ``eden.options`` instead, or push
+  it upstream.
 
 Rules for a component in this package, each learned the hard way (``docs/guides/engine-addons.md``):
 
