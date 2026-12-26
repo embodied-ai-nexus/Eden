@@ -9,7 +9,7 @@ env (for CleanRL or a loop of your own), stable-baselines3, skrl and RLinf, and 
 | CleanRL, or any loop of your own | `gym.make_vec("Eden/<task>", num_envs=N)` or `GymnasiumVecEnvWrapper` (a gymnasium `VectorEnv` of torch tensors) | core |
 | stable-baselines3 | `Sb3VecEnvWrapper` (numpy, one observation group) | `pip install 'eden-world[sb3]'` |
 | skrl | `SkrlVecEnvWrapper` (torch, optional critic state) | `pip install 'eden-world[skrl]'` |
-| RLinf | `RLINF_EXT_MODULE=examples.recipes.rl_libraries.rlinf_env` | [Source install](#rlinf) |
+| RLinf | `RlinfVecEnvWrapper` or `RLINF_EXT_MODULE=eden.envs.wrappers.rlinf_env` | [Source install](#rlinf) |
 
 In a checkout, install the extras with `uv sync --inexact --extra sb3` or `uv sync --inexact --extra skrl`.
 
@@ -191,25 +191,30 @@ CleanRL is a set of single-file algorithms, not a library, so there is nothing t
 
 ## RLinf
 
-The [RLinf extension](../../examples/recipes/rl_libraries/rlinf_env.py) registers one batched environment
-called `eden`. Each RLinf environment worker builds a registered Eden task in its own process. The
-extension uses `GymnasiumVecEnvWrapper` for clipping, episode statistics and same-step resets.
+The [RLinf wrapper](../../eden/envs/wrappers/rlinf_env.py) exposes one Eden scene per worker.
+Like the SB3 and skrl wrappers it uses `VecEnvMixin` for clipping, episode statistics and same-step
+resets. Use `RlinfVecEnvWrapper.from_config(cfg)` with an Eden task config in a local loop, as in
+the [Reacher example](../../examples/recipes/rl_libraries/rlinf_env.py).
 
-Use an Eden checkout and the RLinf source revision below. It provides the public `VectorEnv` registry
-that RLinf 0.3.0 lacks. Keep the checkout on the Python path of both the launcher and the workers.
+The RLinf revision pinned in the `rlinf-git` group provides the public `VectorEnv` registry.
+From an Eden checkout, install the group and try the example with an untrained MLP.
 
 ```bash
-# From the Eden repository root in an environment with Eden installed
-uv pip install 'rlinf @ git+https://github.com/RLinf/RLinf.git@ce1128578c8beaeb17f46dff9e77c2ddeeceab52'
+uv sync --inexact --extra rlinf --group rlinf-git
 uv run --no-sync python examples/recipes/rl_libraries/rlinf_env.py -c -b 4 -s 5
-export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
-export RLINF_EXT_MODULE=examples.recipes.rl_libraries.rlinf_env
+```
+
+For RLinf's embodied runner, set the extension module in the launcher and workers. RLinf can
+import it from the installed Eden package without the example files.
+
+```bash
+export RLINF_EXT_MODULE=eden.envs.wrappers.rlinf_env
 uv run --no-sync python -c 'from rlinf.envs import EnvRegistry; assert EnvRegistry.get("eden").batched'
 ```
 
-The script rolls out an untrained MLP. For training, use RLinf's embodied runner. Set the following
-fields on each train or evaluation environment and configure the MLP for the selected task. Reacher
-uses 25 state features, six actions and one action per control step (`num_action_chunks: 1`).
+Set the following fields on each train or evaluation environment and configure the MLP for the
+selected task. Reacher uses 25 state features, six actions and one action per control step
+(`num_action_chunks: 1`).
 
 ```yaml
 env_type: eden
@@ -246,9 +251,9 @@ are in `final_info["episode"]`. A positive reward alone does not establish task 
 
 ## Adding another library
 
-All five wrappers (rsl_rl, rl_games, gymnasium, SB3, skrl) live in `eden/envs/wrappers/` and share
+All six wrappers (rsl_rl, rl_games, gymnasium, RLinf, SB3, skrl) live in `eden/envs/wrappers/` and share
 `core.py`'s `EnvWrapperMixin`: the build and env ownership, the action clamp and space, the observation spaces and the
-split of `terminated` from timed-out envs. The gymnasium, SB3 and skrl wrappers add `VecEnvMixin`
+split of `terminated` from timed-out envs. The gymnasium, RLinf, SB3 and skrl wrappers add `VecEnvMixin`
 (`vec_env_mixin.py`): final observations, episode statistics and the copies. To add a library:
 
 1. Mix `VecEnvMixin` in beside the library's base class: `class FooVecEnvWrapper(VecEnvMixin, FooVecEnv)`.

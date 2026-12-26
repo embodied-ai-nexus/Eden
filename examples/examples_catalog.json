@@ -2018,10 +2018,9 @@
     "key": "recipes/rl_libraries/rlinf_env",
     "path": "examples/recipes/rl_libraries/rlinf_env.py",
     "tier": "recipe",
-    "purpose": "RLinf extension for state-based control of registered Eden tasks.",
+    "purpose": "Roll out an untrained RLinf MLP on Eden's Reacher task.",
     "capabilities": [
       "rl.rlinf",
-      "rl.gymnasium",
       "task.reaching",
       "robot.yam"
     ],
