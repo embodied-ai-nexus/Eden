@@ -134,18 +134,22 @@ def mesh_plate(interior, rim, *, rigidity, areal_density, hole=None):
     from shapely import Polygon, contains_xy
 
     _positive(rigidity=rigidity, areal_density=areal_density)
+    pts = np.asarray(interior, dtype=float)
+    pts = pts.reshape(0, 2) if pts.size == 0 else pts
+    if pts.ndim != 2 or pts.shape[1] != 2:
+        raise ValueError(f"Expected interior points of shape (count, 2), got {pts.shape}.")
     inner = [] if hole is None else [hole]
     polygon = Polygon(rim, inner)
     if not polygon.is_valid or not polygon.area:
         raise ValueError("Provide a simple rim enclosing the optional hole.")
-    mesh = Delaunay(np.vstack([interior, *inner, rim]))
+    mesh = Delaunay(np.vstack([pts, *inner, rim]))
     center = mesh.points[mesh.simplices].mean(1)
     active = contains_xy(polygon, *center.T)
     faces = mesh.simplices[active]
     edges, counts = np.unique(
         np.sort(np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1), axis=0, return_counts=True
     )
-    start = len(interior)
+    start = len(pts)
     boundary = []
     for loop in [*inner, rim]:
         idx = np.arange(start, start + len(loop))
@@ -179,8 +183,8 @@ def _triangles(mesh, free, scale, areal_density, *, active=None, bending=False):
 
     def basis(xy):
         cell = mesh.find_simplex(xy)
-        # A vertex on the hole can be assigned to either adjacent triangle.
-        for i in np.flatnonzero((cell >= 0) & ~active[cell]):
+        # A vertex on the hole or outer boundary can be assigned to an inactive/outside simplex due to rounding.
+        for i in np.flatnonzero((cell < 0) | ~active[np.maximum(cell, 0)]):
             for candidate in np.flatnonzero(active):
                 uv = mesh.transform[candidate, :2] @ (xy[i] - mesh.transform[candidate, 2])
                 if uv.min() >= -1e-10 and uv.sum() <= 1 + 1e-10:

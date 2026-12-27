@@ -30,6 +30,7 @@ def frames(path, asset, patch, data, radius):
     envelope = np.maximum.reduceat(sound, bins[:-1]) / sound_peak if sound_peak > 1e-8 else np.zeros(1690)
     sphere = tm.creation.icosphere(subdivisions=3, radius=radius)
     parts = {k: m for k, m in asset.parts.items() if k != "stick"}
+    deformed_part = parts[patch.name].copy()
     colors = []
     vertices = []
     faces = []
@@ -83,9 +84,8 @@ def frames(path, asset, patch, data, radius):
         warm = np.where(u[:, None] > 0, [255, 114, 51], [27, 222, 226])
         weight = abs(u[:, None] / peak) ** 0.42
         color[span][active] = base[span][active] * (1 - weight[mixed]) + warm[mixed] * weight[mixed]
-        part = parts[patch.name]
-        part.vertices = pos[span].copy()
-        normals[span] = part.vertex_normals
+        deformed_part.vertices = pos[span].copy()
+        normals[span] = deformed_part.vertex_normals
         world = pos @ pose[:, :3].T + pose[:, 3]
         canvas = bg.copy()
         depth = np.full(canvas.shape[:2], -np.inf)

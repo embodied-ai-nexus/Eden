@@ -58,7 +58,7 @@ def plucks(pitch, length, smoke):
     return force, shape
 
 
-def strings(case, path, smoke):
+def strings(case, smoke):
     if case == "guitar":
         pitch = np.array([82.41, 110.0, 146.83, 196.0, 246.94, 329.63])
         scene, modes, points, length, z = assets.guitar()
@@ -66,34 +66,22 @@ def strings(case, path, smoke):
         pitch = np.array([196.0, 220.0, 261.63, 293.66, 329.63, 392.0, 440.0, 523.25])
         scene, modes, points, length, z = assets.harp(0.76 * (196 / pitch) ** 0.75)
     assets.strings(scene, points, length, z)
-    if path:
-        with np.load(path) as trace:
-            if not np.allclose(trace["length"], length):
-                raise ValueError("Expected an eight-string harp trace whose string lengths match the instrument.")
-            force = trace["force"][:, :, 1]
-            shape = trace["displacement"][:-1:10]
-    else:
-        force, shape = plucks(pitch, length, smoke)
+    force, shape = plucks(pitch, length, smoke)
     return scene, modes, {"points": points, "force": force, "shape": shape}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--case", choices=("drum", "harp", "guitar"), default="drum", help="Instrument to simulate")
-    parser.add_argument("--input", type=Path, help="Optional eight-string harp trace NPZ")
     parser.add_argument(
         "-o", "--output-dir", type=Path, default=Path("renders/instruments"), help="Asset and recording directory"
     )
     parser.add_argument("-r", "--record", action="store_true", help="Save GLB, WAV and motion traces")
     parser.add_argument("--video", action="store_true", help="Record and render an MP4 with FFmpeg")
     args = parser.parse_args()
-    if args.input and args.case != "harp":
-        parser.error("--input requires --case harp")
     if args.video and not shutil.which("ffmpeg"):
         parser.error("Install FFmpeg for --video.")
-    scene, modes, data = (
-        percussion(en.is_smoke()) if args.case == "drum" else strings(args.case, args.input, en.is_smoke())
-    )
+    scene, modes, data = percussion(en.is_smoke()) if args.case == "drum" else strings(args.case, en.is_smoke())
     result = render_body(modes, data["points"], data["force"])
     print(args.case, modes.frequency[:5], abs(result.stereo).max())
     if args.record or args.video:

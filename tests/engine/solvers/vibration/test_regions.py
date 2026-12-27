@@ -101,3 +101,32 @@ def test_projection_and_audio_delay(tmp_path):
     sound = p.listen(impulse)
     assert not sound[:80].any() and abs(sound).max() > 0
     np.testing.assert_allclose(p.listen(-impulse), -sound)
+    assert p.listen(np.zeros((0, len(w)))).shape == (0, 2)
+
+
+def test_disconnected_components_materials_and_deform_validation(tmp_path):
+    """Multi-component unpinned patches budget zero modes; empty/unassigned materials and deform shapes are guarded."""
+    from trimesh.visual.material import MultiMaterial
+
+    s1 = tm.creation.icosphere(subdivisions=1)
+    s2 = tm.creation.icosphere(subdivisions=1).apply_translation([5.0, 0.0, 0.0])
+    both = tm.util.concatenate([s1, s2])
+    path = tmp_path / "two_spheres.glb"
+    tm.Scene(both).export(str(path))
+    asset = Asset(path)
+    (one_mode,) = asset.select(Region(tension=100.0, count=1))
+    assert len(one_mode.frequency) == 1 and one_mode.frequency[0] > 0
+    (six_modes,) = asset.select(Region(tension=100.0, count=6))
+    assert len(six_modes.frequency) == 6
+    with pytest.raises(ValueError, match="shape"):
+        six_modes.deform(np.zeros((10, 3)), np.zeros(6))
+
+    # Empty MultiMaterial and -1 unassigned face_materials must not raise IndexError or wrap around.
+    part = asset.parts[next(iter(asset.parts))]
+    part.visual = TextureVisuals(material=MultiMaterial([]))
+    with pytest.raises(ValueError, match="No triangles"):
+        asset.select(Region(material="Brass", tension=100.0))
+    part.visual = TextureVisuals(material=MultiMaterial([PBRMaterial(name="Wood"), PBRMaterial(name="Brass")]))
+    part.visual.face_materials = np.full(len(part.faces), -1, dtype=int)
+    with pytest.raises(ValueError, match="No triangles"):
+        asset.select(Region(material="Brass", tension=100.0))

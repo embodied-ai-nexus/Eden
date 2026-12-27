@@ -57,7 +57,7 @@ def test_invalid_strike_and_cavity():
 def test_plate_soundhole_and_clamped_rim():
     rim = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
     hole = 0.25 * rim
-    plate = mesh_plate(np.empty((0, 2)), rim, rigidity=2.0, areal_density=1.0, hole=hole)
+    plate = mesh_plate([], rim, rigidity=2.0, areal_density=1.0, hole=hole)
     assert plate.weights.sum() == pytest.approx(3.75)
     np.testing.assert_allclose(plate.at(rim), 0, atol=1e-10)
     np.testing.assert_allclose(plate.at(hole), np.eye(4), atol=1e-10)

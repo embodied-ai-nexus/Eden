@@ -431,7 +431,6 @@ allowed-unresolved-imports = [
   "televuer.**",
   "tensorboard.compat.proto.summary_pb2.Summary",
   "threadpoolctl.**",
-  "triton.**",
   "unitree_sdk2py.**",
   "viser.**",
   "warp.**",
@@ -481,6 +480,7 @@ include = [
   "eden/engine/sensors/contact_audio.py",
   "eden/engine/solvers/aero/_kernels.py",
   "eden/engine/solvers/mochi/**",
+  "eden/engine/solvers/vibration/_kernels.py",
   "eden/entities/support_mixin.py",
   "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"
 ]

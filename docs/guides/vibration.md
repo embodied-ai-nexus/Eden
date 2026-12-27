@@ -10,8 +10,10 @@ and [3D instruments, soundboards and cavities](resonance.md) (`examples/recipes/
 
 ## Drive a string bank from a scene
 
-Run on Linux with CUDA and Triton (included with the Linux CUDA build of PyTorch); a slower
-PyTorch CPU reference is also available for testing. Construct the bank after building the scene.
+The solver accelerates string integration with Quadrants (`@qd.kernel`) on both CUDA and CPU
+(reusing the Quadrants runtime initialized by `eden.init()` / `genesis.init()`, with no Triton
+dependency) and falls back cleanly to a pure-PyTorch reference path when Quadrants is not active
+on the solver's device. Construct the bank after building the scene.
 The following example assumes one environment and a 2 ms step. The tip offset is in the authored
 link frame (`relative=True`). For a different step size, choose an integer number of samples per
 step so the audio clock stays aligned.
@@ -75,8 +77,9 @@ the highest discrete bending and tension frequencies and contact spring.
 Increase `oversample` if the step is too large. Higher bending stiffness
 can move partials away from integer multiples of the nominal pitch.
 
-A CUDA program advances one string in one environment. The spherical tip's
-centre moves linearly between successive poses. Contact uses a unilateral
+On GPU, one warp per string holds the string state in on-chip shared memory across all audio
+substeps; on CPU, one LLVM-compiled thread per string runs across environments and strings. The
+spherical tip's centre moves linearly between successive poses. Contact uses a unilateral
 distributed spring (`stiffness` in N/m², `damping` in N·s/m² per metre of string
 length so forces stay independent of `intervals`) and semi-implicit regularized
 Coulomb friction at nodes to avoid stick-slip chatter. On CUDA, `advance` skips
@@ -90,5 +93,3 @@ microphone radiation are outside this model.
 
 The design follows the separation between vibration and acoustic rendering
 in [STRING's harp example](https://github.com/ExcitedButter/String/blob/ed8d6f8c0fc610da7dc59f6700e1335e4e1eefd9/String_World/FEM/README.md#playing-the-harp).
-The demonstration uses a procedural eight-string layout and spherical
-contact, with no imported instrument assets.

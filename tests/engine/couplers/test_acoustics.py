@@ -86,6 +86,67 @@ def test_sphere_ignores_open_boundary_overhang(tmp_path):
         scene.destroy()
 
 
+def test_coupler_back_side_nonparallel_contacts_and_validation(tmp_path):
+    """Verify back-side rejection, None-contact safety, n_envs=0 coupling, and constructor checks."""
+    import genesis as gs
+
+    glb = tmp_path / "plate.glb"
+    make_asset("plate", glb)
+    _, patch = load("plate", glb)
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=1 / 2000, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False
+    )
+    scene.options.profiling.show_FPS = False
+    try:
+        xml = tmp_path / "panel.xml"
+        xml.write_text(
+            '<mujoco><worldbody><body name="panel"><geom type="box" pos="0 0 -0.015" size=".21 .135 .015" mass="1"/>'
+            "</body></worldbody></mujoco>"
+        )
+        body = scene.add_entity(gs.morphs.MJCF(file=str(xml), default_armature=0.0))
+        # Sphere placed behind the resting plate (z = -0.010, plate top at z = 0 with +Z normal).
+        back_ball = scene.add_entity(
+            gs.morphs.Sphere(radius=0.017, pos=(0.0, 0.0, -0.010), contype=0, conaffinity=0),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        # Native colliding sphere starting just above the plate moving downward.
+        hit_ball = scene.add_entity(
+            gs.morphs.Sphere(radius=0.017, pos=(0.05, 0.0, 0.019), contype=1, conaffinity=1),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        with pytest.raises(RuntimeError, match="Build"):
+            AcousticCoupler(patch, body.links[0])
+        with pytest.raises(TypeError, match="Patch"):
+            AcousticCoupler("not-a-patch", body.links[0])  # type: ignore[arg-type]
+
+        scene.build(n_envs=0)
+        with pytest.raises(ValueError, match="environment"):
+            AcousticCoupler(patch, body.links[0], env=1)
+
+        coupler = AcousticCoupler(patch, body.links[0], damping=0.003)
+        # Before the first step, get_contacts() returns None; contacts() must step cleanly with zero drive.
+        pre = coupler.contacts(other=hit_ball)
+        assert not pre.force.any() and not pre.coordinates.any()
+
+        # Sphere behind the resting plate must be rejected (no suction through the patch).
+        back = coupler.sphere(back_ball.links[0], 0.017)
+        assert not back.force.any() and not back.coordinates.any()
+
+        # Drive hit_ball into the plate natively in a non-parallel (n_envs=0) scene and verify contacts().
+        vel = torch.zeros(6, device=gs.device, dtype=gs.tc_float)
+        vel[2] = -0.8
+        hit_ball.set_dofs_velocity(vel)
+        peak = 0.0
+        for _ in range(25):
+            scene.step()
+            blk = coupler.contacts(other=hit_ball)
+            peak = max(peak, float(np.abs(blk.force).max()))
+        assert peak > 0.1
+        assert np.abs(coupler.q).max() > 0.0
+    finally:
+        scene.destroy()
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Native Genesis GPU regression")
 @pytest.mark.parametrize("case", ["plate", "drum", "gong"])
 def test_native_impact_and_idle_environment(case, tmp_path):

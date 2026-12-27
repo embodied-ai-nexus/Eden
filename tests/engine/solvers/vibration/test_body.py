@@ -112,3 +112,6 @@ def test_modal_transition_held_force():
     for invalid in ([], [0], [-1], [np.nan], [np.inf]):
         with pytest.raises(ValueError, match="frequencies"):
             modal_transition(invalid, damping)
+    for bad_damping in (0.0, 1.0, -0.1, np.nan, True, [0.01, 0.02]):
+        with pytest.raises(ValueError, match="damping"):
+            modal_transition(frequencies, bad_damping)

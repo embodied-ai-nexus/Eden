@@ -1,9 +1,10 @@
 # Engine add-ons
 
-`eden/engine/` holds Genesis components that stock Genesis does not ship: the audio sensors and the MochiSolver.
-They are Genesis code (they subclass Genesis engine classes and run inside `scene.step()`), but they live in Eden so
-that Eden runs on the released Genesis pin. This page is for two readers: users of the audio sensors, and
-contributors adding a sensor or a solver. It also says which components cannot live here and where they go instead.
+`eden/engine/` holds Genesis components that stock Genesis does not ship: audio sensors, hosted or companion solvers
+(MochiSolver, AERO, vibration), and explicitly stepped couplers (`AcousticCoupler`).
+They live in Eden so that Eden runs on the released Genesis pin. This page is for two readers: users of the audio
+sensors, and contributors adding a sensor, solver, or coupler. It also says which components cannot live here and where
+they go instead.
 
 `eden/engine/` is a plain package, not a framework: there is no registry, and `import eden` never imports it. A
 sensor is installed by importing its module; a solver is installed on one scene at a time.

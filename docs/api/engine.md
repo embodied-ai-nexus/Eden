@@ -1,7 +1,7 @@
 # Engine
 
-`eden.engine` holds Genesis engine components that upstream Genesis does not ship: code that subclasses a Genesis
-engine class and runs inside `scene.step()`. It has two parts, the audio sensors and the MochiSolver. The
+`eden.engine` holds Genesis engine components that upstream Genesis does not ship: audio sensors, hosted solvers
+(`MochiSolver`, `AERO`, `vibration`), and explicitly stepped couplers (`AcousticCoupler`). The
 [engine addons guide](../guides/engine-addons.md) explains what belongs here and how each part plugs into stock
 Genesis; the [physics guide](../guides/physics.md) covers when to use Mochi.
 

@@ -141,8 +141,9 @@ def modal_transition(frequency, damping):
     frequency = np.asarray(frequency, dtype=float)
     if not frequency.size or not np.isfinite(frequency).all() or np.any(frequency <= 0):
         raise ValueError("Use finite, positive modal frequencies in Hz.")
-    if not 0 < damping < 1:
-        raise ValueError("Use a damping ratio between zero and one.")
+    if isinstance(damping, bool) or np.ndim(damping) != 0 or not np.isfinite(damping) or not 0 < float(damping) < 1:
+        raise ValueError("Use a scalar damping ratio between zero and one.")
+    damping = float(damping)
     w = 2 * np.pi * frequency
     wd = w * np.sqrt(1 - damping**2)
     decay = np.exp(-damping * w / SAMPLE_RATE)
@@ -150,10 +151,6 @@ def modal_transition(frequency, damping):
     b = decay * np.sin(wd / SAMPLE_RATE) / wd
     u = damping * w * b
     return a + u, b, -(w**2) * b, a - u, (1 - a - u) / w**2
-
-
-# Retain the original import path for existing couplers.
-_transition = modal_transition
 
 
 def render_body(modes: Modes, points, force, *, damping=0.009, microphones=((-0.16, 0.0, 0.7), (0.16, 0.0, 0.7))):

@@ -7,6 +7,8 @@ import numpy as np
 import trimesh as tm
 from scipy import sparse
 from scipy.linalg import eigh
+from scipy.signal import lfilter
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import eigsh
 from scipy.spatial import cKDTree
 
@@ -119,9 +121,17 @@ class Asset:
             if spec.material != "*":
                 material = getattr(part.visual, "material", None)
                 materials = getattr(material, "materials", [material])
-                matches = np.array([fnmatchcase(getattr(m, "name", "") or "", spec.material) for m in materials])
-                ids = getattr(part.visual, "face_materials", None)
-                selected &= matches[0] if ids is None else matches[np.asarray(ids)]
+                if not materials:
+                    selected[:] = False
+                else:
+                    matches = np.array([fnmatchcase(getattr(m, "name", "") or "", spec.material) for m in materials])
+                    ids = getattr(part.visual, "face_materials", None)
+                    if ids is None:
+                        selected &= matches[0]
+                    else:
+                        ids = np.asarray(ids)
+                        in_range = (ids >= 0) & (ids < len(matches))
+                        selected &= np.where(in_range, matches[np.clip(ids, 0, len(matches) - 1)], False)
             if spec.bounds is not None:
                 bounds = np.asarray(spec.bounds)
                 if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or (bounds[0] > bounds[1]).any():
@@ -139,6 +149,7 @@ class Patch:
 
     def __init__(self, name, part, selected, spec):
         self.name = name
+        self._source_vertex_count = len(part.vertices)
         self.face_ids = np.flatnonzero(selected)
         ids, local = np.unique(part.faces[selected].ravel(), return_inverse=True)
         # Weld coincident vertices across texture seams (tolerant to transform rounding)
@@ -179,8 +190,10 @@ class Patch:
         inv = 1 / np.sqrt(self.mass[free])
         b = sparse.diags(inv)
         reduced = b @ k[free][:, free] @ b
-        count = min(spec.count + 1, len(free))
-        if len(free) <= 256 or count == len(free):
+        # Budget one potential constant zero mode per connected component of the free subgraph.
+        n_comp, _ = connected_components(lap[free][:, free], directed=False)
+        count = min(spec.count + int(n_comp), len(free))
+        if len(free) <= 256 or count >= len(free) - 1:
             w2, v = eigh(reduced.toarray(), subset_by_index=(0, count - 1))
         else:
             w2, v = eigsh(reduced, k=count, sigma=-1.0, v0=np.random.default_rng(0).normal(size=len(free)))
@@ -192,7 +205,7 @@ class Patch:
         self.vectors[free] = inv[:, None] * v[:, keep]
 
     def _project(self, point):
-        """Return closest surface position, face normal, modal weights and whether the point lies on an open boundary."""
+        """Return closest position, face normal, smooth normal, modal weights and open-boundary flag."""
         near, _, face = self._proximity.on_surface(np.asarray(point, dtype=float).reshape(1, 3))
         tri_verts = self.mesh.faces[face[0]]
         bary = tm.triangles.points_to_barycentric(self.mesh.triangles[face], near)[0]
@@ -201,45 +214,57 @@ class Patch:
             on_boundary = bool(self._boundary_vertices[active[0]])
         elif len(active) == 2:
             u, v = int(active[0]), int(active[1])
-            on_boundary = (u, v) if u < v else (v, u)
-            on_boundary = on_boundary in self._boundary_edges
+            on_boundary = ((u, v) if u < v else (v, u)) in self._boundary_edges
         else:
             on_boundary = False
-        return near[0], self.mesh.face_normals[face[0]], bary @ self.vectors[tri_verts], on_boundary
+        n_face = self.mesh.face_normals[face[0]]
+        n_smooth = bary @ self.mesh.vertex_normals[tri_verts]
+        norm = float(np.linalg.norm(n_smooth))
+        n_smooth = n_smooth / norm if norm > 1.0e-12 else n_face
+        return near[0], n_face, n_smooth, bary @ self.vectors[tri_verts], on_boundary
 
     def project(self, point):
         """Return closest surface position, outward normal and work-conjugate modal weights."""
-        near, normal, weights, _ = self._project(point)
+        near, normal, _, weights, _ = self._project(point)
         return near, normal, weights
 
     def deform(self, vertices, q, *, gain=1.0):
         """Move only selected vertices of a link-local mesh, preserving texture seams."""
         result = np.array(vertices, dtype=float, copy=True)
+        if result.ndim != 2 or result.shape != (self._source_vertex_count, 3):
+            raise ValueError(
+                f"Expected link-local vertices of shape ({self._source_vertex_count}, 3) for {self.name!r}, "
+                f"got {result.shape}."
+            )
         u = self.vectors @ q
         result[self.indices] += gain * (u[:, None] * self.mesh.vertex_normals)[self.weld]
         return result
 
     def listen(self, acceleration, microphones=((-0.17, 0.0, 0.6), (0.17, 0.0, 0.6))):
         """Free-space monopole quadrature with fractional delays to link-local microphones."""
-        acc = np.asarray(acceleration)
-        mics = np.asarray(microphones)
+        acc = np.asarray(acceleration, dtype=float)
+        mics = np.asarray(microphones, dtype=float)
         if mics.shape != (2, 3) or not np.isfinite(mics).all():
             raise ValueError("Pass two finite XYZ microphone positions.")
         if acc.ndim != 2 or acc.shape[1] != len(self.frequency) or not np.isfinite(acc).all():
             raise ValueError("Expected finite [samples, modes] accelerations.")
         sound = np.zeros((len(acc), 2))
+        if not len(acc):
+            return sound
         for channel, mic in enumerate(mics):
             dist = np.linalg.norm(self.mesh.vertices - mic, axis=1)
             _positive(distance=dist.min())
-            delay = dist * SAMPLE_RATE / C
-            bins = delay.astype(int)
+            delay = dist * (SAMPLE_RATE / C)
+            bins = np.floor(delay).astype(int)
             frac = delay - bins
-            strength = RHO / (4 * np.pi) * self.areas / dist
-            for offset, weights in [(0, 1 - frac), (1, frac)]:
-                for t in np.unique(bins):
-                    start = t + offset
-                    if start < len(acc):
-                        mask = bins == t
-                        kernel = (weights[mask] * strength[mask]) @ self.vectors[mask]
-                        sound[start:, channel] += acc[: len(acc) - start] @ kernel
+            start = int(bins.min())
+            if start >= len(acc):
+                continue
+            amplitude = (RHO / (4 * np.pi) * self.areas / dist)[:, None] * self.vectors
+            kernel = np.zeros((int(bins.max()) - start + 2, len(self.frequency)))
+            np.add.at(kernel, bins - start, amplitude * (1.0 - frac[:, None]))
+            np.add.at(kernel, bins - start + 1, amplitude * frac[:, None])
+            n_out = len(acc) - start
+            for mode_idx in range(len(self.frequency)):
+                sound[start:, channel] += lfilter(kernel[:, mode_idx], [1.0], acc[:n_out, mode_idx])
         return sound

@@ -79,13 +79,14 @@ class StringTrace:
 
 
 class VibrationSolver:
-    """Integrate a bank of strings, one CUDA program per environment and string.
+    """Integrate a bank of strings, accelerated by Quadrants on CUDA and CPU.
 
     Advance once per scene step with the sphere centres before and after the step.
     The pick motion is prescribed. No impulse is applied to the driving link.
     Contact ``stiffness`` (N/m²) and ``damping`` (N·s/m²) are distributed per metre
     of string length so contact forces and stability stay invariant to ``intervals``.
-    The CPU path is a slow reference for checking the GPU integrator.
+    Falls back to a pure-PyTorch reference path when Quadrants is unavailable on
+    the solver's device.
     """
 
     def __init__(
@@ -143,6 +144,8 @@ class VibrationSolver:
         self._node_mass = self.params.new_tensor([s.linear_density * s.length / intervals for s in self.strings])
         # channel order: displacement Y/Z, velocity Y/Z
         self.state = self.params.new_zeros(batch, len(params), 4, intervals + 1)
+        self._scratch: torch.Tensor | None = None
+        self._trace_dummies: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
     def reset(self, envs=None):
         self.state[slice(None) if envs is None else envs] = 0
@@ -191,18 +194,35 @@ class VibrationSolver:
             should_check = (not self.state.is_cuda) if check_finite is None else bool(check_finite)
             if should_check and not torch.isfinite(tips).all():
                 raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")
+        from eden.engine.solvers.vibration._kernels import can_use_quadrants, integrate
+
+        use_qd = can_use_quadrants(self.state.device)
         out = self.state.new_empty(self.batch, samples, len(self.strings), 2)
         trace = None
         if trace_stride is not None:
+            # Quadrants overwrites reaction and normal_load every sample when contact is active;
+            # otherwise pre-zero them so no-contact calls and the PyTorch accumulator stay clean.
+            if use_qd and radius > 0:
+                rx = torch.empty_like(out)
+                nl = out.new_empty(out.shape[:-1])
+            else:
+                rx = torch.zeros_like(out)
+                nl = out.new_zeros(out.shape[:-1])
             trace = StringTrace(
                 out,
-                torch.zeros_like(out),
-                out.new_zeros(out.shape[:-1]),
+                rx,
+                nl,
                 out.new_empty(self.batch, samples // trace_stride, len(self.strings), 2, self.intervals + 1),
             )
-        if self.state.is_cuda:
-            from eden.engine.solvers.vibration._cuda import integrate
-
+        if use_qd:
+            if not self.state.is_cuda and self._scratch is None:
+                self._scratch = self.state.new_zeros(self.batch, len(self.strings), 2, self.intervals + 1)
+            if trace is None and self._trace_dummies is None:
+                self._trace_dummies = (
+                    self.state.new_empty(1, 1, 1, 2),
+                    self.state.new_empty(1, 1, 1),
+                    self.state.new_empty(1, 1, 1, 2, 1),
+                )
             integrate(
                 self.state,
                 self.params,
@@ -214,6 +234,8 @@ class VibrationSolver:
                 trace,
                 trace_stride,
                 self._node_mass,
+                self._scratch,
+                self._trace_dummies,
             )
         else:
             self._reference(tips, radius, out, trace, trace_stride)
@@ -232,6 +254,7 @@ class VibrationSolver:
         wave, bend, loss, visc, k, d, mu, scale = p[:, 4:, None, None].unbind(1)
         steps = out.shape[1] * self.oversample
         speed = (tips[:, 1] - tips[:, 0]) / (steps * self.dt)
+        weight = self._node_mass / self.oversample if trace is not None else None
         for i in range(out.shape[1]):
             force = 0.0
             for j in range(self.oversample):
@@ -257,7 +280,7 @@ class VibrationSolver:
                     a += contact
                     if trace is not None:
                         # Only interior nodes participate in the velocity update.
-                        weight = self._node_mass / self.oversample
+                        assert weight is not None
                         trace.reaction[:, i] -= contact[..., 1:-1].sum(-1) * weight[:, None]
                         trace.normal_load[:, i] += load[:, :, 0, 1:-1].sum(-1) * weight
                 v[..., 1:-1] += self.dt * a[..., 1:-1]

@@ -13,10 +13,9 @@ uv run python examples/recipes/physics/instruments.py --case harp --video
 ```
 
 These examples generate original instrument geometry locally. They run on CPU, including the
-string solver. With no `--input` trace the string instruments play a sequence of individual
-releases (pass `--input path/to/trace.npz` with `--case harp` to replay a pre-recorded
-eight-string bridge-force trace). The six guitar strings use standard open
-tuning. Each independent response is shifted in time before driving the shared board.
+string solver. The string instruments play a sequence of individual releases; the six guitar
+strings use standard open tuning, and each independent response is shifted in time before
+driving the shared board.
 
 Open the animated GLB under `renders/instruments` in a viewer supporting morph targets.
 The MP4 includes the synchronized stereo mix. Use `-r` instead of `--video` to produce the

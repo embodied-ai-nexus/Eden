@@ -1,4 +1,12 @@
-"""Explicit multirate coupling of a vibrating 3D surface patch to native Genesis rigid links."""
+"""Explicit multirate coupling of a vibrating 3D surface patch to native Genesis rigid links.
+
+Original Eden coupler (not ported from an upstream Genesis PR) kept outside Genesis because
+it is stepped explicitly beside ``scene.step()`` without modifying ``Simulator.coupler``.
+
+Limitations: ``sphere()`` models one frictionless spherical tip pressing the outward side of
+a single patch per rigid step, using linear link inverse-mass compliance (omitting rotational
+inertia and operational-space articulated inertia) and no continuous collision detection.
+"""
 
 from dataclasses import dataclass
 
@@ -51,10 +59,14 @@ class AcousticCoupler:
     """
 
     def __init__(self, patch: Patch, link, *, env=0, damping=0.008):
+        if not isinstance(patch, Patch):
+            raise TypeError(f"Expected a Patch instance, got {type(patch).__name__}.")
         self.patch = patch
         self.link = link
         self.env = env
         scene = link.entity.scene
+        if not scene.is_built:
+            raise RuntimeError("Build the Genesis scene before constructing AcousticCoupler.")
         self.parallel = bool(scene.n_envs)
         if type(env) is not int or not 0 <= env < max(1, scene.n_envs):
             raise ValueError("Choose a valid scene environment.")
@@ -62,6 +74,7 @@ class AcousticCoupler:
         if round(samples) < 1 or not np.isclose(samples, round(samples), rtol=0, atol=1.0e-6):
             raise ValueError("Choose a rigid timestep equal to an integer number of 48 kHz samples.")
         self.samples = round(samples)
+        self._omega = 2.0 * np.pi * patch.frequency
         self.transition = modal_transition(patch.frequency, damping)
         self.reset()
 
@@ -134,6 +147,8 @@ class AcousticCoupler:
         if self.link.entity.scene.sim.substeps != 1:
             raise ValueError("Use substeps=1 to sample each native contact solve.")
         info = self.link.entity.get_contacts(with_entity=other)
+        if info is None or info["force_a"] is None or info["force_b"] is None:
+            return self._step(np.zeros_like(self.q), 0.0)
         origin, rotation = self.pose()
         a, b = [self._read(info[key]) == self.link.idx for key in ("link_a", "link_b")]
         valid = a ^ b
@@ -175,7 +190,7 @@ class AcousticCoupler:
         arm = self._read(quat_to_R(tip.get_quat())) @ offset
         center = self._read(tip.get_pos()) + arm
         local = (center - origin) @ rotation
-        p, n_face, weights, on_boundary = self.patch._project(local)
+        p, n_face, n_smooth, weights, on_boundary = self.patch._project(local)
         delta = local - p
         d_norm = float(np.linalg.norm(delta))
         signed = float(delta @ n_face)
@@ -183,25 +198,28 @@ class AcousticCoupler:
         # Reject spheres overhanging outside an open boundary edge (e.g. over an unselected neighbor region).
         if on_boundary and float(np.linalg.norm(delta - signed * n_face)) > 1.0e-6:
             return self._step(zero, 0.0)
-        # On curved interior edges/vertices, delta aligns with the bisector normal rather than one face normal.
+        # On curved interior edges/vertices, delta aligns with the bisector normal; fall back to the smooth
+        # interpolated vertex normal on slight penetration so the normal never snaps to one tilted face.
         if d_norm > 1.0e-12 and signed > 0.0 and signed / d_norm > 0.5:
             n = delta / d_norm
             dist = d_norm
         else:
-            n = n_face
-            dist = signed
+            n = n_smooth
+            dist = float(delta @ n)
         u_curr = float(weights @ self.q)
         tangential = float(np.linalg.norm(delta - dist * n))
-        # Reject spheres outside the patch footprint or behind the deformed surface.
-        if tangential > radius or dist < min(0.0, u_curr) - radius:
+        # Reject spheres outside the patch footprint or whose center lies behind the deformed surface.
+        if tangential > radius or dist < u_curr:
             return self._step(zero, 0.0)
         normal = rotation @ n
         point = origin + rotation @ p
         tip_v = self._read(tip.get_vel()) + np.cross(self._read(tip.get_ang()), arm)
         link_v = self._read(self.link.get_vel()) + np.cross(self._read(self.link.get_ang()), point - origin)
         speed = float(normal @ (tip_v - link_v))
-        max_approach = max(0.0, float(weights @ self.v) - speed) * self.samples / SAMPLE_RATE
-        if dist - radius - max_approach > abs(u_curr) + 1.0e-4:
+        # Rigorous modal-energy upper bound on max_t (weights @ q(t)) prevents broadphase false negatives.
+        max_u = float(np.abs(weights) @ np.hypot(self.q, self.v / self._omega))
+        max_approach = max(0.0, -speed) * self.samples / SAMPLE_RATE
+        if dist - radius - max_approach > max_u + 1.0e-6:
             return self._step(zero, 0.0)
         inv_mass = self._inv_mass(tip) + self._inv_mass(self.link)
         block = self._step(zero, 0.0, (weights, dist - radius, speed, stiffness, loss, inv_mass))

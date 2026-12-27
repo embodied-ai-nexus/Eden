@@ -18,7 +18,7 @@ HARP = {"G3": 196.0, "A3": 220.0, "C4": 261.63, "D4": 293.66, "E4": 329.63, "G4"
 SPACING = 0.042
 BEAT = 0.5
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton CUDA backend")
+cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA backend")
 
 
 def _simulate_pick(case, steps, device, notes=None):
@@ -322,6 +322,46 @@ def test_pick_reaction_and_pinned_end():
     assert not pinned.displacement.any()
 
 
+def test_pick_reaction_includes_friction():
+    """Sliding contact reaction (including tangential friction) matches interior-node momentum change."""
+    string = String(220, length=0.64)
+    solver = VibrationSolver([string], device="cpu", intervals=32, oversample=1, friction=0.25)
+    # Move pick tangentially along Z while indenting along Y so friction contributes to Z reaction.
+    trace = solver.advance(1, start=[[0.16, 0.003, 0.0]], end=[[0.16, 0.003, 0.0005]], radius=0.005, trace_stride=1)
+    assert trace.reaction[0, 0, 0, 1].item() != 0.0
+    mass = string.linear_density * string.length / solver.intervals
+    torch.testing.assert_close(trace.reaction[:, 0], -mass * solver.state[:, :, 2:].sum(-1) / solver.dt)
+
+
+def test_quadrants_cpu_matches_pytorch_reference():
+    """Verify Quadrants CPU kernel matches the pure-PyTorch _reference path bit-for-bit within fp32 tolerance."""
+    from eden.engine.solvers.vibration._kernels import can_use_quadrants
+
+    strings = [String(220), String(330, origin=(0, 0.042, 0))]
+    tips = {
+        "start": [[0.14, -0.009, 0.004], [0.14, 0.033, 0.004]],
+        "end": [[0.14, -0.005, 0.004], [0.14, 0.037, 0.004]],
+        "radius": 0.009,
+    }
+    s_qd = VibrationSolver(strings, device="cpu", batch=2)
+    s_ref = VibrationSolver(strings, device="cpu", batch=2)
+    if not can_use_quadrants(s_qd.state.device):
+        pytest.skip("Quadrants CPU backend not active in this process")
+    actual = s_qd.advance(96, **tips, trace_stride=12)
+    tip_tensor = torch.tensor(
+        [[tips["start"][0], tips["end"][0]], [tips["start"][1], tips["end"][1]]],
+        dtype=torch.float32,
+    )
+    out = s_ref.state.new_empty(2, 96, 2, 2)
+    from eden.engine.solvers.vibration import StringTrace
+
+    expected = StringTrace(out, torch.zeros_like(out), out.new_zeros(2, 96, 2), out.new_empty(2, 8, 2, 2, 65))
+    s_ref._reference(tip_tensor, 0.009, out, expected, 12)
+    for field in ("bridge", "displacement", "normal_load", "reaction"):
+        torch.testing.assert_close(getattr(actual, field), getattr(expected, field), atol=5e-4, rtol=1e-3)
+    torch.testing.assert_close(s_qd.state, s_ref.state, atol=5e-4, rtol=1e-3)
+
+
 def _trace_block(device):
     strings = [String(220), String(330, origin=(0, 0.042, 0))]
     solver = VibrationSolver(strings, device=device, batch=2)
@@ -360,3 +400,16 @@ def test_cuda_trace_matches_cpu():
     expected, actual = _trace_block("cpu"), _trace_block("cuda")
     for field in ("bridge", "displacement", "normal_load", "reaction"):
         torch.testing.assert_close(getattr(actual, field).cpu(), getattr(expected, field), atol=5e-4, rtol=1e-3)
+
+
+@cuda
+def test_cuda_max_intervals_and_check_finite():
+    """Verify the 256-interval (MAX_N=257) GPU bucket and opt-in CUDA finiteness validation."""
+    solver = VibrationSolver([String(110)], device="cuda", intervals=256, oversample=6)
+    solver.pluck(0)
+    force = solver.advance(
+        12, start=[[0.14, -0.005, 0.004]], end=[[0.14, 0.005, 0.004]], radius=0.009, check_finite=True
+    )
+    assert torch.isfinite(force).all() and force.abs().max() > 0
+    with pytest.raises(ValueError, match="finite"):
+        solver.advance(4, start=[[0.0, float("nan"), 0.0]], end=[[0.0, 0.0, 0.0]], radius=0.009, check_finite=True)
