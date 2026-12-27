@@ -413,3 +413,53 @@ def test_cuda_max_intervals_and_check_finite():
     assert torch.isfinite(force).all() and force.abs().max() > 0
     with pytest.raises(ValueError, match="finite"):
         solver.advance(4, start=[[0.0, float("nan"), 0.0]], end=[[0.0, 0.0, 0.0]], radius=0.009, check_finite=True)
+
+
+@cuda
+def test_cuda_quadrants_warp_kernel():
+    """Run the GPU Quadrants warp kernel in a fresh CUDA process (unaffected by conftest debug=True CPU init)."""
+    import subprocess
+    import sys
+
+    code = """
+import torch
+from eden.engine.solvers.vibration import String, VibrationSolver
+from eden.engine.solvers.vibration._kernels import can_use_quadrants
+
+assert can_use_quadrants(torch.device("cuda")), "Expected Quadrants CUDA backend to activate"
+strings = [String(220), String(330, origin=(0, 0.042, 0))]
+tips = {
+    "start": [[0.14, -0.009, 0.004], [0.14, 0.033, 0.004]],
+    "end": [[0.14, -0.005, 0.004], [0.14, 0.037, 0.004]],
+    "radius": 0.009,
+}
+ref = VibrationSolver(strings, device="cpu", batch=2)
+gpu = VibrationSolver(strings, device="cuda", batch=2)
+expected = ref.advance(96, **tips, trace_stride=12)
+actual = gpu.advance(96, **tips, trace_stride=12)
+for field in ("bridge", "displacement", "normal_load", "reaction"):
+    torch.testing.assert_close(getattr(actual, field).cpu(), getattr(expected, field), atol=5e-4, rtol=1e-3)
+torch.testing.assert_close(gpu.state.cpu(), ref.state, atol=5e-4, rtol=1e-3)
+
+# Verify no-contact tail, trace_stride=None, and MAX_N=257 (intervals=256) bucket on GPU.
+tail_ref = ref.advance(12, trace_stride=4)
+tail_gpu = gpu.advance(12, trace_stride=4)
+assert not tail_gpu.reaction.any() and not tail_gpu.normal_load.any()
+torch.testing.assert_close(tail_gpu.displacement.cpu(), tail_ref.displacement, atol=5e-4, rtol=1e-3)
+
+gpu.reset()
+ref.reset()
+torch.testing.assert_close(gpu.advance(96, **tips).cpu(), ref.advance(96, **tips), atol=5e-4, rtol=1e-3)
+
+fine_ref = VibrationSolver([String(110)], device="cpu", intervals=256, oversample=6)
+fine_gpu = VibrationSolver([String(110)], device="cuda", intervals=256, oversample=6)
+fine_ref.pluck(0)
+fine_gpu.pluck(0)
+f_ref = fine_ref.advance(12, start=[[0.14, -0.005, 0.004]], end=[[0.14, 0.005, 0.004]], radius=0.009)
+f_gpu = fine_gpu.advance(12, start=[[0.14, -0.005, 0.004]], end=[[0.14, 0.005, 0.004]], radius=0.009, check_finite=True)
+torch.testing.assert_close(f_gpu.cpu(), f_ref, atol=5e-4, rtol=1e-3)
+print("CUDA QUADRANTS WARP KERNEL VERIFIED")
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "CUDA QUADRANTS WARP KERNEL VERIFIED" in proc.stdout
