@@ -61,6 +61,23 @@ class LinkTip:
         return p + transform_by_quat(p.new_tensor(self.offset).expand_as(p), q)
 
 
+@dataclass(frozen=True)
+class StringTrace:
+    """Synchronized string outputs, with batch and string axes retained.
+
+    bridge and reaction are mean transverse forces (N) per audio sample on
+    the anchor and pick, respectively, shaped [batch, sample, string, Y/Z].
+    normal_load is the summed compressive load (N) averaged over each sample,
+    shaped [batch, sample, string]. displacement contains end-of-stride offsets
+    (m) shaped [batch, frame, string, Y/Z, node], including pinned endpoints.
+    """
+
+    bridge: torch.Tensor
+    reaction: torch.Tensor
+    normal_load: torch.Tensor
+    displacement: torch.Tensor
+
+
 class VibrationSolver:
     """Integrate a bank of strings, one CUDA program per environment and string.
 
@@ -123,6 +140,7 @@ class VibrationSolver:
         self.params = torch.tensor(params, dtype=torch.float32, device=device)
         if self.params.device.type not in ("cpu", "cuda"):
             raise ValueError(f"Choose cpu or cuda, got {device}.")
+        self._node_mass = self.params.new_tensor([s.linear_density * s.length / intervals for s in self.strings])
         # channel order: displacement Y/Z, velocity Y/Z
         self.state = self.params.new_zeros(batch, len(params), 4, intervals + 1)
 
@@ -142,14 +160,20 @@ class VibrationSolver:
         self.state[env_idx, index, 2:] = 0
 
     @torch.no_grad()
-    def advance(self, samples, *, start=None, end=None, radius=0.0, check_finite=None):
+    def advance(self, samples, *, start=None, end=None, radius=0.0, check_finite=None, trace_stride=None):
         """Return bridge forces in N as [batch, sample, string, Y/Z]. Interpolate one moving sphere per environment.
+
+        Set ``trace_stride`` to a positive divisor of samples to return a StringTrace
+        instead, recording displacement every trace_stride audio samples. Pick
+        reactions are reported only. The caller controls any rigid-body feedback.
 
         ``check_finite`` defaults to ``True`` on CPU and ``False`` on CUDA so GPU stepping stays
         asynchronous and CUDA-graph compatible. Pass ``check_finite=True`` to validate CUDA tips.
         """
         if type(samples) is not int or samples <= 0:
             raise ValueError(f"Expected a positive integer audio sample count, got {samples}.")
+        if trace_stride is not None and (type(trace_stride) is not int or trace_stride <= 0 or samples % trace_stride):
+            raise ValueError(f"Expected trace_stride={trace_stride!r} to be a positive integer divisor of {samples}.")
         if start is None and end is None and radius == 0:
             tips = self.state.new_zeros((self.batch, 2, 3))
         else:
@@ -168,15 +192,34 @@ class VibrationSolver:
             if should_check and not torch.isfinite(tips).all():
                 raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")
         out = self.state.new_empty(self.batch, samples, len(self.strings), 2)
+        trace = None
+        if trace_stride is not None:
+            trace = StringTrace(
+                out,
+                torch.zeros_like(out),
+                out.new_zeros(out.shape[:-1]),
+                out.new_empty(self.batch, samples // trace_stride, len(self.strings), 2, self.intervals + 1),
+            )
         if self.state.is_cuda:
             from eden.engine.solvers.vibration._cuda import integrate
 
-            integrate(self.state, self.params, tips, radius, out, self.oversample, self.dt)
+            integrate(
+                self.state,
+                self.params,
+                tips,
+                radius,
+                out,
+                self.oversample,
+                self.dt,
+                trace,
+                trace_stride,
+                self._node_mass,
+            )
         else:
-            self._reference(tips, radius, out)
-        return out
+            self._reference(tips, radius, out, trace, trace_stride)
+        return out if trace is None else trace
 
-    def _reference(self, tips, radius, out):
+    def _reference(self, tips, radius, out, trace, trace_stride):
         """Symplectic Euler with pinned, zero-moment endpoints."""
 
         def lap(x):
@@ -210,7 +253,15 @@ class VibrationSolver:
                     load = (k * depth - d * normal).clamp_min(0) * (depth > 0)
                     fric = load * mu
                     # Semi-implicit tangential friction prevents explicit stick-slip chatter.
-                    a += load * n - (fric / (slip + self.dt * fric)) * tangent
+                    contact = load * n - (fric / (slip + self.dt * fric)) * tangent
+                    a += contact
+                    if trace is not None:
+                        # Only interior nodes participate in the velocity update.
+                        weight = self._node_mass / self.oversample
+                        trace.reaction[:, i] -= contact[..., 1:-1].sum(-1) * weight[:, None]
+                        trace.normal_load[:, i] += load[:, :, 0, 1:-1].sum(-1) * weight
                 v[..., 1:-1] += self.dt * a[..., 1:-1]
                 u += self.dt * v
             out[:, i] = force / self.oversample
+            if trace is not None and (i + 1) % trace_stride == 0:
+                trace.displacement[:, i // trace_stride] = u

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import brentq
 
-from eden.engine.solvers.vibration.body import Modes, _transition
+from eden.engine.solvers.vibration.body import Modes, modal_transition
 from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 from eden.engine.solvers.vibration.surfaces import _positive
 
@@ -32,7 +32,7 @@ def strike(
     if type(samples) is not int or samples < 1 or not np.isfinite([height, loss]).all() or min(height, loss) < 0:
         raise ValueError("Use positive integer samples and finite nonnegative height and loss.")
     shape = modes.at([point])[0]
-    a, b, c, d, g = _transition(modes.frequency, damping)
+    a, b, c, d, g = modal_transition(modes.frequency, damping)
     dt = 1 / SAMPLE_RATE
     compliance = dt**2 / (2 * mass) + shape @ (g * shape)
     q = np.zeros_like(shape)

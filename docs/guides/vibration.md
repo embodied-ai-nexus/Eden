@@ -41,6 +41,27 @@ local anchors in all environments. After resetting environments, call
 Keep the audio and motion clocks in the caller. No global Genesis hooks
 or scene modifications are installed.
 
+## Record string motion and pick reaction
+
+To sample the displacement field during a step, replace the `advance` call above with
+
+```python
+trace = bank.advance(96, start=before, end=tip.center(), radius=tip.radius, trace_stride=12)
+force = trace.bridge
+offsets = trace.displacement  # (batch, 8, strings, 2, intervals + 1), metres
+pick_force = trace.reaction.sum(dim=2).mean(dim=1)  # (batch, 2), newtons
+```
+
+Choose a positive stride that divides the block length. The first frame follows
+one stride and the last captures the final state. Both pinned endpoints are
+included. Each frame stores Y and Z offsets from the resting string.
+
+The transverse reaction on the pick includes friction. `trace.normal_load`
+reports the summed compressive load on interior nodes in newtons, with shape
+`(batch, samples, strings)`. Both forces are averaged over the substeps of each
+audio sample. The caller decides whether to apply feedback to the link.
+Omit `trace_stride` to skip the extra outputs and return just the bridge tensor.
+
 ## Numerical model and limits
 
 Each string lies along X. Its tension is linear density times the square
@@ -62,7 +83,7 @@ Coulomb friction at nodes to avoid stick-slip chatter. On CUDA, `advance` skips
 the host-syncing finiteness check on tip positions by default so stepping stays
 asynchronous and CUDA-graph compatible (pass `check_finite=True` to enable it).
 Keep the node spacing smaller than the pick diameter and resolve the tip trajectory.
-A coarse grid can miss contact. The pick has prescribed motion, with no
+A coarse grid can miss contact. The pick has prescribed motion, with no automatic
 reaction on the robot. Strings have fixed tension and do not interact with
 one another. Longitudinal motion, a resonant soundboard, the air cavity and
 microphone radiation are outside this model.

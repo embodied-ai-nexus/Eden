@@ -18,6 +18,11 @@ def _step(
     out,
     samples,
     dt,
+    reaction,
+    normal_load,
+    displacement,
+    node_mass,
+    STRIDE: tl.constexpr,
     COUNT: tl.constexpr,
     N: tl.constexpr,
     BLOCK: tl.constexpr,
@@ -57,6 +62,10 @@ def _step(
     for sample in range(samples):
         fy = tl.full((BLOCK,), 0.0, tl.float32)
         fz = tl.full((BLOCK,), 0.0, tl.float32)
+        if STRIDE and CONTACT:
+            ry = tl.full((BLOCK,), 0.0, tl.float32)
+            rz = tl.full((BLOCK,), 0.0, tl.float32)
+            pressure = tl.full((BLOCK,), 0.0, tl.float32)
         for j in range(SUB):
             fy += y
             fz += z
@@ -82,13 +91,31 @@ def _step(
                 fric = load * mu
                 # Semi-implicit tangential friction prevents explicit stick-slip chatter.
                 drag = fric / (slip + dt * fric)
-                ay += load * ny - drag * ty
-                az += load * nz - drag * tz
+                cy_pick = load * ny - drag * ty
+                cz_pick = load * nz - drag * tz
+                ay += cy_pick
+                az += cz_pick
+                if STRIDE:
+                    ry -= cy_pick
+                    rz -= cz_pick
+                    pressure += load
             vy = tl.where(interior, vy + dt * ay, 0.0)
             vz = tl.where(interior, vz + dt * az, 0.0)
             y += dt * vy
             z += dt * vz
-        dest = out + ((batch * samples + sample) * COUNT + s) * 2
+        idx = (batch * samples + sample) * COUNT + s
+        if STRIDE:
+            if CONTACT:
+                weight = tl.load(node_mass + s) / SUB
+                tl.store(reaction + idx * 2, weight * tl.sum(tl.where(interior, ry, 0.0), axis=0))
+                tl.store(reaction + idx * 2 + 1, weight * tl.sum(tl.where(interior, rz, 0.0), axis=0))
+                tl.store(normal_load + idx, weight * tl.sum(tl.where(interior, pressure, 0.0), axis=0))
+            if (sample + 1) % STRIDE == 0:
+                frame = (batch * samples + sample) // STRIDE
+                dst = displacement + (frame * COUNT + s) * (2 * N) + i
+                tl.store(dst, y, i < N)
+                tl.store(dst + N, z, i < N)
+        dest = out + idx * 2
         tl.store(dest + (i - 1) * 2, fy * scale, i == 1)
         tl.store(dest + (i - 1) * 2 + 1, fz * scale, i == 1)
     tl.store(base, y, i < N)
@@ -97,7 +124,7 @@ def _step(
     tl.store(base + 3 * N, vz, i < N)
 
 
-def integrate(state, coefficients, tips, radius, out, oversample, dt):
+def integrate(state, coefficients, tips, radius, out, oversample, dt, trace, trace_stride, node_mass):
     import torch
 
     batch, count, _, nodes = state.shape
@@ -110,6 +137,11 @@ def integrate(state, coefficients, tips, radius, out, oversample, dt):
             out,
             out.shape[1],
             dt,
+            trace.reaction if trace is not None else None,
+            trace.normal_load if trace is not None else None,
+            trace.displacement if trace is not None else None,
+            node_mass,
+            trace_stride or 0,
             count,
             nodes,
             triton.next_power_of_2(nodes),

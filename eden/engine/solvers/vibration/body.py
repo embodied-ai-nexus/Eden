@@ -132,8 +132,15 @@ class Response:
     coordinates: np.ndarray
 
 
-def _transition(frequency, damping):
-    """Exact homogeneous transition and input gain for one held load."""
+def modal_transition(frequency, damping):
+    """Exact 48 kHz step for mass-normalized modes with frequencies in Hz.
+
+    For coefficients (a, b, c, d, g) and a held modal force f, update
+    (q, v) simultaneously to (a*q + b*v + g*f, c*q + d*v + b*f).
+    """
+    frequency = np.asarray(frequency, dtype=float)
+    if not frequency.size or not np.isfinite(frequency).all() or np.any(frequency <= 0):
+        raise ValueError("Use finite, positive modal frequencies in Hz.")
     if not 0 < damping < 1:
         raise ValueError("Use a damping ratio between zero and one.")
     w = 2 * np.pi * frequency
@@ -145,13 +152,17 @@ def _transition(frequency, damping):
     return a + u, b, -(w**2) * b, a - u, (1 - a - u) / w**2
 
 
+# Retain the original import path for existing couplers.
+_transition = modal_transition
+
+
 def render_body(modes: Modes, points, force, *, damping=0.009, microphones=((-0.16, 0.0, 0.7), (0.16, 0.0, 0.7))):
     """Render [sample,point] normal loads in N, held for one 48 kHz interval each, from rest."""
     loads = modes.at(points)
     f = np.asarray(force, dtype=float)
     if f.ndim != 2 or not f.size or f.shape[1] != len(loads) or not np.isfinite(f).all():
         raise ValueError(f"Expected finite [samples,{len(loads)}] normal force, got {f.shape}.")
-    aa, ab, ba, bb, gain = _transition(modes.frequency, damping)
+    aa, ab, ba, bb, gain = modal_transition(modes.frequency, damping)
     mics = np.asarray(microphones, dtype=float)
     if mics.shape != (2, 3) or not np.isfinite(mics).all() or np.any(mics[:, 2] <= 0):
         raise ValueError("Use two finite xyz microphone positions above the surface.")

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from eden.engine.solvers.vibration import Cavity, drumhead, render_body, solve_modes, soundboard
+from eden.engine.solvers.vibration import Cavity, drumhead, modal_transition, render_body, solve_modes, soundboard
 
 
 def test_clamped_plate():
@@ -95,3 +95,20 @@ def test_invalid_inputs():
         modes.at([[1.0, 0.0]])
     with pytest.raises(ValueError, match="force"):
         render_body(modes, [[0, 0]], [[np.nan]])
+
+
+def test_modal_transition_held_force():
+    from scipy.linalg import expm
+
+    from eden.engine.solvers.vibration import SAMPLE_RATE
+
+    frequencies = [110, 3000]
+    damping = 0.01
+    a, b, c, d, g = modal_transition(frequencies, damping)
+    for i, w in enumerate(2 * np.pi * np.asarray(frequencies)):
+        generator = np.array([[0, 1, 0], [-(w**2), -2 * damping * w, 1], [0, 0, 0]])
+        expected = expm(generator / SAMPLE_RATE)
+        np.testing.assert_allclose([[a[i], b[i], g[i]], [c[i], d[i], b[i]]], expected[:2], rtol=1e-9)
+    for invalid in ([], [0], [-1], [np.nan], [np.inf]):
+        with pytest.raises(ValueError, match="frequencies"):
+            modal_transition(invalid, damping)

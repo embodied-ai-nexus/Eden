@@ -72,6 +72,11 @@ spatially uniform pressure, most accurate below the first internal standing wave
 and raise the mode count to check convergence for high notes. Dense assembly and full audio-rate
 modal storage target short clips.
 
+For custom time stepping, `eden.engine.solvers.vibration.modal_transition(frequency, damping)`
+returns the coefficients `(a, b, c, d, g)` for mass-normalized modes. Supply frequencies in Hz
+and a damping ratio between zero and one. For a held modal force `f`, advance one 48 kHz sample
+with the simultaneous update `q, v = a*q + b*v + g*f, c*q + d*v + b*f`.
+
 ### Nonlinear stick contact
 
 ```python

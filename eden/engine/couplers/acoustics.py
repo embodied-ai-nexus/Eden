@@ -8,7 +8,7 @@ from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
 from scipy.optimize import brentq
 
 from eden.engine._surface import require_members
-from eden.engine.solvers.vibration.body import _transition
+from eden.engine.solvers.vibration.body import modal_transition
 from eden.engine.solvers.vibration.regions import Patch
 from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 from eden.engine.solvers.vibration.surfaces import _positive
@@ -62,7 +62,7 @@ class AcousticCoupler:
         if round(samples) < 1 or not np.isclose(samples, round(samples), rtol=0, atol=1.0e-6):
             raise ValueError("Choose a rigid timestep equal to an integer number of 48 kHz samples.")
         self.samples = round(samples)
-        self.transition = _transition(patch.frequency, damping)
+        self.transition = modal_transition(patch.frequency, damping)
         self.reset()
 
     def reset(self):

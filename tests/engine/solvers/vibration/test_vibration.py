@@ -295,3 +295,68 @@ def test_selected_notes_only():
     np.testing.assert_array_equal(np.flatnonzero(peaks.max(0) > 0.001), [1, 4])
     assert np.argmax(peaks[:, 4] > 0.001) < SAMPLE_RATE // 2 < np.argmax(peaks[:, 1] > 0.001)
     assert not peaks[:, [0, 2, 3, 5, 6, 7]].any()
+
+
+@pytest.mark.parametrize("stride", [0, -1, 1.5, True, 5])
+def test_invalid_trace_stride(stride):
+    solver = VibrationSolver([String(220)], device="cpu")
+    with pytest.raises(ValueError, match="trace_stride"):
+        solver.advance(12, trace_stride=stride)
+
+
+def test_pick_reaction_and_pinned_end():
+    string = String(220, length=0.64)
+    solver = VibrationSolver([string], device="cpu", intervals=32, oversample=1)
+    tip = [[0.16, 0.003, 0]]
+    trace = solver.advance(1, start=tip, end=tip, radius=0.005, trace_stride=1)
+    # One interior node with 2 mm indentation. Reaction opposes its momentum change.
+    force = 7e5 * 0.002 * string.length / solver.intervals
+    torch.testing.assert_close(trace.reaction[0, 0, 0], torch.tensor([force, 0.0]))
+    assert trace.normal_load.item() == pytest.approx(force)
+    mass = string.linear_density * string.length / solver.intervals
+    torch.testing.assert_close(trace.reaction[:, 0], -mass * solver.state[:, :, 2:].sum(-1) / solver.dt)
+    solver.reset()
+    tip = [[0, 0.003, 0]]
+    pinned = solver.advance(1, start=tip, end=tip, radius=0.005, trace_stride=1)
+    assert not pinned.reaction.any() and not pinned.normal_load.any()
+    assert not pinned.displacement.any()
+
+
+def _trace_block(device):
+    strings = [String(220), String(330, origin=(0, 0.042, 0))]
+    solver = VibrationSolver(strings, device=device, batch=2)
+    tips = {
+        "start": [[0.14, -0.009, 0.004], [0.14, 0.033, 0.004]],
+        "end": [[0.14, -0.005, 0.004], [0.14, 0.037, 0.004]],
+        "radius": 0.009,
+    }
+    trace = solver.advance(96, **tips, trace_stride=12)
+    assert trace.displacement.shape == (2, 8, 2, 2, 65)
+    torch.testing.assert_close(trace.displacement[:, -1], solver.state[:, :, :2])
+    assert not trace.displacement[..., [0, -1]].any()
+    assert trace.normal_load[0, :, 0].max() > 0 and trace.normal_load[1, :, 1].max() > 0
+    assert not trace.normal_load[0, :, 1].any() and not trace.normal_load[1, :, 0].any()
+    solver.reset()
+    torch.testing.assert_close(trace.bridge, solver.advance(96, **tips))
+    torch.testing.assert_close(trace.displacement[:, -1], solver.state[:, :, :2])
+    tail = solver.advance(12, trace_stride=4)
+    assert not tail.normal_load.any() and not tail.reaction.any()
+    assert tail.displacement.any()
+    return trace
+
+
+def test_trace_matches_partial_steps():
+    trace = _trace_block("cpu")
+    solver = VibrationSolver([String(220)], device="cpu")
+    for i in range(8):
+        start = [[0.14, -0.009 + i * 0.0005, 0.004]]
+        end = [[0.14, -0.009 + (i + 1) * 0.0005, 0.004]]
+        solver.advance(12, start=start, end=end, radius=0.009)
+        torch.testing.assert_close(trace.displacement[0, i, 0], solver.state[0, 0, :2])
+
+
+@cuda
+def test_cuda_trace_matches_cpu():
+    expected, actual = _trace_block("cpu"), _trace_block("cuda")
+    for field in ("bridge", "displacement", "normal_load", "reaction"):
+        torch.testing.assert_close(getattr(actual, field).cpu(), getattr(expected, field), atol=5e-4, rtol=1e-3)
