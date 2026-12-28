@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 from dataclasses import dataclass, replace
 
 import torch
 
-from eden.engine.solvers.nedo._warp.collision.hash import Detector
-from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
-from eden.engine.solvers.nedo._warp.state import ContactSnapshot
 from eden.engine.solvers.nedo.garment.contact import DATWorkspace
+from eden.engine.solvers.nedo.garment.counting import Detector
+from eden.engine.solvers.nedo.garment.state import ContactSnapshot
+from eden.engine.solvers.nedo.garment.topology import contact_filter_keys, mesh_topology
 
 
 @dataclass(frozen=True)
@@ -110,6 +110,6 @@ class BodyDAT:
 
     def detect(self, positions):
         if self.has_large:
-            raise ValueError("Warp joint contact needs a compact surface without oversized primitives.")
+            raise ValueError("Joint contact needs a compact surface without oversized primitives.")
         pairs = self.detector.detect(positions, self.dat.query_radius)
         self.snapshot = ContactSnapshot(positions.clone(), pairs)

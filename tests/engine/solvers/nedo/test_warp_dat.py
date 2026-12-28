@@ -49,9 +49,9 @@ def test_overflow_latches_across_steps(runtime):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses CUDA warp-ballot compaction")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_garment_dat_projection(runtime):
-    from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig
-    from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
+    from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig
     from eden.engine.solvers.nedo.garment.contact import DATWorkspace, GarmentDAT
+    from eden.engine.solvers.nedo.garment.state import ContactPairs, ContactSnapshot
 
     def ids(values):
         return torch.tensor(values, device="cuda", dtype=torch.int32)
@@ -187,9 +187,9 @@ def test_shared_garment_gradients(runtime):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_broad_phase_grid_specializations(runtime):
     """Padding with distant triangles switches grid size without changing the first two triangles' contacts."""
-    pytest.importorskip("warp")
-    from eden.engine.solvers.nedo._warp.collision.counting import CountingEngine
-    from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
+    pytest.importorskip("cuda.bindings")
+    from eden.engine.solvers.nedo.garment.counting import CountingEngine
+    from eden.engine.solvers.nedo.garment.topology import contact_filter_keys, mesh_topology
 
     def contacts(n):
         xyz = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], device="cuda").repeat(n, 1, 1)
@@ -276,3 +276,29 @@ def test_grid_filter_setup(runtime):
     mask = (1 << 64) - 1
     assert low.item() & mask == sum(1 << i for i in {c & 63 for c in cols})
     assert high.item() & mask == sum(1 << i for i in {((c * 2654435761) & 0xFFFFFFFF) >> 26 for c in cols})
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Conditional replay requires CUDA")
+def test_nested_grid_conditions_read_live_flags():
+    pytest.importorskip("cuda.bindings")
+    from eden.engine.solvers.nedo.garment.cuda import Grid
+
+    remaining = torch.zeros(1, device="cuda", dtype=torch.int32)
+    enabled = torch.zeros_like(remaining)
+    result = torch.zeros_like(remaining)
+    grid = Grid(result.device, 32)
+
+    def iteration():
+        grid.conditional(enabled, lambda: result.add_(1))
+        remaining.sub_(1)
+
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        grid.conditional(remaining, iteration, loop=True)
+    for steps, active in ((0, 1), (3, 0), (4, 1), (1, 1)):
+        remaining.fill_(steps)
+        enabled.fill_(active)
+        result.zero_()
+        graph.replay()
+        assert remaining.item() == 0
+        assert result.item() == steps * active

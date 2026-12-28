@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 from dataclasses import replace
 from weakref import proxy
 
 import torch
 
-from eden.engine.solvers.nedo._warp.energy import scalar_terms
-from eden.engine.solvers.nedo._warp.solver.recorded import (
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
+from eden.engine.solvers.nedo.garment.energy import scalar_terms
+from eden.engine.solvers.nedo.garment.recorded import (
     EE_COUNT,
     ITER,
     REFRESH,
@@ -14,9 +16,7 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     VT_COUNT,
     RecordedGraph,
 )
-from eden.engine.solvers.nedo._warp.state import ContactPairs, State
-from eden.engine.solvers.nedo.garment import kernels as garment
-from eden.engine.solvers.nedo.garment.compat import launch_qd
+from eden.engine.solvers.nedo.garment.state import ContactPairs, State
 
 
 class IterationGraph(RecordedGraph):

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 import math
 
-from eden.engine.solvers.nedo._warp.collision import BodyContactQuery, DATWorkspace, Detector
-from eden.engine.solvers.nedo._warp.energy import Energy
-from eden.engine.solvers.nedo._warp.state import ContactSnapshot
 from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.body import GarmentBodyQuery
 from eden.engine.solvers.nedo.garment.compat import launch_qd
+from eden.engine.solvers.nedo.garment.contact import DATWorkspace
+from eden.engine.solvers.nedo.garment.counting import Detector
+from eden.engine.solvers.nedo.garment.energy import Energy
+from eden.engine.solvers.nedo.garment.state import ContactSnapshot
 from eden.engine.solvers.nedo.network.garment import MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 
@@ -21,7 +23,7 @@ class ClothOperators:
         self.energy = Energy(model, config)
         self.stitch = None
         self.detector = Detector(model, config)
-        self.body_query = BodyContactQuery(body_faces)
+        self.body_query = GarmentBodyQuery(body_faces)
         self.graph = MeshGraph.build(model.edges, len(model.rest))
         self.fused = FusedOptimizer(network, self.graph)
         self.dat = DATWorkspace(model, query_radius=config.query_radius, gamma=config.dat_gamma)

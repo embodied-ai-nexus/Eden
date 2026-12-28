@@ -360,7 +360,7 @@ class MotionStepper(NedoLearnedStepper):
             self._distance_bins = body_config(plan).distance_bins
         self.joint = None
         self.deformable = None
-        self.warp = None
+        self.garment_graph = None
 
     def _build_auxiliary_optimizer(self, solver, weights):
         if self.plan.get("deformable_body") not in (None, False):
@@ -384,26 +384,21 @@ class MotionStepper(NedoLearnedStepper):
         if solver.options.warp_contacts:
             if gs.backend != gs.cuda or not gs.use_ndarray or not solver.model.particle_free.all():
                 raise ValueError("warp_contacts requires CUDA ndarrays and unpinned cloth.")
-            from eden.engine.solvers.nedo.garment.warp import WarpMotion
+        else:
+            self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
+            super().build(solver)
 
-            self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
-            self.body.pos.from_numpy(self.vertices[:, None, :].copy())
-            self.set_target(self.vertices)
-            solver.register_struct("motion_body", self.body)
-            solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
-            self.network_backend, self.precision = "triton", "fp16"
-            self.warp = WarpMotion(solver, self)
-            return
-        self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
-        super().build(solver)
         self.body = MotionState(sizes={"motion_vertices": len(self.vertices), "envs": 1}, env_first=False)
         self.body.pos.from_numpy(self.vertices[:, None, :].copy())
         self.set_target(self.vertices)
         solver.register_struct("motion_body", self.body)
-        solver.render_body = (
-            np.asarray(self.display_faces, dtype=gs.np_int),
-            self.body.pos,
-        )
+        solver.render_body = (np.asarray(self.display_faces, dtype=gs.np_int), self.body.pos)
+        if solver.options.warp_contacts:
+            from eden.engine.solvers.nedo.garment.motion import GarmentMotion
+
+            self.network_backend, self.precision = "triton", "fp16"
+            self.garment_graph = GarmentMotion(solver, self)
+            return
         self.contact = AnimatedContact(
             self.vertices,
             self.faces,
@@ -445,8 +440,8 @@ class MotionStepper(NedoLearnedStepper):
         self.constraints.apply(self._pos, self.body.pos, out)
 
     def step(self, solver):
-        if self.warp is not None:
-            self.warp.step()
+        if self.garment_graph is not None:
+            self.garment_graph.step()
             return
         _advance(
             self.body,

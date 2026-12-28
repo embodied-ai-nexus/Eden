@@ -1,6 +1,6 @@
 # Standalone NeDO inference in Eden
 
-The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. The default path needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
+The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. NeDO inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
 
 ## Run one scene
 
@@ -105,9 +105,9 @@ Pass `--morton` or `rollout(..., morton=True)` to spatially reorder unpinned mes
 
 Use `warp_contacts=True` with a recorded outfit to run the fused counting and divide-and-truncate kernels through Eden's `MotionStepper`. This is an opt-in mode of the same `NedoSolver` used by `scene.step()`. The default remains Quadrants. The CUDA path supports an unbatched garment mesh with a prescribed body or a deformable body, including the basketball plan's attachments and hand exclusions. It requires one substep, one subcycle, FP32 particle state, Triton FP16 inference, CUDA graphs and counting contact reuse. For pinning, external force overrides, additional colliders, rigid bodies or multiple environments, use the Quadrants path.
 
-The recorded CUDA graph combines Quadrants motion, gradient and projection kernels with Warp contact queries and packed pair filtering. It requires Linux, Quadrants 1.6.0, a C++17 compiler and CUDA 13 headers for the runtime compatibility layer. See the [garment graph guide](nedo-garment-graph.md) for setup, supported operations and graph lifetime constraints.
+The recorded CUDA graph combines Quadrants motion, gradient and projection kernels with a CUDA counting grid compiled by NVRTC. The existing `warp_contacts` option and `nedo-warp` extra retain their names for compatibility. It requires Linux, Quadrants 1.6.0, a C++17 compiler and CUDA 13 headers for the runtime compatibility layer. See the [garment graph guide](nedo-garment-graph.md) for setup, supported operations and graph lifetime constraints.
 
-The garment model and its fused Triton evaluator live in `eden/engine/solvers/nedo/network/garment.py` and `network/garment_triton.py`. They use PyTorch and Triton independently of the Warp contact kernels in `_warp/`. They are adapted from [NeDO 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) under Apache-2.0. No upstream Python package, checkout or training environment is needed. Supply the recording, example YAML, base configuration and learned weights as data. These examples assume the plans under `data/examples/configs`, `data/config.yaml`, the weights under `data/checkpoints` and a sibling `nedo-examples` directory.
+The garment model and its fused Triton evaluator live in `eden/engine/solvers/nedo/network/garment.py` and `network/garment_triton.py`. They use PyTorch and Triton independently of the CUDA contact grid in `garment/grid.cu`. They are adapted from [NeDO 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) under Apache-2.0. No upstream Python package, checkout or training environment is needed. Supply the recording, example YAML, base configuration and learned weights as data. These examples assume the plans under `data/examples/configs`, `data/config.yaml`, the weights under `data/checkpoints` and a sibling `nedo-examples` directory.
 
 ```python
 import eden

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Quadrants operators on the recorded garment graph's packed arrays."""
 
 import quadrants as qd

@@ -9,19 +9,19 @@ import numpy as np
 import torch
 from genesis.utils.misc import qd_to_torch
 
-from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
-from eden.engine.solvers.nedo._warp.energy import StitchEnergy
-from eden.engine.solvers.nedo._warp.model import ModelBuilder
-from eden.engine.solvers.nedo._warp.solver.deformable_body import (
+from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig, SolverConfig
+from eden.engine.solvers.nedo.garment.deformable_body import (
     DeformableBody,
     DeformableBodyConfig,
     DeformableBodyGraph,
 )
-from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
-from eden.engine.solvers.nedo._warp.solver.recorded import OVERFLOW
-from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
-from eden.engine.solvers.nedo._warp.state import Control, State
-from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+from eden.engine.solvers.nedo.garment.energy import StitchEnergy
+from eden.engine.solvers.nedo.garment.graph import IterationGraph
+from eden.engine.solvers.nedo.garment.model import ModelBuilder
+from eden.engine.solvers.nedo.garment.operators import ClothOperators
+from eden.engine.solvers.nedo.garment.recorded import OVERFLOW
+from eden.engine.solvers.nedo.garment.state import Control, State
 from eden.engine.solvers.nedo.network.garment import LearnedOptimizer
 
 
@@ -96,14 +96,14 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
         graph = DeformableBodyGraph(owner, state, control)
     else:
         if attachments:
-            raise ValueError("Warp attachments require a deformable body.")
+            raise ValueError("Garment attachments require a deformable body.")
         state.collision_snapshot = solver.detect(start)
         state.body_contact = solver.body_query.allocate_planes(len(start), device)
         graph = IterationGraph(solver, state, control)
     return solver, owner, graph
 
 
-class WarpMotion:
+class GarmentMotion:
     """Replay one learned step and expose the result through regular Eden state."""
 
     @torch.no_grad()
@@ -123,7 +123,7 @@ class WarpMotion:
             or opts.rest_shape_contact_exclusion_radius
         ):
             raise ValueError(
-                "Warp motion requires standalone cloth, Triton FP16, graph replay and counting DAT with contact reuse."
+                "Recorded motion requires standalone cloth, Triton FP16, graph replay and counting DAT with contact reuse."
             )
 
         def view(field):
@@ -181,7 +181,7 @@ class WarpMotion:
         g.status[OVERFLOW].zero_()
         g.refresh()
         if g.status[OVERFLOW].item():
-            raise RuntimeError("Warp contact capacity exceeded after particle repositioning.")
+            raise RuntimeError("Garment contact capacity exceeded after particle repositioning.")
 
     @torch.no_grad()
     def step(self):
@@ -193,7 +193,7 @@ class WarpMotion:
         _, actual, self.terms = graph.read(self.control, self.measure)
         torch._foreach_copy_(self.live + [self.body, self.control.body_current], self.internal + [actual, self.target])
         if not self.defer_checks and not torch.isfinite(self.position).all().item():
-            raise FloatingPointError("Non-finite particle position in Warp garment step.")
+            raise FloatingPointError("Non-finite particle position in CUDA garment step.")
 
     def close(self):
         """Release captured CUDA graphs, memory pools, and argument bindings."""
@@ -202,7 +202,6 @@ class WarpMotion:
         graph = self.graph
         if graph is not None:
             graph.graph = None
-            graph.wp_graph = None
             graph.pool = None
             graph._qd_bindings = None
         self.graph = None
@@ -246,7 +245,7 @@ def _metrics(solver, owner, step, x, body, terms, elapsed):
 @torch.no_grad()
 def run(scene, motion, example, inverse, weights, output, count, saved):
     output = Path(output)
-    backend = motion.warp
+    backend = motion.garment_graph
     device = backend.position.device
     solver, owner, graph = backend.operators, backend.owner, backend.graph
     # Only this private export loop batches status reads. Errors are sticky
@@ -297,7 +296,7 @@ def run(scene, motion, example, inverse, weights, output, count, saved):
     positions = positions.numpy()
     bodies = bodies.numpy()
     if not np.isfinite(positions).all() or not np.isfinite(bodies).all():
-        raise FloatingPointError("Non-finite saved frame in Warp garment rollout.")
+        raise FloatingPointError("Non-finite saved frame in CUDA garment rollout.")
     result = {
         "steps": count,
         "total_steps": example.steps,

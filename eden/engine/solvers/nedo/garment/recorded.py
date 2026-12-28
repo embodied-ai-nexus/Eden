@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Contact storage and capture shared by prescribed and coupled garment graphs."""
 
 import torch
 import triton
-import warp as wp
 
-from eden.engine.solvers.nedo._warp.collision.counting import warp_stream
-from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
 from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
 from eden.engine.solvers.nedo.garment.contact import GarmentDAT
+from eden.engine.solvers.nedo.garment.state import ContactPairs, ContactSnapshot
 
 # The coupled graph appends a detection count to the common status buffer.
 ITER, REFRESH, LIMIT, UPDATED, VT_COUNT, EE_COUNT, OVERFLOW, DETECTIONS = range(8)
@@ -23,7 +21,7 @@ class RecordedGraph:
     def _init_contacts(self, detector, snapshot, radius):
         self.engine = detector.engine
         if self.engine is None or not self.solver.config.reuse_contacts:
-            raise ValueError("Warp garments require graph-compatible counting contact.")
+            raise ValueError("Recorded garments require graph-compatible counting contact.")
         device = snapshot.reference.device
         self.drift_stats = torch.empty(11, dtype=torch.int32, device=device)
         self.stitch = self.solver.stitch
@@ -58,14 +56,12 @@ class RecordedGraph:
         self.projected = scratch
         self.pred_extra = max(extra, 0)
         self.refresh_flag = torch.zeros_like(self.condition)
-        self.refresh_flag_wp = wp.from_torch(self.refresh_flag)
         if self.pred_extra:
             self.pred_remaining = torch.zeros_like(self.condition)
             self.pred_cond = torch.zeros_like(self.condition)
-            self.pred_cond_wp = wp.from_torch(self.pred_cond)
 
     def _refresh_if_needed(self):
-        wp.capture_if(self.refresh_flag_wp, self.refresh)
+        self.engine.grid.conditional(self.refresh_flag, self.refresh)
 
     def _project(self, target, previous, out):
         self.dat.project(
@@ -86,7 +82,7 @@ class RecordedGraph:
                 1,
                 [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond, self.pred_extra],
             )
-            wp.capture_while(self.pred_cond_wp, self._predictor_step)
+            self.engine.grid.conditional(self.pred_cond, self._predictor_step, loop=True)
         self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
 
     def _predictor_step(self):
@@ -156,8 +152,7 @@ class RecordedGraph:
         self.load(*args)
         stream = torch.cuda.Stream(device=self.status.device)
         stream.wait_stream(torch.cuda.current_stream())
-        ws = warp_stream(stream)
-        with torch.cuda.stream(stream), wp.ScopedStream(ws, sync_enter=False, sync_exit=False):
+        with torch.cuda.stream(stream):
             if not self.joint:
                 self.refit_body()
             self.prepare()
@@ -174,20 +169,15 @@ class RecordedGraph:
             capture_bindings() as bindings,
             torch.cuda.graph(self.graph, stream=stream),
             torch.cuda.use_mem_pool(self.pool),
-            wp.ScopedStream(ws, sync_enter=False, sync_exit=False),
         ):
-            wp.capture_begin(stream=ws, external=True)
-            try:
-                n = self.solver.config.iterations
-                launch_qd(gc.begin, 1, [self.status, int(n)])
-                if not self.joint:
-                    self.refit_body()
-                self.prepare()
-                for _ in range(n):
-                    self.iteration()
-                self._launch_finish()
-            finally:
-                self.wp_graph = wp.capture_end(stream=ws)
+            n = self.solver.config.iterations
+            launch_qd(gc.begin, 1, [self.status, int(n)])
+            if not self.joint:
+                self.refit_body()
+            self.prepare()
+            for _ in range(n):
+                self.iteration()
+            self._launch_finish()
         self._qd_bindings = bindings
         self.snapshot_source = None
         self.status.zero_()
@@ -210,4 +200,4 @@ class RecordedGraph:
             or self.last_status[REFRESH]
             or self.last_status[ITER] != self.solver.config.iterations
         ):
-            raise RuntimeError(f"Incomplete Warp contact step or capacity exceeded. Status {self.last_status}")
+            raise RuntimeError(f"Incomplete Garment contact step or capacity exceeded. Status {self.last_status}")

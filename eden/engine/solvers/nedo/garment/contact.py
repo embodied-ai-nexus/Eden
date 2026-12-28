@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Quadrants contact gradients, primitive boxes, DAT bounds/compaction, energy diagnostics, and control kernels."""
 
 from dataclasses import dataclass

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Coupled cloth + deformable body solver with shared NeDO weights, joint DAT, and CUDA Graph."""
 
 import math
@@ -8,18 +8,18 @@ from weakref import proxy
 
 import torch
 
-from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
-from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
-from eden.engine.solvers.nedo._warp.solver.recorded import (
+from eden.engine.solvers.nedo.garment import contact as gc
+from eden.engine.solvers.nedo.garment import kernels as garment
+from eden.engine.solvers.nedo.garment.compat import launch_qd
+from eden.engine.solvers.nedo.garment.joint import BodyDAT, JointBodyConfig
+from eden.engine.solvers.nedo.garment.recorded import (
     DETECTIONS,
     ITER,
     REFRESH,
     UPDATED,
     RecordedGraph,
 )
-from eden.engine.solvers.nedo.garment import contact as gc
-from eden.engine.solvers.nedo.garment import kernels as garment
-from eden.engine.solvers.nedo.garment.compat import launch_qd
+from eden.engine.solvers.nedo.garment.topology import mesh_topology
 from eden.engine.solvers.nedo.network.garment import History, MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
 
@@ -95,7 +95,7 @@ class DeformableBodyGraph(RecordedGraph):
         if owner.joint.has_large or not (
             owner.config.self_contact or owner.solver.config.collision_backend == "counting"
         ):
-            raise ValueError("Warp garments require graph-compatible counting contact.")
+            raise ValueError("Recorded garments require graph-compatible counting contact.")
         self._init_contacts(owner.joint.detector, owner.joint.snapshot, owner.joint.dat.query_radius)
         self._init_predictor(self.x_curr, self.x_pred, self.x_next, owner.config.init_substeps - 1)
         if self.stitch is not None and len(self.stitch.attachment_ids):

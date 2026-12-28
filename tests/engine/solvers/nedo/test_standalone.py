@@ -277,7 +277,7 @@ def test_coupled_body(recorded, weights, regularization):
     example.plan["solver"].update(collision_backend="counting", iterations=2)
     scene, entity, motion = example.build(weights)
     try:
-        assert motion.warp is None
+        assert motion.garment_graph is None
         db = motion.deformable
         assert db.joint.contacts.sizes.bilateral
         assert motion.self_contact.sizes.scatter

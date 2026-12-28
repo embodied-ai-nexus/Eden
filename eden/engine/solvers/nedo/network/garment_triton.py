@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Fused 4-stage Triton inference pipeline for LearnedOptimizer(width=96, depth=1).
 
 Pipeline per solver iteration (batch size 1):

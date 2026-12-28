@@ -195,9 +195,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             return
         self._destroyed = True
         super().destroy()
-        warp = getattr(self._stepper, "warp", None)
-        if warp is not None:
-            warp.close()
+        garment_graph = getattr(self._stepper, "garment_graph", None)
+        if garment_graph is not None:
+            garment_graph.close()
         self._stepper = None
         if self not in self._sim._active_systems:
             arrays = {
@@ -574,9 +574,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         if self.render_verts is not None:
             # Written from the positions whenever the bodies are drawn
             yield from iter_data(self, "render_verts", DataKind.SCRATCH)
-        warp = getattr(self._stepper, "warp", None)
-        if warp is not None:
-            for name, tensor in warp.state_arrays():
+        garment_graph = getattr(self._stepper, "garment_graph", None)
+        if garment_graph is not None:
+            for name, tensor in garment_graph.state_arrays():
                 yield ArrayItem(f"motion_warp.{name}", DataKind.STATE, tensor)
         for name in vars(self._structs):
             yield from iter_data(self._structs, name)
@@ -649,7 +649,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         particles = self.nedo_state.particles
         self._write_particles(particles.pos, pos, particles_idx, envs_idx)
         if self.options.warp_contacts:
-            self._stepper.warp.invalidate_positions()
+            self._stepper.garment_graph.invalidate_positions()
         # A pin put somewhere stays there until its target is set
         self._write_particles(particles.pin_target, pos, particles_idx, envs_idx)
         self.clear_errno(envs_idx)

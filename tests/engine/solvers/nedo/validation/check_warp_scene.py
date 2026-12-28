@@ -15,7 +15,7 @@ def check_scene(config, weights, assets=None):
     scene, entity, motion = example.build(weights, warp_contacts=True)
     try:
         solver = scene.nedo_solver
-        backend = motion.warp
+        backend = motion.garment_graph
         initial = scene.get_state()
         start = entity.get_particles_pos().clone()
         torch.testing.assert_close(start, torch.as_tensor(example.start, device=start.device, dtype=start.dtype))

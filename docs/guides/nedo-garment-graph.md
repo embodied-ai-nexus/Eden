@@ -1,12 +1,12 @@
 # Recorded garment graph
 
-Quadrants is the default solver. With `warp_contacts=True`, prescribed and deformable bodies share the same Quadrants contact gradients and DAT projector. Quadrants also builds the topology filters and checks grid capacities while publishing each contact snapshot. Warp runs the specialized CUDA counting grid (`counting.py`) and captures conditional refreshes and predictor loops (`recorded.py`). Both libraries operate on the same Torch buffers.
+Quadrants is the default solver. With `warp_contacts=True`, prescribed and deformable bodies share the same Quadrants contact gradients and DAT projector. Quadrants also builds the topology filters and checks grid capacities while publishing each contact snapshot. The counting grid in `garment/grid.cu` operates directly on those Torch buffers. CUDA conditional nodes control contact refreshes and predictor loops during replay.
 
 ## Reproduce on CUDA
 
-Install `nedo-warp` and `soma-retargeter` in separate environments. They require incompatible versions of Warp.
+The `nedo-warp` extra installs NVIDIA’s CUDA Python bindings and NVRTC. The extra, `--warp-contacts` and `warp_contacts=True` keep their original names for compatibility. Neither solver requires Warp.
 
-Use one visible GPU, the released recorded sequence directories, the two configs and the December 5 checkpoint. The current compatibility layer targets Genesis 1.7.0 and Quadrants 1.6.0 with Warp >= 1.20.1 and Linux CUDA PyTorch (CUDA 13 headers). On Linux the compatibility layer compiles a small driver adapter on first use in each process. Install a C++17 compiler (g++ or clang++), CUDA 13 headers and a compatible NVIDIA driver with libcuda.so.1. The adapter looks for the headers in the NVIDIA runtime wheel, then under CUDA_HOME (default /usr/local/cuda) or /usr/include.
+Use one visible GPU, the released recorded sequence directories, the two configs and the December 5 checkpoint. The current compatibility layer targets Genesis 1.7.0 and Quadrants 1.6.0 with CUDA 13 and Linux CUDA PyTorch. On Linux the compatibility layer compiles a small driver adapter on first use in each process. Install a C++17 compiler (g++ or clang++), CUDA 13 headers and a compatible NVIDIA driver with libcuda.so.1. The adapter looks for the headers in the NVIDIA runtime wheel, then under CUDA_HOME (default /usr/local/cuda) or /usr/include.
 
 ```bash
 V=tests/engine/solvers/nedo
@@ -19,7 +19,7 @@ for name in two-layers basketball; do
 done
 ```
 
-Use a distinct OUT for each trial. Run the same standalone command at a2dde14 for the previous Warp baseline. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
+Use a distinct OUT for each trial. Run the same standalone command at d0f55a0 for the previous Warp baseline. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
 
 For a comparison against original NeDO, run its `infer.py` at `7fdfb8c` with the same config and weights. With `REF` pointing to the corresponding output root and `SEQUENCES` to the recorded assets, run
 
@@ -36,7 +36,7 @@ The first frame is already draped. Use the rest geometry in `garment.npz` as the
 ## Ownership and lifetime
 
 - Quadrants handles prediction, velocity finalization, body animation, spring initialization, joint update, cloth and joint acceptance, body rest state, attachment targets, vertex/elasticity/stitch/contact gradients, packed primitive bounds, DAT pair compaction, contact clipping, truncation application, body BVH refit and closest-plane queries, diagnostic energy evaluation, snapshot, bucket scatter, and graph control counters. Both finish paths share one kernel.
-- Warp handles only the counting spatial-hash contact detector (`_warp/collision/counting.py`) and CUDA conditional graph control flow (`wp.capture_if` / `wp.capture_while`). The network uses Triton.
+- NVRTC compiles the grid once per device and grid width. The graph retains its CUDA module and uses separate capture streams for the predictor loop and its nested refresh. The network uses Triton.
 - Clipping updates the int32 view of nonnegative float32 fractions. Their bit patterns preserve order in [0, 1]. The implementation canonicalizes zero. This optimization does not generalize to arbitrary signed floats.
 - A graph owns its tensor views and packed device arguments. Tensor contents may change. Moving a buffer or changing a scalar requires a new graph. Captured launches are forward-only. Avoid concurrent graph construction on the same Quadrants runtime.
 - Keep the private ABI checks, launch-context retention and temporary compilation in `garment/compat.py` and `garment/compat.cpp`. They address Quadrants [#1271](https://github.com/Genesis-Embodied-AI/quadrants/issues/1271) and [#1272](https://github.com/Genesis-Embodied-AI/quadrants/issues/1272). Replace the adapter when the runtime provides allocation-free conditional capture with graph-owned arguments. Use the default solver on unsupported systems.

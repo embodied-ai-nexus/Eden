@@ -101,7 +101,11 @@ dependencies = [
 [project.optional-dependencies]
 # Optional CUDA cloth graph. Linux CUDA PyTorch provides the matching Triton build.
 # Genesis pins Quadrants. The CUDA adapter checks its launch ABI.
-nedo-warp = ["warp-lang>=1.20.1"]
+# Retain the original extra name for existing launch scripts.
+nedo-warp = [
+  "cuda-bindings>=13,<14; sys_platform == 'linux'",
+  "nvidia-cuda-nvrtc>=13,<14; sys_platform == 'linux'"
+]
 # Human pose estimation from video (`eden pose gvhmr`). Installs additively next to Eden — no
 # downgrades. Checkpoints are a separate download (`gvhmr-download-checkpoints`) and the
 # SMPL/SMPL-X body models are licence-gated. Capped below 2.0 because GVHMR's estimate is
@@ -378,8 +382,7 @@ build_py = "eden_build.build_skills.BuildPy"
 [tool.setuptools.package-data]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
-"eden.engine.solvers.nedo.garment" = ["compat.cpp"]
-"eden.engine.solvers.nedo._warp" = ["LICENSE"]
+"eden.engine.solvers.nedo.garment" = ["compat.cpp", "grid.cu", "LICENSE"]
 
 # Give the build hook an importable name without shipping .github as a package.
 [tool.setuptools.package-dir]
@@ -398,6 +401,7 @@ allowed-unresolved-imports = [
   "av.**",
   "cma.**",
   "cuacd.**",
+  "cuda.bindings.**",
   "cvxpy.**",
   "dynamixel_sdk.**",
   "grasp_gen.**",
@@ -550,10 +554,6 @@ unsupported-operator = "ignore"
 include = ["eden"]
 
 [tool.uv]
-# SOMA pins Warp 1.12.0 while the recorded NeDO graph requires 1.20.1 or newer.
-conflicts = [
-  [{extra = "nedo-warp"}, {extra = "soma-retargeter"}]
-]
 # pymeshlab<2025.7: pinned for compatibility with the [soma-retargeter] extra; newer pymeshlab
 # wheels conflict with py-soma-x's transitive expectations. Harmless when the extra isn't installed.
 # trimesh[easy]>=5.0.0,<6: genesis-world 1.5.0 requires trimesh>=5.0.0, while eden-soma-retargeter

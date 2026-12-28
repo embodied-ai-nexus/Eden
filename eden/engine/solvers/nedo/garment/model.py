@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
 
-from eden.engine.solvers.nedo._warp.collision.topology import (
+from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig
+from eden.engine.solvers.nedo.garment.topology import (
     contact_filter_keys,
     mesh_topology,
     stitch_contact_filter_keys,
 )
-from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig
 
 
 @dataclass

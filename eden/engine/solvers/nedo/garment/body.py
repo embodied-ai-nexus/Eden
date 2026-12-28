@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
 """Quadrants BVH refit and sign-cached closest-plane queries for recorded triangle bodies."""
 
 import numpy as np
@@ -342,7 +342,7 @@ class GarmentBodyQuery:
         self._built = True
 
     def allocate_planes(self, num_verts: int, device):
-        from eden.engine.solvers.nedo._warp.state import ContactPlanes
+        from eden.engine.solvers.nedo.garment.state import ContactPlanes
 
         return ContactPlanes(
             torch.empty((num_verts, self.n_comps, 3), dtype=torch.float32, device=device),

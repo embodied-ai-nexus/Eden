@@ -598,11 +598,11 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
         ):
             raise ValueError("warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse.")
         try:
-            from eden.engine.solvers.nedo.garment.warp import run
+            from eden.engine.solvers.nedo.garment.motion import run
         except ModuleNotFoundError as exc:
-            if exc.name is None or exc.name.split(".")[0] not in ("warp", "triton"):
+            if exc.name is None or exc.name.split(".")[0] not in ("cuda", "triton"):
                 raise
-            raise ImportError("Install warp-lang and Triton or disable --warp-contacts.") from exc
+            raise ImportError("Install the nedo-warp extra and Triton or disable --warp-contacts.") from exc
         simulation, inverse = _morton_order(example)
         scene, _, motion = simulation.build(weights, warp_contacts=True, **overrides)
         try:
@@ -793,7 +793,7 @@ def main():
     parser.add_argument(
         "--predictor-stretch", type=float, help="Relax edges above this rest length ratio in the CUDA initial guess."
     )
-    parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO Warp garment backend.")
+    parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO CUDA garment backend.")
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"))
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
