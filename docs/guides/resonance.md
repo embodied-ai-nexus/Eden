@@ -75,5 +75,5 @@ The tip is a free effective mass moving along the surface normal. Its repulsive 
 depends on the evolving overlap to the power 3/2 and a rate loss. Each 48 kHz step solves
 one scalar equation for the endpoint overlap using the exact modal response to a held force.
 The stick receives the opposite impulse. Use the same damping for contact and audio replay.
-The two example strikes start separately from rest with the same incident speed. Gravity,
+The strike starts from rest with the given incident speed. Gravity,
 rotation, tangential friction and hand forces are omitted.

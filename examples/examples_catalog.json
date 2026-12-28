@@ -1437,7 +1437,7 @@
       "solver.vibration",
       "solver.rigid"
     ],
-    "hardware": "cpu",
+    "hardware": "gpu",
     "run": "uv run python examples/recipes/physics/instruments.py",
     "optional_deps": []
   },

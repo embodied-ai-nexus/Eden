@@ -45,8 +45,9 @@ applies a scalar `scale` and an optional orientation-preserving 4 by 4 `transfor
 tolerance so transform rounding does not create internal pinned edges. Supply lengths in metres.
 Match the collision proxy to this frame. Choose a mesh with consistent outward winding, no
 degenerate triangles and sufficient interior vertices.
-The API also works for curved surfaces. The recipe's four presets assume specific node names,
-scale, placement and impact sites. Use the Python API for other assets.
+The API also works for curved surfaces. The recipe's built-in drum-kit parts assume the
+authored node names, scale, placement and normals from `instrument.json`. Use the Python API
+for other assets.
 
 Combine filters by intersection. Node and material use case-sensitive shell wildcards. Masks
 use the original indices on each loaded node, before welding coincident positions. For example,

@@ -12,8 +12,10 @@ run: uv run python examples/recipes/physics/vibrating_asset.py
 import argparse
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+import trimesh as tm
 
 import eden as en
 from eden.engine.solvers.vibration import Asset, Region, write_wav
@@ -24,14 +26,47 @@ RADIUS = 0.012
 DRUM_PARTS = ("snare", "crash", "kick", "highTom", "midTom", "floorTom", "ride", "hat")
 
 
+def _strike_site_and_normal(patch, normal: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Pick an unpinned interior triangle with peak modal amplitude and its outward strike normal."""
+    amp = np.linalg.norm(patch.vectors[patch.mesh.faces].mean(axis=1), axis=1)
+    face_idx = int(np.argmax(amp))
+    site = patch.mesh.triangles_center[face_idx]
+    if normal is None:
+        normal = np.asarray(patch.mesh.face_normals[face_idx], dtype=float)
+        normal = normal / max(float(np.linalg.norm(normal)), 1e-12)
+    return site, normal
+
+
+def _solid_collider_mesh(mesh: tm.Trimesh, thickness: float = 0.015) -> tm.Trimesh:
+    """Close an open thin sheet behind its outward surface so Genesis SDF contacts stay exact."""
+    if mesh.is_watertight:
+        return mesh
+    verts = np.asarray(mesh.vertices, dtype=float)
+    faces = np.asarray(mesh.faces, dtype=int)
+    n = len(verts)
+    back = verts - thickness * np.asarray(mesh.vertex_normals, dtype=float)
+    edges = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    _, idx, counts = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    boundary = edges[idx[counts == 1]]
+    side1 = np.column_stack([boundary[:, 0], boundary[:, 0] + n, boundary[:, 1]])
+    side2 = np.column_stack([boundary[:, 1], boundary[:, 0] + n, boundary[:, 1] + n])
+    out = tm.Trimesh(np.vstack([verts, back]), np.vstack([faces, faces[:, ::-1] + n, side1, side2]), process=True)
+    tm.repair.fix_normals(out)
+    return out
+
+
 def load_patch(part: str, *, glb_path: Path | None = None, node: str = "*"):
     """Load a vibrating patch from ``objects/instruments/drums`` or a user-supplied GLB."""
     if glb_path is not None:
         asset = Asset(glb_path)
-        (patch,) = asset.select(Region(node=node, rigidity=64.0, density=5.0, count=48))
-        normal = patch.mesh.face_normals.mean(axis=0)
-        normal = normal / max(float(np.linalg.norm(normal)), 1e-12)
-        return asset, patch, normal, 0.008, None, None
+        selected = asset.select(Region(node=node, rigidity=64.0, density=5.0, count=48))
+        if len(selected) != 1:
+            matched = sorted(p.name for p in selected)
+            raise ValueError(
+                f"Pattern {node!r} matched {len(selected)} nodes ({matched}) in {glb_path}; "
+                f"pass --node <name> to select one of {sorted(asset.parts)}."
+            )
+        return asset, selected[0], None, 0.008, None
 
     spec = json.loads(Path(get_asset_path("objects/instruments/drums/instrument.json")).read_text())
     cfg = spec["parts"][part]
@@ -52,16 +87,14 @@ def load_patch(part: str, *, glb_path: Path | None = None, node: str = "*"):
     )
     (patch,) = asset.select(region)
     urdf = get_asset_path("objects/instruments/drums/drums.urdf")
-    stl = get_asset_path(f"objects/instruments/drums/meshes/{part}.stl")
-    return asset, patch, np.asarray(cfg["normal"], dtype=float), float(cfg["damping"]), urdf, stl
+    return asset, patch, np.asarray(cfg["normal"], dtype=float), float(cfg["damping"]), urdf
 
 
 def simulate(
     patch,
-    normal: np.ndarray,
+    normal: np.ndarray | None,
     damping: float,
     urdf: str | None,
-    stl: str | None,
     steps: int,
     *,
     mode: str,
@@ -73,28 +106,27 @@ def simulate(
     from eden.engine.couplers import AcousticCoupler
 
     native = mode == "native"
+    site, normal = _strike_site_and_normal(patch, normal)
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)),
         show_viewer=show_viewer,
     )
     scene.options.profiling.show_FPS = False
     try:
-        if native and stl is not None:
-            body = scene.add_entity(gs.morphs.Mesh(file=stl, fixed=True, convexify=True))
-        elif urdf is not None:
-            body = scene.add_entity(gs.morphs.URDF(file=urdf, fixed=True))
-        else:
-            center = patch.mesh.centroid
-            extents = np.maximum(patch.mesh.extents, 0.02)
-            body = scene.add_entity(gs.morphs.Box(size=tuple(extents), pos=tuple(center), fixed=True))
+        with TemporaryDirectory() as tmp:
+            if not native and urdf is not None:
+                body = scene.add_entity(gs.morphs.URDF(file=urdf, fixed=True))
+            else:
+                collider = Path(tmp) / "collider.obj"
+                _solid_collider_mesh(patch.mesh).export(str(collider))
+                body = scene.add_entity(gs.morphs.Mesh(file=str(collider), fixed=True, convexify=False, decimate=False))
 
-        site = patch.mesh.triangles_center[len(patch.mesh.faces) // 2]
-        start_pos = site + normal * (RADIUS + 0.004)
-        ball = scene.add_entity(
-            gs.morphs.Sphere(radius=RADIUS, pos=tuple(start_pos), contype=int(native), conaffinity=int(native)),
-            material=gs.materials.Rigid(rho=850.0),
-        )
-        scene.build(n_envs=1)
+            start_pos = site + normal * (RADIUS + 0.004)
+            ball = scene.add_entity(
+                gs.morphs.Sphere(radius=RADIUS, pos=tuple(start_pos), contype=int(native), conaffinity=int(native)),
+                material=gs.materials.Rigid(rho=850.0),
+            )
+            scene.build(n_envs=1)
 
         vel = torch.zeros((1, 6), device=gs.device, dtype=gs.tc_float)
         vel[0, :3] = -0.8 * torch.tensor(normal, device=gs.device, dtype=gs.tc_float)
@@ -142,14 +174,12 @@ def main():
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("Use a positive step count.")
+    _, patch, normal, damping, urdf = load_patch(args.part, glb_path=args.input, node=args.node)
     import genesis as gs
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)
-    _, patch, normal, damping, urdf, stl = load_patch(args.part, glb_path=args.input, node=args.node)
     steps = 40 if en.is_smoke() else args.steps
-    data = simulate(
-        patch, normal, damping, urdf, stl, steps, mode=args.mode, show_viewer=args.vis and not en.is_smoke()
-    )
+    data = simulate(patch, normal, damping, urdf, steps, mode=args.mode, show_viewer=args.vis and not en.is_smoke())
     label = args.input.stem if args.input else args.part
     print(
         f"{label} ({args.mode})  f0={patch.frequency[0]:.1f} Hz  "

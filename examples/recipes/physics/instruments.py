@@ -3,7 +3,7 @@
 ---
 tier: recipe
 capabilities: [solver.vibration, solver.rigid]
-hardware: cpu
+hardware: gpu
 optional_deps: []
 run: uv run python examples/recipes/physics/instruments.py
 ---
@@ -27,7 +27,7 @@ def load_spec(name: str) -> dict:
     return json.loads(Path(get_asset_path(f"objects/instruments/{name}/instrument.json")).read_text())
 
 
-def load_drum_patches(spec: dict) -> dict:
+def load_drum_patches(spec: dict):
     asset = Asset(get_asset_path("objects/instruments/drums/active.glb"), transform=spec["glb_to_link"])
     patches = {}
     for name, part in spec["parts"].items():
@@ -46,7 +46,12 @@ def load_drum_patches(spec: dict) -> dict:
             count=48 if part["tension"] else 96,
         )
         (patches[name],) = asset.select(region)
-    return patches
+    return asset, patches
+
+
+def _strike_site(patch) -> np.ndarray:
+    amp = np.linalg.norm(patch.vectors[patch.mesh.faces].mean(axis=1), axis=1)
+    return patch.mesh.triangles_center[int(np.argmax(amp))]
 
 
 def run_drums(steps: int, *, use_cpu: bool, show_viewer: bool) -> dict:
@@ -57,8 +62,7 @@ def run_drums(steps: int, *, use_cpu: bool, show_viewer: bool) -> dict:
 
     en.init(backend=gs.cpu if use_cpu else gs.gpu)
     spec = load_spec("drums")
-    patches = load_drum_patches(spec)
-    asset = Asset(get_asset_path("objects/instruments/drums/active.glb"), transform=spec["glb_to_link"])
+    _, patches = load_drum_patches(spec)
     urdf = get_asset_path("objects/instruments/drums/drums.urdf")
 
     scene = gs.Scene(
@@ -70,9 +74,9 @@ def run_drums(steps: int, *, use_cpu: bool, show_viewer: bool) -> dict:
     try:
         kit = scene.add_entity(gs.morphs.URDF(file=urdf, fixed=True))
         tips = {}
-        for name, mesh in asset.parts.items():
+        for name, patch in patches.items():
             normal = np.asarray(spec["parts"][name]["normal"], dtype=float)
-            center = mesh.triangles_center[len(mesh.faces) // 2]
+            center = _strike_site(patch)
             tips[name] = scene.add_entity(
                 gs.morphs.Sphere(
                     radius=radius, pos=tuple(center + normal * (radius + 0.001)), contype=0, conaffinity=0
@@ -131,11 +135,16 @@ def run_strings(case: str, steps: int, *, use_cpu: bool) -> dict:
         pick_x = wire.length * 5 / 32
         start_s = np.array([[pick_x, -0.005, 0.0008]])
         end_s = np.array([[pick_x, 0.005, 0.0008]])
-        # Sweep pick across the string on step 0, then let it ring for the remaining steps.
-        trace = solver.advance(SAMPLES_PER_STEP * 3, start=start_s, end=end_s, radius=0.004, trace_stride=12)
+        sweep_steps = min(steps, 3)
+        tail_steps = steps - sweep_steps
+        # Sweep pick across the string over the opening steps, then let it ring.
+        trace = solver.advance(SAMPLES_PER_STEP * sweep_steps, start=start_s, end=end_s, radius=0.004, trace_stride=12)
         pick_reaction = trace.reaction[0, :, 0].mean(0).cpu().numpy() @ t_mat[1:3, :3]
-        tail = solver.advance(max(1, steps - 3) * SAMPLES_PER_STEP)
-        force = torch.cat([trace.bridge[0], tail[0]], dim=0).cpu().numpy()
+        if tail_steps > 0:
+            tail = solver.advance(tail_steps * SAMPLES_PER_STEP)
+            force = torch.cat([trace.bridge[0], tail[0]], dim=0).cpu().numpy()
+        else:
+            force = trace.bridge[0].cpu().numpy()
         # Stagger each string slightly so chords arpeggiate audibly.
         pad_before = idx * SAMPLES_PER_STEP * (2 if en.is_smoke() else 60)
         per_string_blocks.append((pad_before, force[:, 0, :]))
@@ -168,7 +177,7 @@ def main():
     steps = (20 if args.case == "drums" else 10) if en.is_smoke() else args.steps
     print(f"Simulating {args.case} ({steps} steps)...", flush=True)
     if args.case == "drums":
-        data = run_drums(steps, use_cpu=True if not args.vis else args.cpu, show_viewer=args.vis and not en.is_smoke())
+        data = run_drums(steps, use_cpu=args.cpu, show_viewer=args.vis and not en.is_smoke())
     else:
         data = run_strings(args.case, steps, use_cpu=args.cpu)
     if args.record:
