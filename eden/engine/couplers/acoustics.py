@@ -13,6 +13,8 @@ from dataclasses import dataclass
 import numpy as np
 from genesis.engine.entities.rigid_entity.rigid_entity import RigidEntity
 from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
+from genesis.engine.scene import Scene
+from genesis.engine.simulator import Simulator
 from scipy.optimize import brentq
 
 from eden.engine._surface import require_members
@@ -24,6 +26,8 @@ from eden.engine.solvers.vibration.surfaces import _positive
 require_members(
     __name__,
     {
+        Scene: ("is_built", "n_envs", "sim"),
+        Simulator: ("dt", "substeps"),
         RigidEntity: ("get_contacts", "apply_links_external_wrench"),
         RigidLink: (
             "get_pos",

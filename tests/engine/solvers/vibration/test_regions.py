@@ -103,6 +103,30 @@ def test_projection_and_audio_delay(tmp_path):
     np.testing.assert_allclose(p.listen(-impulse), -sound)
     assert p.listen(np.zeros((0, len(w)))).shape == (0, 2)
 
+    # Verify per-mode FIR listen() matches direct fractional-delay monopole quadrature.
+    from eden.engine.solvers.vibration import SAMPLE_RATE
+    from eden.engine.solvers.vibration.body import RHO, C
+
+    mics = np.array([[-0.17, 0.0, 0.6], [0.17, 0.0, 0.6]])
+    acc = np.zeros((400, len(w)))
+    acc[3] = w
+    acc[17] = -0.5 * w
+    actual = p.listen(acc, microphones=mics)
+    expected = np.zeros_like(actual)
+    for ch, mic in enumerate(mics):
+        dist = np.linalg.norm(p.mesh.vertices - mic, axis=1)
+        delay = dist * (SAMPLE_RATE / C)
+        bins = np.floor(delay).astype(int)
+        frac = delay - bins
+        strength = RHO / (4 * np.pi) * p.areas / dist
+        for off, wt in ((0, 1.0 - frac), (1, frac)):
+            for t_bin in np.unique(bins):
+                s = int(t_bin) + off
+                if s < len(acc):
+                    mask = bins == t_bin
+                    expected[s:, ch] += acc[: len(acc) - s] @ ((wt[mask] * strength[mask]) @ p.vectors[mask])
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-12)
+
 
 def test_disconnected_components_materials_and_deform_validation(tmp_path):
     """Multi-component unpinned patches budget zero modes; empty/unassigned materials and deform shapes are guarded."""
@@ -120,6 +144,16 @@ def test_disconnected_components_materials_and_deform_validation(tmp_path):
     assert len(six_modes.frequency) == 6
     with pytest.raises(ValueError, match="shape"):
         six_modes.deform(np.zeros((10, 3)), np.zeros(6))
+
+    # Completely unpinned flat bending plate has 3 zero modes (1, x, y); must still return full requested count.
+    plate_path = tmp_path / "free_plate.glb"
+    make_asset("plate", plate_path)
+    p_asset = Asset(plate_path)
+    panel = p_asset.parts["panel"]
+    (free_plate,) = p_asset.select(
+        Region("panel", rigidity=64.0, density=5.0, pins=np.zeros(len(panel.vertices), dtype=bool), count=6)
+    )
+    assert len(free_plate.frequency) == 6 and free_plate.frequency[0] > 0
 
     # Empty MultiMaterial and -1 unassigned face_materials must not raise IndexError or wrap around.
     part = asset.parts[next(iter(asset.parts))]

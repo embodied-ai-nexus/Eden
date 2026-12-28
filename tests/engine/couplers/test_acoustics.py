@@ -147,6 +147,91 @@ def test_coupler_back_side_nonparallel_contacts_and_validation(tmp_path):
         scene.destroy()
 
 
+def test_sphere_smooth_normal_broadphase_and_argument_guards(tmp_path):
+    """Verify curved penetration smooth normal, modal-energy broadphase, and argument validation."""
+    import genesis as gs
+
+    glb = tmp_path / "gong.glb"
+    make_asset("gong", glb)
+    _, patch = load("gong", glb)
+
+    # Non-integral dt * 48000 and substeps != 1 validation.
+    bad_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=0.0007, substeps=2, gravity=(0.0, 0.0, 0.0)), show_viewer=False
+    )
+    bad_scene.options.profiling.show_FPS = False
+    try:
+        xml = tmp_path / "base.xml"
+        xml.write_text(
+            '<mujoco><worldbody><body name="base"><geom type="box" size=".2 .2 .01" mass="1"/></body></worldbody></mujoco>'
+        )
+        bad_body = bad_scene.add_entity(gs.morphs.MJCF(file=str(xml), default_armature=0.0))
+        bad_scene.build(n_envs=1)
+        with pytest.raises(ValueError, match="48 kHz"):
+            AcousticCoupler(patch, bad_body.links[0])
+    finally:
+        bad_scene.destroy()
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=1 / 2000, substeps=2, gravity=(0.0, 0.0, 0.0)), show_viewer=False
+    )
+    scene.options.profiling.show_FPS = False
+    try:
+        xml = tmp_path / "base2.xml"
+        xml.write_text(
+            '<mujoco><worldbody><body name="base"><geom type="box" size=".2 .2 .01" mass="1"/></body></worldbody></mujoco>'
+        )
+        body = scene.add_entity(gs.morphs.MJCF(file=str(xml), default_armature=0.0))
+        apex_z = float(patch.mesh.vertices[:, 2].max())
+        radius = 0.017
+        # Place sphere center 0.5 mm BELOW rest apex (signed < 0) while dome is deflected down by 2 mm (u_curr < signed).
+        pen_ball = scene.add_entity(
+            gs.morphs.Sphere(radius=radius, pos=(0.0, 0.0, apex_z - 0.0005), contype=0, conaffinity=0),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        # Place hovering sphere 0.3 mm above rest apex for modal-energy broadphase check.
+        hover_ball = scene.add_entity(
+            gs.morphs.Sphere(radius=radius, pos=(0.0, 0.0, apex_z + radius + 0.0003), contype=0, conaffinity=0),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        scene.build(n_envs=1)
+        coupler = AcousticCoupler(patch, body.links[0], damping=0.003)
+
+        # substeps != 1 rejected by contacts(); invalid tip/loss/offset rejected by sphere().
+        with pytest.raises(ValueError, match="substeps=1"):
+            coupler.contacts()
+        with pytest.raises(ValueError, match="different tip"):
+            coupler.sphere(body.links[0], radius)
+        with pytest.raises(ValueError, match="loss"):
+            coupler.sphere(pen_ball.links[0], radius, loss=-0.1)
+        with pytest.raises(ValueError, match="offset"):
+            coupler.sphere(pen_ball.links[0], radius, offset=(0.0, 0.0))
+
+        # 1. Curved penetration (signed < 0, u_curr < signed): smooth normal avoids the ~0.20 rad tilted-face kick.
+        _, _, w = patch.project([0.0, 0.0, apex_z])
+        coupler.q[:] = -0.002 * w / float(w @ w)
+        blk = coupler.sphere(pen_ball.links[0], radius)
+        scene.step()
+        assert blk.force.min() < -0.1
+        vel = pen_ball.get_vel()[0].cpu().numpy()
+        assert vel[2] > 0.0 and np.linalg.norm(vel[:2]) < 0.01 * vel[2]
+
+        # 2. Modal-energy broadphase: q @ w == 0 and v @ w == 0 at step start, yet two opposing modes
+        # interfere constructively mid-step and must engage the hovering sphere rather than being culled.
+        coupler.reset()
+        active = np.flatnonzero(np.abs(w) > 1.0e-3)
+        m0, m1 = int(active[0]), int(active[1])
+        # Choose opposite displacements so w[m0]*q[m0] + w[m1]*q[m1] == 0, v == 0; different frequencies beat mid-step.
+        amp = 0.001
+        coupler.q[m0] = amp / w[m0]
+        coupler.q[m1] = -amp / w[m1]
+        assert abs(float(w @ coupler.q)) < 1.0e-12 and abs(float(w @ coupler.v)) < 1.0e-12
+        hit = coupler.sphere(hover_ball.links[0], radius)
+        assert hit.force.min() < 0.0
+    finally:
+        scene.destroy()
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Native Genesis GPU regression")
 @pytest.mark.parametrize("case", ["plate", "drum", "gong"])
 def test_native_impact_and_idle_environment(case, tmp_path):

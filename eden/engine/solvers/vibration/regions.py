@@ -190,9 +190,10 @@ class Patch:
         inv = 1 / np.sqrt(self.mass[free])
         b = sparse.diags(inv)
         reduced = b @ k[free][:, free] @ b
-        # Budget one potential constant zero mode per connected component of the free subgraph.
+        # Budget potential zero modes per connected component (3 for unpinned flat bending, 1 otherwise).
         n_comp, _ = connected_components(lap[free][:, free], directed=False)
-        count = min(spec.count + int(n_comp), len(free))
+        zero_budget = (3 if spec.rigidity > 0 and spec.tension == 0 and spec.pins is not None else 1) * int(n_comp)
+        count = min(spec.count + zero_budget, len(free))
         if len(free) <= 256 or count >= len(free) - 1:
             w2, v = eigh(reduced.toarray(), subset_by_index=(0, count - 1))
         else:

@@ -276,10 +276,11 @@ def test_stereo_and_pcm(tmp_path):
         assert f.getnframes() == 1 and not np.frombuffer(f.readframes(1), dtype="<i2").any()
 
 
-@cuda
 @pytest.mark.parametrize("case", ["pick", "harp"])
 def test_genesis_pick(case):
-    data = _simulate_pick(case, 300, "cuda")
+    import genesis as gs
+
+    data = _simulate_pick(case, 300, gs.device)
     assert data["tip"][:, 1].min() < -0.03 and data["tip"][:, 1].max() > 0.01
     assert not data["force"][: BLOCK * 50].any()
     assert abs(data["force"][:, 0]).max() > 0.01
@@ -288,9 +289,10 @@ def test_genesis_pick(case):
         assert not data["force"][:, 2:].any()
 
 
-@cuda
 def test_selected_notes_only():
-    data = _simulate_pick("harp", 500, "cuda", ["E4", "A3"])
+    import genesis as gs
+
+    data = _simulate_pick("harp", 500, gs.device, ["E4", "A3"])
     peaks = np.abs(data["force"]).max(axis=2)
     np.testing.assert_array_equal(np.flatnonzero(peaks.max(0) > 0.001), [1, 4])
     assert np.argmax(peaks[:, 4] > 0.001) < SAMPLE_RATE // 2 < np.argmax(peaks[:, 1] > 0.001)
@@ -422,11 +424,14 @@ def test_cuda_quadrants_warp_kernel():
     import sys
 
     code = """
+import numpy as np
 import torch
-from eden.engine.solvers.vibration import String, VibrationSolver
+from eden.engine.solvers.vibration import SAMPLE_RATE, String, VibrationSolver
 from eden.engine.solvers.vibration._kernels import can_use_quadrants
 
-assert can_use_quadrants(torch.device("cuda")), "Expected Quadrants CUDA backend to activate"
+# can_use_quadrants() must be strictly read-only and NOT initialize Quadrants on its own.
+assert not can_use_quadrants(torch.device("cuda")), "can_use_quadrants() must be read-only before init"
+
 strings = [String(220), String(330, origin=(0, 0.042, 0))]
 tips = {
     "start": [[0.14, -0.009, 0.004], [0.14, 0.033, 0.004]],
@@ -437,11 +442,12 @@ ref = VibrationSolver(strings, device="cpu", batch=2)
 gpu = VibrationSolver(strings, device="cuda", batch=2)
 expected = ref.advance(96, **tips, trace_stride=12)
 actual = gpu.advance(96, **tips, trace_stride=12)
+assert can_use_quadrants(torch.device("cuda")), "advance() should lazily activate Quadrants CUDA"
 for field in ("bridge", "displacement", "normal_load", "reaction"):
     torch.testing.assert_close(getattr(actual, field).cpu(), getattr(expected, field), atol=5e-4, rtol=1e-3)
 torch.testing.assert_close(gpu.state.cpu(), ref.state, atol=5e-4, rtol=1e-3)
 
-# Verify no-contact tail, trace_stride=None, and MAX_N=257 (intervals=256) bucket on GPU.
+# Verify no-contact tail, trace_stride=None, pitch/decay continuity, and MAX_N=257 (intervals=256) bucket on GPU.
 tail_ref = ref.advance(12, trace_stride=4)
 tail_gpu = gpu.advance(12, trace_stride=4)
 assert not tail_gpu.reaction.any() and not tail_gpu.normal_load.any()
@@ -450,6 +456,19 @@ torch.testing.assert_close(tail_gpu.displacement.cpu(), tail_ref.displacement, a
 gpu.reset()
 ref.reset()
 torch.testing.assert_close(gpu.advance(96, **tips).cpu(), ref.advance(96, **tips), atol=5e-4, rtol=1e-3)
+
+gpu.reset()
+gpu.pluck(0)
+gpu.pluck(1)
+b1 = gpu.advance(96)
+b2 = gpu.advance(96)
+gpu.reset()
+gpu.pluck(0)
+gpu.pluck(1)
+full = gpu.advance(SAMPLE_RATE)[0]
+torch.testing.assert_close(full[:192], torch.cat((b1[0], b2[0])), atol=1e-4, rtol=1e-4)
+f = full[:, :, 1].cpu().numpy()
+np.testing.assert_allclose(np.abs(np.fft.rfft(f, axis=0)).argmax(0), [220, 330], atol=1)
 
 fine_ref = VibrationSolver([String(110)], device="cpu", intervals=256, oversample=6)
 fine_gpu = VibrationSolver([String(110)], device="cuda", intervals=256, oversample=6)

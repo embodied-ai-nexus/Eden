@@ -194,9 +194,9 @@ class VibrationSolver:
             should_check = (not self.state.is_cuda) if check_finite is None else bool(check_finite)
             if should_check and not torch.isfinite(tips).all():
                 raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")
-        from eden.engine.solvers.vibration._kernels import can_use_quadrants, integrate
+        from eden.engine.solvers.vibration._kernels import ensure_quadrants, integrate
 
-        use_qd = can_use_quadrants(self.state.device)
+        use_qd = ensure_quadrants(self.state.device)
         out = self.state.new_empty(self.batch, samples, len(self.strings), 2)
         trace = None
         if trace_stride is not None:
