@@ -30,7 +30,8 @@ class Detector:
                 getattr(model, "cloth_counts", None),
                 cached_filters=filters,
             )
-            nvt, required_vt, nee, required_ee = engine.run(positions).tolist()
+            engine.run(positions)
+            nvt, required_vt, nee, required_ee = engine.initial_counts()
             if required_vt <= vt and required_ee <= ee:
                 self.engine = engine
                 return engine.pairs(nvt, nee)

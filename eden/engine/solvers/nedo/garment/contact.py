@@ -1074,6 +1074,90 @@ class GarmentDAT:
         self.filter_threads = sms * 4 * 256
         self.clip_threads = sms * 8 * 128
 
+        # The gradient and DAT passes run serially. Reuse the swept-box storage
+        # as disjoint packed X and YZ arrays until the next projection.
+        self.vertex_bounds = self._packed_views(workspace._vert_boxes)
+        self.face_bounds = self._packed_views(workspace._face_boxes)
+        self.edge_bounds = self._packed_views(workspace._edge_boxes)
+        self.sms = sms
+
+    @staticmethod
+    def _packed_views(boxes):
+        n = len(boxes)
+        words = boxes.flatten()
+        return words[:n], words[2 * n :].view(torch.uint64)
+
+    def add_gradients(self, snapshot, x, previous, grad, counts, drift, model, edge_eps, *, joint=False):
+        """Accumulate the active bucketed pairs for cloth or a joint surface."""
+        cfg, mat = model.config, model.material
+        w, pairs = self.workspace, snapshot.contacts
+        faces, edges = w._faces_i32, w._edges_i32
+        cloth_mu = mat.friction if mat.cloth_friction is None else mat.cloth_friction
+        cloth = (cfg.cloth_contact_radius, cfg.cloth_contact_stiffness, cloth_mu)
+        body = (cfg.body_contact_radius, cfg.body_contact_stiffness, mat.friction) if joint else (0.0, 0.0, 0.0)
+        coupled = joint and cloth != body
+        size = ((max(len(x), len(faces), len(edges)) + 255) // 256) * 256
+        launch_qd(
+            build_primitive_boxes,
+            size,
+            [
+                x,
+                snapshot.reference,
+                faces,
+                edges,
+                *self.vertex_bounds,
+                *self.face_bounds,
+                *self.edge_bounds,
+                float(max(cloth[0], body[0])),
+                drift,
+            ],
+        )
+        # Preserve the two tuned occupancy caps. The graph always reserves both pair buffers.
+        limit = self.sms * (16 if joint else 12) * 256
+        vt = min(limit, ((len(pairs.vertex_ids) + 255) // 256) * 256)
+        ee = min(limit, ((len(pairs.edge_a) + 255) // 256) * 256)
+        params = (*map(float, cloth), *map(float, body), float(cfg.friction_eps * cfg.dt))
+        buckets = (counts, drift, pairs.bucket_ends, float(pairs.bucket_radius))
+        launch_qd(
+            vt_gradient,
+            vt,
+            [
+                coupled,
+                x,
+                previous,
+                faces,
+                *self.vertex_bounds,
+                *self.face_bounds,
+                pairs.vertex_ids,
+                pairs.face_ids,
+                len(model.rest),
+                len(model.faces),
+                *params,
+                *buckets,
+                vt,
+                grad,
+            ],
+        )
+        launch_qd(
+            ee_gradient,
+            ee,
+            [
+                coupled,
+                x,
+                previous,
+                edges,
+                *self.edge_bounds,
+                pairs.edge_a,
+                pairs.edge_b,
+                len(model.edges),
+                *params,
+                float(edge_eps),
+                *buckets,
+                ee,
+                grad,
+            ],
+        )
+
     def project(self, snapshot, proposed, current, *, pair_counts, positions_out=None, refresh_out=None):
         from eden.engine.solvers.nedo.garment import kernels as garment
 

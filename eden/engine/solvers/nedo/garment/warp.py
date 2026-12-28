@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import warp as wp
 from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig, SolverConfig
@@ -22,7 +21,6 @@ from eden.engine.solvers.nedo._warp.solver.graph import IterationGraph
 from eden.engine.solvers.nedo._warp.solver.recorded import OVERFLOW
 from eden.engine.solvers.nedo._warp.solver.solver import ClothOperators
 from eden.engine.solvers.nedo._warp.state import Control, State
-from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
 from eden.engine.solvers.nedo.network.garment import LearnedOptimizer
 
@@ -75,7 +73,7 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     stiffness = plan.get("attachment_stiffness", 0.0)
     if len(stitches) or stiffness:
         ids = tensor(garment["cloth_vertex_ids"] if stiffness else [], torch.long)
-        solver.energy = StitchEnergy(solver.energy, stitches, ratios, plan.get("stitch_stiffness", 0.0), ids, stiffness)
+        solver.stitch = StitchEnergy(stitches, ratios, plan.get("stitch_stiffness", 0.0), ids, stiffness)
         if stiffness:
             attachments = (
                 tensor(garment["body_vertex_ids"], torch.long),
@@ -181,8 +179,7 @@ class WarpMotion:
             g.state.candidate.copy_(self.position)
             g.body_prev_faces.fill_(-1)
         g.status[OVERFLOW].zero_()
-        with wp.ScopedStream(stream_from_torch(torch.cuda.current_stream())):
-            g.refresh()
+        g.refresh()
         if g.status[OVERFLOW].item():
             raise RuntimeError("Warp contact capacity exceeded after particle repositioning.")
 

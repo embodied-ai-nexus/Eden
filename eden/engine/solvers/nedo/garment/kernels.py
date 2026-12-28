@@ -371,11 +371,87 @@ def stitch(
 
 
 @qd.kernel
+def verify_adjacency(
+    size: qd.template(),
+    vt: qd.template(),
+    adj: M,
+    prim: M,
+    offsets: IntArray,
+    ids: IntArray,
+    keys: Long,
+    ok: IntArray,
+    src_split: qd.i32,
+    dst_split: qd.i32,
+):
+    """The fast one-ring rejection may only discard pairs already excluded by topology."""
+    for src in range(size):
+        for side in qd.static(range(1 if vt else 2)):
+            u = src
+            if qd.static(not vt):
+                u = prim[src, side]
+            for k in range(8):
+                w = adj[u, k]
+                if w < 0:
+                    break
+                for p in range(offsets[w], offsets[w + 1]):
+                    dst = ids[p]
+                    if src_split >= 0 and src >= src_split and dst >= dst_split:
+                        continue
+                    shared = False
+                    if qd.static(vt):
+                        for j in qd.static(range(3)):
+                            shared = shared or src == prim[dst, j]
+                    else:
+                        for a, b in qd.static(qd.ndrange(2, 2)):
+                            shared = shared or prim[src, a] == prim[dst, b]
+                    if not shared:
+                        key = qd.cast(src, qd.i64) * prim.shape[0] + dst
+                        lo, hi = 0, keys.shape[0]
+                        while lo < hi:
+                            mid = lo + (hi - lo) // 2
+                            if keys[mid] < key:
+                                lo = mid + 1
+                            else:
+                                hi = mid
+                        if lo == keys.shape[0]:  # noqa: SIM114 - guard the out-of-bounds read
+                            qd.atomic_min(ok[0], 0)
+                        elif keys[lo] != key:
+                            qd.atomic_min(ok[0], 0)
+
+
+@qd.kernel
+def build_bloom(size: qd.template(), rows: IntArray, cols: IntArray, low: Long, high: Long):
+    for i in range(size):
+        u = qd.cast(cols[i], qd.u32)
+        # Same two bit positions as the counting grid's is_filtered().
+        h = (u * qd.u32(2654435761)) >> 26
+        qd.atomic_or(low[rows[i]], qd.i64(1) << (u & 63))
+        qd.atomic_or(high[rows[i]], qd.i64(1) << h)
+
+
+@qd.func
+def _bucket_prefix(hist: qd.template(), cur: qd.template(), ends: qd.template()):
+    for group in qd.static(range(2)):
+        acc = 0
+        for b in qd.static(range(16)):
+            j = group * 16 + b
+            cur[j] = acc
+            acc += hist[8 + j]
+            ends[j] = acc
+
+
+@qd.kernel
+def bucket_prefix(size: qd.template(), hist: IntArray, cur: IntArray, ends: IntArray):
+    for i in range(size):
+        _bucket_prefix(hist, cur, ends)
+
+
+@qd.kernel
 def snapshot(
     size: qd.template(),
     x: V,
     ref: V,
-    summary: Long,
+    candidate_capacity: qd.i32,
     vt: qd.i32,
     ee: qd.i32,
     rows_v: qd.i32,
@@ -388,23 +464,23 @@ def snapshot(
     for i in range(size):
         ref[i] = x[i]
         if i == 0:
-            if summary[0] > vt or summary[2] > ee or summary[1] > rows_v or summary[3] > rows_e:
+            # The counting grid writes candidate counts at 2:4 and actual hits at 4:6.
+            if (
+                hist[2] > candidate_capacity
+                or hist[3] > candidate_capacity
+                or hist[4] > qd.min(vt, rows_v)
+                or hist[5] > qd.min(ee, rows_e)
+            ):
                 status[6] = 1
                 status[4] = 0
                 status[5] = 0
             else:
-                status[4] = qd.cast(summary[0], qd.i32)
-                status[5] = qd.cast(summary[2], qd.i32)
+                status[4] = hist[4]
+                status[5] = hist[5]
                 status[3] = 1
                 if status.shape[0] > 7:
                     status[7] += 1
-            for group in qd.static(range(2)):
-                acc = 0
-                for b in qd.static(range(16)):
-                    j = group * 16 + b
-                    cur[j] = acc
-                    acc += hist[8 + j]
-                    ends[j] = acc
+            _bucket_prefix(hist, cur, ends)
 
 
 @qd.func

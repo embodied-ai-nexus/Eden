@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See _warp/LICENSE.
-import torch
-
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 
 class StitchEnergy:
-    def __init__(self, base, indices, ratios, stiffness, attachment_ids, attachment_stiffness):
-        self.base = base
+    def __init__(self, indices, ratios, stiffness, attachment_ids, attachment_stiffness):
         self.indices = indices.contiguous()
         self.ratios = ratios.contiguous()
         self.stiffness = stiffness
@@ -40,18 +37,12 @@ class StitchEnergy:
                 ],
             )
 
-    @torch.no_grad()
-    def evaluate(self, candidate, *args, **kwargs):
-        value, terms = self.base.evaluate(candidate, *args, **kwargs)
+    def add_gradient(self, candidate, gradient):
+        self._constraints(candidate, self.empty_values, gradient)
+
+    def add_terms(self, candidate, terms):
         values = candidate.new_zeros(2)
         self._constraints(candidate, values, self.empty_vectors)
         terms["stitch"] = values[0]
         if len(self.attachment_ids):
             terms["attachment"] = values[1]
-        return value + values.sum(), terms
-
-    @torch.no_grad()
-    def gradient(self, candidate, *args, **kwargs):
-        gradient = self.base.gradient(candidate, *args, **kwargs)
-        self._constraints(candidate, self.empty_values, gradient)
-        return gradient

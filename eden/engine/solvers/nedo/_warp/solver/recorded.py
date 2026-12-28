@@ -6,8 +6,8 @@ import torch
 import triton
 import warp as wp
 
+from eden.engine.solvers.nedo._warp.collision.counting import warp_stream
 from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
-from eden.engine.solvers.nedo._warp.warp_utils import stream_from_torch
 from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
@@ -25,6 +25,8 @@ class RecordedGraph:
         if self.engine is None or not self.solver.config.reuse_contacts:
             raise ValueError("Warp garments require graph-compatible counting contact.")
         device = snapshot.reference.device
+        self.drift_stats = torch.empty(11, dtype=torch.int32, device=device)
+        self.stitch = self.solver.stitch
         raw = snapshot.contacts
         vt_reserve, ee_reserve = self.solver.config.graph_pair_reserve or (0, 0)
         headroom = 4
@@ -50,10 +52,61 @@ class RecordedGraph:
         self.finish_flag = torch.zeros_like(self.condition)
         self.last_status = [0] * len(self.status)
 
-    def _init_predictor(self):
-        self.pred_remaining = torch.zeros_like(self.condition)
-        self.pred_cond = torch.zeros_like(self.condition)
-        self.pred_cond_wp = wp.from_torch(self.pred_cond)
+    def _init_predictor(self, candidate, target, scratch, extra):
+        self.candidate = candidate
+        self.pred_target = target
+        self.projected = scratch
+        self.pred_extra = max(extra, 0)
+        self.refresh_flag = torch.zeros_like(self.condition)
+        self.refresh_flag_wp = wp.from_torch(self.refresh_flag)
+        if self.pred_extra:
+            self.pred_remaining = torch.zeros_like(self.condition)
+            self.pred_cond = torch.zeros_like(self.condition)
+            self.pred_cond_wp = wp.from_torch(self.pred_cond)
+
+    def _refresh_if_needed(self):
+        wp.capture_if(self.refresh_flag_wp, self.refresh)
+
+    def _project(self, target, previous, out):
+        self.dat.project(
+            self.snapshot,
+            target,
+            previous,
+            pair_counts=self.pair_counts,
+            positions_out=out,
+            refresh_out=self.refresh_flag,
+        )
+
+    def _project_prediction(self, previous):
+        self._project(self.pred_target, previous, self.candidate)
+        self._refresh_if_needed()
+        if self.pred_extra:
+            launch_qd(
+                gc.predictor_init,
+                1,
+                [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond, self.pred_extra],
+            )
+            wp.capture_while(self.pred_cond_wp, self._predictor_step)
+        self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
+
+    def _predictor_step(self):
+        self._project(self.pred_target, self.candidate, self.projected)
+        self.candidate.copy_(self.projected)
+        self._refresh_if_needed()
+        launch_qd(gc.predictor_advance, 1, [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond])
+
+    def _add_contacts(self, x, previous, gradient):
+        self.dat.add_gradients(
+            self.snapshot,
+            x,
+            previous,
+            gradient,
+            self.pair_counts,
+            self.drift_stats,
+            self.solver.model,
+            self.solver.config.edge_eps,
+            joint=self.joint,
+        )
 
     def load_snapshot(self, snapshot):
         if snapshot is self.snapshot_source:
@@ -73,8 +126,8 @@ class RecordedGraph:
 
     def refresh(self):
         engine = self.engine
-        x = self.x_curr if self.joint else self.state.candidate
-        summary = engine.run(x)
+        x = self.candidate
+        engine.run(x)
         v, f, a, b = self.pairs.tensors()
         # One launch publishes the pair lengths, computes the distance-bin
         # offsets and records the exact positions used by the counting grid.
@@ -84,7 +137,7 @@ class RecordedGraph:
             [
                 x,
                 self.snapshot.reference,
-                summary,
+                engine.cand_cap,
                 len(v),
                 len(a),
                 engine.vt_cap,
@@ -99,16 +152,16 @@ class RecordedGraph:
 
     def _capture_graph(self, *args):
         contact = self.owner.joint if self.joint else self.solver
-        contact.dat = GarmentDAT(contact.dat, self.pairs)
+        self.dat = GarmentDAT(contact.dat, self.pairs)
         self.load(*args)
         stream = torch.cuda.Stream(device=self.status.device)
         stream.wait_stream(torch.cuda.current_stream())
-        ws = stream_from_torch(stream)
+        ws = warp_stream(stream)
         with torch.cuda.stream(stream), wp.ScopedStream(ws, sync_enter=False, sync_exit=False):
             if not self.joint:
                 self.refit_body()
             self.prepare()
-            if self.joint or self.pred_target is not None:
+            if self.pred_extra:
                 self._predictor_step()
             self.iteration()
             self.refresh()

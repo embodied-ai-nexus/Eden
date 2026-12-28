@@ -19,6 +19,7 @@ class ClothOperators:
     def __init__(self, model, network, body_faces, config):
         self.model, self.network, self.config = model, network, config
         self.energy = Energy(model, config)
+        self.stitch = None
         self.detector = Detector(model, config)
         self.body_query = BodyContactQuery(body_faces)
         self.graph = MeshGraph.build(model.edges, len(model.rest))

@@ -4,7 +4,6 @@ from dataclasses import replace
 from weakref import proxy
 
 import torch
-import warp as wp
 
 from eden.engine.solvers.nedo._warp.energy import scalar_terms
 from eden.engine.solvers.nedo._warp.solver.recorded import (
@@ -16,7 +15,6 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     RecordedGraph,
 )
 from eden.engine.solvers.nedo._warp.state import ContactPairs, State
-from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
 
@@ -32,15 +30,15 @@ class IterationGraph(RecordedGraph):
             # Energies use the previous position, so complete the velocity
             # update only after the diagnostic pass on these frames.
             s = self.state
-            _, energies = self.energy.evaluate(
+            energies = self.solver.energy.evaluate(
                 s.candidate,
                 s.inertial,
                 s.positions,
                 self.body,
                 cloth_pairs=self.active_pairs(),
-                body_stiffness=None,
-                cloth_stiffness=None,
             )
+            if self.stitch is not None:
+                self.stitch.add_terms(s.candidate, energies)
             terms = scalar_terms(energies)
             self._launch_finish()
         return self.state.positions, control.body_next, terms
@@ -69,19 +67,18 @@ class IterationGraph(RecordedGraph):
             body_next=control.body_next.clone(),
         )
         self.body = state.body_contact.clone() if state.body_contact is not None else None
-        self.energy = solver.energy
 
     def _init_contact_buffers(self, solver, state):
         device = state.positions.device
         self._init_contacts(solver.detector, state.collision_snapshot, solver.config.query_radius)
+        self.gradient = torch.empty_like(state.positions)
+        self.proposed = torch.empty_like(state.positions)
         # A relaxed initial guess must never alias the inertial energy target.
-        if solver.config.predictor_stretch is not None or (
+        relax = solver.config.predictor_stretch is not None or (
             solver.config.initialization != "inertial" and solver.model.config.gravity != 0.0
-        ):
-            self._init_predictor()
-            self.pred_target = torch.empty_like(state.positions)
-        else:
-            self.pred_target = None
+        )
+        target = self.proposed if relax else self.state.inertial
+        self._init_predictor(self.state.candidate, target, torch.empty_like(state.positions), 7 if relax else 0)
 
         num_components = len(solver.body_query.components) if solver.body_query is not None else 1
         if num_components == 1:
@@ -171,67 +168,34 @@ class IterationGraph(RecordedGraph):
                 refit=False,
             )
         self.status[REFRESH : REFRESH + 1].zero_()
-        target = state.inertial if self.pred_target is None else self.pred_target
-        solver.predict(state.positions, state.velocity, state.previous_velocity, state.inertial, target)
-        projection = solver.dat.project(
-            self.snapshot,
-            target,
-            state.positions,
-            pair_counts=self.pair_counts,
-        )
-        state.candidate.copy_(projection.positions)
-        wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
-        if self.pred_target is not None:
-            launch_qd(
-                gc.predictor_init,
-                1,
-                [projection.needs_refresh, self.pred_remaining, self.status, self.pred_cond, 7],
-            )
-            wp.capture_while(self.pred_cond_wp, self._predictor_step)
-        self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
-
-    def _predictor_step(self):
-        projection = self.solver.dat.project(
-            self.snapshot,
-            self.pred_target,
-            self.state.candidate,
-            pair_counts=self.pair_counts,
-        )
-        self.state.candidate.copy_(projection.positions)
-        wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
-        launch_qd(
-            gc.predictor_advance,
-            1,
-            [projection.needs_refresh, self.pred_remaining, self.status, self.pred_cond],
-        )
+        solver.predict(state.positions, state.velocity, state.previous_velocity, state.inertial, self.pred_target)
+        self._project_prediction(state.positions)
 
     def iteration(self):
         state = self.state
         solver = self.solver
         current = state.candidate
-        gradient = self.energy.gradient(
-            current,
-            state.inertial,
-            state.positions,
-            self.body,
-            cloth_pairs=self.pairs,
-            pair_counts=self.pair_counts,
-            body_stiffness=None,
-            cloth_stiffness=None,
-            reference=self.snapshot.reference,
+        gradient = self.gradient
+        cfg = solver.model.config
+        solver.energy.cloth_gradient(
+            current, state.inertial, state.positions, gradient, self.drift_stats, self.body, cfg.body_contact_stiffness
         )
+        if cfg.cloth_contact_stiffness:
+            self._add_contacts(current, state.positions, gradient)
+        if self.stitch is not None:
+            self.stitch.add_gradient(current, gradient)
         update, history = self.network(
             gradient=gradient[None],
             history=state.history,
             pinned=solver.model.pinned,
         )
-        projection = solver.dat.project(self.snapshot, current + update[0], current, pair_counts=self.pair_counts)
-        proposal = projection.positions
+        torch.add(current, update[0], out=self.proposed)
+        self._project(self.proposed, current, self.projected)
         arrays = [
             tensor.reshape(-1, 3)
             for tensor in (
                 current,
-                proposal,
+                self.projected,
                 history.last_gradient,
                 history.log_scale,
                 state.candidate,
@@ -245,7 +209,7 @@ class IterationGraph(RecordedGraph):
             len(current),
             [*arrays, self.status, self.condition, self.no_refresh, float(solver.max_log_scale)],
         )
-        wp.capture_if(wp.from_torch(projection.needs_refresh), self.refresh)
+        self._refresh_if_needed()
 
     def active_pairs(self) -> ContactPairs:
         vt_count = self.last_status[VT_COUNT]

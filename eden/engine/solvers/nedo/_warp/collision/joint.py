@@ -7,7 +7,6 @@ import torch
 from eden.engine.solvers.nedo._warp.collision.hash import Detector
 from eden.engine.solvers.nedo._warp.collision.topology import contact_filter_keys, mesh_topology
 from eden.engine.solvers.nedo._warp.state import ContactSnapshot
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.garment.contact import DATWorkspace
 
 
@@ -25,8 +24,6 @@ class _JointMesh:
     faces: torch.Tensor
     edges: torch.Tensor
     config: object
-    faces_i32: torch.Tensor | None = None
-    edges_i32: torch.Tensor | None = None
     vertex_triangle_filter: torch.Tensor | None = None
     edge_edge_filter: torch.Tensor | None = None
     cloth_counts: tuple[int, int, int] | None = None
@@ -57,8 +54,6 @@ class BodyDAT:
             faces=faces,
             edges=edges,
             config=cloth.config,
-            faces_i32=faces.int().contiguous(),
-            edges_i32=edges.int().contiguous(),
         )
         self.solver_config = replace(solver_config, vt_buffer_size=None, ee_buffer_size=None)
 
@@ -67,8 +62,6 @@ class BodyDAT:
             det_model = replace(det_model, cloth_counts=(self.nv, self.nf, self.ne))
         self.detector = Detector(det_model, self.solver_config)
         self.dat = DATWorkspace(self.model, query_radius=solver_config.query_radius, gamma=solver_config.dat_gamma)
-        self.faces_wp = from_torch(self.model.faces_i32)
-        self.edges_wp = from_torch(self.model.edges_i32)
         self._current_buf = torch.empty_like(rest)
         self.snapshot = None
 

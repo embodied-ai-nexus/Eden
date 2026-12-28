@@ -10,7 +10,6 @@ import ctypes as ct
 import os
 import shutil
 import subprocess
-import sys
 import sysconfig
 import tempfile
 from contextlib import contextmanager
@@ -186,23 +185,9 @@ def capture_bindings():
         bindings.close()
 
 
-def _view(arg):
-    if isinstance(arg, tuple):
-        return arg[0]  # (Torch tensor, Warp dtype)
-    wp = sys.modules.get("warp")
-    if wp is None or not isinstance(arg, wp.array):
-        return arg
-    if arg.size:
-        return wp.to_torch(arg)
-    # Empty Warp arrays may have null storage. Preserve rank and dtype.
-    shape = (*arg.shape, 3) if arg.dtype == wp.vec3 else arg.shape
-    dtype = {wp.int32: torch.int32, wp.int64: torch.int64, wp.vec3: torch.float32, wp.float32: torch.float32}[arg.dtype]
-    return torch.empty(shape, dtype=dtype, device=str(arg.device))
-
-
 def launch_qd(kernel, count, inputs):
     """Launch on the current Torch stream, binding only inside a garment graph."""
-    args = (count, *map(_view, inputs))
+    args = (count, *inputs)
     bindings = _capture.get()
     if bindings is not None:
         bindings.launch(bindings.bind(kernel, args))

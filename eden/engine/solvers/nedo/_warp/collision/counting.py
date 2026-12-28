@@ -20,12 +20,13 @@ Stage 2 (Dense Grid-Stride Narrow-Phase + 16-Bucket Distance Tagging):
   early-cutoff pruning in DAT and cloth contact gradients.
 """
 
+from functools import lru_cache
+
 import torch
 import triton
 import warp as wp
 
 from eden.engine.solvers.nedo._warp.state import ContactPairs
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch, warp_stream
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
 
@@ -69,18 +70,6 @@ struct _CH {
         if (v == a0.x || v == a0.y || v == a0.z || v == a0.w) return true;
         int4 a1 = __ldg(adj8 + row * 2 + 1);
         return v == a1.x || v == a1.y || v == a1.z || v == a1.w;
-    }
-
-    static __device__ __forceinline__ bool in_sorted_i64(const int64_t* __restrict__ arr, int len, int64_t key) {
-        int lo = 0, hi = len;
-        while (lo < hi) {
-            int mid = (lo + hi) >> 1;
-            int64_t val = __ldg(arr + mid);
-            if (val < key) lo = mid + 1;
-            else if (val > key) hi = mid;
-            else return true;
-        }
-        return false;
     }
 
     static __device__ __forceinline__ bool is_filtered(
@@ -320,111 +309,6 @@ struct _CH {
     }
 };
 """
-
-
-@wp.func_native(r"""
-    int i = gid;
-    int r = rows.data[i];
-    uint32_t u = (uint32_t)cols.data[i];
-    uint32_t h = (u * 2654435761u) >> 26u;
-    atomicOr((unsigned long long*)(b0.data + r), 1ULL << (u & 63u));
-    atomicOr((unsigned long long*)(b1.data + r), 1ULL << (h & 63u));
-""")
-def _build_bloom_impl(
-    gid: wp.int32, rows: wp.array[wp.int32], cols: wp.array[wp.int32], b0: wp.array[wp.uint64], b1: wp.array[wp.uint64]
-): ...
-
-
-@wp.func_native(
-    _CUDA_COMMON
-    + r"""
-    int u = gid;
-    if (u >= n_verts || !ok_flag.data[0]) return;
-    const int* adj = adj8.data + u * 8;
-    const int* faces_p = faces.data;
-    const int* off = v2f_off.data;
-    const int* fid = v2f_id.data;
-    const int64_t* flt = flt_sorted.data;
-    for (int k = 0; k < 8; ++k) {
-        int w = adj[k];
-        if (w < 0) break;
-        int lo = off[w], hi = off[w + 1];
-        for (int p = lo; p < hi; ++p) {
-            int f = fid[p];
-            if (src_split >= 0 && u >= src_split && f >= dst_split) continue;
-            int v0 = faces_p[f * 3], v1 = faces_p[f * 3 + 1], v2 = faces_p[f * 3 + 2];
-            if (u == v0 || u == v1 || u == v2) continue;
-            int64_t key = (int64_t)u * (int64_t)nf + (int64_t)f;
-            if (!_CH::in_sorted_i64(flt, n_flt, key)) {
-                ok_flag.data[0] = 0;
-                return;
-            }
-        }
-    }
-"""
-)
-def _verify_adj8_vt_impl(
-    gid: wp.int32,
-    n_verts: wp.int32,
-    nf: wp.int32,
-    n_flt: wp.int32,
-    adj8: wp.array[wp.int32],
-    faces: wp.array[wp.int32],
-    v2f_off: wp.array[wp.int32],
-    v2f_id: wp.array[wp.int32],
-    flt_sorted: wp.array[wp.int64],
-    ok_flag: wp.array[wp.int32],
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
-
-
-@wp.func_native(
-    _CUDA_COMMON
-    + r"""
-    int e = gid;
-    if (e >= ne || !ok_flag.data[0]) return;
-    int2 ep = ((const int2*)edges.data)[e];
-    int verts[2] = {ep.x, ep.y};
-    const int* adj_all = adj8.data;
-    const int2* edges_p = (const int2*)edges.data;
-    const int* off = v2e_off.data;
-    const int* eid = v2e_id.data;
-    const int64_t* flt = flt_sorted.data;
-    for (int side = 0; side < 2; ++side) {
-        const int* adj = adj_all + verts[side] * 8;
-        for (int k = 0; k < 8; ++k) {
-            int w = adj[k];
-            if (w < 0) break;
-            int lo = off[w], hi = off[w + 1];
-            for (int p = lo; p < hi; ++p) {
-                int e2 = eid[p];
-                if (src_split >= 0 && e >= src_split && e2 >= dst_split) continue;
-                int2 ep2 = edges_p[e2];
-                if (ep.x == ep2.x || ep.x == ep2.y || ep.y == ep2.x || ep.y == ep2.y) continue;
-                int64_t key = (int64_t)e * (int64_t)ne + (int64_t)e2;
-                if (!_CH::in_sorted_i64(flt, n_flt, key)) {
-                    ok_flag.data[0] = 0;
-                    return;
-                }
-            }
-        }
-    }
-"""
-)
-def _verify_adj8_ee_impl(
-    gid: wp.int32,
-    ne: wp.int32,
-    n_flt: wp.int32,
-    adj8: wp.array[wp.int32],
-    edges: wp.array[wp.int32],
-    v2e_off: wp.array[wp.int32],
-    v2e_id: wp.array[wp.int32],
-    flt_sorted: wp.array[wp.int64],
-    ok_flag: wp.array[wp.int32],
-    src_split: wp.int32,
-    dst_split: wp.int32,
-): ...
 
 
 @wp.func_native(
@@ -1142,84 +1026,6 @@ def _narrow_ee_impl(
 ): ...
 
 
-@wp.func_native(r"""
-    if (gid == 0) {
-        int vt_cand = scalars.data[2], ee_cand = scalars.data[3];
-        int vt_out = scalars.data[4], ee_out = scalars.data[5];
-        summary.data[0] = (int64_t)vt_out;
-        summary.data[1] = (int64_t)((vt_cand > cand_cap) ? vt_cand : vt_out);
-        summary.data[2] = (int64_t)ee_out;
-        summary.data[3] = (int64_t)((ee_cand > cand_cap) ? ee_cand : ee_out);
-    }
-""")
-def _write_summary_impl(
-    gid: wp.int32, scalars: wp.array[wp.int32], summary: wp.array[wp.int64], cand_cap: wp.int32
-): ...
-
-
-@wp.func_native(r"""
-    if (gid == 0) {
-        int acc = 0;
-        for (int b = 0; b < 16; ++b) {
-            bcur.data[b] = acc;
-            acc += scalars.data[8 + b];
-            bucket_ends.data[b] = acc;
-        }
-        acc = 0;
-        for (int b = 0; b < 16; ++b) {
-            bcur.data[16 + b] = acc;
-            acc += scalars.data[24 + b];
-            bucket_ends.data[16 + b] = acc;
-        }
-    }
-""")
-def _bucket_prefix_impl(
-    gid: wp.int32, scalars: wp.array[wp.int32], bcur: wp.array[wp.int32], bucket_ends: wp.array[wp.int32]
-): ...
-
-
-@wp.kernel(grid_stride=False)
-def _k_build_bloom(
-    rows: wp.array[wp.int32], cols: wp.array[wp.int32], b0: wp.array[wp.uint64], b1: wp.array[wp.uint64]
-):
-    _build_bloom_impl(wp.tid(), rows, cols, b0, b1)
-
-
-@wp.kernel(grid_stride=False)
-def _k_verify_adj8_vt(
-    n_verts: int,
-    nf: int,
-    n_flt: int,
-    adj8: wp.array[wp.int32],
-    faces: wp.array[wp.int32],
-    v2f_off: wp.array[wp.int32],
-    v2f_id: wp.array[wp.int32],
-    flt_sorted: wp.array[wp.int64],
-    ok_flag: wp.array[wp.int32],
-    src_split: int,
-    dst_split: int,
-):
-    _verify_adj8_vt_impl(
-        wp.tid(), n_verts, nf, n_flt, adj8, faces, v2f_off, v2f_id, flt_sorted, ok_flag, src_split, dst_split
-    )
-
-
-@wp.kernel(grid_stride=False)
-def _k_verify_adj8_ee(
-    ne: int,
-    n_flt: int,
-    adj8: wp.array[wp.int32],
-    edges: wp.array[wp.int32],
-    v2e_off: wp.array[wp.int32],
-    v2e_id: wp.array[wp.int32],
-    flt_sorted: wp.array[wp.int64],
-    ok_flag: wp.array[wp.int32],
-    src_split: int,
-    dst_split: int,
-):
-    _verify_adj8_ee_impl(wp.tid(), ne, n_flt, adj8, edges, v2e_off, v2e_id, flt_sorted, ok_flag, src_split, dst_split)
-
-
 @wp.kernel(grid_stride=False)
 def _k_reset_pack(
     x: wp.array[wp.vec3],
@@ -1580,14 +1386,10 @@ def _k_narrow_ee(
     )
 
 
-@wp.kernel(grid_stride=False)
-def _k_write_summary(scalars: wp.array[wp.int32], summary: wp.array[wp.int64], cand_cap: int):
-    _write_summary_impl(wp.tid(), scalars, summary, cand_cap)
-
-
-@wp.kernel(grid_stride=False)
-def _k_bucket_prefix(scalars: wp.array[wp.int32], bcur: wp.array[wp.int32], bucket_ends: wp.array[wp.int32]):
-    _bucket_prefix_impl(wp.tid(), scalars, bcur, bucket_ends)
+@lru_cache(maxsize=32)
+def warp_stream(stream):
+    """Keep one Warp registration per Torch stream across warmup and graph capture."""
+    return wp.stream_from_torch(stream)
 
 
 def _vertex_adj8(edges: torch.Tensor, n_verts: int) -> torch.Tensor:
@@ -1667,51 +1469,11 @@ def build_filter_tables(
 
     use_adj8 = 0
     if len(edges) > 0:
-        wp.init()
         if adj8 is None:
             adj8 = _vertex_adj8(edges, n_verts)
         v2p_off, v2p_id = _vertex_to_prim_csr(prim, n_verts)
         ok_flag = torch.ones(1, dtype=torch.int32, device=device)
-        st = warp_stream(device)
-        if is_vt:
-            wp.launch(
-                _k_verify_adj8_vt,
-                n_verts,
-                block_dim=256,
-                inputs=[
-                    n_verts,
-                    n,
-                    len(flt_sorted),
-                    from_torch(adj8.reshape(-1)),
-                    from_torch(prim.reshape(-1)),
-                    from_torch(v2p_off),
-                    from_torch(v2p_id),
-                    from_torch(flt_sorted),
-                    from_torch(ok_flag),
-                    splits[0],
-                    splits[1],
-                ],
-                stream=st,
-            )
-        else:
-            wp.launch(
-                _k_verify_adj8_ee,
-                n,
-                block_dim=256,
-                inputs=[
-                    n,
-                    len(flt_sorted),
-                    from_torch(adj8.reshape(-1)),
-                    from_torch(prim.reshape(-1)),
-                    from_torch(v2p_off),
-                    from_torch(v2p_id),
-                    from_torch(flt_sorted),
-                    from_torch(ok_flag),
-                    splits[0],
-                    splits[1],
-                ],
-                stream=st,
-            )
+        launch_qd(garment.verify_adjacency, nrows, [is_vt, adj8, prim, v2p_off, v2p_id, flt_sorted, ok_flag, *splits])
         use_adj8 = int(ok_flag.item())
 
     rows_ex = first[extra]
@@ -1738,24 +1500,12 @@ def build_filter_tables(
 
     r32 = rows_ex.to(torch.int32).contiguous()
     c32 = cols_ex.to(torch.int32).contiguous()
-    wp.init()
     cnts = torch.bincount(r32.long(), minlength=nrows)
     flt_off = torch.zeros(nrows + 1, dtype=torch.int32, device=device)
     torch.cumsum(cnts, 0, dtype=torch.int32, out=flt_off[1:])
     bloom0 = torch.zeros(nrows, dtype=torch.int64, device=device)
     bloom1 = torch.zeros(nrows, dtype=torch.int64, device=device)
-    wp.launch(
-        _k_build_bloom,
-        len(r32),
-        block_dim=256,
-        inputs=[
-            from_torch(r32),
-            from_torch(c32),
-            from_torch(bloom0, dtype=wp.uint64),
-            from_torch(bloom1, dtype=wp.uint64),
-        ],
-        stream=warp_stream(device),
-    )
+    launch_qd(garment.build_bloom, len(r32), [r32, c32, bloom0, bloom1])
     return adj8, use_adj8, has_res, bloom0, bloom1, flt_off, c32
 
 
@@ -1770,7 +1520,7 @@ def _extent_threshold(positions: torch.Tensor, prim: torch.Tensor) -> float:
 
 
 class CountingEngine:
-    """Fused two-stage VT + EE spatial-hash detector with 8-bucket distance-sorted output."""
+    """Fused two-stage VT + EE spatial-hash detector with 16-bucket distance-sorted output."""
 
     def __init__(
         self,
@@ -1816,31 +1566,30 @@ class CountingEngine:
         # scalars[0..1]=max_ext, [2..3]=cand, [4..5]=out, [6..7]=large_cnt, [8..23]=vt_bcnt, [24..39]=ee_bcnt
         self.scalars = torch.zeros(40, dtype=torch.int32, device=device)
         self.bcur = torch.zeros(32, dtype=torch.int32, device=device)
-        self.summary = torch.zeros(4, dtype=torch.int64, device=device)
         self.counts_both = torch.empty(self.nb2, dtype=torch.int32, device=device)
         self.offsets_both = torch.zeros(self.nb2 + 1, dtype=torch.int32, device=device)
 
         nf_alloc = max(self.nf, 1)
         ne_alloc = max(self.ne, 1)
-        self.f_hx_raw = torch.empty(nf_alloc, dtype=torch.int32, device=device)
-        self.f_hyz_raw = torch.empty((nf_alloc, 2), dtype=torch.int32, device=device)
+        self.f_hx_raw = torch.empty(nf_alloc, dtype=torch.uint32, device=device)
+        self.f_hyz_raw = torch.empty((nf_alloc, 2), dtype=torch.uint32, device=device)
         self.f_large_id = torch.empty(nf_alloc, dtype=torch.int32, device=device)
         self.f_large_ctr = torch.empty((nf_alloc, 3), dtype=torch.float32, device=device)
         self.f_keys = torch.empty(nf_alloc, dtype=torch.int32, device=device)
         self.f_ranks = torch.empty(nf_alloc, dtype=torch.int32, device=device)
         self.f_meta = torch.empty((nf_alloc, 4), dtype=torch.int32, device=device)
-        self.f_hx = torch.empty(nf_alloc, dtype=torch.int32, device=device)
-        self.f_hyz = torch.empty((nf_alloc, 2), dtype=torch.int32, device=device)
+        self.f_hx = torch.empty(nf_alloc, dtype=torch.uint32, device=device)
+        self.f_hyz = torch.empty((nf_alloc, 2), dtype=torch.uint32, device=device)
 
-        self.e_hx_raw = torch.empty(ne_alloc, dtype=torch.int32, device=device)
-        self.e_hyz_raw = torch.empty((ne_alloc, 2), dtype=torch.int32, device=device)
+        self.e_hx_raw = torch.empty(ne_alloc, dtype=torch.uint32, device=device)
+        self.e_hyz_raw = torch.empty((ne_alloc, 2), dtype=torch.uint32, device=device)
         self.e_large_id = torch.empty(ne_alloc, dtype=torch.int32, device=device)
         self.e_large_ctr = torch.empty((ne_alloc, 3), dtype=torch.float32, device=device)
         self.e_keys = torch.empty(ne_alloc, dtype=torch.int32, device=device)
         self.e_ranks = torch.empty(ne_alloc, dtype=torch.int32, device=device)
         self.e_meta = torch.empty((ne_alloc, 4), dtype=torch.int32, device=device)
-        self.e_hx = torch.empty(ne_alloc, dtype=torch.int32, device=device)
-        self.e_hyz = torch.empty((ne_alloc, 2), dtype=torch.int32, device=device)
+        self.e_hx = torch.empty(ne_alloc, dtype=torch.uint32, device=device)
+        self.e_hyz = torch.empty((ne_alloc, 2), dtype=torch.uint32, device=device)
 
         vt_cap, ee_cap = capacities
         self.vt_cap = max(vt_cap, 1)
@@ -1866,23 +1615,22 @@ class CountingEngine:
                 "ee", self.edges, self.edges, ee_filters, self.V, self.ne, shared_adj8, self.ee_splits
             )
 
-    def run(self, positions: torch.Tensor) -> torch.Tensor:
+    def run(self, positions: torch.Tensor):
+        """Fill candidate counts, hit counts and bucket histograms on the current Torch stream."""
         if self.both_blocks == 0:
-            self.summary.zero_()
-            return self.summary
-        st = warp_stream(self.device)
-        p4_wp = from_torch(self.pos4, dtype=wp.vec4)
-        scalars_wp = from_torch(self.scalars)
-
+            self.scalars.zero_()
+            return
+        # Warp accepts CUDA tensors directly through __cuda_array_interface__.
+        st = warp_stream(torch.cuda.current_stream(self.device))
         wp.launch(
             _k_reset_pack,
             max(self.V, self.nb2, 40),
             block_dim=256,
             inputs=[
-                from_torch(positions, dtype=wp.vec3),
-                p4_wp,
-                from_torch(self.counts_both),
-                scalars_wp,
+                positions,
+                self.pos4,
+                self.counts_both,
+                self.scalars,
                 self.V,
                 self.nb2,
             ],
@@ -1893,23 +1641,23 @@ class CountingEngine:
             self.both_blocks * 256,
             block_dim=256,
             inputs=[
-                p4_wp,
-                from_torch(self.faces.reshape(-1)),
-                from_torch(self.edges.reshape(-1)),
-                from_torch(self.f_hx_raw, dtype=wp.uint32),
-                from_torch(self.f_hyz_raw, dtype=wp.vec2ui),
-                from_torch(self.e_hx_raw, dtype=wp.uint32),
-                from_torch(self.e_hyz_raw, dtype=wp.vec2ui),
-                from_torch(self.counts_both),
-                from_torch(self.f_keys),
-                from_torch(self.f_ranks),
-                from_torch(self.e_keys),
-                from_torch(self.e_ranks),
-                from_torch(self.f_large_id),
-                from_torch(self.f_large_ctr, dtype=wp.vec3),
-                from_torch(self.e_large_id),
-                from_torch(self.e_large_ctr, dtype=wp.vec3),
-                scalars_wp,
+                self.pos4,
+                self.faces.reshape(-1),
+                self.edges.reshape(-1),
+                self.f_hx_raw,
+                self.f_hyz_raw,
+                self.e_hx_raw,
+                self.e_hyz_raw,
+                self.counts_both,
+                self.f_keys,
+                self.f_ranks,
+                self.e_keys,
+                self.e_ranks,
+                self.f_large_id,
+                self.f_large_ctr,
+                self.e_large_id,
+                self.e_large_ctr,
+                self.scalars,
                 self.nf,
                 self.ne,
                 self.nb,
@@ -1928,16 +1676,16 @@ class CountingEngine:
             32 * 256,
             block_dim=256,
             inputs=[
-                scalars_wp,
-                from_torch(self.counts_both),
-                from_torch(self.f_keys),
-                from_torch(self.f_ranks),
-                from_torch(self.e_keys),
-                from_torch(self.e_ranks),
-                from_torch(self.f_large_id),
-                from_torch(self.f_large_ctr, dtype=wp.vec3),
-                from_torch(self.e_large_id),
-                from_torch(self.e_large_ctr, dtype=wp.vec3),
+                self.scalars,
+                self.counts_both,
+                self.f_keys,
+                self.f_ranks,
+                self.e_keys,
+                self.e_ranks,
+                self.f_large_id,
+                self.f_large_ctr,
+                self.e_large_id,
+                self.e_large_ctr,
                 self.nb,
                 self.radius,
                 self.side,
@@ -1952,23 +1700,23 @@ class CountingEngine:
             self.both_blocks * 256,
             block_dim=256,
             inputs=[
-                from_torch(self.faces.reshape(-1)),
-                from_torch(self.edges.reshape(-1)),
-                from_torch(self.offsets_both),
-                from_torch(self.f_keys),
-                from_torch(self.f_ranks),
-                from_torch(self.f_hx_raw, dtype=wp.uint32),
-                from_torch(self.f_hyz_raw, dtype=wp.vec2ui),
-                from_torch(self.f_meta, dtype=wp.vec4i),
-                from_torch(self.f_hx, dtype=wp.uint32),
-                from_torch(self.f_hyz, dtype=wp.vec2ui),
-                from_torch(self.e_keys),
-                from_torch(self.e_ranks),
-                from_torch(self.e_hx_raw, dtype=wp.uint32),
-                from_torch(self.e_hyz_raw, dtype=wp.vec2ui),
-                from_torch(self.e_meta, dtype=wp.vec4i),
-                from_torch(self.e_hx, dtype=wp.uint32),
-                from_torch(self.e_hyz, dtype=wp.vec2ui),
+                self.faces.reshape(-1),
+                self.edges.reshape(-1),
+                self.offsets_both,
+                self.f_keys,
+                self.f_ranks,
+                self.f_hx_raw,
+                self.f_hyz_raw,
+                self.f_meta,
+                self.f_hx,
+                self.f_hyz,
+                self.e_keys,
+                self.e_ranks,
+                self.e_hx_raw,
+                self.e_hyz_raw,
+                self.e_meta,
+                self.e_hx,
+                self.e_hyz,
                 self.nf,
                 self.ne,
                 self.nb,
@@ -1976,120 +1724,78 @@ class CountingEngine:
             stream=st,
         )
 
-        if self.nf > 0 and self.V > 0:
-            adj8, use_adj8, has_res, b0, b1, fo, fc = self.vt_flt
-            wp.launch(
-                self._k_broad_vt,
-                self.V * 32,
-                block_dim=128,
-                inputs=[
-                    self.V,
-                    p4_wp,
-                    scalars_wp,
-                    from_torch(self.offsets_both),
-                    from_torch(self.f_meta, dtype=wp.vec4i),
-                    from_torch(self.f_hx, dtype=wp.uint32),
-                    from_torch(self.f_hyz, dtype=wp.vec2ui),
-                    from_torch(adj8.reshape(-1)),
-                    from_torch(b0, dtype=wp.uint64),
-                    from_torch(b1, dtype=wp.uint64),
-                    from_torch(fo),
-                    from_torch(fc),
-                    from_torch(self.cand_src),
-                    from_torch(self.cand_dst),
-                    self.cand_cap,
-                    self.radius,
-                    self.f_thr,
-                    use_adj8,
-                    has_res,
-                    self.vt_splits[0],
-                    self.vt_splits[1],
-                ],
-                stream=st,
-            )
-            wp.launch(
-                _k_narrow_vt,
-                self.narrow_threads,
-                block_dim=256,
-                inputs=[
-                    p4_wp,
-                    from_torch(self.f_meta, dtype=wp.vec4i),
-                    from_torch(self.cand_src),
-                    from_torch(self.cand_dst),
-                    scalars_wp,
-                    self.cand_cap,
-                    from_torch(self.vt_osrc),
-                    from_torch(self.vt_odst),
-                    self.vt_cap,
-                    self.radius,
-                ],
-                stream=st,
-            )
+        # Both queries reuse the candidate arrays. Finish VT before starting EE.
+        if self.nf and self.V:
+            self._query(st, vt=True)
+        if self.ne:
+            self._query(st, vt=False)
 
-        if self.ne > 0:
-            adj8, use_adj8, has_res, b0, b1, fo, fc = self.ee_flt
-            wp.launch(
-                self._k_broad_ee,
-                self.ne * 32,
-                block_dim=128,
-                inputs=[
-                    self.ne,
-                    self.nb,
-                    p4_wp,
-                    scalars_wp,
-                    from_torch(self.offsets_both),
-                    from_torch(self.e_meta, dtype=wp.vec4i),
-                    from_torch(self.e_hx, dtype=wp.uint32),
-                    from_torch(self.e_hyz, dtype=wp.vec2ui),
-                    from_torch(adj8.reshape(-1)),
-                    from_torch(b0, dtype=wp.uint64),
-                    from_torch(b1, dtype=wp.uint64),
-                    from_torch(fo),
-                    from_torch(fc),
-                    from_torch(self.cand_src),
-                    from_torch(self.cand_dst),
-                    self.cand_cap,
-                    self.radius,
-                    self.e_thr,
-                    use_adj8,
-                    has_res,
-                    self.ee_splits[0],
-                    self.ee_splits[1],
-                ],
-                stream=st,
-            )
-            wp.launch(
-                _k_narrow_ee,
-                self.narrow_threads,
-                block_dim=256,
-                inputs=[
-                    p4_wp,
-                    from_torch(self.e_meta, dtype=wp.vec4i),
-                    from_torch(self.cand_src),
-                    from_torch(self.cand_dst),
-                    scalars_wp,
-                    self.cand_cap,
-                    from_torch(self.ee_osrc),
-                    from_torch(self.ee_odst),
-                    self.ee_cap,
-                    self.radius,
-                    self.epsilon,
-                ],
-                stream=st,
-            )
+    def _query(self, stream, *, vt):
+        if vt:
+            broad, narrow = self._k_broad_vt, _k_narrow_vt
+            rows, filters, splits = self.V, self.vt_flt, self.vt_splits
+            meta, hx, hyz, threshold = self.f_meta, self.f_hx, self.f_hyz, self.f_thr
+            src, dst, capacity = self.vt_osrc, self.vt_odst, self.vt_cap
+        else:
+            broad, narrow = self._k_broad_ee, _k_narrow_ee
+            rows, filters, splits = self.ne, self.ee_flt, self.ee_splits
+            meta, hx, hyz, threshold = self.e_meta, self.e_hx, self.e_hyz, self.e_thr
+            src, dst, capacity = self.ee_osrc, self.ee_odst, self.ee_cap
 
+        adj8, use_adj8, has_res, b0, b1, offsets, columns = filters
         wp.launch(
-            _k_write_summary,
-            1,
-            block_dim=32,
+            broad,
+            rows * 32,
+            block_dim=128,
             inputs=[
-                scalars_wp,
-                from_torch(self.summary),
+                rows,
+                *(() if vt else (self.nb,)),
+                self.pos4,
+                self.scalars,
+                self.offsets_both,
+                meta,
+                hx,
+                hyz,
+                adj8.reshape(-1),
+                b0.view(torch.uint64),
+                b1.view(torch.uint64),
+                offsets,
+                columns,
+                self.cand_src,
+                self.cand_dst,
                 self.cand_cap,
+                self.radius,
+                threshold,
+                use_adj8,
+                has_res,
+                *splits,
             ],
-            stream=st,
+            stream=stream,
         )
-        return self.summary
+        wp.launch(
+            narrow,
+            self.narrow_threads,
+            block_dim=256,
+            inputs=[
+                self.pos4,
+                meta,
+                self.cand_src,
+                self.cand_dst,
+                self.scalars,
+                self.cand_cap,
+                src,
+                dst,
+                capacity,
+                self.radius,
+                *(() if vt else (self.epsilon,)),
+            ],
+            stream=stream,
+        )
+
+    def initial_counts(self):
+        """Read back capacities once during grid sizing. Replay checks the same counters on device."""
+        cv, ce, vt, ee = self.scalars[2:6].tolist()
+        return vt, cv if cv > self.cand_cap else vt, ee, ce if ce > self.cand_cap else ee
 
     def pairs(self, vt_total: int, ee_total: int) -> ContactPairs:
         vt_storage = self.vt_osrc.new_empty((2, triton.next_power_of_2(max(vt_total, 1))), dtype=torch.int32)
@@ -2098,18 +1804,7 @@ class CountingEngine:
         e_a, e_b = ee_storage[:, :ee_total].unbind()
         bucket_ends = torch.zeros(32, dtype=torch.int32, device=self.device)
         if vt_total or ee_total:
-            st = warp_stream(self.device)
-            wp.launch(
-                _k_bucket_prefix,
-                1,
-                block_dim=32,
-                inputs=[
-                    from_torch(self.scalars),
-                    from_torch(self.bcur),
-                    from_torch(bucket_ends),
-                ],
-                stream=st,
-            )
+            launch_qd(garment.bucket_prefix, 1, [self.scalars, self.bcur, bucket_ends])
             self.scatter(
                 (vt_storage[0], vt_storage[1], ee_storage[0], ee_storage[1]), vt_total=vt_total, ee_total=ee_total
             )

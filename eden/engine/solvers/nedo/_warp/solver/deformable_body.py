@@ -7,11 +7,9 @@ from dataclasses import dataclass, replace
 from weakref import proxy
 
 import torch
-import warp as wp
 
 from eden.engine.solvers.nedo._warp.collision.joint import BodyDAT, JointBodyConfig
 from eden.engine.solvers.nedo._warp.collision.topology import mesh_topology
-from eden.engine.solvers.nedo._warp.energy import StitchEnergy
 from eden.engine.solvers.nedo._warp.solver.recorded import (
     DETECTIONS,
     ITER,
@@ -19,7 +17,6 @@ from eden.engine.solvers.nedo._warp.solver.recorded import (
     UPDATED,
     RecordedGraph,
 )
-from eden.engine.solvers.nedo._warp.warp_utils import from_torch
 from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
@@ -94,29 +91,15 @@ class DeformableBodyGraph(RecordedGraph):
         self.body_dm = torch.empty((len(owner.surf_faces), 2, 2), dtype=torch.float32, device=dev)
         self.body_area = torch.empty((len(owner.surf_faces),), dtype=torch.float32, device=dev)
 
-        for name in ("x_prev", "x_curr", "grad", "body_curr", "body_grad", "body_next_target"):
-            setattr(self, f"{name}_wp", from_torch(getattr(self, name), dtype=wp.vec3))
-        self.body_dm_wp, self.body_area_wp = from_torch(self.body_dm), from_torch(self.body_area)
-
-        self.stitch = owner.solver.energy if isinstance(owner.solver.energy, StitchEnergy) else None
-        if self.stitch is not None and len(self.stitch.attachment_ids):
-            self.stitch.targets = self.cloth_curr.new_empty((len(self.stitch.attachment_ids), 3))
-
     def _init_contact_buffers(self, owner: "DeformableBody"):
-        dev = owner.device
         if owner.joint.has_large or not (
             owner.config.self_contact or owner.solver.config.collision_backend == "counting"
         ):
             raise ValueError("Warp garments require graph-compatible counting contact.")
         self._init_contacts(owner.joint.detector, owner.joint.snapshot, owner.joint.dat.query_radius)
-        self._init_predictor()
-        self.bucket_ends_wp = wp.from_torch(self.bucket_ends)
-        self.snapshot_ref_wp = from_torch(self.snapshot.reference, dtype=wp.vec3)
-        self.vt_v_wp, self.vt_f_wp, self.ee_a_wp, self.ee_b_wp = (from_torch(t) for t in self.pairs.tensors())
-        self.refresh_flag = torch.zeros_like(self.condition)
-        self.drift_stats = torch.zeros(11, dtype=torch.int32, device=dev)
-        for name in ("pair_counts", "refresh_flag", "drift_stats"):
-            setattr(self, f"{name}_wp", wp.from_torch(getattr(self, name)))
+        self._init_predictor(self.x_curr, self.x_pred, self.x_next, owner.config.init_substeps - 1)
+        if self.stitch is not None and len(self.stitch.attachment_ids):
+            self.stitch.targets = self.cloth_curr.new_empty((len(self.stitch.attachment_ids), 3))
 
     def _launch_finish(self):
         owner = self.owner
@@ -176,7 +159,7 @@ class DeformableBodyGraph(RecordedGraph):
             ],
         )
         self.load_controls(control)
-        owner._launch_body_rest_shape(self.body_next_target_wp, self.body_dm_wp, self.body_area_wp)
+        owner._launch_body_rest_shape(self.body_next_target, self.body_dm, self.body_area)
         self.status[ITER].fill_(state.iteration)
         self.status[UPDATED].zero_()
         self.status[DETECTIONS].zero_()
@@ -193,49 +176,14 @@ class DeformableBodyGraph(RecordedGraph):
             n_surf,
             [self.x_prev, self.body_curr_target, self.body_next_target, self.x_pred, int(nv)],
         )
-        owner._launch_body_rest_shape(self.body_next_target_wp, self.body_dm_wp, self.body_area_wp)
-        owner.joint.dat.project(
-            self.snapshot,
-            self.x_pred,
-            self.x_prev,
-            pair_counts=self.pair_counts,
-            positions_out=self.x_curr,
-            refresh_out=self.refresh_flag,
-        )
-        wp.capture_if(self.refresh_flag_wp, self.refresh)
-        extra = max(owner.config.init_substeps - 1, 0)
-        if extra > 0:
-            launch_qd(
-                gc.predictor_init,
-                1,
-                [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond, int(extra)],
-            )
-            wp.capture_while(self.pred_cond_wp, self._predictor_step)
-        self.condition.copy_(1 - self.status[REFRESH : REFRESH + 1])
-
-    def _predictor_step(self):
-        self.owner.joint.dat.project(
-            self.snapshot,
-            self.x_pred,
-            self.x_curr,
-            pair_counts=self.pair_counts,
-            positions_out=self.x_next,
-            refresh_out=self.refresh_flag,
-        )
-        self.x_curr.copy_(self.x_next)
-        wp.capture_if(self.refresh_flag_wp, self.refresh)
-        launch_qd(
-            gc.predictor_advance,
-            1,
-            [self.refresh_flag, self.pred_remaining, self.status, self.pred_cond],
-        )
+        owner._launch_body_rest_shape(self.body_next_target, self.body_dm, self.body_area)
+        self._project_prediction(self.x_prev)
 
     def iteration(self):
         owner, solver = self.owner, self.solver
         nv, n_surf = owner.nv, owner.n_surf
         n_tot = nv + n_surf
-        base_energy = self.stitch.base if self.stitch is not None else solver.energy
-        base_energy.cloth_gradient(
+        solver.energy.cloth_gradient(
             self.cloth_curr, self.cloth_inertial, self.cloth_prev, self.cloth_grad, self.drift_stats
         )
         if self.stitch is not None:
@@ -252,37 +200,22 @@ class DeformableBodyGraph(RecordedGraph):
                         int(nv),
                     ],
                 )
-            self.stitch._constraints(self.cloth_curr, self.stitch.empty_values, self.cloth_grad)
+            self.stitch.add_gradient(self.cloth_curr, self.cloth_grad)
 
         launch_qd(
             garment.spring,
             n_surf,
             [self.x_curr, self.body_next_target, self.grad, int(nv), float(owner.config.target_stiffness)],
         )
-        owner._launch_contact_gradients(
-            self.x_curr_wp,
-            self.x_prev_wp,
-            self.snapshot_ref_wp,
-            self.vt_v_wp,
-            self.vt_f_wp,
-            len(self.pairs.vertex_ids),
-            self.ee_a_wp,
-            self.ee_b_wp,
-            len(self.pairs.edge_a),
-            self.pair_counts_wp,
-            self.drift_stats_wp,
-            self.bucket_ends_wp,
-            float(self.pairs.bucket_radius),
-            self.grad_wp,
-        )
+        self._add_contacts(self.x_curr, self.x_prev, self.grad)
         owner._launch_body_regularization(
-            self.x_curr_wp,
-            self.body_curr_wp,
-            self.body_next_target_wp,
-            self.body_dm_wp,
-            self.body_area_wp,
-            self.grad_wp,
-            self.body_grad_wp,
+            self.x_curr,
+            self.body_curr,
+            self.body_next_target,
+            self.body_dm,
+            self.body_area,
+            self.grad,
+            self.body_grad,
         )
 
         c_update, c_hist = self.cloth_net(
@@ -302,14 +235,7 @@ class DeformableBodyGraph(RecordedGraph):
                 int(nv),
             ],
         )
-        owner.joint.dat.project(
-            self.snapshot,
-            self.x_prop,
-            self.x_curr,
-            pair_counts=self.pair_counts,
-            positions_out=self.x_next,
-            refresh_out=self.refresh_flag,
-        )
+        self._project(self.x_prop, self.x_curr, self.x_next)
         launch_qd(
             garment.joint,
             n_tot,
@@ -333,7 +259,7 @@ class DeformableBodyGraph(RecordedGraph):
                 float(owner.max_log_scale),
             ],
         )
-        wp.capture_if(self.refresh_flag_wp, self.refresh)
+        self._refresh_if_needed()
 
 
 class DeformableBody:
@@ -352,7 +278,6 @@ class DeformableBody:
     ):
         if not len(body_faces):
             raise ValueError("DeformableBody requires a non-empty body surface mesh")
-        wp.init()
         self.solver, self.config, self.targets = solver, config or DeformableBodyConfig(), targets
         self.device, self.nv, self.nb = body.device, len(solver.model.rest), len(body)
         self.positions = body.clone()
@@ -369,7 +294,6 @@ class DeformableBody:
         surf_edges, _, _ = mesh_topology(surf_faces)
         self.surf_faces = surf_faces.int().contiguous()
         self.surf_edges = surf_edges.int().contiguous()
-        self.surf_faces_wp, self.surf_edges_wp = from_torch(self.surf_faces), from_torch(self.surf_edges)
         self.body_surf = body[self.surf_ids].contiguous().clone()
         self.body_surf_prev = self.body_surf.clone()
 
@@ -378,8 +302,8 @@ class DeformableBody:
         self.joint = BodyDAT(solver.model, self.body_surf, surf_faces, joint_cfg, jb_cfg)
         self.max_log_scale = math.log(0.5 * self.joint.dat.gamma * self.joint.dat.query_radius)
 
-        self._empty_hinges = from_torch(torch.empty((0, 4), dtype=torch.int32, device=self.device))
-        self._empty_bweight = from_torch(torch.empty(0, dtype=torch.float32, device=self.device))
+        self._empty_hinges = torch.empty((0, 4), dtype=torch.int32, device=self.device)
+        self._empty_bweight = torch.empty(0, dtype=torch.float32, device=self.device)
         self._att_surf_ids = None
         if attachments is not None and attachments[0].numel():
             remapped = local_map[attachments[0]]
@@ -392,146 +316,13 @@ class DeformableBody:
         self.body_net = FusedOptimizer(solver.network, MeshGraph.build(surf_edges, self.n_surf))
         self.body_history: History | None = None
 
-        sm = torch.cuda.get_device_properties(self.device).multi_processor_count if self.device.type == "cuda" else 0
-        self._contact_launch_size = sm * 16 * 256 if sm else (1 << 30)
-        n_tot, nf_tot, ne_tot = self.nv + self.n_surf, len(self.joint.model.faces), len(self.joint.model.edges)
-        self._vert_hx = torch.empty(n_tot, dtype=torch.uint32, device=self.device)
-        self._vert_hyz = torch.empty(n_tot, dtype=torch.uint64, device=self.device)
-        self._face_hx = torch.empty(nf_tot, dtype=torch.uint32, device=self.device)
-        self._face_hyz = torch.empty(nf_tot, dtype=torch.uint64, device=self.device)
-        self._edge_hx = torch.empty(ne_tot, dtype=torch.uint32, device=self.device)
-        self._edge_hyz = torch.empty(ne_tot, dtype=torch.uint64, device=self.device)
-        self._empty_hx = torch.empty(0, dtype=torch.uint32, device=self.device)
-        self._empty_hyz = torch.empty(0, dtype=torch.uint64, device=self.device)
-        self.iteration_graph = None
         self.metrics: dict = {}
 
-    def _launch_body_rest_shape(self, target_wp, dm_wp, area_wp):
+    def _launch_body_rest_shape(self, target, dm, area):
         if self.config.regularization == "membrane" and self.config.membrane_stiffness > 0.0:
-            launch_qd(garment.rest, len(self.surf_faces), [target_wp, self.surf_faces_wp, dm_wp, area_wp])
+            launch_qd(garment.rest, len(self.surf_faces), [target, self.surf_faces, dm, area])
 
-    def _launch_contact_gradients(
-        self,
-        x_curr_wp,
-        x_prev_wp,
-        ref_wp,
-        vt_v_wp,
-        vt_f_wp,
-        vt_cap: int,
-        ee_a_wp,
-        ee_b_wp,
-        ee_cap: int,
-        pair_counts_wp,
-        drift_stats_wp,
-        bucket_ends_wp,
-        bucket_radius: float,
-        grad_wp,
-    ):
-        if not (vt_cap or ee_cap):
-            return
-        cfg, mat = self.solver.model.config, self.solver.model.material
-        vhx, vhyz = (self._vert_hx, self._vert_hyz) if vt_cap else (self._empty_hx, self._empty_hyz)
-        fhx, fhyz = (self._face_hx, self._face_hyz) if vt_cap else (self._empty_hx, self._empty_hyz)
-        ehx, ehyz = (self._edge_hx, self._edge_hyz) if ee_cap else (self._empty_hx, self._empty_hyz)
-        prim_raw = max(
-            self.nv + self.n_surf,
-            len(self.joint.model.faces) if vt_cap else 0,
-            len(self.joint.model.edges) if ee_cap else 0,
-        )
-        prim_dim = ((prim_raw + 255) // 256) * 256
-        launch_qd(
-            gc.build_primitive_boxes,
-            prim_dim,
-            [
-                x_curr_wp,
-                ref_wp,
-                self.joint.faces_wp,
-                self.joint.edges_wp,
-                vhx,
-                vhyz,
-                fhx,
-                fhyz,
-                ehx,
-                ehyz,
-                float(max(cfg.cloth_contact_radius, cfg.body_contact_radius)),
-                drift_stats_wp,
-            ],
-        )
-        cf = mat.friction if mat.cloth_friction is None else mat.cloth_friction
-        eps = float(cfg.friction_eps * cfg.dt)
-        same = (
-            cfg.cloth_contact_radius == cfg.body_contact_radius
-            and cfg.cloth_contact_stiffness == cfg.body_contact_stiffness
-            and cf == mat.friction
-        )
-        if vt_cap:
-            s = ((min(vt_cap, self._contact_launch_size) + 255) // 256) * 256
-            launch_qd(
-                gc.vt_gradient,
-                s,
-                [
-                    not same,
-                    x_curr_wp,
-                    x_prev_wp,
-                    self.joint.faces_wp,
-                    vhx,
-                    vhyz,
-                    fhx,
-                    fhyz,
-                    vt_v_wp,
-                    vt_f_wp,
-                    int(self.nv),
-                    int(self.joint.nf),
-                    float(cfg.cloth_contact_radius),
-                    float(cfg.cloth_contact_stiffness),
-                    float(cf),
-                    float(cfg.body_contact_radius),
-                    float(cfg.body_contact_stiffness),
-                    float(mat.friction),
-                    eps,
-                    pair_counts_wp,
-                    drift_stats_wp,
-                    bucket_ends_wp,
-                    float(bucket_radius),
-                    int(s),
-                    grad_wp,
-                ],
-            )
-        if ee_cap:
-            s = ((min(ee_cap, self._contact_launch_size) + 255) // 256) * 256
-            launch_qd(
-                gc.ee_gradient,
-                s,
-                [
-                    not same,
-                    x_curr_wp,
-                    x_prev_wp,
-                    self.joint.edges_wp,
-                    ehx,
-                    ehyz,
-                    ee_a_wp,
-                    ee_b_wp,
-                    int(self.joint.ne),
-                    float(cfg.cloth_contact_radius),
-                    float(cfg.cloth_contact_stiffness),
-                    float(cf),
-                    float(cfg.body_contact_radius),
-                    float(cfg.body_contact_stiffness),
-                    float(mat.friction),
-                    eps,
-                    float(self.solver.config.edge_eps),
-                    pair_counts_wp,
-                    drift_stats_wp,
-                    bucket_ends_wp,
-                    float(bucket_radius),
-                    int(s),
-                    grad_wp,
-                ],
-            )
-
-    def _launch_body_regularization(
-        self, x_curr_wp, body_curr_wp, body_target_wp, body_dm_wp, body_area_wp, grad_wp, body_grad_wp
-    ):
+    def _launch_body_regularization(self, x_curr, body_curr, body_target, body_dm, body_area, grad, body_grad):
         reg, k_reg = self.config.regularization, float(self.config.membrane_stiffness)
         if reg == "membrane" and k_reg > 0.0:
             bulk_b = 3.0 * k_reg
@@ -540,23 +331,23 @@ class DeformableBody:
                 garment.elastic,
                 len(self.surf_faces),
                 [
-                    body_curr_wp,
-                    self.surf_faces_wp,
-                    body_dm_wp,
-                    body_area_wp,
+                    body_curr,
+                    self.surf_faces,
+                    body_dm,
+                    body_area,
                     self._empty_hinges,
                     self._empty_bweight,
                     k_reg,
                     bulk_b,
                     slope_b,
-                    body_grad_wp,
+                    body_grad,
                 ],
             )
         elif reg == "laplacian" and k_reg > 0.0:
             launch_qd(
                 gc.body_laplacian,
                 len(self.surf_edges),
-                [x_curr_wp, body_target_wp, self.surf_edges_wp, grad_wp, int(self.nv), k_reg],
+                [x_curr, body_target, self.surf_edges, grad, int(self.nv), k_reg],
             )
 
     def _sync_full_positions(self, target_full: torch.Tensor):

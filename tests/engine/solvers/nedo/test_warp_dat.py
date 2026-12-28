@@ -30,14 +30,16 @@ def test_overflow_latches_across_steps(runtime):
     cursors = torch.zeros(32, dtype=torch.int32)
     ends = torch.zeros_like(cursors)
     for counts, expected in (
-        ([8, 8, 6, 6], [8, 6, 0]),
-        ([9, 9, 6, 6], [0, 0, 1]),
-        ([8, 8, 6, 10], [0, 0, 1]),
-        ([1, 1, 2, 2], [1, 2, 1]),
+        ([16, 16, 8, 6], [8, 6, 0]),
+        ([16, 16, 9, 6], [0, 0, 1]),
+        ([16, 17, 8, 6], [0, 0, 1]),
+        ([17, 16, 8, 6], [0, 0, 1]),
+        ([16, 16, 8, 7], [0, 0, 1]),
+        ([1, 2, 1, 2], [1, 2, 1]),
     ):
-        summary = torch.tensor(counts, dtype=torch.int64)
+        histogram[2:6] = torch.tensor(counts)
         begin(1, status, 5)
-        snapshot(2, x, reference, summary, 8, 8, 9, 9, status, histogram, cursors, ends)
+        snapshot(2, x, reference, 16, 8, 8, 9, 6, status, histogram, cursors, ends)
         assert ends.tolist() == list(range(1, 17)) * 2
         assert cursors.tolist() == list(range(16)) * 2
         assert (reference == x).all()
@@ -47,6 +49,7 @@ def test_overflow_latches_across_steps(runtime):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses CUDA warp-ballot compaction")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_garment_dat_projection(runtime):
+    from eden.engine.solvers.nedo._warp.config import Material, PhysicsConfig
     from eden.engine.solvers.nedo._warp.state import ContactPairs, ContactSnapshot
     from eden.engine.solvers.nedo.garment.contact import DATWorkspace, GarmentDAT
 
@@ -62,10 +65,28 @@ def test_garment_dat_projection(runtime):
     pairs = ContactPairs(ids([3] * 257), ids([0] * 257), ids([0] * 257), ids([1] * 257), ids([257] * 32), 0.02)
     snapshot = ContactSnapshot(x.clone(), pairs)
     fused = GarmentDAT(DATWorkspace(model), pairs)
+    # Alternate gradient and projection passes on the same box storage. The last
+    # three vertices and the second edge are body primitives in joint mode.
+    cloth = SimpleNamespace(
+        rest=x[:3],
+        faces=model.faces,
+        edges=model.edges[:1],
+        config=PhysicsConfig(body_contact_stiffness=2000.0),
+        material=Material(),
+    )
     proposed = x.clone()
     proposed[3:, 2] = -0.003
     for counts in ([257, 257], [1, 0], [0, 33], [0, 0]):
         sizes = ids(counts)
+        if bool(counts[0]) != bool(counts[1]):
+            for joint in (False, True):
+                grad = torch.zeros_like(x)
+                drift = ids([0] * 11)
+                fused.add_gradients(snapshot, x, x, grad, sizes, drift, cloth, 1e-5, joint=joint)
+                # At half the contact radius, each pair contributes k * 0.0005.
+                load = sum(counts) * (1.0 if joint else 0.5)
+                torch.testing.assert_close(grad[3:, 2].sum().abs(), x.new_tensor(load), atol=1e-5, rtol=1e-5)
+                torch.testing.assert_close(grad.sum(0), x.new_zeros(3), atol=1e-5, rtol=0)
         actual = fused.project(snapshot, proposed, x, pair_counts=sizes)
         reference = proposed.clone()
         if counts[0]:
@@ -80,7 +101,6 @@ def test_garment_dat_projection(runtime):
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 @pytest.mark.parametrize("use_status,remap", [(0, 0), (1, 0), (1, 1)])
 def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
-    pytest.importorskip("warp")
     from eden.engine.solvers.nedo.garment.compat import launch_qd
     from eden.engine.solvers.nedo.garment.kernels import scatter
 
@@ -112,7 +132,6 @@ def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="External capture requires CUDA")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_graph_replay_preserves_bound_arguments(runtime):
-    pytest.importorskip("warp")
     from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
     from eden.engine.solvers.nedo.garment.kernels import spring
 
@@ -181,7 +200,8 @@ def test_broad_phase_grid_specializations(runtime):
         edges, _, _ = mesh_topology(faces)
         filters = contact_filter_keys(faces, edges, len(x), 1)
         engine = CountingEngine(x, faces, edges, *filters, 0.01, 1e-5, (1024, 1024))
-        nv, _, ne, _ = engine.run(x).tolist()
+        engine.run(x)
+        nv, _, ne, _ = engine.initial_counts()
         assert 0 < nv <= 1024 and 0 < ne <= 1024
         v, f, a, b = engine.pairs(nv, ne).tensors()
         return sorted(zip(v.tolist(), f.tolist(), strict=True)), sorted(zip(a.tolist(), b.tolist(), strict=True))
@@ -217,3 +237,42 @@ def test_garment_contact_planes_after_refit(runtime, components):
             torch.testing.assert_close(planes.collision_points, expected)
             torch.testing.assert_close(planes.collision_displacement, shift.expand_as(expected))
         vertices = moved
+
+
+@pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
+def test_grid_filter_setup(runtime):
+    from eden.engine.solvers.nedo.garment.kernels import build_bloom, verify_adjacency
+
+    def ids(values):
+        return torch.tensor(values, dtype=torch.int32)
+
+    adj = torch.full((5, 8), -1, dtype=torch.int32)
+    adj[0, 0] = 2
+    for vt, prim, offsets, targets, rows in (
+        (True, [[2, 3, 4]], [0, 0, 0, 1, 2, 3], [0, 0, 0], 5),
+        (False, [[0, 1], [2, 3]], [0, 1, 2, 3, 4, 4], [0, 0, 1, 1], 2),
+    ):
+        key = 0 if vt else 1
+        for keys, split, expected in (([key], -1, 1), ([key + 1], -1, 0), ([], -1, 0), ([], 0, 1)):
+            ok = ids([1])
+            verify_adjacency(
+                rows,
+                vt,
+                adj,
+                ids(prim),
+                ids(offsets),
+                ids(targets),
+                torch.tensor(keys, dtype=torch.int64),
+                ok,
+                split,
+                split,
+            )
+            assert ok.item() == expected
+
+    cols = [0, 1, 63, 64, 127, 1234567] * 64
+    low = torch.zeros(1, dtype=torch.int64)
+    high = torch.zeros_like(low)
+    build_bloom(len(cols), ids([0] * len(cols)), ids(cols), low, high)
+    mask = (1 << 64) - 1
+    assert low.item() & mask == sum(1 << i for i in {c & 63 for c in cols})
+    assert high.item() & mask == sum(1 << i for i in {((c * 2654435761) & 0xFFFFFFFF) >> 26 for c in cols})

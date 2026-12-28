@@ -1,6 +1,6 @@
 # Recorded garment graph
 
-The regular `warp_contacts=True` path runs physics, elasticity, contact gradients, DAT bounds/compaction/clipping/projection, body BVH refit/queries, energy diagnostics, and control kernels in Quadrants, keeping Warp only for the spatial-hash counting detector (`counting.py`) and CUDA conditional graph capture (`wp.capture_if`/`wp.capture_while`). The native Quadrants solver still runs by default. There is no separate experimental runner.
+Quadrants is the default solver. With `warp_contacts=True`, prescribed and deformable bodies share the same Quadrants contact gradients and DAT projector. Quadrants also builds the topology filters and checks grid capacities while publishing each contact snapshot. Warp runs the specialized CUDA counting grid (`counting.py`) and captures conditional refreshes and predictor loops (`recorded.py`). Both libraries operate on the same Torch buffers.
 
 ## Reproduce on CUDA
 
