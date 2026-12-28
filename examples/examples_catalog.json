@@ -1429,6 +1429,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/instruments",
+    "path": "examples/recipes/physics/instruments.py",
+    "tier": "recipe",
+    "purpose": "Play 3D drum kit, guitar, or bass assets from ``Kashu7100/eden_assets`` with Eden vibration solvers.",
+    "capabilities": [
+      "solver.vibration",
+      "solver.rigid"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/physics/instruments.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/ipc_objects_falling",
     "path": "examples/recipes/physics/ipc_objects_falling.py",
     "tier": "recipe",
@@ -1605,6 +1618,19 @@
     ],
     "hardware": "gpu",
     "run": "uv run python examples/recipes/physics/sph_rigid.py -v",
+    "optional_deps": []
+  },
+  {
+    "key": "recipes/physics/vibrating_asset",
+    "path": "examples/recipes/physics/vibrating_asset.py",
+    "tier": "recipe",
+    "purpose": "Couple a vibrating 3D asset region from ``Kashu7100/eden_assets`` (or a custom GLB) to Genesis rigid links.",
+    "capabilities": [
+      "solver.vibration",
+      "solver.rigid"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/physics/vibrating_asset.py",
     "optional_deps": []
   },
   {
