@@ -1,21 +1,112 @@
 """Native Genesis rigid-link coupling tests for AcousticCoupler."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import numpy as np
 import pytest
 import torch
+import trimesh as tm
+from scipy.spatial import Delaunay
 
 from eden.engine.couplers import AcousticCoupler
-from eden.engine.solvers.vibration import Asset, Region
-from examples.recipes.physics.vibrating_asset import load, make_asset, simulate
+from eden.engine.solvers.vibration import Asset, Region, drumhead
+
+DT = 1 / 2000
+RADIUS = 0.017
+
+
+def _make_case(case, path):
+    scene = tm.Scene()
+    if case == "plate":
+        grid = np.mgrid[-0.21:0.21:35j, -0.135:0.135:23j].reshape(2, -1).T
+        mesh = tm.Trimesh(np.column_stack((grid, np.zeros(len(grid)))), Delaunay(grid).simplices, process=False)
+        scene.add_geometry(mesh, geom_name="panel", node_name="panel")
+        spec = Region("panel", rigidity=64.0, density=5.0)
+    elif case == "gong":
+        grid = drumhead(radius=0.205, rings=16)
+        r = np.linalg.norm(grid.vertices, axis=1)
+        z = 0.034 * (1 - (r / 0.205) ** 2) + 0.038 * np.exp(-((r / 0.054) ** 2))
+        mesh = tm.Trimesh(np.column_stack((grid.vertices, z)), grid.faces, process=False)
+        scene.add_geometry(mesh, geom_name="dome", node_name="dome")
+        spec = Region("dome", rigidity=115.0, density=9.0)
+    else:
+        top = drumhead()
+        mesh = tm.Trimesh(np.column_stack((top.vertices, np.zeros(len(top.vertices)))), top.faces, process=False)
+        scene.add_geometry(mesh, geom_name="batter", node_name="batter")
+        spec = Region("batter", tension=2400.0, density=0.35)
+    scene.export(str(path))
+    asset = Asset(path)
+    (patch,) = asset.select(spec)
+    return asset, patch
+
+
+def _simulate_case(case, patch, steps, *, batch=1):
+    import genesis as gs
+
+    native = case == "plate"
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False)
+    scene.options.profiling.show_FPS = False
+    try:
+        with TemporaryDirectory() as tmp:
+            xml = Path(tmp) / "panel.xml"
+            xml.write_text(
+                '<mujoco><worldbody><body name="panel"><freejoint/>'
+                '<geom type="box" pos="0 0 -.015" size=".21 .135 .015" mass=".7"/>'
+                "</body></worldbody></mujoco>"
+            )
+            body = scene.add_entity(gs.morphs.MJCF(file=str(xml), align=False, default_armature=0.0))
+            ball = scene.add_entity(
+                gs.morphs.Sphere(
+                    radius=RADIUS, pos=(0.057, -0.028, 0.145), contype=int(native), conaffinity=int(native)
+                ),
+                material=gs.materials.Rigid(rho=850.0),
+            )
+            scene.build(n_envs=batch)
+        velocity = torch.zeros((batch, 6), device=gs.device, dtype=gs.tc_float)
+        velocity[0, 2] = -0.62
+        ball.set_dofs_velocity(velocity)
+        link = body.links[0]
+        binding = AcousticCoupler(patch, link, damping=0.003)
+        idle = AcousticCoupler(patch, link, env=1) if batch > 1 else None
+        accel, forces, coords, poses, centers, velocities = [], [], [], [], [], []
+        for _ in range(steps):
+            if native:
+                scene.step()
+                block = binding.contacts(other=ball)
+                if idle:
+                    idle.contacts(other=ball)
+            else:
+                block = binding.sphere(ball.links[0], RADIUS)
+                if idle:
+                    idle.sphere(ball.links[0], RADIUS)
+                scene.step()
+            origin, rotation = binding.pose()
+            poses.append(np.column_stack([rotation, origin]))
+            centers.append(ball.get_pos()[0].cpu().numpy().copy())
+            velocities.append([body.get_vel(relative=False)[0, 2].item(), ball.get_vel()[0, 2].item()])
+            accel.append(block.acceleration)
+            forces.append(block.force)
+            coords.append(block.coordinates)
+        if idle and (idle.q.any() or ball.get_vel()[1].abs().max().item() > 1.0e-6):
+            raise RuntimeError("The stationary environment received an impulse.")
+        return {
+            "force": np.concatenate(forces),
+            "poses": np.array(poses),
+            "centers": np.array(centers),
+            "velocity": np.array(velocities),
+            "q": np.vstack(coords),
+            "stereo": patch.listen(np.vstack(accel)),
+        }
+    finally:
+        scene.destroy()
 
 
 def test_sphere_curved_edge_and_mass_compliance(tmp_path):
     """Two-way sphere contact must engage on curved interior edges and respect rigid mass compliance."""
     import genesis as gs
 
-    path = tmp_path / "gong.glb"
-    make_asset("gong", path)
-    _, patch = load("gong", path)
+    _, patch = _make_case("gong", tmp_path / "gong.glb")
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(dt=1 / 2000, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False
     )
@@ -56,9 +147,7 @@ def test_sphere_ignores_open_boundary_overhang(tmp_path):
     """A sphere overhanging outside an open sub-patch boundary must not receive a phantom rim wrench."""
     import genesis as gs
 
-    glb = tmp_path / "plate.glb"
-    make_asset("plate", glb)
-    asset = Asset(glb)
+    asset, _ = _make_case("plate", tmp_path / "plate.glb")
     part = asset.parts["panel"]
     right = part.vertices[:, 0] >= 0
     (patch,) = asset.select(Region("panel", vertices=right, rigidity=64.0, density=5.0))
@@ -90,9 +179,7 @@ def test_coupler_back_side_nonparallel_contacts_and_validation(tmp_path):
     """Verify back-side rejection, None-contact safety, n_envs=0 coupling, and constructor checks."""
     import genesis as gs
 
-    glb = tmp_path / "plate.glb"
-    make_asset("plate", glb)
-    _, patch = load("plate", glb)
+    _, patch = _make_case("plate", tmp_path / "plate.glb")
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(dt=1 / 2000, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False
     )
@@ -151,9 +238,7 @@ def test_sphere_smooth_normal_broadphase_and_argument_guards(tmp_path):
     """Verify curved penetration smooth normal, modal-energy broadphase, and argument validation."""
     import genesis as gs
 
-    glb = tmp_path / "gong.glb"
-    make_asset("gong", glb)
-    _, patch = load("gong", glb)
+    _, patch = _make_case("gong", tmp_path / "gong.glb")
 
     # Non-integral dt * 48000 and substeps != 1 validation.
     bad_scene = gs.Scene(
@@ -235,10 +320,8 @@ def test_sphere_smooth_normal_broadphase_and_argument_guards(tmp_path):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Native Genesis GPU regression")
 @pytest.mark.parametrize("case", ["plate", "drum", "gong"])
 def test_native_impact_and_idle_environment(case, tmp_path):
-    path = tmp_path / f"{case}.glb"
-    make_asset(case, path)
-    _, patch = load(case, path)
-    data = simulate(case, patch, 530, batch=2)
+    _, patch = _make_case(case, tmp_path / f"{case}.glb")
+    data = _simulate_case(case, patch, 530, batch=2)
     f = data["force"]
     assert not f[:6000].any() and f.min() < -0.1
     assert np.isfinite(data["q"]).all() and abs(data["stereo"]).max() > 0

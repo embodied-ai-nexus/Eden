@@ -1432,9 +1432,10 @@
     "key": "recipes/physics/instruments",
     "path": "examples/recipes/physics/instruments.py",
     "tier": "recipe",
-    "purpose": "Play a double-headed drum, acoustic guitar or harp and export the vibrating 3D geometry.",
+    "purpose": "Play 3D drum kit, guitar, or bass assets from ``Kashu7100/eden_assets`` with Eden vibration solvers.",
     "capabilities": [
-      "solver.vibration"
+      "solver.vibration",
+      "solver.rigid"
     ],
     "hardware": "cpu",
     "run": "uv run python examples/recipes/physics/instruments.py",
@@ -1623,7 +1624,7 @@
     "key": "recipes/physics/vibrating_asset",
     "path": "examples/recipes/physics/vibrating_asset.py",
     "tier": "recipe",
-    "purpose": "Excite a GLB surface with native Genesis collisions or a two-way sphere contact.",
+    "purpose": "Couple a vibrating 3D asset region from ``Kashu7100/eden_assets`` (or a custom GLB) to Genesis rigid links.",
     "capabilities": [
       "solver.vibration",
       "solver.rigid"

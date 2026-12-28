@@ -1,44 +1,27 @@
 # 3D instruments, soundboards and cavities
 
-Simulate vibrating 3D instruments (a double-headed drum, an acoustic guitar and an eight-string harp)
-with FEM soundboards, membranes and acoustic air cavities, exporting animated GLBs and synchronized
-stereo audio.
+Simulate vibrating 3D instruments (`drums`, `guitar`, and `bass` from `Kashu7100/eden_assets`)
+alongside FEM soundboards, membranes, and acoustic air cavities with synchronized 48 kHz stereo audio.
 
 ## Play three 3D instruments
 
 ```bash
-uv run python examples/recipes/physics/instruments.py --case drum --video
-uv run python examples/recipes/physics/instruments.py --case guitar --video
-uv run python examples/recipes/physics/instruments.py --case harp --video
+uv run python examples/recipes/physics/instruments.py --case drums -r
+uv run python examples/recipes/physics/instruments.py --case guitar -r
+uv run python examples/recipes/physics/instruments.py --case bass -r
 ```
 
-These examples generate original instrument geometry locally. They run on CPU, including the
-string solver. The string instruments play a sequence of individual releases; the six guitar
-strings use standard open tuning, and each independent response is shifted in time before
-driving the shared board.
+The recipe fetches the authored 3D instrument assets under `objects/instruments/` in
+`Kashu7100/eden_assets` via `eden.utils.assets.get_asset_path`:
 
-Open the animated GLB under `renders/instruments` in a viewer supporting morph targets.
-The MP4 includes the synchronized stereo mix. Use `-r` instead of `--video` to produce the
-GLB, WAV and NPZ without FFmpeg. Each GLB uses up to eight singular vectors per deforming
-mesh to compress the motion. The video uses the full sampled displacement. For visibility
-strings move at four times scale and the surface gain is printed in the video. Colors show
-opposite directions of motion. The NPZ contains unscaled forces, microphone and cavity pressures,
-and sampled modal coordinates. The 50 Hz animation samples peak motion in each interval and
-cannot resolve audio-rate oscillations.
-
-### How the geometry participates
-
-- The drum uses two triangulated membranes separated by 15 cm, tensioned at 2400 and
-  1700 N/m. Both use outward displacement, so equal and opposite displacements conserve
-  volume. A sealed uniform air spring couples the heads. Both radiate as sheets of
-  monopoles with distinct propagation delays. The inset looks up at the lower head.
-- The guitar soundboard uses its own triangular mesh, including the waist and soundhole.
-  A squared discrete Laplacian approximates bending. The rim is clamped and the hole edge
-  can move vertically with a slope penalty. The port radiates from the hole center.
-- The harp uses the rectangular orthotropic plate and eight bridge loads. The string
-  axes are mapped into the 3D frame. The frame, shell, neck and fittings remain rigid.
-  The models describe transverse dynamics on surfaces embedded in 3D. They omit solid
-  elasticity of the frame and feedback from the bridge to the strings.
+- **`drums`**: loads `drums.urdf`, `active.glb`, and `instrument.json`, binds all eight percussion
+  surfaces (`kick`, `snare`, `highTom`, `midTom`, `floorTom`, `ride`, `crash`, `hat`) to the kit link
+  with `AcousticCoupler`, strikes each patch with a moving sphere, and mixes stereo monopole audio.
+  Pass `-v` to inspect the kit in the Genesis viewer.
+- **`guitar` / `bass`**: loads the authored string parameters and `link_to_string` frames from
+  `instrument.json`, sweeps a spherical pick across each string with `VibrationSolver.advance(..., trace_stride=12)`,
+  reports bridge forces and link-frame pick reactions, and renders 48 kHz stereo audio via `render_bridge`.
+- Pass `-r` to write the normalized 48 kHz stereo WAV under `renders/instruments/`.
 
 ## Drive a surface from Python
 

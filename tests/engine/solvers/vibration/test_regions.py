@@ -3,11 +3,33 @@
 import numpy as np
 import pytest
 import trimesh as tm
+from scipy.spatial import Delaunay
 from trimesh.visual.material import PBRMaterial
 from trimesh.visual.texture import TextureVisuals
 
-from eden.engine.solvers.vibration import Asset, Region
-from examples.recipes.physics.vibrating_asset import load, make_asset
+from eden.engine.solvers.vibration import Asset, Region, drumhead
+
+
+def _make_plate_glb(path):
+    grid = np.mgrid[-0.21:0.21:35j, -0.135:0.135:23j].reshape(2, -1).T
+    mesh = tm.Trimesh(np.column_stack((grid, np.zeros(len(grid)))), Delaunay(grid).simplices, process=False)
+    scene = tm.Scene()
+    scene.add_geometry(mesh, geom_name="panel", node_name="panel")
+    scene.export(str(path))
+    asset = Asset(path)
+    (patch,) = asset.select(Region("panel", rigidity=64.0, density=5.0))
+    return asset, patch
+
+
+def _make_drum_glb(path):
+    top = drumhead()
+    mesh = tm.Trimesh(np.column_stack((top.vertices, np.zeros(len(top.vertices)))), top.faces, process=False)
+    scene = tm.Scene()
+    scene.add_geometry(mesh, geom_name="batter", node_name="batter")
+    scene.export(str(path))
+    asset = Asset(path)
+    (patch,) = asset.select(Region("batter", tension=2400.0, density=0.35))
+    return asset, patch
 
 
 def test_transformed_instances_and_filters(tmp_path):
@@ -31,8 +53,7 @@ def test_transformed_instances_and_filters(tmp_path):
 
 def test_masks_pins_and_scaling(tmp_path):
     path = tmp_path / "plate.glb"
-    make_asset("plate", path)
-    asset, plate = load("plate", path)
+    asset, plate = _make_plate_glb(path)
     part = asset.parts["panel"]
     right = part.vertices[:, 0] >= 0
     mask = right[part.faces].all(1)
@@ -90,8 +111,7 @@ def test_seam_welding_and_reflection_guards(tmp_path):
 
 def test_projection_and_audio_delay(tmp_path):
     path = tmp_path / "drum.glb"
-    make_asset("drum", path)
-    _, p = load("drum", path)
+    _, p = _make_drum_glb(path)
     assert p.frequency[0] == pytest.approx(192.0, rel=0.01)
     near, n, w = p.project([0.0, 0.0, 0.1])
     np.testing.assert_allclose(near, 0.0, atol=1.0e-9)
@@ -147,8 +167,7 @@ def test_disconnected_components_materials_and_deform_validation(tmp_path):
 
     # Completely unpinned flat bending plate has 3 zero modes (1, x, y); must still return full requested count.
     plate_path = tmp_path / "free_plate.glb"
-    make_asset("plate", plate_path)
-    p_asset = Asset(plate_path)
+    p_asset, _ = _make_plate_glb(plate_path)
     panel = p_asset.parts["panel"]
     (free_plate,) = p_asset.select(
         Region("panel", rigidity=64.0, density=5.0, pins=np.zeros(len(panel.vertices), dtype=bool), count=6)

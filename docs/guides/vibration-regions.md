@@ -3,31 +3,29 @@
 Assign vibration to a triangle mesh or a patch within a mesh. The asset follows the pose
 of a native Genesis link. Only selected vertices receive additional displacement.
 
-## Try the recordings
+## Try the examples
 
 ```bash
-uv run python examples/recipes/physics/vibrating_asset.py --case all --video
-uv run python examples/recipes/physics/vibrating_asset.py --case drum --input renders/instruments/drum.glb --video
+uv run python examples/recipes/physics/vibrating_asset.py --part snare --mode sphere -r
+uv run python examples/recipes/physics/vibrating_asset.py --part crash --mode sphere -r
+uv run python examples/recipes/physics/vibrating_asset.py --part snare --mode native -r
+uv run python examples/recipes/physics/vibrating_asset.py --input path/to/asset.glb --node panel -r
 ```
 
-The first command creates all four inputs. The second uses a [previously exported instrument](resonance.md).
-Use `-r` on a compute node to save GLB, NPZ and WAV. Copy the output directory to a machine with
-FFmpeg and run with `--replay --case all` for the MP4s. The GLB is the input geometry.
-The NPZ records the new rigid poses, contact forces, modal basis, coordinates and raw stereo pressure.
+By default, the recipe downloads `objects/instruments/drums/` (`drums.urdf`, `active.glb`, and
+`instrument.json`) from the `Kashu7100/eden_assets` dataset via `eden.utils.assets.get_asset_path`.
+Pass `-r` to save the normalized 48 kHz stereo WAV and NPZ trace (`force`, `q`, `stereo`, `frequency`),
+`-v` to open the Genesis viewer, or `-c` to run on CPU.
 
-| Case | Selected node | Interaction |
+| Part | Mode | Interaction |
 | --- | --- | --- |
-| Steel plate | `panel` | Genesis solves the ball collision. Contact forces excite the panel. |
-| Curved gong | `dome` | A sloped face redirects the sphere sideways through two-way contact. |
-| Drum | `batter` | The ball and drum exchange forces through the moving membrane. |
-| Guitar | `board` | The same ball strikes the soundboard beside the bridge. |
+| `snare` / `kick` / `highTom` / `midTom` / `floorTom` | `sphere` | Two-way 48 kHz Hertz contact between the moving sphere and tensioned drumhead. |
+| `crash` / `ride` / `hat` | `sphere` | Two-way 48 kHz Hertz contact against a center-pinned bending cymbal plate. |
+| Any part (or `--input` GLB) | `native` | Genesis solves the rigid collision; `AcousticCoupler.contacts()` drives the modal surface. |
 
-Each demo uses a free 0.7 kg rectangular inertial proxy, zero gravity, a 17 mm radius sphere and a
-0.5 ms rigid step. The proxy illustrates recoil and rotation. Its inertia is not fitted to the
-instruments. The examples isolate one vibrating region each. The remaining geometry follows the
-link, including the strings and rear head. Existing animation tracks in the input are ignored.
-The camera shows world poses and magnified surface motion. Warm and cool colors indicate the
-two displacement directions. The waveform and normalized stereo WAV use the unscaled motion.
+Each preset uses a 0.5 ms rigid step (`24` samples per step at 48 kHz), a 12 mm sphere, and zero
+gravity. Pass `--input <asset.glb> --node <wildcard>` to run the same coupling loop on any custom
+triangle asset.
 
 ## Select a region on your asset
 

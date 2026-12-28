@@ -64,27 +64,3 @@ def test_plate_soundhole_and_clamped_rim():
     assert solve_modes(plate).frequency.min() > 0
     with pytest.raises(ValueError, match="outside"):
         plate.at([[0, 0]])
-
-
-def test_animated_drum_asset(tmp_path):
-    import json
-    import struct
-
-    from examples.recipes.physics.instruments import assets, percussion
-
-    scene, modes, data = percussion(True)
-    response = render_body(modes, data["points"], data["force"])
-    indices = np.arange(0, len(data["force"]), 960)
-    path = tmp_path / "instrument.glb"
-    assets.export(scene, modes, dict(**data, indices=indices, q=response.coordinates[indices]), path)
-    contents = path.read_bytes()
-    assert contents[:4] == b"glTF"
-    size = struct.unpack_from("<I", contents, 12)[0]
-    gltf = json.loads(contents[20 : 20 + size])
-    animation = gltf["animations"][0]
-    targets = {gltf["nodes"][c["target"]["node"]]["name"]: c["target"]["path"] for c in animation["channels"]}
-    assert targets == {"stick": "translation", "batter": "weights", "resonant": "weights"}
-    for sampler in animation["samplers"]:
-        assert gltf["accessors"][sampler["input"]]["count"] == len(indices)
-        values = gltf["accessors"][sampler["output"]]
-        assert np.any(np.array(values["max"]) > np.array(values["min"]))

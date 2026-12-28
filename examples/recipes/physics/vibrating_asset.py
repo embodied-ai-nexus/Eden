@@ -1,4 +1,4 @@
-"""Excite a GLB surface with native Genesis collisions or a two-way sphere contact.
+"""Couple a vibrating 3D asset region from ``Kashu7100/eden_assets`` (or a custom GLB) to Genesis rigid links.
 
 ---
 tier: recipe
@@ -10,134 +10,115 @@ run: uv run python examples/recipes/physics/vibrating_asset.py
 """
 
 import argparse
-import shutil
+import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
 
 import numpy as np
-import trimesh as tm
 
 import eden as en
-from eden.engine.solvers.vibration import Asset, Region, drumhead, write_wav
+from eden.engine.solvers.vibration import Asset, Region, write_wav
+from eden.utils.assets import get_asset_path
 
-if TYPE_CHECKING or __package__:
-    from examples.recipes.physics import _instrument_assets as assets
-else:
-    import _instrument_assets as assets
-
-DT = 1 / 2000
-RADIUS = 0.017
-CASES = ("plate", "drum", "guitar", "gong")
+DT = 1 / 2000  # 0.5 ms rigid step = 24 audio samples at 48 kHz
+RADIUS = 0.012
+DRUM_PARTS = ("snare", "crash", "kick", "highTom", "midTom", "floorTom", "ride", "hat")
 
 
-def make_asset(case, path):
-    if case == "plate":
-        scene = tm.Scene()
-        grid = np.mgrid[-0.21:0.21:35j, -0.135:0.135:23j].reshape(2, -1).T
-        from scipy.spatial import Delaunay
+def load_patch(part: str, *, glb_path: Path | None = None, node: str = "*"):
+    """Load a vibrating patch from ``objects/instruments/drums`` or a user-supplied GLB."""
+    if glb_path is not None:
+        asset = Asset(glb_path)
+        (patch,) = asset.select(Region(node=node, rigidity=64.0, density=5.0, count=48))
+        normal = patch.mesh.face_normals.mean(axis=0)
+        normal = normal / max(float(np.linalg.norm(normal)), 1e-12)
+        return asset, patch, normal, 0.008, None, None
 
-        assets.add(scene, "panel", "#bec6d2", assets.sheet(grid, Delaunay(grid).simplices))
-        assets.add(
-            scene,
-            "frame",
-            "#37516b",
-            *(assets.box([x, 0, -0.011], [0.014, 0.284, 0.023]) for x in (-0.217, 0.217)),
-            *(assets.box([0, y, -0.011], [0.42, 0.014, 0.023]) for y in (-0.142, 0.142)),
-        )
-    elif case == "gong":
-        scene = tm.Scene()
-        grid = drumhead(radius=0.205, rings=16)
-        radius = np.linalg.norm(grid.vertices, axis=1)
-        z = 0.034 * (1 - (radius / 0.205) ** 2) + 0.038 * np.exp(-((radius / 0.054) ** 2))
-        bowl = tm.Trimesh(np.column_stack((grid.vertices, z)), grid.faces, process=False)
-        assets.add(scene, "dome", "#d99342", bowl)
-        assets.add(scene, "rim", "#693722", assets.ring(0.205, 0.0, 0.007), assets.ring(0.205, -0.013, 0.006))
-    elif case == "drum":
-        scene = assets.drum()[0]
-        scene.delete_geometry("stick")
-    else:
-        scene, _, points, length, z = assets.guitar()
-        assets.strings(scene, points, length, z)
-    scene.export(str(path))
-
-
-def load(case, path):
-    asset = Asset(path)
-    specs = {
-        "plate": Region("panel", rigidity=64.0, density=5.0),
-        "gong": Region("dome", rigidity=115.0, density=9.0),
-        "drum": Region("batter", tension=2400.0, density=0.35),
-        "guitar": Region("board", rigidity=22.0, density=1.5),
-    }
-    (patch,) = asset.select(specs[case])
-    return asset, patch
+    spec = json.loads(Path(get_asset_path("objects/instruments/drums/instrument.json")).read_text())
+    cfg = spec["parts"][part]
+    asset = Asset(get_asset_path("objects/instruments/drums/active.glb"), transform=spec["glb_to_link"])
+    pins = None
+    if cfg["pin_radius_m"]:
+        v = asset.parts[part].vertices
+        r = v - v.mean(0)
+        axis = np.linalg.svd(r, full_matrices=False)[2][-1]
+        pins = np.linalg.norm(r - np.outer(r @ axis, axis), axis=1) < cfg["pin_radius_m"]
+    region = Region(
+        node=part,
+        tension=cfg["tension"],
+        rigidity=cfg["rigidity"],
+        density=cfg["density"],
+        pins=pins,
+        count=48 if cfg["tension"] else 96,
+    )
+    (patch,) = asset.select(region)
+    urdf = get_asset_path("objects/instruments/drums/drums.urdf")
+    stl = get_asset_path(f"objects/instruments/drums/meshes/{part}.stl")
+    return asset, patch, np.asarray(cfg["normal"], dtype=float), float(cfg["damping"]), urdf, stl
 
 
-def simulate(case, patch, steps, *, batch=1):
+def simulate(
+    patch,
+    normal: np.ndarray,
+    damping: float,
+    urdf: str | None,
+    stl: str | None,
+    steps: int,
+    *,
+    mode: str,
+    show_viewer: bool,
+):
     import genesis as gs
     import torch
 
     from eden.engine.couplers import AcousticCoupler
 
-    native = case == "plate"
-    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)), show_viewer=False)
+    native = mode == "native"
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)),
+        show_viewer=show_viewer,
+    )
     scene.options.profiling.show_FPS = False
-    x, y = (0.057, -0.028) if case != "guitar" else (0.086, -0.135)
     try:
-        # A simple inertial proxy carries the authored mesh in its link frame.
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "panel.xml"
-            path.write_text("""<mujoco><worldbody><body name="panel"><freejoint/>
-            <geom type="box" pos="0 0 -.015" size=".21 .135 .015" mass=".7"/>
-            </body></worldbody></mujoco>""")
-            body = scene.add_entity(gs.morphs.MJCF(file=str(path), align=False, default_armature=0.0))
-            ball = scene.add_entity(
-                gs.morphs.Sphere(radius=RADIUS, pos=(x, y, 0.145), contype=int(native), conaffinity=int(native)),
-                material=gs.materials.Rigid(rho=850.0),
-            )
-            scene.build(n_envs=batch)
-        velocity = torch.zeros((batch, 6), device=gs.device, dtype=gs.tc_float)
-        velocity[0, 2] = -0.62
-        ball.set_dofs_velocity(velocity)
-        link = body.links[0]
-        binding = AcousticCoupler(patch, link, damping=0.003)
-        idle = AcousticCoupler(patch, link, env=1) if batch > 1 else None
-        accel = []
-        forces = []
-        coords = []
-        poses = []
-        centers = []
-        velocities = []
+        if native and stl is not None:
+            body = scene.add_entity(gs.morphs.Mesh(file=stl, fixed=True, convexify=True))
+        elif urdf is not None:
+            body = scene.add_entity(gs.morphs.URDF(file=urdf, fixed=True))
+        else:
+            center = patch.mesh.centroid
+            extents = np.maximum(patch.mesh.extents, 0.02)
+            body = scene.add_entity(gs.morphs.Box(size=tuple(extents), pos=tuple(center), fixed=True))
+
+        site = patch.mesh.triangles_center[len(patch.mesh.faces) // 2]
+        start_pos = site + normal * (RADIUS + 0.004)
+        ball = scene.add_entity(
+            gs.morphs.Sphere(radius=RADIUS, pos=tuple(start_pos), contype=int(native), conaffinity=int(native)),
+            material=gs.materials.Rigid(rho=850.0),
+        )
+        scene.build(n_envs=1)
+
+        vel = torch.zeros((1, 6), device=gs.device, dtype=gs.tc_float)
+        vel[0, :3] = -0.8 * torch.tensor(normal, device=gs.device, dtype=gs.tc_float)
+        ball.set_dofs_velocity(vel)
+
+        coupler = AcousticCoupler(patch, body.links[0], damping=damping)
+        accel, forces, coords = [], [], []
         for _ in range(steps):
             if native:
                 scene.step()
-                block = binding.contacts(other=ball)
-                if idle:
-                    idle.contacts(other=ball)
+                block = coupler.contacts(other=ball)
             else:
-                block = binding.sphere(ball.links[0], RADIUS)
-                if idle:
-                    idle.sphere(ball.links[0], RADIUS)
+                block = coupler.sphere(ball.links[0], RADIUS)
                 scene.step()
-            origin, rotation = binding.pose()
-            poses.append(np.column_stack([rotation, origin]))
-            centers.append(ball.get_pos()[0].cpu().numpy().copy())
-            velocities.append([body.get_vel(relative=False)[0, 2].item(), ball.get_vel()[0, 2].item()])
             accel.append(block.acceleration)
             forces.append(block.force)
             coords.append(block.coordinates)
-        if idle and (idle.q.any() or ball.get_vel()[1].abs().max().item() > 1.0e-6):
-            raise RuntimeError("The stationary environment received an impulse.")
+
         return {
-            "vectors": patch.vectors,
             "force": np.concatenate(forces),
-            "poses": np.array(poses),
-            "centers": np.array(centers),
-            "velocity": np.array(velocities),
             "q": np.vstack(coords),
             "stereo": patch.listen(np.vstack(accel)),
             "frequency": patch.frequency,
+            "ball_vel": ball.get_vel()[0].cpu().numpy(),
         }
     finally:
         scene.destroy()
@@ -145,52 +126,42 @@ def simulate(case, patch, steps, *, batch=1):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case", choices=(*CASES, "all"), default="plate", help="Impact scene")
-    parser.add_argument("--input", type=Path, help="Use a matching GLB exported by instruments.py")
-    parser.add_argument("-s", "--steps", type=int, default=4400, help="Number of 0.5 ms steps")
+    parser.add_argument("--part", choices=DRUM_PARTS, default="snare", help="Drum-kit region to excite")
+    parser.add_argument(
+        "--mode", choices=("sphere", "native"), default="sphere", help="Two-way sphere or native contact"
+    )
+    parser.add_argument("--input", type=Path, help="Optional custom GLB asset instead of objects/instruments/drums")
+    parser.add_argument("--node", default="*", help="Node wildcard when using --input")
+    parser.add_argument("-s", "--steps", type=int, default=2000, help="Number of 0.5 ms simulation steps")
     parser.add_argument("-c", "--cpu", action="store_true", help="Run Genesis on CPU")
+    parser.add_argument("-v", "--vis", action="store_true", help="Show Genesis viewer")
+    parser.add_argument("-r", "--record", action="store_true", help="Save stereo WAV and NPZ traces")
     parser.add_argument(
         "-o", "--output-dir", type=Path, default=Path("renders/regions"), help="Directory for recordings"
     )
-    parser.add_argument("-r", "--record", action="store_true", help="Record the GLB, motion and WAV")
-    parser.add_argument("--video", action="store_true", help="Record and render stereo MP4")
-    parser.add_argument("--replay", action="store_true", help="Render a saved recording without Genesis")
     args = parser.parse_args()
-    if args.steps < 1 or (args.input and (args.case == "all" or args.replay)):
-        parser.error("Use positive steps and provide --input only for one new recording.")
-    if (args.video or args.replay) and not shutil.which("ffmpeg"):
-        parser.error("Install FFmpeg with libx264 and AAC, or use --record.")
-    if not args.replay:
-        import genesis as gs
+    if args.steps < 1:
+        parser.error("Use a positive step count.")
+    import genesis as gs
 
-        en.init(backend=gs.cpu if args.cpu else gs.gpu)
-    with TemporaryDirectory() as tmp:
-        root = args.output_dir if args.record or args.video or args.replay else Path(tmp)
-        root.mkdir(parents=True, exist_ok=True)
-        for case in CASES if args.case == "all" else [args.case]:
-            path = root / case
-            glb = path.with_suffix(".glb")
-            if not args.replay:
-                if args.input:
-                    glb.write_bytes(args.input.read_bytes())
-                else:
-                    make_asset(case, glb)
-            asset, patch = load(case, glb)
-            if args.replay:
-                with np.load(path.with_suffix(".npz")) as f:
-                    data = dict(f)
-            else:
-                data = simulate(case, patch, 530 if en.is_smoke() else args.steps)
-                print(case, patch.frequency[:3], abs(data["force"]).max(), data["velocity"][-1], flush=True)
-                if args.record or args.video:
-                    np.savez_compressed(path.with_suffix(".npz"), **data)
-                    write_wav(path.with_suffix(".wav"), data["stereo"])
-            if args.video or args.replay:
-                if TYPE_CHECKING or __package__:
-                    from examples.recipes.physics._asset_video import render
-                else:
-                    from _asset_video import render
-                render(path, asset, patch, data, RADIUS)
+    en.init(backend=gs.cpu if args.cpu else gs.gpu)
+    _, patch, normal, damping, urdf, stl = load_patch(args.part, glb_path=args.input, node=args.node)
+    steps = 40 if en.is_smoke() else args.steps
+    data = simulate(
+        patch, normal, damping, urdf, stl, steps, mode=args.mode, show_viewer=args.vis and not en.is_smoke()
+    )
+    label = args.input.stem if args.input else args.part
+    print(
+        f"{label} ({args.mode})  f0={patch.frequency[0]:.1f} Hz  "
+        f"peak_force={np.abs(data['force']).max():.2f} N  ball_vel={np.round(data['ball_vel'], 3)}",
+        flush=True,
+    )
+    if args.record:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        out = args.output_dir / f"{label}_{args.mode}"
+        write_wav(out.with_suffix(".wav"), data["stereo"])
+        np.savez_compressed(out.with_suffix(".npz"), **data)
+        print(f"Saved {out.with_suffix('.wav')} and {out.with_suffix('.npz')}", flush=True)
 
 
 if __name__ == "__main__":
