@@ -1,28 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
-"""Decoupled two-stage GPU spatial-hash collision detection (VT + undirected EE).
-
-Stage 0 (Fused Build):
-  Packs vertex positions into L2-friendly float4, computes Tier-0 0.675x tight spatial hash
-  keys + outward-rounded 12-byte FP16 AABBs in a single fused pass, hashes only the small
-  Tier-1 overflow list into a compact 16^3 grid, scans combined offsets, and scatters compact
-  cell-sorted int4 metadata plus FP16 AABBs without re-reading positions.
-Stage 1 (Lean Broad-Phase, 1 warp/query, <=56 regs):
-  Traverses guaranteed <=16 neighbor cell strips via warp-shuffle binary search, rejects by
-  4B X-first + 8B YZ FP16 AABB + exact sphere gap, shared-vertex check, L1-cached 1-ring
-  vertex adjacency, and 128-bit Bloom + sorted CSR residual filters, emitting flat (src, j)
-  cell-sorted candidate indices.
-Stage 2 (Dense Grid-Stride Narrow-Phase + 16-Bucket Distance Tagging):
-  Evaluates branchless Voronoi triangle distance and fast segment-segment distance (with
-  exact IEEE boundary fallbacks) directly from L2-resident float4 positions and 16B cell-sorted
-  metadata with warp-uniform query broadcast. Tags each hit with a conservative 4-bit distance
-  bucket so output scatter partitions pairs into 16 contiguous distance buckets for exact
-  early-cutoff pruning in DAT and cloth contact gradients.
-"""
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c.
+"""Build the two-tier Quadrants grid and publish distance-sorted garment contacts."""
 
 import torch
 import triton
 
+from eden.engine.solvers.nedo.garment import grid
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
 from eden.engine.solvers.nedo.garment.cuda import Grid
@@ -185,47 +168,37 @@ class CountingEngine:
         self.vt_splits = (-1, -1) if cloth_counts is None else (cloth_counts[0], cloth_counts[1])
         self.ee_splits = (-1, -1) if cloth_counts is None else (cloth_counts[2], cloth_counts[2])
         self.side = 64 if max(self.nf, self.ne) >= 8192 else 32
-        self.grid = Grid(device, self.side)
         n_parts = 1 if cloth_counts is None else 2
         self.nb = n_parts * (self.side**3 + 4096)
         self.nb2 = 2 * self.nb
 
         self.f_thr = _extent_threshold(positions, self.faces)
         self.e_thr = _extent_threshold(positions, self.edges)
-        self.f_inv_c0 = 1.0 / ((self.radius + 0.5 * self.f_thr) * 0.675 * 1.001 + 1.0e-6)
-        self.e_inv_c0 = 1.0 / ((self.radius + self.e_thr) * 0.675 * 1.001 + 1.0e-6)
-        self.both_blocks = ((self.nf + 255) // 256) + ((self.ne + 255) // 256)
         sm_count = torch.cuda.get_device_properties(device).multi_processor_count if device.type == "cuda" else 1
         self.narrow_threads = max(sm_count * 6 * 256, 256)
 
-        self.pos4 = torch.empty((max(self.V, 1), 4), dtype=torch.float32, device=device)
         # scalars[0..1]=max_ext, [2..3]=cand, [4..5]=out, [6..7]=large_cnt, [8..23]=vt_bcnt, [24..39]=ee_bcnt
         self.scalars = torch.zeros(40, dtype=torch.int32, device=device)
         self.bcur = torch.zeros(32, dtype=torch.int32, device=device)
         self.counts_both = torch.empty(self.nb2, dtype=torch.int32, device=device)
         self.offsets_both = torch.zeros(self.nb2 + 1, dtype=torch.int32, device=device)
 
-        nf_alloc = max(self.nf, 1)
-        ne_alloc = max(self.ne, 1)
-        self.f_hx_raw = torch.empty(nf_alloc, dtype=torch.uint32, device=device)
-        self.f_hyz_raw = torch.empty((nf_alloc, 2), dtype=torch.uint32, device=device)
-        self.f_large_id = torch.empty(nf_alloc, dtype=torch.int32, device=device)
-        self.f_large_ctr = torch.empty((nf_alloc, 3), dtype=torch.float32, device=device)
-        self.f_keys = torch.empty(nf_alloc, dtype=torch.int32, device=device)
-        self.f_ranks = torch.empty(nf_alloc, dtype=torch.int32, device=device)
-        self.f_meta = torch.empty((nf_alloc, 4), dtype=torch.int32, device=device)
-        self.f_hx = torch.empty(nf_alloc, dtype=torch.uint32, device=device)
-        self.f_hyz = torch.empty((nf_alloc, 2), dtype=torch.uint32, device=device)
-
-        self.e_hx_raw = torch.empty(ne_alloc, dtype=torch.uint32, device=device)
-        self.e_hyz_raw = torch.empty((ne_alloc, 2), dtype=torch.uint32, device=device)
-        self.e_large_id = torch.empty(ne_alloc, dtype=torch.int32, device=device)
-        self.e_large_ctr = torch.empty((ne_alloc, 3), dtype=torch.float32, device=device)
-        self.e_keys = torch.empty(ne_alloc, dtype=torch.int32, device=device)
-        self.e_ranks = torch.empty(ne_alloc, dtype=torch.int32, device=device)
-        self.e_meta = torch.empty((ne_alloc, 4), dtype=torch.int32, device=device)
-        self.e_hx = torch.empty(ne_alloc, dtype=torch.uint32, device=device)
-        self.e_hyz = torch.empty((ne_alloc, 2), dtype=torch.uint32, device=device)
+        # Faces then edges, with a repeated endpoint for edges and a local ID in column 3.
+        n = self.nf + self.ne
+        self.prim = torch.empty((n, 4), dtype=torch.int32, device=device)
+        self.prim[: self.nf, :3] = self.faces
+        self.prim[self.nf :, :2] = self.edges
+        self.prim[self.nf :, 2] = self.edges[:, 0]
+        for part in (self.prim[: self.nf], self.prim[self.nf :]):
+            part[:, 3] = torch.arange(len(part), device=device, dtype=torch.int32)
+        self.meta = torch.empty_like(self.prim)
+        self.bounds = positions.new_empty((n, 2, 3))
+        self.grid = Grid(device, self.side)
+        self.pos4 = positions.new_empty((self.V, 4))
+        self.x_bounds = positions.new_empty((n, 2))
+        self.yz_bounds = positions.new_empty((n, 4))
+        self.slots = torch.empty((n, 2), dtype=torch.int32, device=device)
+        self.large = torch.empty(n, dtype=torch.int32, device=device)
 
         vt_cap, ee_cap = capacities
         self.vt_cap = max(vt_cap, 1)
@@ -253,142 +226,63 @@ class CountingEngine:
 
     def run(self, positions: torch.Tensor):
         """Fill candidate counts, hit counts and bucket histograms on the current Torch stream."""
-        if self.both_blocks == 0:
-            self.scalars.zero_()
+        launch_qd(grid.reset, max(self.nb2, self.V), [positions, self.pos4, self.counts_both, self.scalars])
+        n = len(self.prim)
+        if not n:
             return
-        self.grid.launch(
-            "reset_pack",
-            max(self.V, self.nb2, 40),
-            block_dim=256,
-            inputs=[
+        splits = [self.vt_splits[1], self.ee_splits[1]]
+        scratch = [self.bounds, self.counts_both, self.slots]
+        launch_qd(
+            grid.count,
+            ((self.nf + 31) // 32 + (self.ne + 31) // 32) * 32,
+            [
                 positions,
-                self.pos4,
-                self.counts_both,
-                self.scalars,
-                self.V,
-                self.nb2,
-            ],
-        )
-        self.grid.launch(
-            "prep_count_t0",
-            self.both_blocks * 256,
-            block_dim=256,
-            inputs=[
-                self.pos4,
-                self.faces,
-                self.edges,
-                self.f_hx_raw,
-                self.f_hyz_raw,
-                self.e_hx_raw,
-                self.e_hyz_raw,
-                self.counts_both,
-                self.f_keys,
-                self.f_ranks,
-                self.e_keys,
-                self.e_ranks,
-                self.f_large_id,
-                self.f_large_ctr,
-                self.e_large_id,
-                self.e_large_ctr,
-                self.scalars,
+                self.prim,
                 self.nf,
-                self.ne,
                 self.nb,
+                self.side,
+                self.radius,
                 self.f_thr,
                 self.e_thr,
-                self.f_inv_c0,
-                self.e_inv_c0,
-                self.side,
-                self.vt_splits[1],
-                self.ee_splits[1],
-            ],
-        )
-        self.grid.launch(
-            "count_t1",
-            32 * 256,
-            block_dim=256,
-            inputs=[
+                *splits,
+                *scratch,
+                self.large,
                 self.scalars,
-                self.counts_both,
-                self.f_keys,
-                self.f_ranks,
-                self.e_keys,
-                self.e_ranks,
-                self.f_large_id,
-                self.f_large_ctr,
-                self.e_large_id,
-                self.e_large_ctr,
-                self.nb,
-                self.radius,
-                self.side,
-                self.vt_splits[1],
-                self.ee_splits[1],
             ],
         )
+        launch_qd(grid.count_large, 8192, [self.large, self.scalars, self.nf, self.nb, self.radius, *splits, *scratch])
         torch.cumsum(self.counts_both, 0, dtype=torch.int32, out=self.offsets_both[1:])
-        self.grid.launch(
-            "scatter_both",
-            self.both_blocks * 256,
-            block_dim=256,
-            inputs=[
-                self.faces,
-                self.edges,
-                self.offsets_both,
-                self.f_keys,
-                self.f_ranks,
-                self.f_hx_raw,
-                self.f_hyz_raw,
-                self.f_meta,
-                self.f_hx,
-                self.f_hyz,
-                self.e_keys,
-                self.e_ranks,
-                self.e_hx_raw,
-                self.e_hyz_raw,
-                self.e_meta,
-                self.e_hx,
-                self.e_hyz,
-                self.nf,
-                self.ne,
-                self.nb,
-            ],
+        launch_qd(
+            grid.scatter,
+            n,
+            [self.offsets_both, self.slots, self.prim, self.bounds, self.meta, self.x_bounds, self.yz_bounds],
         )
 
-        # Both queries reuse the candidate arrays. Finish VT before starting EE.
+        # Finish VT before EE reuses the candidate arrays.
         if self.nf and self.V:
-            self._query(vt=True)
+            self._query("vt", self.V, self.vt_flt, self.vt_splits, self.f_thr, self.vt_osrc, self.vt_odst)
         if self.ne:
-            self._query(vt=False)
+            self._query("ee", self.ne, self.ee_flt, self.ee_splits, self.e_thr, self.ee_osrc, self.ee_odst)
 
-    def _query(self, *, vt):
-        if vt:
-            broad, narrow = "broad_vt", "narrow_vt"
-            rows, filters, splits = self.V, self.vt_flt, self.vt_splits
-            meta, hx, hyz, threshold = self.f_meta, self.f_hx, self.f_hyz, self.f_thr
-            src, dst, capacity = self.vt_osrc, self.vt_odst, self.vt_cap
-        else:
-            broad, narrow = "broad_ee", "narrow_ee"
-            rows, filters, splits = self.ne, self.ee_flt, self.ee_splits
-            meta, hx, hyz, threshold = self.e_meta, self.e_hx, self.e_hyz, self.e_thr
-            src, dst, capacity = self.ee_osrc, self.ee_odst, self.ee_cap
-
-        adj8, use_adj8, has_res, b0, b1, offsets, columns = filters
+    def _query(self, name, rows, filters, splits, threshold, src, dst):
+        adj, use_adj, residual, low, high, offsets, columns = filters
         self.grid.launch(
-            broad,
+            "broad_" + name,
             rows * 32,
             block_dim=128,
             inputs=[
                 rows,
-                *(() if vt else (self.nb,)),
+                self.nb,
+                self.nf,
                 self.pos4,
                 self.scalars,
                 self.offsets_both,
-                meta,
-                hx,
-                hyz,
-                adj8,
-                b0,
-                b1,
+                self.meta,
+                self.x_bounds,
+                self.yz_bounds,
+                adj,
+                low,
+                high,
                 offsets,
                 columns,
                 self.cand_src,
@@ -396,27 +290,27 @@ class CountingEngine:
                 self.cand_cap,
                 self.radius,
                 threshold,
-                use_adj8,
-                has_res,
+                use_adj,
+                residual,
                 *splits,
             ],
         )
         self.grid.launch(
-            narrow,
+            "narrow_" + name,
             self.narrow_threads,
             block_dim=256,
             inputs=[
                 self.pos4,
-                meta,
+                self.meta,
                 self.cand_src,
                 self.cand_dst,
                 self.scalars,
                 self.cand_cap,
                 src,
                 dst,
-                capacity,
+                len(src),
                 self.radius,
-                *(() if vt else (self.epsilon,)),
+                self.epsilon,
             ],
         )
 

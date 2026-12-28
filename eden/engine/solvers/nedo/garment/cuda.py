@@ -24,6 +24,13 @@ def _module(device, side):
     src = Path(__file__).with_name("grid.cu").read_bytes()
     program = _check(nvrtc.nvrtcCreateProgram(src, b"grid.cu", 0, [], []))
     try:
+        queries = {
+            f"{phase}_{kind}": f"{phase}<{i}>".encode()
+            for phase in ("broad", "narrow")
+            for i, kind in enumerate(("vt", "ee"))
+        }
+        for expression in queries.values():
+            _check(nvrtc.nvrtcAddNameExpression(program, expression))
         (status,) = nvrtc.nvrtcCompileProgram(program, len(opts), opts)
         if status.value:
             log = bytes(_check(nvrtc.nvrtcGetProgramLogSize(program)))
@@ -31,7 +38,10 @@ def _module(device, side):
             raise RuntimeError(log.decode())
         cubin = bytes(_check(nvrtc.nvrtcGetCUBINSize(program)))
         _check(nvrtc.nvrtcGetCUBIN(program, cubin))
-        return _check(cu.cuModuleLoadData(cubin))
+        module = _check(cu.cuModuleLoadData(cubin))
+        names = {k: _check(nvrtc.nvrtcGetLoweredName(program, v)) for k, v in queries.items()}
+        names["set_condition"] = b"set_condition"
+        return module, {k: _check(cu.cuModuleGetFunction(module, v)) for k, v in names.items()}
     finally:
         _check(nvrtc.nvrtcDestroyProgram(program))
 
@@ -40,14 +50,14 @@ class Grid:
     def __init__(self, device, side):
         self.device = device
         with torch.cuda.device(device):
-            self.module = _module(device, side)
+            self.module, self.functions = _module(device, side)
             # A refresh IF can nest inside the predictor WHILE.
             self.branches = [torch.cuda.Stream(device=device) for _ in range(2)]
 
     def launch(self, name, size, *, block_dim, inputs):
         if torch.cuda.current_device() != self.device.index:
             raise RuntimeError(f"{name} must run on {self.device}")
-        fn = _check(cu.cuModuleGetFunction(self.module, name.encode()))
+        fn = self.functions[name]
         args = []
         for value in inputs:
             if isinstance(value, torch.Tensor):

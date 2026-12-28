@@ -499,10 +499,6 @@ def distribute(
 ):
     lane = tid & 255
     counts = qd.simt.block.SharedArray((16,), qd.i32)
-    offsets = qd.simt.block.SharedArray((16,), qd.i32)
-    bases = qd.simt.block.SharedArray((16,), qd.i32)
-    ss = qd.simt.block.SharedArray((256,), qd.i32)
-    sd = qd.simt.block.SharedArray((256,), qd.i32)
     base = tid - lane
     while base < n:
         if lane < 16:
@@ -521,27 +517,17 @@ def distribute(
             bucket = (raw >> 28) & 15
             rank = qd.atomic_add(counts[bucket], 1)
         qd.simt.block.sync()
-        if lane == 0:
-            acc = 0
-            for k in qd.static(range(16)):
-                offsets[k] = acc
-                acc += counts[k]
-                if counts[k] > 0:
-                    bases[k] = qd.atomic_add(cur[shift + k], counts[k])
+        # Reserve each bucket's output range in parallel, then use the
+        # thread's original local rank to write directly into that range.
+        if lane < 16:
+            count = counts[lane]
+            if count > 0:
+                counts[lane] = qd.atomic_add(cur[shift + lane], count)
         qd.simt.block.sync()
         if i < n:
-            pos = offsets[bucket] + rank
-            ss[pos] = source
-            sd[pos] = raw & 0xFFFFFFF
-        qd.simt.block.sync()
-        if i < n:
-            k = 0
-            for step in qd.static((8, 4, 2, 1)):
-                if lane >= offsets[k + step]:
-                    k += step
-            write = bases[k] + lane - offsets[k]
-            a[write] = ss[lane]
-            b[write] = sd[lane]
+            write = counts[bucket] + rank
+            a[write] = source
+            b[write] = raw & 0xFFFFFFF
         qd.simt.block.sync()
         base += stride
 

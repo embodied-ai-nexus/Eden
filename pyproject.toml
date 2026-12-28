@@ -382,7 +382,7 @@ build_py = "eden_build.build_skills.BuildPy"
 [tool.setuptools.package-data]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
-"eden.engine.solvers.nedo.garment" = ["compat.cpp", "grid.cu", "LICENSE"]
+"eden.engine.solvers.nedo.garment" = ["compat.cpp", "grid.cu"]
 
 # Give the build hook an importable name without shipping .github as a package.
 [tool.setuptools.package-dir]

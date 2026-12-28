@@ -211,6 +211,44 @@ def test_broad_phase_grid_specializations(runtime):
     assert contacts(2) == small
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Counting grid requires CUDA.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_grid_split_tiers_and_filters(runtime):
+    """Check the exact pairs for stacked triangles with known closest features."""
+    pytest.importorskip("cuda.bindings")
+    from eden.engine.solvers.nedo.garment.counting import CountingEngine
+
+    n, cloth = 13, 7
+    xyz = torch.tensor([[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [-0.5, 0.5, 0.0]], device="cuda").repeat(n, 1, 1)
+    xyz[:, :, 2] = torch.arange(n, device="cuda")[:, None] * 0.0005
+    faces = torch.arange(3 * n, device="cuda").view(n, 3)
+    edges = torch.stack((faces, faces.roll(-1, 1)), dim=-1).view(-1, 2)
+    vt_filter = torch.tensor([1], device="cuda")
+    ee_filter = torch.tensor([3, 3 * len(edges)], device="cuda")
+    split = (3 * cloth, cloth, 3 * cloth)
+    engine = CountingEngine(xyz.flatten(0, 1), faces, edges, vt_filter, ee_filter, 0.01, 1e-5, (1024, 1024), split)
+    vt = {(v, f) for v in range(3 * n) for f in range(n) if v // 3 != f and min(v // 3, f) < cloth}
+    ee = {(a, b) for a in range(3 * cloth) for b in range(a + 1, 3 * n) if a // 3 != b // 3}
+    vt.remove((0, 1))
+    ee.remove((0, 3))
+    for scale in (1.0, 1.3, 1.0):
+        # Move alternating triangles between the fine and overflow grids, then back.
+        moved = xyz.clone()
+        moved[::2, :, :2] *= scale
+        engine.run(moved.flatten(0, 1))
+        nv, _, ne, _ = engine.initial_counts()
+        expected_vt, expected_ee = vt, ee
+        if scale > 1.0:
+            # Small corners lie inside the larger triangle. Across sizes, only the
+            # larger hypotenuse (edge 1) intersects all three smaller edges.
+            expected_vt = {(v, f) for v, f in vt if v // 3 % 2 or f % 2 == 0}
+            expected_ee = {(a, b) for a, b in ee if a // 3 % 2 == b // 3 % 2 or (a if a // 3 % 2 == 0 else b) % 3 == 1}
+        assert (nv, ne) == (len(expected_vt), len(expected_ee))
+        v, f, a, b = engine.pairs(nv, ne).tensors()
+        assert set(zip(v.tolist(), f.tolist(), strict=True)) == expected_vt
+        assert set(zip(a.tolist(), b.tolist(), strict=True)) == expected_ee
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 @pytest.mark.parametrize("components", [1, 2])
