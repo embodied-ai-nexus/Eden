@@ -213,20 +213,24 @@ def test_broad_phase_grid_specializations(runtime):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Counting grid requires CUDA.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
-def test_grid_split_tiers_and_filters(runtime):
+@pytest.mark.parametrize("n", [13, 71])
+def test_grid_split_tiers_and_filters(runtime, n):
     """Check the exact pairs for stacked triangles with known closest features."""
     pytest.importorskip("cuda.bindings")
     from eden.engine.solvers.nedo.garment.counting import CountingEngine
 
-    n, cloth = 13, 7
+    # With 71 faces the VT buffer flushes twice before the final partial flush.
+    cloth = (n + 1) // 2
     xyz = torch.tensor([[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [-0.5, 0.5, 0.0]], device="cuda").repeat(n, 1, 1)
-    xyz[:, :, 2] = torch.arange(n, device="cuda")[:, None] * 0.0005
+    xyz[:, :, 2] = torch.arange(n, device="cuda")[:, None] * (0.006 / n)
     faces = torch.arange(3 * n, device="cuda").view(n, 3)
     edges = torch.stack((faces, faces.roll(-1, 1)), dim=-1).view(-1, 2)
     vt_filter = torch.tensor([1], device="cuda")
     ee_filter = torch.tensor([3, 3 * len(edges)], device="cuda")
     split = (3 * cloth, cloth, 3 * cloth)
-    engine = CountingEngine(xyz.flatten(0, 1), faces, edges, vt_filter, ee_filter, 0.01, 1e-5, (1024, 1024), split)
+    engine = CountingEngine(
+        xyz.flatten(0, 1), faces, edges, vt_filter, ee_filter, 0.01, 1e-5, (3 * n * n, 5 * n * n), split
+    )
     vt = {(v, f) for v in range(3 * n) for f in range(n) if v // 3 != f and min(v // 3, f) < cloth}
     ee = {(a, b) for a in range(3 * cloth) for b in range(a + 1, 3 * n) if a // 3 != b // 3}
     vt.remove((0, 1))

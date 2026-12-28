@@ -20,7 +20,10 @@ Boxes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
 
 @qd.func
 def _inverse_cell(radius, bound, ee):
-    return 1.0 / ((radius + (bound if ee else 0.5 * bound)) * 0.675 * 1.001 + 1.0e-6)
+    inv = 1.0 / ((radius + (bound if ee else 0.5 * bound)) * 0.675 * 1.001 + 1.0e-6)
+    # X is contiguous in the hash. Halving its cell width reduces false
+    # candidates without increasing the number of YZ strips. Match grid.cu.
+    return qd.Vector([inv * 2.0, inv, inv])
 
 
 @qd.func

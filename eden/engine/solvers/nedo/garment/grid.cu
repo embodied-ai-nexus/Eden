@@ -45,10 +45,7 @@ namespace grid {
             int bound = __shfl_sync(0xFFFFFFFFu, strip_prefix, probe - 1);
             if (bound <= idx) g = probe;
         }
-        int prev = __shfl_sync(0xFFFFFFFFu, strip_prefix, max(g - 1, 0));
-        if (g == 0) prev = 0;
-        int st = __shfl_sync(0xFFFFFFFFu, strip_start, g);
-        return st + (idx - prev);
+        return __shfl_sync(0xFFFFFFFFu, strip_start, g) + idx;
     }
 
 }  // namespace grid
@@ -72,10 +69,11 @@ __global__ void broad(
     const int first = EE ? row + 1 : 0;
     const int4 qm = EE ? __ldg(meta + row) : make_int4(row, row, row, row);
     const int ea = qm.x, eb = qm.y, src = qm.w;
-    const float3 pa = positions[ea], pb = positions[eb];
-    const float qlx = fminf(pa.x, pb.x), qhx_f = fmaxf(pa.x, pb.x);
-    const float qly = fminf(pa.y, pb.y), qhy_f = fmaxf(pa.y, pb.y);
-    const float qlz = fminf(pa.z, pb.z), qhz_f = fmaxf(pa.z, pb.z);
+    // Edges already have sorted bounds from scatter. A vertex is a point box.
+    const float3 p = EE ? make_float3(0, 0, 0) : positions[row];
+    const float2 bx = EE ? __ldg(x_bounds + row) : make_float2(p.x, p.x);
+    const float4 byz = EE ? __ldg(yz_bounds + row) : make_float4(p.y, p.y, p.z, p.z);
+    const float qlx = bx.x, qhx_f = bx.y, qly = byz.x, qhy_f = byz.y, qlz = byz.z, qhz_f = byz.w;
 
     const float r_aabb = radius + 1.0e-6f;
     const float r_aabb_sq = r_aabb * r_aabb;
@@ -86,7 +84,8 @@ __global__ void broad(
 
     const int groups = (dst_split >= 0) ? 4 : 2;
     const float max_ext = __int_as_float(scalars[EE]);
-    int buf_n = 0;
+    // Alternate 32-entry halves so overflow stays in place after a flush.
+    int head = 0, buf_n = 0;
 
     for (int group = 0; group < groups; ++group) {
         int tier = (dst_split >= 0) ? (group >> 1) : group;
@@ -104,18 +103,22 @@ __global__ void broad(
         float inv_cell = 1.0f / cell;
         float margin = (radius + 0.5f * bound) * 1.0001f + 1.0e-7f;
 
-        int x0 = (int)floorf((qlx - margin) * inv_cell), x1 = (int)floorf((qhx_f + margin) * inv_cell);
+        // Match the half-width X cells in grid.py.
+        float inv_x = 2.0f * inv_cell;
+        int x0 = (int)floorf((qlx - margin) * inv_x), x1 = (int)floorf((qhx_f + margin) * inv_x);
         int y0 = (int)floorf((qly - margin) * inv_cell), y1 = (int)floorf((qhy_f + margin) * inv_cell);
         int z0 = (int)floorf((qlz - margin) * inv_cell), z1 = (int)floorf((qhz_f + margin) * inv_cell);
 
         int sx = min(x1 - x0 + 1, s), sy = min(y1 - y0 + 1, s), sz = min(z1 - z0 + 1, s);
         int fx0 = x0 & mask, x_end0 = min(fx0 + sx, s), x_wrap = max(fx0 + sx - s, 0);
 
-        int s_start = 0, s_len = 0, half_lane = lane >> 1, seg = lane & 1;
-        if (half_lane < sy * sz) {
-            int dy = half_lane % sy, dz = half_lane / sy;
+        // The padded query spans <3 cells in Y and Z (2 / 0.675), so it
+        // intersects at most 4x4 YZ strips. The upper half handles X wrap.
+        int s_start = 0, s_len = 0;
+        const int dy = lane & 3, dz = (lane >> 2) & 3;
+        if (dy < sy && dz < sz) {
             int yz_base = g_off + ((((z0 + dz) & mask) << (tier ? 4 : GRID_BITS)) + ((y0 + dy) & mask)) * s;
-            if (seg == 0) {
+            if (lane < 16) {
                 s_start = max(__ldg(off + yz_base + fx0), first);
                 s_len = max(__ldg(off + yz_base + x_end0) - s_start, 0);
             } else if (x_wrap > 0) {
@@ -129,6 +132,8 @@ __global__ void broad(
             int n = __shfl_up_sync(0xFFFFFFFFu, prefix, shift);
             if (lane >= shift) prefix += n;
         }
+        // Bias each strip by its exclusive prefix once, outside the candidate loop.
+        s_start -= prefix - s_len;
         int total = __shfl_sync(0xFFFFFFFFu, prefix, 31);
 
         for (int base = 0; base < total; base += 32) {
@@ -160,29 +165,32 @@ __global__ void broad(
             if (ok_mask) {
                 int k = __popc(ok_mask);
                 int r = __popc(ok_mask & ((1u << lane) - 1u));
-                if (ok) s_dst[wbase + buf_n + r] = j;
+                if (ok) s_dst[wbase + ((head + buf_n + r) & 63)] = j;
                 buf_n += k;
                 if (buf_n >= 32) {
+                    __syncwarp();
                     int slot_base = 0;
                     if (lane == 0) slot_base = atomicAdd(scalars + 2 + EE, 32);
                     slot_base = __shfl_sync(0xFFFFFFFFu, slot_base, 0);
                     if (slot_base + lane < cand_cap) {
                         cand_src[slot_base + lane] = row;
-                        cand_dst[slot_base + lane] = s_dst[wbase + lane];
+                        cand_dst[slot_base + lane] = s_dst[wbase + head + lane];
                     }
+                    __syncwarp();
                     buf_n -= 32;
-                    if (lane < buf_n) s_dst[wbase + lane] = s_dst[wbase + 32 + lane];
+                    head ^= 32;
                 }
             }
         }
     }
+    __syncwarp();
     if (buf_n > 0) {
         int slot_base = 0;
         if (lane == 0) slot_base = atomicAdd(scalars + 2 + EE, buf_n);
         slot_base = __shfl_sync(0xFFFFFFFFu, slot_base, 0);
         if (lane < buf_n && slot_base + lane < cand_cap) {
             cand_src[slot_base + lane] = row;
-            cand_dst[slot_base + lane] = s_dst[wbase + lane];
+            cand_dst[slot_base + lane] = s_dst[wbase + head + lane];
         }
     }
 }
