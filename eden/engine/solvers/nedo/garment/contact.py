@@ -799,6 +799,19 @@ def dat_bounds(
 
 
 @qd.func
+def _reserve_slot(ok, lane, stats: qd.template(), counter):
+    # One atomic reservation per warp. The caller writes only for participating lanes.
+    mask = qd.cast(qd.simt.warp.ballot(ok), qd.u32)
+    slot = 0
+    if mask != qd.u32(0):
+        if lane == 0:
+            slot = qd.atomic_add(stats[counter], qd.i32(qd.math.popcnt(mask)))
+        prefix = (qd.u32(1) << qd.u32(lane)) - qd.u32(1)
+        slot = qd.simt.warp.shfl_sync_i32(qd.u32(0xFFFFFFFF), slot, 0) + qd.i32(qd.math.popcnt(mask & prefix))
+    return slot
+
+
+@qd.func
 def _compact_list_ballot(
     tid: qd.i32,
     stride: qd.i32,
@@ -839,21 +852,12 @@ def _compact_list_ballot(
                     and _axis_overlaps(b0[2], b1[2]) != 0
                 ):
                     ok = 1
-        mask = qd.cast(qd.simt.warp.ballot(ok), qd.u32)
-        if mask != qd.u32(0):
-            n_hits = qd.cast(qd.math.popcnt(mask), qd.i32)
-            prefix_mask = (qd.u32(1) << qd.cast(lane, qd.u32)) - qd.u32(1)
-            rank = qd.cast(qd.math.popcnt(mask & prefix_mask), qd.i32)
-            slot_base = 0
-            if lane == 0:
-                slot_base = qd.atomic_add(stats[cnt_slot], n_hits)
-            slot_base = qd.simt.warp.shfl_sync_i32(qd.u32(0xFFFFFFFF), slot_base, 0)
-            if ok != 0:
-                pos = slot_base + rank
-                if pos < surv_cap:
-                    surv[pos] = pair
-                else:
-                    qd.atomic_or(stats[11], ovf_bit)
+        pos = _reserve_slot(ok, lane, stats, cnt_slot)
+        if ok != 0:
+            if pos < surv_cap:
+                surv[pos] = pair
+            else:
+                qd.atomic_or(stats[11], ovf_bit)
         base += stride
 
 

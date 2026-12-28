@@ -24,11 +24,7 @@ def _module(device, side):
     src = Path(__file__).with_name("grid.cu").read_bytes()
     program = _check(nvrtc.nvrtcCreateProgram(src, b"grid.cu", 0, [], []))
     try:
-        queries = {
-            f"{phase}_{kind}": f"{phase}<{i}>".encode()
-            for phase in ("broad", "narrow")
-            for i, kind in enumerate(("vt", "ee"))
-        }
+        queries = {"broad_vt": b"broad<0>", "broad_ee": b"broad<1>"}
         for expression in queries.values():
             _check(nvrtc.nvrtcAddNameExpression(program, expression))
         (status,) = nvrtc.nvrtcCompileProgram(program, len(opts), opts)

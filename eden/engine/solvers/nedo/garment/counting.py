@@ -5,6 +5,7 @@
 import torch
 import triton
 
+from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
 from eden.engine.solvers.nedo.garment import grid
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
@@ -170,7 +171,7 @@ class CountingEngine:
         self.side = 64 if max(self.nf, self.ne) >= 8192 else 32
         n_parts = 1 if cloth_counts is None else 2
         self.nb = n_parts * (self.side**3 + 4096)
-        self.nb2 = 2 * self.nb
+        nb2 = 2 * self.nb
 
         self.f_thr = _extent_threshold(positions, self.faces)
         self.e_thr = _extent_threshold(positions, self.edges)
@@ -180,8 +181,8 @@ class CountingEngine:
         # scalars[0..1]=max_ext, [2..3]=cand, [4..5]=out, [6..7]=large_cnt, [8..23]=vt_bcnt, [24..39]=ee_bcnt
         self.scalars = torch.zeros(40, dtype=torch.int32, device=device)
         self.bcur = torch.zeros(32, dtype=torch.int32, device=device)
-        self.counts_both = torch.empty(self.nb2, dtype=torch.int32, device=device)
-        self.offsets_both = torch.zeros(self.nb2 + 1, dtype=torch.int32, device=device)
+        self.counts_both = torch.empty(nb2, dtype=torch.int32, device=device)
+        self.offsets_both = torch.zeros(nb2 + 1, dtype=torch.int32, device=device)
 
         # Faces then edges, with a repeated endpoint for edges and a local ID in column 3.
         n = self.nf + self.ne
@@ -194,7 +195,6 @@ class CountingEngine:
         self.meta = torch.empty_like(self.prim)
         self.bounds = positions.new_empty((n, 2, 3))
         self.grid = Grid(device, self.side)
-        self.pos4 = positions.new_empty((self.V, 4))
         self.x_bounds = positions.new_empty((n, 2))
         self.yz_bounds = positions.new_empty((n, 4))
         self.slots = torch.empty((n, 2), dtype=torch.int32, device=device)
@@ -226,7 +226,8 @@ class CountingEngine:
 
     def run(self, positions: torch.Tensor):
         """Fill candidate counts, hit counts and bucket histograms on the current Torch stream."""
-        launch_qd(grid.reset, max(self.nb2, self.V), [positions, self.pos4, self.counts_both, self.scalars])
+        self.scalars.zero_()
+        self.counts_both.zero_()
         n = len(self.prim)
         if not n:
             return
@@ -260,11 +261,11 @@ class CountingEngine:
 
         # Finish VT before EE reuses the candidate arrays.
         if self.nf and self.V:
-            self._query("vt", self.V, self.vt_flt, self.vt_splits, self.f_thr, self.vt_osrc, self.vt_odst)
+            self._query(positions, "vt", self.V, self.vt_flt, self.vt_splits, self.f_thr, self.vt_osrc, self.vt_odst)
         if self.ne:
-            self._query("ee", self.ne, self.ee_flt, self.ee_splits, self.e_thr, self.ee_osrc, self.ee_odst)
+            self._query(positions, "ee", self.ne, self.ee_flt, self.ee_splits, self.e_thr, self.ee_osrc, self.ee_odst)
 
-    def _query(self, name, rows, filters, splits, threshold, src, dst):
+    def _query(self, positions, name, rows, filters, splits, threshold, src, dst):
         adj, use_adj, residual, low, high, offsets, columns = filters
         self.grid.launch(
             "broad_" + name,
@@ -274,7 +275,7 @@ class CountingEngine:
                 rows,
                 self.nb,
                 self.nf,
-                self.pos4,
+                positions,
                 self.scalars,
                 self.offsets_both,
                 self.meta,
@@ -295,24 +296,23 @@ class CountingEngine:
                 *splits,
             ],
         )
-        self.grid.launch(
-            "narrow_" + name,
-            self.narrow_threads,
-            block_dim=256,
-            inputs=[
-                self.pos4,
-                self.meta,
-                self.cand_src,
-                self.cand_dst,
-                self.scalars,
-                self.cand_cap,
-                src,
-                dst,
-                len(src),
-                self.radius,
-                self.epsilon,
-            ],
-        )
+        with without_fast_math():
+            launch_qd(
+                grid.narrow,
+                self.narrow_threads,
+                [
+                    int(name == "ee"),
+                    positions,
+                    self.meta,
+                    self.cand_src,
+                    self.cand_dst,
+                    self.scalars,
+                    src,
+                    dst,
+                    self.radius,
+                    self.epsilon,
+                ],
+            )
 
     def initial_counts(self):
         """Read back capacities once during grid sizing. Replay checks the same counters on device."""

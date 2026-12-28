@@ -249,6 +249,42 @@ def test_grid_split_tiers_and_filters(runtime):
         assert set(zip(a.tolist(), b.tolist(), strict=True)) == expected_ee
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Narrow-phase compaction requires CUDA.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_narrow_cutoff_and_degenerate_features(runtime):
+    from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
+    from eden.engine.solvers.nedo.garment.compat import launch_qd
+    from eden.engine.solvers.nedo.garment.grid import narrow
+
+    # A collapsed triangle spans [0, 1]. Include the interior point but exclude
+    # a point exactly at the radius. Repeating the candidates crosses a warp boundary.
+    x = torch.tensor(
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0625, 0.0], [0.5, 0.125, 0.0]], device="cuda"
+    )
+    meta = torch.tensor([[0, 1, 2, 7]], device="cuda", dtype=torch.int32)
+    rows = torch.tensor([3, 4] * 17, device="cuda", dtype=torch.int32)
+    targets = torch.zeros_like(rows)
+    stats = torch.zeros(40, device="cuda", dtype=torch.int32)
+    stats[2] = len(rows)
+    src, dst = torch.empty_like(rows), torch.empty_like(rows)
+    with without_fast_math():
+        launch_qd(narrow, 256, [0, x, meta, rows, targets, stats, src, dst, 0.125, 1e-5])
+    assert stats[4].item() == 17
+    assert (src[:17] == 3).all() and (dst[:17] & 0x0FFFFFFF == 7).all()
+    assert stats[8 + 8].item() == 17
+
+    # A short edge is treated as its first endpoint for inclusion, but its
+    # true separation sets the bucket used for conservative pruning.
+    x = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.002, 0.0], [-1.0, 0.002, 0.0], [1.0, 0.002, 0.0]], device="cuda")
+    meta = torch.tensor([[0, 1, 0, 9], [2, 3, 2, 3]], device="cuda", dtype=torch.int32)
+    stats.zero_()
+    stats[3] = 1
+    rows[0], targets[0] = 0, 1
+    with without_fast_math():
+        launch_qd(narrow, 256, [1, x, meta, rows, targets, stats, src, dst, 0.004, 1e-5])
+    assert (stats[5].item(), src[0].item(), dst[0].item(), stats[24].item()) == (1, 3, 9, 1)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 @pytest.mark.parametrize("components", [1, 2])

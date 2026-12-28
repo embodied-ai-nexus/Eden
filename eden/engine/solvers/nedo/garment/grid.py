@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted for Eden from zhojyu/nedo 7fdfb8c.
-"""Build the two-tier counting grid for recorded garment contacts.
+"""Build the garment counting grid and resolve broad-phase candidates.
 
 Faces and edges share a prefix scan. Each half contains the fine cells followed
 by 16³ overflow cells, with cloth before body within each tier. The CUDA query
@@ -9,6 +9,9 @@ uses the same order to visit each undirected edge pair once.
 
 import quadrants as qd
 
+from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
+from eden.engine.solvers.nedo.collision.self_contact import func_closest_point_edge_edge
+from eden.engine.solvers.nedo.garment.contact import _bucket_index, _reserve_slot
 from eden.engine.solvers.nedo.garment.kernels import IntArray, M, V
 
 Meta = qd.types.ndarray(dtype=qd.types.vector(4, qd.i32), ndim=1)
@@ -121,17 +124,63 @@ def scatter(
 
 
 @qd.kernel
-def reset(
+def narrow(
     size: qd.template(),
+    ee: qd.template(),
     x: V,
-    pos: qd.types.ndarray(dtype=qd.types.vector(4, qd.f32), ndim=1),
-    counts: IntArray,
+    meta: Meta,
+    rows: IntArray,
+    targets: IntArray,
     stats: IntArray,
+    sources: IntArray,
+    destinations: IntArray,
+    radius: qd.f32,
+    epsilon: qd.f32,
 ):
-    for i in range(size):
-        if i < x.shape[0]:
-            pos[i] = qd.Vector([x[i][0], x[i][1], x[i][2], 0.0])
-        if i < counts.shape[0]:
-            counts[i] = 0
-        if i < 40:
-            stats[i] = 0
+    qd.loop_config(block_dim=256)
+    for tid in range(size):
+        hist = qd.simt.block.SharedArray((16,), qd.i32)
+        thread = tid & 255
+        if thread < 16:
+            hist[thread] = 0
+        qd.simt.block.sync()
+        lane = tid & 31
+        n = qd.min(stats[2 + ee], rows.shape[0])
+        # Each warp owns consecutive chunks. Keep all lanes active for the final ballot.
+        chunks = (n + size - 1) // size
+        start = (tid - lane) * chunks
+        for chunk in range(chunks):
+            i = start + chunk * 32 + lane
+            src, dst, ok, bucket = 0, 0, 0, 0
+            if i < n:
+                row, p = rows[i], meta[targets[i]]
+                dst = p[3]
+                c, d = x[p[0]], x[p[1]]
+                dist = 0.0
+                if qd.static(ee):
+                    q = meta[row]
+                    a, b = x[q[0]], x[q[1]]
+                    src, dst = qd.min(q[3], dst), qd.max(q[3], dst)
+                    s, t, _ = func_closest_point_edge_edge(a, b, c, d, epsilon)
+                    # Subtract the origins first to retain precision at the cutoff.
+                    dist = ((c - a) - s * (b - a) + t * (d - c)).norm()
+                    ok = qd.i32(dist < radius)
+                    # Inclusion uses the endpoint fallback. DAT needs a geometric lower bound.
+                    if ok and qd.min((a - b).norm_sqr(), (c - d).norm_sqr()) <= epsilon:
+                        _, _, actual = func_closest_point_edge_edge(a, b, c, d, 1.0e-24)
+                        dist = qd.min(dist, actual)
+                else:
+                    src = row
+                    closest, _ = func_triangle_closest_point(c, d, x[p[2]], x[row])
+                    dist = (x[row] - closest).norm()
+                    ok = qd.i32(dist < radius)
+                if ok:
+                    bucket = _bucket_index(dist - 2.0e-5, radius * 1.002)
+            slot = _reserve_slot(ok, lane, stats, 4 + ee)
+            if ok and slot < sources.shape[0]:
+                sources[slot] = src
+                destinations[slot] = dst | (bucket << 28)
+                qd.atomic_add(hist[bucket], 1)
+        qd.simt.block.sync()
+        if thread < 16:
+            qd.atomic_add(stats[8 + 16 * ee + thread], hist[thread])

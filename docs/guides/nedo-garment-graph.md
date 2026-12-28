@@ -1,6 +1,6 @@
 # Recorded garment graph
 
-Quadrants is the default solver. With `warp_contacts=True`, prescribed and deformable bodies share the same Quadrants contact gradients and DAT projector. Quadrants builds the topology filters and the two-tier grid in `garment/grid.py`. The broad and narrow queries in `garment/grid.cu` read the same Torch buffers. Quadrants checks capacities when publishing each contact snapshot. CUDA conditional nodes control contact refreshes and predictor loops during replay.
+Quadrants is the default solver. With `warp_contacts=True`, prescribed and deformable bodies share the same Quadrants contact gradients and DAT projector. Quadrants builds the topology filters and the two-tier grid in `garment/grid.py`. The CUDA broad phase in `garment/grid.cu` writes candidate pairs. The Quadrants narrow phase in `garment/grid.py` uses the same closest-point routines as contact gradients and disables fast math to preserve decisions near the distance cutoff. Quadrants checks capacities when publishing each contact snapshot. CUDA conditional nodes control contact refreshes and predictor loops during replay.
 
 ## Reproduce on CUDA
 
@@ -19,7 +19,7 @@ for name in two-layers basketball; do
 done
 ```
 
-Use a distinct OUT for each trial. Run the same command at `91c34fa` for the native CUDA grid baseline or `d0f55a0` for the earlier Warp baseline. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
+Use a distinct OUT for each trial. Run the same command at `e390b06` to compare against the CUDA narrow phase. Compare completed rollouts with identical plans and topology. Report throughput from step 120 to the final step, median over three runs per scene per revision. Compare RMS over time and vertices for each garment and the body against both versions’ repeat variation. Check edge stretch against rest length at every saved pose.
 
 For a comparison against original NeDO, run its `infer.py` at `7fdfb8c` with the same config and weights. With `REF` pointing to the corresponding output root and `SEQUENCES` to the recorded assets, run
 
@@ -36,7 +36,7 @@ The first frame is already draped. Use the rest geometry in `garment.npz` as the
 ## Ownership and lifetime
 
 - Quadrants handles prediction, velocity finalization, body animation, spring initialization, joint update, cloth and joint acceptance, body rest state, attachment targets, vertex/elasticity/stitch/contact gradients, packed primitive bounds, DAT pair compaction, contact clipping, truncation application, body BVH refit and closest-plane queries, diagnostic energy evaluation, snapshot, bucket scatter, and graph control counters. Both finish paths share one kernel.
-- NVRTC specializes the shared queries for vertex–triangle and edge–edge contacts once per device and grid width. It also compiles the kernel that calls `cudaGraphSetConditional`. The graph retains its CUDA module and uses separate capture streams for the predictor loop and its nested refresh. The network uses Triton.
+- NVRTC specializes the broad phase for vertex–triangle and edge–edge contacts once per device and grid width. It also compiles the kernel that calls `cudaGraphSetConditional`. The graph retains its CUDA module and uses separate capture streams for the predictor loop and its nested refresh. The network uses Triton.
 - Clipping updates the int32 view of nonnegative float32 fractions. Their bit patterns preserve order in [0, 1]. The implementation canonicalizes zero. This optimization does not generalize to arbitrary signed floats.
 - A graph owns its tensor views and packed device arguments. Tensor contents may change. Moving a buffer or changing a scalar requires a new graph. Captured launches are forward-only. Avoid concurrent graph construction on the same Quadrants runtime.
 - Keep the private ABI checks, launch-context retention and temporary compilation in `garment/compat.py` and `garment/compat.cpp`. They address Quadrants [#1271](https://github.com/Genesis-Embodied-AI/quadrants/issues/1271) and [#1272](https://github.com/Genesis-Embodied-AI/quadrants/issues/1272). Replace the adapter when the runtime provides allocation-free conditional capture with graph-owned arguments. Use the default solver on unsupported systems.
