@@ -211,7 +211,6 @@ class CountingEngine:
         self.vt_odst = torch.empty(self.vt_cap, dtype=torch.int32, device=device)
         self.ee_osrc = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
         self.ee_odst = torch.empty(self.ee_cap, dtype=torch.int32, device=device)
-        self._empty_i32 = torch.empty(1, dtype=torch.int32, device=device)
 
         if cached_filters is not None:
             self.vt_flt, self.ee_flt = cached_filters
@@ -327,30 +326,15 @@ class CountingEngine:
         bucket_ends = torch.zeros(32, dtype=torch.int32, device=self.device)
         if vt_total or ee_total:
             launch_qd(garment.bucket_prefix, 1, [self.scalars, self.bcur, bucket_ends])
-            self.scatter(
-                (vt_storage[0], vt_storage[1], ee_storage[0], ee_storage[1]), vt_total=vt_total, ee_total=ee_total
-            )
+            self.scatter((vt_storage[0], vt_storage[1], ee_storage[0], ee_storage[1]), status=self.scalars)
         return ContactPairs(v_ids, f_ids, e_a, e_b, bucket_ends=bucket_ends, bucket_radius=self.radius)
 
-    def scatter(self, outputs, *, status=None, vt_total=0, ee_total=0):
-        """Use host counts for the initial snapshot or device counts during replay."""
+    def scatter(self, outputs, *, status):
+        """Both the initial counters and the capacity-checked replay status hold VT/EE counts at 4:6."""
         launch_qd(
             garment.scatter,
             self.narrow_threads,
-            [
-                int(status is not None),
-                self._empty_i32 if status is None else status,
-                vt_total,
-                ee_total,
-                self.bcur,
-                self.vt_osrc,
-                self.vt_odst,
-                self.ee_osrc,
-                self.ee_odst,
-                *outputs,
-                self._empty_i32,
-                0,
-            ],
+            [status, self.bcur, self.vt_osrc, self.vt_odst, self.ee_osrc, self.ee_odst, *outputs],
         )
 
 

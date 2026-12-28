@@ -4,14 +4,15 @@ from dataclasses import dataclass
 
 import numpy as np
 import quadrants as qd
+from genesis.utils.geom import qd_normalize
+from genesis.utils.raycast_qd import triangle_face_normal
 from scipy import sparse
 
 from eden.engine.solvers.nedo.collision.self_contact import SelfContactTopology, _array
 
 
-def stitched_topology(model, rings, seams, ratios):
-    """Filter contacts through seams without merging the particles in the mechanics graph."""
-    n = len(model.particle_q)
+def stitched_filters(n, triangles, edge_vertices, rings, seams, ratios):
+    """Return sparse vertex-face and edge-edge exclusions across garment seams."""
     # Endpoint seams identify two vertices. An interior seam inserts a vertex into
     # the incidence of its partner edge and each triangle incident on that edge.
     endpoint = (ratios == 0) | (ratios == 1)
@@ -34,12 +35,19 @@ def stitched_topology(model, rings, seams, ratios):
                     col.append(v)
         return sparse.csr_matrix((np.ones(len(row), bool), (row, col)), shape=(len(ids), count))
 
-    edges = incidence(model.edge_indices[:, 2:])
-    faces = incidence(model.tri_indices)
+    edges = incidence(edge_vertices)
+    faces = incidence(triangles)
     near = sparse.eye(count, format="csr", dtype=bool)
     adjacency = edges.T @ edges
     for _ in range(rings - 1):
         near = near + near @ adjacency
+
+    return near[group] @ faces.T, edges @ near @ edges.T
+
+
+def stitched_topology(model, rings, seams, ratios):
+    """Filter contacts through seams without merging particles in the mechanics graph."""
+    vt, ee = stitched_filters(len(model.particle_q), model.tri_indices, model.edge_indices[:, 2:], rings, seams, ratios)
 
     def extra(matrix):
         return {r: set(cols) for r, cols in enumerate(matrix.tolil().rows) if cols}
@@ -47,8 +55,8 @@ def stitched_topology(model, rings, seams, ratios):
     return SelfContactTopology.from_model(
         model,
         threshold=1,
-        external_vertex_triangle_map=extra(near[group] @ faces.T),
-        external_edge_edge_map=extra(edges @ near @ edges.T),
+        external_vertex_triangle_map=extra(vt),
+        external_edge_edge_map=extra(ee),
     )
 
 
@@ -97,10 +105,8 @@ def _attachment_force(
         force = qd.Vector.zero(qd.f32, 3)
         for r in range(ptr[row], ptr[row + 1]):
             a, b, c = body[ids[r, 0], 0], body[ids[r, 1], 0], body[ids[r, 2], 0]
-            edge = b - a
-            u = edge / qd.max(edge.norm(), qd.f32(1.0e-12))
-            cross = edge.cross(c - a)
-            n = cross / qd.max(cross.norm(), qd.f32(1.0e-12))
+            u = qd_normalize(b - a, 1.0e-12)
+            n = triangle_face_normal(a, b, c, 1.0e-12)
             target = weights[r, 0] * a + weights[r, 1] * b + weights[r, 2] * c
             target += offset[r, 0] * u + offset[r, 1] * n.cross(u) + offset[r, 2] * n
             force += stiffness * (target - pos[v, 0])

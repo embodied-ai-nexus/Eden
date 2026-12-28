@@ -9,7 +9,6 @@ from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig
 from eden.engine.solvers.nedo.garment.topology import (
     contact_filter_keys,
     mesh_topology,
-    stitch_contact_filter_keys,
 )
 
 
@@ -29,7 +28,6 @@ class Model:
     edge_edge_filter: torch.Tensor
     material: Material
     config: PhysicsConfig
-    graph_edges: torch.Tensor | None = None
 
     def edge_ratios(self, positions: torch.Tensor) -> torch.Tensor:
         start, end = self.edges.T
@@ -56,10 +54,7 @@ class ModelBuilder:
         geometry, vertex_area, hinge_length = self._geometry
         if filter_rings not in self._filters:
             mesh = (geometry["faces"], geometry["edges"], len(geometry["rest"]), filter_rings)
-            if self._stitches is None:
-                self._filters[filter_rings] = contact_filter_keys(*mesh)
-            else:
-                self._filters[filter_rings] = stitch_contact_filter_keys(*mesh, *self._stitches)
+            self._filters[filter_rings] = contact_filter_keys(*mesh, self._stitches)
         vt_filter, ee_filter = self._filters[filter_rings]
         return Model(
             **geometry,
@@ -90,12 +85,8 @@ class ModelBuilder:
         for corner in range(3):
             vertex_area.index_add_(0, faces[:, corner], area / 3)
 
-        edges, face_pairs, shared_edges = mesh_topology(faces)
-        hinge_faces = faces[face_pairs]
-        opposite = hinge_faces[
-            (hinge_faces != shared_edges[:, None, :1]) & (hinge_faces != shared_edges[:, None, 1:])
-        ].reshape(-1, 2)
-        bending_indices = torch.cat((opposite, shared_edges), dim=-1)
+        edges, bending_indices = mesh_topology(faces)
+        shared_edges = bending_indices[:, 2:]
         hinge_length = (rest[shared_edges[:, 1]] - rest[shared_edges[:, 0]]).norm(dim=-1)
 
         if self.pinned is None:

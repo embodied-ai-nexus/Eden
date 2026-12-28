@@ -3,6 +3,7 @@
 """Quadrants operators on the recorded garment graph's packed arrays."""
 
 import quadrants as qd
+from genesis.utils.geom import qd_normalize
 
 Long = qd.types.ndarray(dtype=qd.i64, ndim=1)
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
@@ -113,9 +114,8 @@ def attach(size: qd.template(), x: V, ids: M, bary: B, offset: V, out: V, n: qd.
         a = x[n + ids[i, 0]]
         b = x[n + ids[i, 1]]
         c = x[n + ids[i, 2]]
-        first = (b - a) / qd.max((b - a).norm(), 1e-12)
-        normal = first.cross(c - a)
-        normal = normal / qd.max(normal.norm(), 1e-12)
+        first = qd_normalize(b - a, 1.0e-12)
+        normal = qd_normalize(first.cross(c - a), 1.0e-12)
         second = normal.cross(first)
         d = offset[i]
         out[i] = bary[i, 0] * a + bary[i, 1] * b + bary[i, 2] * c + d[0] * first + d[1] * second + d[2] * normal
@@ -494,8 +494,6 @@ def distribute(
     cur: qd.template(),
     a: qd.template(),
     b: qd.template(),
-    surface: qd.template(),
-    remap: qd.template(),
 ):
     lane = tid & 255
     counts = qd.simt.block.SharedArray((16,), qd.i32)
@@ -512,8 +510,6 @@ def distribute(
         if i < n:
             raw = dst[i]
             source = src[i]
-            if qd.static(remap):
-                source = surface[source]
             bucket = (raw >> 28) & 15
             rank = qd.atomic_add(counts[bucket], 1)
         qd.simt.block.sync()
@@ -535,10 +531,7 @@ def distribute(
 @qd.kernel
 def scatter(
     size: qd.template(),
-    use: qd.template(),
     status: IntArray,
-    nv: qd.i32,
-    ne: qd.i32,
     cur: IntArray,
     sv: IntArray,
     sf: IntArray,
@@ -548,17 +541,9 @@ def scatter(
     f: IntArray,
     a: IntArray,
     b: IntArray,
-    surface: IntArray,
-    remap: qd.template(),
 ):
-    # One block cooperatively reorders 256 pairs. Only VT source indices
-    # need the optional surface-to-global mapping used by generic queries.
+    # One block cooperatively reorders 256 pairs.
     qd.loop_config(block_dim=256)
     for i in range(size):
-        vt = nv
-        ee = ne
-        if qd.static(use):
-            vt = status[4]
-            ee = status[5]
-        distribute(i, size, vt, 0, sv, sf, cur, v, f, surface, remap)
-        distribute(i, size, ee, 16, sa, sb, cur, a, b, surface, 0)
+        distribute(i, size, status[4], 0, sv, sf, cur, v, f)
+        distribute(i, size, status[5], 16, sa, sb, cur, a, b)

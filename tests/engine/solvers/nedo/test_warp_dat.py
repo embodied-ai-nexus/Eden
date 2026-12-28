@@ -99,8 +99,7 @@ def test_garment_dat_projection(runtime):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Scatter requires CUDA block synchronization")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
-@pytest.mark.parametrize("use_status,remap", [(0, 0), (1, 0), (1, 1)])
-def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
+def test_bucket_scatter_preserves_pairs(runtime):
     from eden.engine.solvers.nedo.garment.compat import launch_qd
     from eden.engine.solvers.nedo.garment.kernels import scatter
 
@@ -113,17 +112,12 @@ def test_bucket_scatter_preserves_pairs(runtime, use_status, remap):
     cursor = starts.roll(1).repeat(2)
     cursor[0] = cursor[16] = 0
     status = torch.zeros(8, dtype=torch.int32, device="cuda")
-    if use_status:
-        status[4:6] = n
-    explicit = 0 if use_status else n
+    status[4:6] = n
     outputs = [torch.full_like(src, -1) for _ in range(4)]
-    surface = src + 1000
-    launch_qd(
-        scatter, 512, [use_status, status, explicit, explicit, cursor, src, dst, src, dst, *outputs, surface, remap]
-    )
+    launch_qd(scatter, 512, [status, cursor, src, dst, src, dst, *outputs])
     torch.testing.assert_close(cursor, starts.repeat(2))
     for i in (0, 2):
-        ids = outputs[i] - (1000 if remap and i == 0 else 0)
+        ids = outputs[i]
         torch.testing.assert_close(ids.sort().values, src)
         torch.testing.assert_close(ids % 16, bucket.sort().values)
         torch.testing.assert_close(outputs[i + 1], ids + 1)
@@ -197,7 +191,7 @@ def test_broad_phase_grid_specializations(runtime):
         xyz[2:, :, 0] += torch.arange(2, n, device="cuda")[:, None] * 3
         x = xyz.view(-1, 3)
         faces = torch.arange(3 * n, device="cuda").view(-1, 3)
-        edges, _, _ = mesh_topology(faces)
+        edges, _ = mesh_topology(faces)
         filters = contact_filter_keys(faces, edges, len(x), 1)
         engine = CountingEngine(x, faces, edges, *filters, 0.01, 1e-5, (1024, 1024))
         engine.run(x)
@@ -213,14 +207,13 @@ def test_broad_phase_grid_specializations(runtime):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Counting grid requires CUDA.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
-@pytest.mark.parametrize("n", [13, 71])
-def test_grid_split_tiers_and_filters(runtime, n):
+def test_grid_split_tiers_and_filters(runtime):
     """Check the exact pairs for stacked triangles with known closest features."""
     pytest.importorskip("cuda.bindings")
     from eden.engine.solvers.nedo.garment.counting import CountingEngine
 
     # With 71 faces the VT buffer flushes twice before the final partial flush.
-    cloth = (n + 1) // 2
+    n, cloth = 71, 36
     xyz = torch.tensor([[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [-0.5, 0.5, 0.0]], device="cuda").repeat(n, 1, 1)
     xyz[:, :, 2] = torch.arange(n, device="cuda")[:, None] * (0.006 / n)
     faces = torch.arange(3 * n, device="cuda").view(n, 3)

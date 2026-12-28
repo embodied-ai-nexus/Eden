@@ -7,15 +7,7 @@ import torch
 from eden.engine.solvers.nedo.garment.contact import DATWorkspace
 from eden.engine.solvers.nedo.garment.counting import Detector
 from eden.engine.solvers.nedo.garment.state import ContactSnapshot
-from eden.engine.solvers.nedo.garment.topology import contact_filter_keys, mesh_topology
-
-
-@dataclass(frozen=True)
-class JointBodyConfig:
-    refresh_interval: int | None = 1
-    self_contact: bool = False
-    pair_contact_stiffness: float = 0.0
-    pair_contact_radius: float | None = None
+from eden.engine.solvers.nedo.garment.topology import contact_filter_keys
 
 
 @dataclass(frozen=True)
@@ -39,13 +31,11 @@ def _remap_keys(keys, old_cols, new_cols, row_offset=0, col_offset=0):
 
 
 class BodyDAT:
-    def __init__(self, cloth, body, body_faces, solver_config, config: JointBodyConfig):
+    def __init__(self, cloth, body, body_faces, body_edges, solver_config, self_contact):
         self.nv = len(cloth.rest)
         self.nf = len(cloth.faces)
         self.ne = len(cloth.edges)
-        self.config = config
-        # The caller already extracted and remapped the compact body surface.
-        body_edges, _, _ = mesh_topology(body_faces)
+        self.self_contact = self_contact
         faces = torch.cat((cloth.faces, body_faces + self.nv))
         edges = torch.cat((cloth.edges, body_edges + self.nv))
         rest = torch.cat((cloth.rest, body))
@@ -58,7 +48,7 @@ class BodyDAT:
         self.solver_config = replace(solver_config, vt_buffer_size=None, ee_buffer_size=None)
 
         det_model = self._build_detector_mesh(cloth, body, body_faces, body_edges, solver_config.filter_rings)
-        if not config.self_contact:
+        if not self_contact:
             det_model = replace(det_model, cloth_counts=(self.nv, self.nf, self.ne))
         self.detector = Detector(det_model, self.solver_config)
         self.dat = DATWorkspace(self.model, query_radius=solver_config.query_radius, gamma=solver_config.dat_gamma)
@@ -71,20 +61,20 @@ class BodyDAT:
         large_thresh = max(4.0 * cloth_ext, 0.08)
         bf_large = None
         be_large = None
-        if not self.config.self_contact:
+        if not self.self_contact:
             if len(body_faces):
                 bf_large = _primitive_extents(body, body_faces) > large_thresh
             if len(body_edges):
                 be_large = _primitive_extents(body, body_edges) > large_thresh
         self.has_large = bf_large is not None and bool(bf_large.any() or be_large.any())
-        if self.has_large and self.solver_config.collision_backend == "counting" and not self.config.self_contact:
+        if self.has_large and self.solver_config.collision_backend == "counting" and not self.self_contact:
             large_f = int(bf_large.sum()) if bf_large is not None else 0
             large_e = int(be_large.sum()) if be_large is not None else 0
             if large_f <= 0.08 * max(len(self.model.faces), 1) and large_e <= 0.08 * max(len(self.model.edges), 1):
                 self.has_large = False
         vt = _remap_keys(cloth.vertex_triangle_filter, self.nf, len(self.model.faces))
         ee = _remap_keys(cloth.edge_edge_filter, self.ne, len(self.model.edges))
-        if self.config.self_contact or self.solver_config.collision_backend != "counting":
+        if self.self_contact or self.solver_config.collision_backend != "counting":
             body_vt, body_ee = contact_filter_keys(body_faces, body_edges, len(body), filter_rings)
             # Both CSR key sequences are sorted, and body rows follow cloth rows.
             vt = torch.cat(

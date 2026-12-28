@@ -80,7 +80,7 @@ class IterationGraph(RecordedGraph):
         target = self.proposed if relax else self.state.inertial
         self._init_predictor(self.state.candidate, target, torch.empty_like(state.positions), 7 if relax else 0)
 
-        num_components = len(solver.body_query.components) if solver.body_query is not None else 1
+        num_components = solver.body_query.n_comps if solver.body_query is not None else 1
         if num_components == 1:
             prev_face_shape = (len(state.positions),)
         else:

@@ -11,7 +11,7 @@ import torch
 from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
-from eden.engine.solvers.nedo.garment.joint import BodyDAT, JointBodyConfig
+from eden.engine.solvers.nedo.garment.joint import BodyDAT
 from eden.engine.solvers.nedo.garment.recorded import (
     DETECTIONS,
     ITER,
@@ -291,15 +291,14 @@ class DeformableBody:
         local_map = torch.full((self.nb,), -1, dtype=torch.long, device=self.device)
         local_map[self.surf_ids] = torch.arange(self.n_surf, device=self.device)
         surf_faces = local_map[body_faces].contiguous()
-        surf_edges, _, _ = mesh_topology(surf_faces)
+        surf_edges, _ = mesh_topology(surf_faces)
         self.surf_faces = surf_faces.int().contiguous()
         self.surf_edges = surf_edges.int().contiguous()
         self.body_surf = body[self.surf_ids].contiguous().clone()
         self.body_surf_prev = self.body_surf.clone()
 
-        jb_cfg = JointBodyConfig(refresh_interval=self.config.refresh_interval, self_contact=self.config.self_contact)
         joint_cfg = replace(solver.config, query_radius=solver.config.query_radius * self.config.query_radius_scale)
-        self.joint = BodyDAT(solver.model, self.body_surf, surf_faces, joint_cfg, jb_cfg)
+        self.joint = BodyDAT(solver.model, self.body_surf, surf_faces, surf_edges, joint_cfg, self.config.self_contact)
         self.max_log_scale = math.log(0.5 * self.joint.dat.gamma * self.joint.dat.query_radius)
 
         self._empty_hinges = torch.empty((0, 4), dtype=torch.int32, device=self.device)

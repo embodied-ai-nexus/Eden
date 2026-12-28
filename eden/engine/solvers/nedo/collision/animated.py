@@ -8,6 +8,7 @@ and a gripper finger). Keep their planes separate until the force reduction.
 import numpy as np
 import quadrants as qd
 import torch
+from genesis.utils.raycast_qd import func_sphere_intersects_aabb, triangle_face_normal
 from scipy import sparse
 
 from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle, func_triangle_closest_point
@@ -187,7 +188,7 @@ def _query(
             best = (body[hint, 0] - p).norm_sqr() * 1.001 + 1.0e-8
         while i < nodes[root, 0]:
             nxt = nodes[i, 0]
-            if _aabb_dist_sq(p, _row(lo, i), _row(hi, i)) <= best:
+            if func_sphere_intersects_aabb(p, best, _row(lo, i), _row(hi, i)):
                 first, count = nodes[i, 1], nodes[i, 2]
                 for f in range(first, first + count):
                     a, b, d = faces[f, 0], faces[f, 1], faces[f, 2]
@@ -208,8 +209,7 @@ def _query(
                     if _inside(p, root, nodes, faces, body, lo, hi):
                         normal = -normal
             else:
-                n = (body[b, 0] - body[a, 0]).cross(body[d, 0] - body[a, 0])
-                normal = n / qd.max(n.norm(), qd.f32(1.0e-12))
+                normal = triangle_face_normal(body[a, 0], body[b, 0], body[d, 0], 1.0e-12)
             for j in qd.static(range(3)):
                 index = faces[winner, j]
                 motion += weights[j] * (body[index, 0] - old[index, 0])

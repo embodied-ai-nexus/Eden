@@ -5,6 +5,7 @@
 import numpy as np
 import quadrants as qd
 import torch
+from genesis.utils.raycast_qd import triangle_face_normal
 
 from eden.engine.solvers.nedo.collision.animated import (
     _aabb_dist_sq,
@@ -271,8 +272,7 @@ def body_query_planes(
                             cache_bacc[idx, comp] = bacc
                             cache_val[idx, comp] = sign * length
                         else:
-                            n = (pb - pa).cross(pc - pa)
-                            normals[idx, comp] = n / qd.max(n.norm(), 1.0e-12)
+                            normals[idx, comp] = triangle_face_normal(pa, pb, pc, 1.0e-12)
                             cache_val[idx, comp] = 0.0
 
 
@@ -293,10 +293,15 @@ class GarmentBodyQuery:
         self._faces_np = body_faces.detach().cpu().numpy().astype(np.int32)
         n_verts = int(self._faces_np.max()) + 1 if len(self._faces_np) else 0
         labels = body_components(n_verts, self._faces_np)
-        comp_ids = np.unique(labels[self._faces_np[:, 0]]) if len(self._faces_np) else np.empty(0, dtype=np.int64)
-        self.n_comps = len(comp_ids)
-        self.components = list(range(self.n_comps))
-        self.all_closed = all(_is_closed(self._faces_np[labels[self._faces_np[:, 0]] == c]) for c in comp_ids)
+        # Match the forest's sorted component order and omit unused body vertices.
+        vertices = np.unique(self._faces_np)
+        components, ids = np.unique(labels[vertices], return_inverse=True)
+        closed = [_is_closed(self._faces_np[labels[self._faces_np[:, 0]] == c]) for c in components]
+        self.n_comps = len(components)
+        self.all_closed = all(closed)
+        self.comp_closed = torch.as_tensor(closed, dtype=torch.int32, device=self._device)
+        self.vert_ids = torch.as_tensor(vertices, dtype=torch.int32, device=self._device)
+        self.comp_ids = torch.as_tensor(ids, dtype=torch.int32, device=self._device)
         self._built = False
         self._cache_shape = None
         self._cache_pos = None
@@ -309,8 +314,6 @@ class GarmentBodyQuery:
         dev = self._device
         verts_np = vertices.detach().cpu().numpy().astype(np.float32)
         nodes, roots, ordered_faces, levels = _forest(verts_np, self._faces_np)
-        self.n_comps = len(roots)
-        self.components = list(range(self.n_comps))
         self.levels = _RefitLevels(levels)
         self.order = torch.as_tensor(np.concatenate(levels), dtype=torch.int32, device=dev)
         self.nodes = torch.as_tensor(np.asarray(nodes, dtype=np.int32), device=dev)
@@ -319,24 +322,6 @@ class GarmentBodyQuery:
         self.lo = torch.empty((len(nodes), 3), dtype=torch.float32, device=dev)
         self.hi = torch.empty((len(nodes), 3), dtype=torch.float32, device=dev)
 
-        vert_ids_list, comp_ids_list, closed = [], [], []
-        for c, root in enumerate(roots):
-            end = nodes[root][0]
-            comp_faces = []
-            for ni in range(root, end):
-                first, cnt = nodes[ni][1], nodes[ni][2]
-                if cnt > 0:
-                    comp_faces.append(ordered_faces[first : first + cnt])
-            cf = np.concatenate(comp_faces, axis=0)
-            closed.append(1 if _is_closed(cf) else 0)
-            vids = np.unique(cf.ravel())
-            vert_ids_list.append(vids)
-            comp_ids_list.append(np.full(len(vids), c, dtype=np.int32))
-
-        self.all_closed = all(closed)
-        self.comp_closed = torch.as_tensor(closed, dtype=torch.int32, device=dev)
-        self.vert_ids = torch.as_tensor(np.concatenate(vert_ids_list), dtype=torch.int32, device=dev)
-        self.comp_ids = torch.as_tensor(np.concatenate(comp_ids_list), dtype=torch.int32, device=dev)
         self.comp_disp = torch.zeros(self.n_comps, dtype=torch.int32, device=dev)
         self.body_accum = torch.zeros(self.n_comps, dtype=torch.float32, device=dev)
         self._built = True
