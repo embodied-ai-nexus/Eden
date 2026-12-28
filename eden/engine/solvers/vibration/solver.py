@@ -194,9 +194,22 @@ class VibrationSolver:
             should_check = (not self.state.is_cuda) if check_finite is None else bool(check_finite)
             if should_check and not torch.isfinite(tips).all():
                 raise ValueError("Start and end tip positions must be finite (found NaN or Inf).")
-        from eden.engine.solvers.vibration._kernels import ensure_quadrants, integrate
+        from eden.engine.solvers.vibration._kernels import MAX_NDARRAY_ELEMENTS, ensure_quadrants, integrate
 
         use_qd = ensure_quadrants(self.state.device)
+        if use_qd:
+            out_elems = self.batch * samples * len(self.strings) * 2
+            disp_elems = (
+                self.batch * (samples // trace_stride) * len(self.strings) * 2 * (self.intervals + 1)
+                if trace_stride is not None
+                else 0
+            )
+            max_elems = max(out_elems, disp_elems)
+            if max_elems > MAX_NDARRAY_ELEMENTS:
+                raise ValueError(
+                    f"Requested output tensor ({max_elems} elements) exceeds Quadrants 32-bit ndarray "
+                    "indexing limit (2^31 - 1). Reduce samples, batch size, or increase trace_stride."
+                )
         out = self.state.new_empty(self.batch, samples, len(self.strings), 2)
         trace = None
         if trace_stride is not None:

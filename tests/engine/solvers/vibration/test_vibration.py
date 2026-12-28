@@ -364,6 +364,20 @@ def test_quadrants_cpu_matches_pytorch_reference():
     torch.testing.assert_close(s_qd.state, s_ref.state, atol=5e-4, rtol=1e-3)
 
 
+def test_quadrants_ndarray_limit_fails_before_allocation(monkeypatch):
+    """Exceeding Quadrants's 32-bit ndarray element limit raises before allocating output buffers."""
+    import eden.engine.solvers.vibration._kernels as kernels_mod
+
+    solver = VibrationSolver([String(220)], device="cpu", batch=1)
+    if not kernels_mod.can_use_quadrants(solver.state.device):
+        pytest.skip("Quadrants CPU backend not active in this process")
+    monkeypatch.setattr(kernels_mod, "MAX_NDARRAY_ELEMENTS", 10)
+    with pytest.raises(ValueError, match="32-bit ndarray"):
+        solver.advance(12)
+    with pytest.raises(ValueError, match="32-bit ndarray"):
+        solver.advance(4, trace_stride=4)
+
+
 def _trace_block(device):
     strings = [String(220), String(330, origin=(0, 0.042, 0))]
     solver = VibrationSolver(strings, device=device, batch=2)

@@ -21,7 +21,7 @@ import torch
 
 _KERNELS: dict[str, Any] | None = None
 _QD_CUDA_DEVICE: tuple[int, int] | None = None
-_MAX_NDARRAY_ELEMENTS = (1 << 31) - 1
+MAX_NDARRAY_ELEMENTS = (1 << 31) - 1
 
 
 def _active_cuda_device_index(prog: Any) -> int:
@@ -457,7 +457,7 @@ def integrate(state, coefficients, tips, radius, out, oversample, dt, trace, tra
     rx = trace.reaction if has_trace else dummies[0]
     nl = trace.normal_load if has_trace else dummies[1]
     disp = trace.displacement if has_trace else dummies[2]
-    if max(out.numel(), disp.numel()) > _MAX_NDARRAY_ELEMENTS:
+    if max(out.numel(), disp.numel()) > MAX_NDARRAY_ELEMENTS:
         raise ValueError(
             f"Requested output tensor ({max(out.numel(), disp.numel())} elements) exceeds Quadrants 32-bit ndarray "
             "indexing limit (2^31 - 1). Reduce samples, batch size, or increase trace_stride."
