@@ -32,6 +32,7 @@ import pytest
 import quadrants as qd
 import torch
 
+from eden.engine.solvers.nedo import NedoRigid, create_nedo_scene
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass, RigidForceTerms
 from eden.engine.solvers.nedo.rigid_model import (
@@ -131,6 +132,8 @@ def newton_structs(arrays: dict, n_envs: int = 1) -> tuple[NedoBodies, NedoBodie
     joints.X_c.from_numpy(_f32(model("joint_X_c")))
     joints.axis.from_numpy(_f32(model("joint_axis")))
     joints.rest_angle.from_numpy(_f32(solver("joint_rest_angle")))
+    # Newton recordings have no actuator force bounds.
+    joints.force_range.from_numpy(_f32(np.tile([-np.inf, np.inf], (dof_count, 1))))
     for name in ("target_ke", "target_kd", "limit_lower", "limit_upper", "limit_ke", "limit_kd"):
         getattr(joints, name).from_numpy(_f32(model("joint_" + name)))
     if row_count:
@@ -689,6 +692,40 @@ def test_hinge_drive_and_limit():
     np.testing.assert_allclose(torque, [0.0, 0.0, 400.0 * (0.25 - theta)], rtol=1.0e-5, atol=1.0e-4)
     torque = _hinge_torque(_hinge(0.2, target_ke=50.0, limit_ke=400.0, lower=-0.2, upper=0.25), target=0.5)
     np.testing.assert_allclose(torque, [0.0, 0.0, 50.0 * (0.25 - 0.2)], rtol=1.0e-5, atol=1.0e-4)
+
+
+def test_genesis_effort_ranges_bound_slide_and_hinge_drives_but_leave_joint_stops_free(tmp_path):
+    file = tmp_path / "servo.xml"
+    file.write_text(
+        """<mujoco><worldbody>
+        <body name="slider"><joint name="x" type="slide" axis="1 0 0" limited="true" range="-.2 .2"/>
+            <geom type="box" size=".05 .05 .05"/></body>
+        <body name="arm" pos="0 0 1"><joint name="z" type="hinge" axis="0 0 1"/>
+            <geom type="box" size=".05 .05 .05"/></body>
+        </worldbody><actuator>
+        <position joint="x" kp="100" forcelimited="true" forcerange="-2 1"/>
+        <position joint="z" kp="100" forcelimited="true" forcerange="-3 4"/>
+        </actuator></mujoco>"""
+    )
+    scene = create_nedo_scene(show_viewer=False)
+    scene.nedo_solver.set_stepper(NedoFreeFallStepper())
+    robot = scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
+    scene.build(n_envs=3)
+    try:
+        solver = scene.nedo_solver
+        info = solver.nedo_rigid_info
+        rigid = NedoRigidForcePass.from_model(solver.rigid_model, 3, distance_ke=DISTANCE_KE, distance_kd=DISTANCE_KD)
+        robot.control_dofs_position([[0.15, 0.15], [-0.15, -0.15], [0.0, 0.005]])
+        # The last slider is 1 cm beyond its upper stop. Its passive restoring load
+        # is 100 N regardless of the 2 N limit on the actuator's negative effort.
+        solver.set_bodies_pose(pos=[0.21, 0.0, 0.0], bodies_idx=0, envs_idx=[2])
+        rigid.evaluate(
+            solver.nedo_bodies, info.bodies, info.joints, solver.nedo_info.dt, RigidForceTerms(inertia=False)
+        )
+        np.testing.assert_allclose(rigid.force.to_numpy()[0, :, 0], [1.0, -2.0, -100.0], atol=2e-4)
+        np.testing.assert_allclose(rigid.torque.to_numpy()[1, :, 2], [4.0, -3.0, 0.5], atol=1e-5)
+    finally:
+        scene.destroy()
 
 
 def test_hinge_angle_unwraps_across_pi():

@@ -432,7 +432,11 @@ def func_rb_drive_limit(q, rate, target_pos, target_vel, i_dof, penalty_k, inv_d
     f = qd.f32(0.0)
     h = qd.f32(0.0)
     if mode == _MODE_DRIVE:
-        f = drive_ke * error + drive_kd * (rate - target_vel)
+        # Genesis' force range bounds the actuator effort on the child. This row returns
+        # the opposite load on the parent. Passive joint stops below are independent of it.
+        effort = -drive_ke * error + drive_kd * (target_vel - rate)
+        bounds = joints.force_range[i_dof]
+        f = -qd.math.clamp(effort, bounds[0], bounds[1])
         h = drive_ke + drive_kd * inv_dt
     elif mode != _MODE_NONE:
         f = limit_ke * error + limit_kd * rate

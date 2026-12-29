@@ -237,6 +237,35 @@ def test_a_free_body_keeps_the_frame_its_asset_authors_not_its_centre_of_mass(tm
     np.testing.assert_allclose(body.get_links_pos().numpy(), [[0.1, 0.2, 0.5]], atol=1e-7)
 
 
+def test_mjcf_exclusions_cover_all_geoms_and_stay_within_the_entity(tmp_path):
+    file = tmp_path / "excluded.xml"
+    file.write_text(
+        """<mujoco><worldbody>
+        <body name="base"><geom type="box" size=".1 .1 .1"/></body>
+        <body name="left"><joint type="slide" axis="1 0 0"/>
+            <geom type="box" size=".05 .05 .05"/><geom type="box" size=".02 .02 .02" pos="0 .1 0"/>
+        </body>
+        <body name="right"><joint type="slide" axis="1 0 0"/><geom type="box" size=".05 .05 .05"/></body>
+        </worldbody><contact>
+        <exclude body1="right" body2="left"/><exclude body1="base" body2="right"/>
+        </contact></mujoco>"""
+    )
+    scene = _scene()
+    for name in ("a", "b"):
+        scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid(), name=name)
+    scene.build()
+    try:
+        model = scene.nedo_solver.rigid_model
+        np.testing.assert_array_equal(model.shape_body, [-1, 0, 0, 1, -1, 2, 2, 3])
+        pairs = set(map(tuple, model.shape_contact_pairs))
+        for base in (0, 4):
+            assert all((base + i, base + 3) not in pairs for i in range(3))
+            assert (base, base + 1) in pairs
+        assert {(0, 7), (1, 7), (2, 7), (3, 4), (3, 5), (3, 6)} <= pairs
+    finally:
+        scene.destroy()
+
+
 def test_hinges_slides_balls_and_welds_take_newtons_joint_layout(tmp_path):
     file = _mjcf(
         tmp_path,

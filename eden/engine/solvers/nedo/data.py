@@ -75,7 +75,7 @@ class NedoParticlesInfo(Data, kind=DataKind.INFO, shape=(PARTICLES,)):
     a zero mass; kernels read it rather than divide, so that a fast-math kernel rounds as Newton does. `flags` holds
     Newton's particle flags (`PARTICLE_FLAG_ACTIVE`). `group` is the normalisation group of the optimizer
     (`NedoOptions.scale_by`; cloths are numbered before solids), `entity_idx` the NeDO entity holding the particle (its
-    index among the solver's entities, the model's object).
+    index among all solver entities, including rigid ones).
     """
 
     rest_pos: qd.Tensor = field((qd.f32, 3), kind=DataKind.CONSTANT)
@@ -268,7 +268,8 @@ class NedoJointsInfo(Data, kind=DataKind.CONSTANT, shape=(JOINTS,)):
     coordinate and DOF of each joint), `dof_dim` (linear, angular DOF counts), `constraint_start` / `constraint_dim`
     (VBD's scalar rows: FREE 0, BALL 1, FIXED 2, REVOLUTE and PRISMATIC 3), `enabled` and `articulation`.
 
-    Per DOF (``JOINT_DOFS``): `axis` (in the joint frame), the drive `target_ke` / `target_kd`, the limits
+    Per DOF (``JOINT_DOFS``): `axis` (in the joint frame), the drive `target_ke` / `target_kd`,
+    its `force_range` (N or N m on the child), the limits
     `limit_lower` / `limit_upper` (``-+1e10`` for none, Newton's ``MAXVAL``) and `limit_ke` / `limit_kd`, and
     `rest_angle`. Per row (``JOINT_ROWS``): `material_k`, the penalty stiffness of the plain-penalty form, and
     `penalty_kd`, its damping.
@@ -290,6 +291,7 @@ class NedoJointsInfo(Data, kind=DataKind.CONSTANT, shape=(JOINTS,)):
     rest_angle: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,))
     target_ke: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     target_kd: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
+    force_range: qd.Tensor = field((qd.f32, 2), shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_lower: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_upper: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_ke: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)

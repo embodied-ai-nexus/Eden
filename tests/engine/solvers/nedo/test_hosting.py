@@ -675,6 +675,42 @@ def test_the_joint_drive_targets_follow_the_entity_and_start_at_zero(tmp_path):
     assert scene.nedo_solver.rigid_model.joint_target_ke[0] == 100.0
 
 
+def test_particle_owners_use_solver_indices_while_the_optimizer_uses_compact_objects():
+    scene = _scene()
+    for i in range(2):
+        scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=NedoRigid(), name=f"box{i}")
+        scene.add_entity(NedoClothGrid(**GRID), material=NedoCloth(), name=f"cloth{i}")
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        owners = solver.nedo_info.particles.entity_idx.to_numpy()
+        for obj, cloth in enumerate((solver.entities[1], solver.entities[3])):
+            particles = slice(cloth.particle_start, cloth.particle_end)
+            np.testing.assert_array_equal(owners[particles], cloth.idx_in_solver)
+            np.testing.assert_array_equal(solver.model.particle_object[particles], obj)
+    finally:
+        scene.destroy()
+
+
+def test_setting_a_body_pose_preserves_pending_particle_errors():
+    scene, boxes, cloth, _ = _bodies(n_envs=2, cloth=True)
+    try:
+        pos = cloth.get_particles_pos(envs_idx=[1])
+        pos[0, 1, 0] = float("nan")
+        cloth.set_particles_pos(pos, envs_idx=[1])
+        scene.step()
+        boxes[0].set_links_pose(pos=[[0.1, 0.0, 0.5]], envs_idx=[1])
+        assert scene.get_error_envs_mask().tolist() == [False, True]
+        with pytest.raises(
+            gs.GenesisException, match=r"particle position became non-finite.*Failing environments: \[1\]"
+        ):
+            scene.step()
+        scene.reset(envs_idx=[1])
+        assert not scene.get_error_envs_mask().any()
+    finally:
+        scene.destroy()
+
+
 def test_a_saved_state_of_bodies_and_particles_replays_bit_for_bit():
     scene, boxes, cloth, _ = _bodies(n_envs=2, cloth=True)
     boxes[0].set_links_vel(vel=[[[0.2, 0.0, 1.0]], [[0.0, -0.3, 0.5]]], ang=[[[0.0, 0.0, 3.0]], [[1.0, 0.0, 0.0]]])

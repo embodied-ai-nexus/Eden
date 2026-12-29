@@ -113,7 +113,8 @@ class NedoRigidModel:
     ``joint_q_start`` / ``joint_qd_start`` (J + 1,), ``joint_dof_dim`` (J, 2), ``joint_enabled`` (J,),
     ``joint_articulation`` (J,); per DOF ``joint_axis`` (D, 3), ``joint_target_ke``, ``joint_target_kd``,
     ``joint_limit_lower``, ``joint_limit_upper``, ``joint_limit_ke``, ``joint_limit_kd``, ``joint_target_qd``,
-    ``joint_rest_angle`` (D,); per coordinate ``joint_target_q`` (C,), the initial targets; VBD's rows
+    ``joint_rest_angle`` (D,), Genesis' actuator bounds ``joint_force_range`` (D, 2); per coordinate
+    ``joint_target_q`` (C,), the initial targets; VBD's rows
     ``joint_constraint_start`` / ``joint_constraint_dim`` (J,) and ``joint_material_k`` / ``joint_penalty_kd`` (R,).
 
     Shapes: ``shape_type`` (Newton ``GeoType``), ``shape_body`` (-1 for a static shape), ``shape_transform`` (S, 7),
@@ -156,6 +157,7 @@ class NedoRigidModel:
     joint_axis: np.ndarray
     joint_target_ke: np.ndarray
     joint_target_kd: np.ndarray
+    joint_force_range: np.ndarray
     joint_limit_lower: np.ndarray
     joint_limit_upper: np.ndarray
     joint_limit_ke: np.ndarray
@@ -263,6 +265,7 @@ class AuthoredLink:
     joints: tuple
     geoms: tuple[AuthoredGeom, ...]
     vgeoms: tuple[AuthoredGeom, ...]
+    contact_exclusions: tuple[str, ...]
 
 
 _IDENTITY_QUAT = np.array([1.0, 0.0, 0.0, 0.0])
@@ -366,6 +369,7 @@ def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink,
                 joints=tuple(link.joints),
                 geoms=tuple(geoms),
                 vgeoms=tuple(vgeoms),
+                contact_exclusions=tuple(link.contact_exclusions),
             )
         )
     return tuple(out)
@@ -498,6 +502,7 @@ class _Builder:
                 "axis",
                 "target_ke",
                 "target_kd",
+                "force_range",
                 "limit_lower",
                 "limit_upper",
                 "limit_ke",
@@ -526,7 +531,7 @@ class _Builder:
             )
         }
         self.n_articulations = 0
-        self.welded_linked: set[tuple[int, int]] = set()
+        self.excluded_pairs: set[tuple[int, int]] = set()
 
     def add_shape(self, geo, body, transform, scale, *, ke, kd, mu, margin, gap, collider, contype, conaffinity):
         for key, value in (
@@ -559,12 +564,13 @@ class _Builder:
             is_fixed = all(joint.type == gs.JOINT_TYPE.FIXED for joint in link.joints)
             welded.append(is_fixed and (link.parent == -1 or welded[link.parent]))
         link_body = {}
-        welded_shapes: dict[int, list[int]] = {}
+        link_shapes: dict[str, range] = {}
         for i_l, link in enumerate(links):
             owner = f"NeDO rigid entity '{source.name}', link '{link.name}'"
             material = {"ke": source.ke, "kd": source.kd, "margin": source.margin, "gap": source.gap, "collider": -1}
+            start = len(self.shape["type"])
+            link_shapes[link.name] = range(start, start + len(link.geoms))
             if welded[i_l]:
-                start = len(self.shape["type"])
                 for geom in link.geoms:
                     g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(
                         geom.pos, geom.quat, link.world_pos, link.world_quat
@@ -580,7 +586,6 @@ class _Builder:
                         conaffinity=geom.conaffinity,
                         **material,
                     )
-                welded_shapes[i_l] = list(range(start, len(self.shape["type"])))
                 continue
             if len(link.joints) > 1:
                 raise ValueError(
@@ -591,9 +596,6 @@ class _Builder:
             body = len(self.body["mass"])
             link_body[i_l] = body
             parent_body = -1 if link.parent == -1 or welded[link.parent] else link_body[link.parent]
-            if link.parent != -1 and welded[link.parent]:
-                for s_parent in welded_shapes.get(link.parent, ()):
-                    self.welded_linked.add((s_parent, body))
             for key, value in (
                 ("q", _transform(link.world_pos, link.world_quat)),
                 ("com", link.com),
@@ -621,6 +623,17 @@ class _Builder:
                     **material,
                 )
             self.body["shape_end"].append(len(self.shape["type"]))
+
+        # Resolve Genesis' link names within this entity. Use shape pairs because welded links
+        # all share body -1, but only the named link (or direct parent) should be excluded.
+        for link in links:
+            excluded = link.contact_exclusions
+            if link.parent != -1:
+                excluded = (*excluded, links[link.parent].name)
+            for name in excluded:
+                for a in link_shapes[link.name]:
+                    for b in link_shapes[name]:
+                        self.excluded_pairs.add((min(a, b), max(a, b)))
 
     def _add_joint(self, owner, source, link, links, welded, body, parent_body):
         joint = link.joints[0] if link.joints else None
@@ -719,6 +732,11 @@ class _Builder:
             ):
                 self.dof[key].append(value)
         self.target_q.extend(target_q)
+        if joint_type in JOINTS_ONE_DOF:
+            # Genesis resolves actuator and joint effort limits into the same DOF range.
+            self.dof["force_range"].append(joint.dofs_force_range[0])
+        else:
+            self.dof["force_range"].extend([(-np.inf, np.inf)] * len(dof_values))
         # VBD's rows (`SolverVBD._init_joint_penalty_k`): linear, angular, then the drive and limit row of a 1-DOF joint
         row_values = [(self.joint_ke[0], self.joint_kd[0]), (self.joint_ke[1], self.joint_kd[1])]
         if n_rows == 3:
@@ -810,9 +828,6 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
 
     # Keep Newton's body and joint exclusions. Genesis allows contact if either geom accepts the other's type.
     shape_body = ints(shape["body"], n_shapes)
-    linked = {(int(p), int(c)) for p, c in zip(joint_parent, joint_child, strict=True) if p >= 0}
-    linked |= {(c, p) for p, c in linked}
-    welded_linked = builder.welded_linked
     contype, conaffinity = shape["contype"], shape["conaffinity"]
     pairs = [
         (s0, s1)
@@ -820,9 +835,7 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
         for s1 in range(s0 + 1, n_shapes)
         if shape_body[s0] != shape_body[s1]
         and ((contype[s0] & conaffinity[s1]) or (contype[s1] & conaffinity[s0]))
-        and (int(shape_body[s0]), int(shape_body[s1])) not in linked
-        and (s0, int(shape_body[s1])) not in welded_linked
-        and (s1, int(shape_body[s0])) not in welded_linked
+        and (s0, s1) not in builder.excluded_pairs
     ]
 
     # The joint wrench slots each body sums, in joint order: 2 j for the child of joint j, 2 j + 1 for its parent
@@ -883,6 +896,7 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
         joint_axis=floats(dof["axis"], (n_dofs, 3)),
         joint_target_ke=floats(dof["target_ke"], n_dofs),
         joint_target_kd=floats(dof["target_kd"], n_dofs),
+        joint_force_range=floats(dof["force_range"], (n_dofs, 2)),
         joint_limit_lower=floats(dof["limit_lower"], n_dofs),
         joint_limit_upper=floats(dof["limit_upper"], n_dofs),
         joint_limit_ke=floats(dof["limit_ke"], n_dofs),

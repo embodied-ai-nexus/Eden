@@ -635,6 +635,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             ("rest_angle", model.joint_rest_angle),
             ("target_ke", model.joint_target_ke),
             ("target_kd", model.joint_target_kd),
+            ("force_range", model.joint_force_range),
             ("limit_lower", model.joint_limit_lower),
             ("limit_upper", model.joint_limit_upper),
             ("limit_ke", model.joint_limit_ke),
@@ -735,7 +736,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             particles_info.inv_mass.from_numpy(model.particle_inv_mass)
             particles_info.radius.from_numpy(model.particle_radius)
             particles_info.flags.from_numpy(model.particle_flags)
-            particles_info.entity_idx.from_numpy(model.particle_object)
+            # Particle objects are compactly numbered, skipping rigid entities in the solver.
+            owners = np.asarray([e.idx_in_solver for e in self._entities if isinstance(e, NedoEntity)], dtype=np.int32)
+            particles_info.entity_idx.from_numpy(owners[model.particle_object])
             particles_info.group.from_numpy(model.particle_group)
 
         if self._n_colliders:
@@ -939,7 +942,9 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     def set_particles_pos(self, pos, particles_idx=None, envs_idx=None) -> None:
         """Set the position of some particles in m, in the frame of each environment. The velocity is left as it is.
 
-        Overwriting the positions of an environment clears the errors its former state flagged.
+        Particle-only scenes clear the environment's errors on a position write. In mixed scenes the
+        error flags also cover rigid bodies and contacts. Reset the scene or call ``scene.clear_errno()``
+        explicitly after correcting an error.
 
         Parameters
         ----------
@@ -956,7 +961,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             self._stepper.garment_graph.invalidate_positions()
         # A pin put somewhere stays there until its target is set
         self._write_particles(particles.pin_target, pos, particles_idx, envs_idx)
-        self.clear_errno(envs_idx)
+        if not self._n_bodies:
+            self.clear_errno(envs_idx)
 
     @gs.assert_built
     @mutates(differentiable=False)
@@ -1179,8 +1185,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     @mutates(differentiable=False)
     def set_bodies_pose(self, pos=None, quat=None, bodies_idx=None, envs_idx=None) -> None:
         """Put some NeDO bodies at a pose, as the start and the end of the last step alike (Newton's ``body_q`` and
-        ``body_q_prev``), so that the move is no motion within a step. The velocities are left as they are, and the
-        errors the former state of the environments flagged are cleared.
+        ``body_q_prev``), so that the move is no motion within a step. Velocities and pending solver errors
+        are preserved. Reset the scene or call ``scene.clear_errno()`` explicitly after correcting an error.
 
         Parameters
         ----------
@@ -1207,7 +1213,6 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             q[..., 3:] = quat_t
         self._write_bodies(self.nedo_bodies.q, q, bodies_idx, envs_idx, 7)
         self._write_bodies(self.nedo_bodies.q_prev, q, bodies_idx, envs_idx, 7)
-        self.clear_errno(envs_idx)
 
     @gs.assert_built
     @mutates(differentiable=False)
