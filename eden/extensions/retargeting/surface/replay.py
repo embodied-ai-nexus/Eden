@@ -86,7 +86,7 @@ def _make_room(programs, device):
             torch.cuda.empty_cache()
 
 
-def run(factory, state, schedule):
+def run(factory, state, schedule, *, outputs=("q", "failed", "overflow")):
     """Replay ordered stages. A private pool per program preserves contact locks.
 
     All mutable outputs are copied out before a subsequent call can overwrite
@@ -114,9 +114,9 @@ def run(factory, state, schedule):
                 for graph, count in program.steps:
                     for _ in range(count):
                         graph.replay()
-                for name in ("q", "failed", "overflow"):
+                for name in outputs:
                     state[name].copy_(program.state[name])
-                for k, pose in state["poses"].items():
+                for k, pose in state.get("poses", {}).items():
                     if k in state["starts"]:
                         pose.copy_(program.state["poses"][k])
         finally:

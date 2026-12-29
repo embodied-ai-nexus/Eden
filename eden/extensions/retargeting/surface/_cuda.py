@@ -126,26 +126,30 @@ def _deepest(
     # interpolating hundreds of masked samples.
     if tl.max(valid.to(tl.int32), axis=0) == 0:
         tl.store(D + row, -float("inf"))
-        tl.store(I + row, 0)
-        for channel in tl.static_range(3):
-            tl.store(N + row * 3 + channel, tl.load(G + (channel + 1) * X * Y * Z))
+        if N is not None:
+            tl.store(I + row, 0)
+            for channel in tl.static_range(3):
+                tl.store(N + row * 3 + channel, tl.load(G + (channel + 1) * X * Y * Z))
         return
     x = tl.minimum(tl.maximum(tl.where(valid, u, 0.0) * (X - 1), 0.0), X - 1.0001)
     y = tl.minimum(tl.maximum(tl.where(valid, v, 0.0) * (Y - 1), 0.0), Y - 1.0001)
     z = tl.minimum(tl.maximum(tl.where(valid, w, 0.0) * (Z - 1), 0.0), Z - 1.0001)
     d = tl.where(valid, _value(G, x, y, z, Y, Z), float("inf"))
-    minimum, idx = tl.min(d, axis=0, return_indices=True)
-    tl.store(D + row, -minimum)
-    tl.store(I + row, idx)
-    sx = tl.sum(tl.where(i == idx, x, 0.0), 0)
-    sy = tl.sum(tl.where(i == idx, y, 0.0), 0)
-    sz = tl.sum(tl.where(i == idx, z, 0.0), 0)
-    for channel in tl.static_range(3):
-        g = _value(G + (channel + 1) * X * Y * Z, sx, sy, sz, Y, Z)
-        tl.store(N + row * 3 + channel, g)
+    if N is None:
+        tl.store(D + row, -tl.min(d, axis=0))
+    else:
+        minimum, idx = tl.min(d, axis=0, return_indices=True)
+        tl.store(D + row, -minimum)
+        tl.store(I + row, idx)
+        sx = tl.sum(tl.where(i == idx, x, 0.0), 0)
+        sy = tl.sum(tl.where(i == idx, y, 0.0), 0)
+        sz = tl.sum(tl.where(i == idx, z, 0.0), 0)
+        for channel in tl.static_range(3):
+            g = _value(G + (channel + 1) * X * Y * Z, sx, sy, sz, Y, Z)
+            tl.store(N + row * 3 + channel, g)
 
 
-def deepest(points, field, transform=None, *, clips=None):
+def deepest(points, field, transform=None, *, clips=None, depth_only=False):
     if transform is None:
         shape = points.shape[:-2]
         transforms = (None,) * 4
@@ -156,8 +160,8 @@ def deepest(points, field, transform=None, *, clips=None):
         transforms = tuple(x.contiguous() for x in transform)
     k = points.shape[-2]
     d = points.new_empty(shape)
-    idx = torch.empty_like(d, dtype=torch.long)
-    n = points.new_empty((*shape, 3))
+    idx = None if depth_only else torch.empty_like(d, dtype=torch.long)
+    n = None if depth_only else points.new_empty((*shape, 3))
     batched = field.grid.ndim == 5
     if (
         batched
@@ -185,7 +189,7 @@ def deepest(points, field, transform=None, *, clips=None):
             *field.grid.shape[-3:],
             triton.next_power_of_2(k),
         )
-    return d, idx, torch.nn.functional.normalize(n, dim=-1)
+    return d, idx, None if depth_only else torch.nn.functional.normalize(n, dim=-1)
 
 
 @triton.jit

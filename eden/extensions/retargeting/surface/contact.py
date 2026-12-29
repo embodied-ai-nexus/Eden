@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import torch
 
 from eden.extensions.retargeting.otretarget.capsules import build_link_capsules
@@ -29,8 +30,7 @@ class SelfCollision:
         self.b = rig.tensor(capsules.b)
         self.radius = rig.tensor(capsules.radius)
 
-    def rows(self, geometry, center, *, limit=24, project=False):
-        c, R, jv, jw = geometry
+    def distances(self, c, R, center):
         i, j = self.pairs.T
         a = c[:, self.columns] + mv(R[:, self.columns], self.a - center[self.columns])
         b = c[:, self.columns] + mv(R[:, self.columns], self.b - center[self.columns])
@@ -42,18 +42,21 @@ class SelfCollision:
         else:
             x, y = segment_closest_points(a[:, i], b[:, i], a[:, j], b[:, j])
             gap = (x - y).norm(dim=-1) - self.radius[i] - self.radius[j]
+        return a, b, gap
+
+    def rows(self, geometry, center, *, limit=24, project=False):
+        c, R, jv, jw = geometry
+        i, j = self.pairs.T
+        a, b, gap = self.distances(c, R, center)
+        fused = c.is_cuda and c.dtype == torch.float32
         # Bound the dense Jacobian cost. Expose overflow for independent verification.
         count = min(limit, len(i))
         d, idx = gap.topk(count, dim=1, largest=False)
         ii, jj = self.columns[i[idx]], self.columns[j[idx]]
         batch = torch.arange(len(c), device=c.device)[:, None]
-        if fused:
-            li, lj = i[idx], j[idx]
-            xp, yp = segment_closest_points(a[batch, li], b[batch, li], a[batch, lj], b[batch, lj])
-            d = (xp - yp).norm(dim=-1) - self.radius[li] - self.radius[lj]
-        else:
-            xp = x.gather(1, idx[..., None].expand(-1, -1, 3))
-            yp = y.gather(1, idx[..., None].expand(-1, -1, 3))
+        li, lj = i[idx], j[idx]
+        xp, yp = segment_closest_points(a[batch, li], b[batch, li], a[batch, lj], b[batch, lj])
+        d = (xp - yp).norm(dim=-1) - self.radius[li] - self.radius[lj]
         n = torch.nn.functional.normalize(xp - yp, dim=-1)
 
         def jac(link, p):
@@ -151,6 +154,19 @@ def grasp(mapping, raw, poses, field, valid, *, fixed=False, weight=5.0, prior=6
     return ObjectTrack(poses, anchors, fixed=fixed, prior=prior, field=field)
 
 
+def hand_frame(mapping, raw, poses, anchors):
+    """Preserve the side and orientation of a grasp even as individual digits roll."""
+    names = mapping.link_names
+    # Keep the palm and each digit in the object's frame only while that
+    # hand has demonstrated contact. This term is separate from contact
+    # confidence so that an open finger is never counted as a grasp.
+    hands = mapping.rig.tensor([[float(n.startswith(side)) for side in ("l_", "r_")] for n in names])
+    mass = anchors.weight @ hands[anchors.sample // mapping.solver.k]
+    strength = (mass / 18.0).clamp(0, 1) @ hands.T
+    local = (raw.mean(-2) - poses[:, :, None, :3]) @ quat_to_R(poses[..., 3:])
+    return local, strength
+
+
 def opposition(mapping, raw, valid, weight=2.0, *, compact=False):
     """Preserve thumb-to-finger separation using a fixed opposing pair per clip and finger.
 
@@ -205,3 +221,151 @@ def opposition(mapping, raw, valid, weight=2.0, *, compact=False):
     mask = torch.eye(len(raw), device=raw.device, dtype=raw.dtype).repeat_interleave(len(i), dim=1)
     confidence = ((0.08 - delta.norm(dim=-1)) / 0.06).clamp(0, 1) * valid[..., None] * mask[:, None]
     return Anchors(a, delta, confidence * weight, b)
+
+
+def body_landmarks(mapping, clips, valid, pairs, *, wrists_only=False):
+    """Add pelvis-relative limb targets without competing with the world-space stance.
+
+    Swinging each robot bone by the human rotation alone accumulates the
+    differences in limb proportions. A second task measures end positions
+    from the pelvis, scaled once per actor. Joint origins use a negative
+    patch-center offset, so their location is independent of surface sampling.
+    """
+    from eden.extensions.retargeting.surface.solver import Anchors
+
+    names = mapping.link_names
+    root = next((name for name, joint in mapping.preset.style_links.items() if joint == "pelvis"), None)
+    if root not in names or mapping.preset.human_root != "pelvis":
+        return pairs
+    channels = []
+    for side in ("left_", "right_"):
+        wrist = next(
+            (n for n, j in mapping.preset.style_links.items() if n.startswith(side) and j == side + "wrist"), None
+        )
+        for source, link, weight in (
+            ("hip", side + "hip_pitch_link", 2.0),
+            ("knee", side + "knee_link", 6.0),
+            ("ankle", side + "ankle_pitch_link", 3.0),
+            ("shoulder", side + "shoulder_roll_link", 3.0),
+            ("elbow", side + "elbow_link", 8.0),
+            ("wrist", wrist, 14.0),
+        ):
+            if link in names and side + source in clips[0].joint_names:
+                channels.append((side + source, names.index(link), weight))
+    if wrists_only:
+        channels = [c for c in channels if c[0].endswith("_wrist")]
+        if len(channels) != 2:
+            return None
+    if not channels:
+        return pairs
+
+    rig, solver = mapping.rig, mapping.solver
+    targets = []
+    for h in clips:
+        height = float(np.ptp(h.rest_vertices[:, 2]))
+        if height <= 1e-6:
+            raise ValueError("Body tracking needs a nonzero standing height in the source rest mesh.")
+        xyz = h.joint_pos[:, [h.joint_index(j) for j, _, _ in channels]]
+        relative = xyz - h.joint_pos[:, h.joint_index("pelvis"), None]
+        t = rig.tensor(relative * (mapping.standing_height / height))
+        targets.append(torch.cat((t, t[-1:].expand(valid.shape[1] - len(t), -1, -1))))
+    target = torch.stack(targets)
+    ids = rig.index([i for _, i, _ in channels])
+    base = torch.full_like(ids, names.index(root))
+    weight = valid[..., None] * rig.tensor([w for _, _, w in channels])
+    a = Anchors(
+        ids * solver.k,
+        target,
+        weight,
+        base * solver.k,
+        -solver.center[ids].expand_as(target),
+        -solver.center[base].expand_as(target),
+    )
+    if pairs is None:
+        return a
+
+    def offsets(x, indices):
+        return x if x is not None else solver.dx.flatten(0, 1)[indices].expand_as(pairs.target)
+
+    return Anchors(
+        torch.cat((pairs.sample, a.sample)),
+        torch.cat((pairs.target, a.target), 2),
+        torch.cat((pairs.weight, a.weight), 2),
+        torch.cat((pairs.relative_to, a.relative_to)),
+        torch.cat((offsets(pairs.offsets, pairs.sample), a.offsets), 2),
+        torch.cat((offsets(pairs.relative_offsets, pairs.relative_to), a.relative_offsets), 2),
+    )
+
+
+def free_reach(solver, q, targets, tracks, poses, valid, temporal, guards, floor):
+    """Improve the free wrist without changing the grasp, torso or stance."""
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+    rig = solver.rig
+    wrists = solver.links[targets.sample // solver.k]
+    chain = rig.moves[wrists]
+    chain = chain * (chain.sum(0) == 1)
+    affected = (rig.moves[solver.links] @ chain.mT) > 0
+    free = torch.ones((len(valid), 2), dtype=torch.bool, device=q.device)
+    for obj in tracks.values():
+        if not obj.fixed:
+            a = obj.anchors
+            active = (a.weight > 0).any(1)
+            free &= ~(active[..., None] & affected[a.sample // solver.k]).any(1)
+    if not free.any():
+        return q
+
+    p, R = rig.fk(q, fused=True)
+    goal = p[:, solver.links[targets.relative_to]] + targets.target.flatten(0, 1)
+    error = goal - p[:, wrists]
+    J = rig.jacobian(q, p, R, wrists, p[:, wrists])[0][..., 6:] * chain[:, None]
+    # Two independent 3-D position tasks. Damping limits corrections near
+    # singular elbows. Smooth whole arm trajectories, never individual frames.
+    step, info = torch.linalg.solve_ex(J @ J.mT + 0.008 * rig.eye, error[..., None])
+    delta = (J.mT @ step).squeeze(-1).sum(1).clamp(-0.28, 0.28)
+    joints = q[:, rig.offset :]
+    active = ((free.to(q) @ chain) > 0).repeat_interleave(valid.shape[1], dim=0)
+    proposal = temporal.apply(joints + delta).flatten(0, 1).clamp(rig.lower, rig.upper)
+    trial = torch.cat((q[:, : rig.offset], torch.where(active, proposal, joints)), -1)
+    tp, tR = rig.fk(trial, fused=True)
+    keep = ((info == 0).all(-1).view_as(valid) | ~valid).all(1)
+
+    def cost(x):
+        return ((x[:, wrists] - goal).square().sum((1, 2)).view_as(valid) * valid).sum(1)
+
+    keep &= cost(tp) < cost(p)
+    keep &= _motion_safe(joints, trial[:, rig.offset :], valid)
+    moved = ((free.to(q) @ affected.to(q).mT) > 0).repeat_interleave(valid.shape[1], dim=0)
+
+    def check(x, rot):
+        rot = rot[:, solver.links]
+        c = x[:, solver.links] + mv(rot, solver.center)
+        # Both poses must clear all objects and the floor on every moving
+        # patch. Thus the previous grasp and checked depth stay valid.
+        risk = torch.zeros_like(moved)
+        if floor is not None:
+            if c.is_cuda and c.dtype == torch.float32:
+                from eden.extensions.retargeting.surface._cuda import support
+
+                risk |= support(guards, rot[..., 2, :], c[..., 2], floor)[0] < 0
+            else:
+                risk |= c[..., 2] + (guards @ rot[..., 2, :, None]).amin((-2, -1)) < floor
+        for name, obj in tracks.items():
+            pose = poses[name]
+            Q = quat_to_R(pose[:, 3:])
+            if c.is_cuda and c.dtype == torch.float32:
+                from eden.extensions.retargeting.surface._cuda import deepest
+
+                depth = deepest(guards, obj.field, (c, rot, pose[:, :3], Q), depth_only=True)[0]
+            else:
+                local = (c[:, :, None] + guards @ rot.mT - pose[:, None, None, :3]) @ Q[:, None]
+                depth = -obj.field.query(local)[0].amin(-1)
+            risk |= depth > -0.005
+        safe = ~((risk & moved).any(-1).view_as(valid) & valid).any(1)
+        gaps = solver.self_collision.distances(c, rot, solver.center)[2]
+        return safe, gaps
+
+    clear, gap = check(p, R)
+    after, new_gap = check(tp, tR)
+    keep &= clear & after & ~(((new_gap < gap.clamp_max(0) - 0.00025).any(1)).view_as(valid) & valid).any(1)
+    return torch.where(keep.repeat_interleave(valid.shape[1])[:, None], trial, q)

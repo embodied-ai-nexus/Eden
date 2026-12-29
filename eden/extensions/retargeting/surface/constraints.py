@@ -165,7 +165,95 @@ def _repair_blocks(indices):
             yield rows, n
 
 
-def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.002, sparse=False, passes=1):
+def _measurer(rig, links, center, guards, tracks, held, protected, B, T, sparse):
+    """Build the same nonlinear distance check for full clips and compact frame rows."""
+
+    def measure(config, rows, subset=None):
+        p, R = rig.fk(config, fused=sparse)
+        rot = R.index_select(1, links)
+        c = p.index_select(1, links) + mv(rot, center)
+        fused = c.is_cuda and c.dtype == torch.float32
+        if not fused:
+            offsets = guards @ rot.mT
+            points = c[:, :, None] + offsets
+        depth = config.new_zeros(len(config), len(links))
+        if rows:
+            jv, jw = rig.jacobian(config, p, R, links, c)
+            jac = []
+            residual = []
+        lost = torch.zeros(len(config), dtype=torch.bool, device=config.device)
+        clips = None if subset is None else subset // T
+        for k, (field, origin, Q) in enumerate(tracks):
+            if subset is not None:
+                origin, Q = origin[subset], Q[subset]
+            if fused:
+                from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
+
+                amount, index, n = reduce_guards(guards, field, (c, rot, origin, Q), clips=clips, depth_only=not rows)
+            else:
+                local = (points - origin[:, :, None]) @ Q[:, None]
+                amount, index, n = deepest(local, field, clips=clips)
+            depth = torch.maximum(depth, amount)
+            if k == len(protected):
+                protected.append(held[k] & (amount >= -0.003))
+            contact = protected[k] if subset is None else protected[k][subset]
+            lost |= (contact & (amount < (-0.012 if sparse else -0.005))).any(-1)
+            if rows:
+                if fused:
+                    offset = mv(rot, guards[torch.arange(len(guards), device=c.device), index])
+                else:
+                    offset = offsets.gather(-2, index[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
+                normal = n @ Q.mT
+                point_jac = (jv - skew(offset) @ jw)[..., 6 if rig.floating else 0 :]
+                J = (normal.unsqueeze(-2) @ point_jac).squeeze(-2)
+                # Penalize sliding at active material points without opposing
+                # outward correction along the contact normal.
+                tangent = point_jac - normal[..., None] * J.unsqueeze(-2)
+                jac.append((tangent * (0.32 * contact.to(config))[..., None, None]).flatten(1, 2))
+                residual.append(torch.zeros_like(normal).flatten(1))
+                # Include near-active inequalities to avoid transferring penetration
+                # to the opposite side of a finger.
+                keep = contact & (amount < -0.003) if sparse else False
+                scale = ((amount - 0.001) * 400 + 1).clamp(1, 5) if sparse else torch.ones_like(amount)
+                jac.append(J * (scale * ((amount > -0.001) | keep))[..., None])
+                error = (amount + 0.0005).clamp(0, 0.012)
+                if sparse:
+                    error = torch.where(keep, (amount + 0.003).clamp_min(-0.006), error)
+                residual.append(error * scale)
+        d = depth.amax(-1)
+        if subset is None:
+            d = d.reshape(B, T)
+        if not rows:
+            return d if subset is not None else d.masked_fill(lost.view(B, T), torch.inf)
+        return d, torch.cat(jac, 1), torch.cat(residual, 1)
+
+    return measure
+
+
+def _block_steps(q, lowest, idx, geometry, tolerance):
+    """Three projected steps and a final depth-only check on one fixed-width tile."""
+    measure = _measurer(**geometry)
+    rig = geometry["rig"]
+
+    def advance(_):
+        best = q.clone()
+        low = lowest
+        for _ in range(3):
+            error, J, rhs = measure(q, True, idx)
+            best = torch.where((error < low)[:, None], q, best)
+            low = torch.minimum(low, error)
+            joints = q[:, rig.offset :]
+            delta = _correction(J, rhs, error > tolerance * 0.6, 0.0015, 0.064, bounds=(joints, rig.lower, rig.upper))
+            joints.copy_((joints + delta).clamp(rig.lower, rig.upper))
+        error = measure(q, False, idx)
+        q.copy_(torch.where((error < low)[:, None], q, best))
+
+    return advance
+
+
+def recover(
+    solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.002, sparse=False, passes=1, cuda_graphs=False
+):
     """Projected active-set repair with frozen root and prop trajectories.
 
     Select a line search scale per clip using the moving props’ nonlinear
@@ -191,64 +279,19 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
             held.append(link_confidence(o.anchors, solver.k, len(links)) > 0)
     protected = []
 
-    def measure(config, rows, subset=None):
-        p, R = rig.fk(config, fused=sparse)
-        rot = R.index_select(1, links)
-        c = p.index_select(1, links) + mv(rot, solver.center)
-        fused = c.is_cuda and c.dtype == torch.float32
-        if not fused:
-            offsets = guards @ rot.mT
-            points = c[:, :, None] + offsets
-        depth = config.new_zeros(len(config), len(links))
-        if rows:
-            jv, jw = rig.jacobian(config, p, R, links, c)
-            jac = []
-            residual = []
-        lost = torch.zeros(len(config), dtype=torch.bool, device=q.device)
-        clips = None if subset is None else subset // T
-        for k, (field, origin, Q) in enumerate(tracks):
-            if subset is not None:
-                origin, Q = origin[subset], Q[subset]
-            if fused:
-                from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
-
-                amount, index, n = reduce_guards(guards, field, (c, rot, origin, Q), clips=clips)
-            else:
-                local = (points - origin[:, :, None]) @ Q[:, None]
-                amount, index, n = deepest(local, field, clips=clips)
-            depth = torch.maximum(depth, amount)
-            if k == len(protected):
-                protected.append(held[k] & (amount >= -0.003))
-            contact = protected[k] if subset is None else protected[k][subset]
-            lost |= (contact & (amount < (-0.012 if sparse else -0.005))).any(-1)
-            if rows:
-                if fused:
-                    offset = mv(rot, guards[torch.arange(len(guards), device=c.device), index])
-                else:
-                    offset = offsets.gather(-2, index[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
-                normal = n @ Q.mT
-                point_jac = (jv - skew(offset) @ jw)[..., 6 if rig.floating else 0 :]
-                J = (normal.unsqueeze(-2) @ point_jac).squeeze(-2)
-                # Penalize sliding at active material points without opposing
-                # outward correction along the contact normal.
-                tangent = point_jac - normal[..., None] * J.unsqueeze(-2)
-                jac.append((tangent * (0.32 * contact.to(q))[..., None, None]).flatten(1, 2))
-                residual.append(torch.zeros_like(normal).flatten(1))
-                # Include near-active inequalities to avoid transferring penetration
-                # to the opposite side of a finger.
-                keep = contact & (amount < -0.003) if sparse else False
-                scale = ((amount - 0.001) * 400 + 1).clamp(1, 5) if sparse else torch.ones_like(amount)
-                jac.append(J * (scale * ((amount > -0.001) | keep))[..., None])
-                error = (amount + 0.0005).clamp(0, 0.012)
-                if sparse:
-                    error = torch.where(keep, (amount + 0.003).clamp_min(-0.006), error)
-                residual.append(error * scale)
-        d = depth.amax(-1)
-        if subset is None:
-            d = d.reshape(B, T)
-        if not rows:
-            return d.masked_fill(lost.view(B, T), torch.inf)
-        return d, torch.cat(jac, 1), torch.cat(residual, 1)
+    geometry = {
+        "rig": rig,
+        "links": links,
+        "center": solver.center,
+        "guards": guards,
+        "tracks": tracks,
+        "held": held,
+        "protected": protected,
+        "B": B,
+        "T": T,
+        "sparse": sparse,
+    }
+    measure = _measurer(**geometry)
 
     def blend(q, change, depth, repaired, *, extra=False, retry=None):
         if temporal is not None:
@@ -313,21 +356,20 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
                 break
             change = torch.zeros_like(q[:, rig.offset :])
             for idx, count in _repair_blocks(indices):
-                trial = q.index_select(0, idx)
-                best = trial.clone()
-                lowest = depth.flatten()[idx]
-                for i in range(4):
-                    error, J, rhs = measure(trial, True, idx)
-                    # A nearest-surface switch may undo an earlier improvement.
-                    best = torch.where((error < lowest)[:, None], trial, best)
-                    lowest = torch.minimum(lowest, error)
-                    if i == 3:
-                        break
-                    joints = trial[:, rig.offset :]
-                    delta = _correction(
-                        J, rhs, error > tolerance * 0.6, 0.0015, 0.064, bounds=(joints, rig.lower, rig.upper)
-                    )
-                    trial[:, rig.offset :] = (joints + delta).clamp(rig.lower, rig.upper)
+                state = {
+                    "q": q.index_select(0, idx),
+                    "lowest": depth.flatten()[idx],
+                    "idx": idx,
+                    "geometry": geometry,
+                    "tolerance": tolerance,
+                }
+                if cuda_graphs and q.is_cuda:
+                    from eden.extensions.retargeting.surface.replay import run
+
+                    run(_block_steps, state, [(0, 1)], outputs=("q",))
+                else:
+                    _block_steps(**state)(0)
+                best = state["q"]
                 active = idx[:count]
                 change[active] = best[:count, rig.offset :] - q[active, rig.offset :]
             before = depth

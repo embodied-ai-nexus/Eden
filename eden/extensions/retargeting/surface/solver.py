@@ -42,7 +42,11 @@ class Anchors:
 
 @dataclass
 class ObjectTrack:
-    """A fixed trajectory or a jointly optimized rigid body with a demonstration prior."""
+    """Fixed obstacle, jointly fitted prop or prescribed grasp trajectory.
+
+    A prescribed prop retains material, grip and clearance constraints
+    while the robot alone supplies the optimization variables.
+    """
 
     poses: Tensor  # [B,T,7] xyz + wxyz
     anchors: Anchors
@@ -50,6 +54,9 @@ class ObjectTrack:
     prior: float = 1.0
     half_extents: Tensor | None = None  # centered oriented box, [3], optional collision term
     field: ObjectField | None = None
+    tabletop: tuple[Tensor, Tensor, Tensor] | None = None
+    hand_frame: tuple[Tensor, Tensor] | None = None
+    prescribed: bool = False  # Keep moving grasp targets but eliminate the prop DOFs.
 
 
 @dataclass
@@ -202,7 +209,7 @@ class SurfaceRetargeter:
         g = mv(v.mT, (c - center).flatten(1)) - mv(jw.flatten(1, 2).mT, torque.flatten(1))
         return H, g, c, Rl, jv, jw
 
-    def _interaction(self, H, g, geometry, anchors, pose=None, start=None):
+    def _interaction(self, H, g, geometry, anchors, pose=None, start=None, scale=1.0):
         c, R, jv, jw = geometry
         i = anchors.sample // self.k
         local = (
@@ -234,6 +241,8 @@ class SurfaceRetargeter:
                 J[..., start : start + 3] = -self.rig.eye
                 J[..., start + 3 : start + 6] = skew(r)
         w = anchors.weight.flatten(0, 1)[..., None].expand_as(x)
+        if scale != 1.0:
+            w = w * scale
         _accumulate(H, g, J.flatten(1, 2), (x - y).flatten(1), w.flatten(1))
 
     def _collision(
@@ -251,6 +260,8 @@ class SurfaceRetargeter:
         graph=None,
         extended=False,
         grip=None,
+        prescribed=False,
+        tabletop=None,
     ):
         # One deepest sampled violation per link, recomputed at each iteration.
         c, R, jv, jw = geometry
@@ -305,7 +316,24 @@ class SurfaceRetargeter:
                 amount, which = (-distance).max(-1)
                 selected = grad.gather(-2, which[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
                 normal = selected @ Ro.mT
-        if start is not None and field is not None and clearance:
+        if tabletop is not None:
+            # A thin slab's nearest face changes to the underside after only
+            # a few millimetres. Keep demonstrated top-side patches above it.
+            origin, up, active = (v.flatten(0, 1) for v in tabletop)
+            axis = up[:, None].expand_as(c)
+            if project:
+                from eden.extensions.retargeting.surface._cuda import support as plane_support
+
+                support, index = plane_support(guards, mv(R.mT, axis))
+            elif fused:
+                support, index = (guards @ mv(R.mT, axis).unsqueeze(-1)).squeeze(-1).min(-1)
+            else:
+                support, index = (d * axis[:, :, None]).sum(-1).min(-1)
+            gap = ((origin[:, None] - c) * axis).sum(-1) - support
+            normal = torch.where(active[..., None], axis, normal)
+            amount = torch.where(active, gap, amount)
+            which = torch.where(active, index, which)
+        if (start is not None or prescribed) and field is not None and (isinstance(clearance, Tensor) or clearance):
             # For movable props only. Keep the original point contact model on
             # fixed support surfaces where the object cannot move in response.
             # At a thin edge, the deepest vertex may already be on the far
@@ -380,12 +408,13 @@ class SurfaceRetargeter:
         target, confidence = track
         r = target @ quat_to_R(pose[:, 3:]).mT
         J = torch.nn.functional.pad(jv, (0, H.shape[-1] - self.rig.nv))
-        J[..., start : start + 3] = -self.rig.eye
-        J[..., start + 3 : start + 6] = skew(r)
+        if start is not None:
+            J[..., start : start + 3] = -self.rig.eye
+            J[..., start + 3 : start + 6] = skew(r)
         w = confidence[..., None].expand_as(c) * weight
         _accumulate(H, g, J.flatten(1, 2), (c - r - pose[:, None, :3]).flatten(1), w.flatten(1))
 
-    def _graph(self, H, g, geometry, pose, start, graph, scale, *, close_face=False):
+    def _graph(self, H, g, geometry, pose, start, graph, scale, *, close_face=False, face_grip=None):
         """Direct and row-normalized Laplacian errors for each object-centered star."""
         c, R, jv, jw = geometry
         i = graph.patches
@@ -395,8 +424,9 @@ class SurfaceRetargeter:
         J = torch.nn.functional.pad(J, (0, H.shape[-1] - self.rig.nv))
         r = graph.target.flatten(0, 1) @ quat_to_R(pose[:, 3:])[:, None].mT
         residual = p - pose[:, None, None, :3] - r
-        J[..., start : start + 3] = -self.rig.eye
-        J[..., start + 3 : start + 6] = skew(r)
+        if start is not None:
+            J[..., start : start + 3] = -self.rig.eye
+            J[..., start + 3 : start + 6] = skew(r)
         a = graph.context.flatten(0, 1)
         avgJ = (a[..., None, None] * J).sum(2, keepdim=True)
         avg = (a[..., None] * residual).sum(2, keepdim=True)
@@ -411,7 +441,8 @@ class SurfaceRetargeter:
             # Only strengthen the lower-face star when its demonstrated
             # material points have drifted forward of their target patch.
             front = R[:, graph.guards[0], :, 0]
-            weight[:, 0] *= face_gain(avg[:, 0, 0], front, strength[:, 0])
+            gain = face_gain(avg[:, 0, 0], front, strength[:, 0])
+            weight[:, 0] *= gain + (1.5 * face_grip) * (gain - 1) if face_grip is not None else gain
         _accumulate(H, g, J.flatten(1, 3), residual.flatten(1), weight[..., None].expand_as(residual).flatten(1))
 
     @torch.no_grad()
@@ -447,6 +478,8 @@ class SurfaceRetargeter:
         _defer_repair=False,
         _polish_only=False,
         _source_tracks=None,
+        _wrists=None,
+        _face_lock=True,
         repair_passes=1,
     ):
         """Solve [clips,frames] together. Initial is [B,T,Q], masks are nonempty valid prefixes.
@@ -522,8 +555,9 @@ class SurfaceRetargeter:
         )
         objects = objects or {}
         free = [name for name, obj in objects.items() if not obj.fixed]
-        n = rig.nv + 6 * len(free)
-        starts = {name: rig.nv + 6 * i for i, name in enumerate(free)}
+        variable = [name for name in free if not objects[name].prescribed]
+        n = rig.nv + 6 * len(variable)
+        starts = {name: rig.nv + 6 * i for i, name in enumerate(variable)}
         prior_scale = rig.tensor([1, 1, 1, 0.01, 0.01, 0.01]) if free else None
         poses = {}
         for name, obj in objects.items():
@@ -608,12 +642,15 @@ class SurfaceRetargeter:
                 if thin:
                     gain = torch.stack(thin).amax(0)
                     boost = gain if boost is None else torch.maximum(boost.to(q), gain)
+                face = [graphs[k].strength[..., 0].amax(1) for k in free if graphs and k in graphs]
+                if face and _face_lock:
+                    boost = (0.0 if boost is None else boost) + 1.5 * torch.stack(face).amax(0)
         gentle = (
             TemporalFilter(valid, rig.dtype, fps, acceleration * polish_scale, boost=boost)
             if acceleration and polish
             else None
         )
-        for name in free:
+        for name in variable:
             poses[name] = poses[name].clone()
 
         state = {
@@ -628,7 +665,7 @@ class SurfaceRetargeter:
             "pairs": pairs,
             "graphs": {i: graphs[k] for i, k in enumerate(objects) if graphs and k in graphs},
             "finger_pose": finger_pose,
-            "free": bool(free),
+            "free": bool(variable),
             "n": n,
             "starts": {i: starts[k] for i, k in enumerate(objects) if k in starts},
             "prior_scale": prior_scale,
@@ -649,9 +686,11 @@ class SurfaceRetargeter:
             "resolve_limits": resolve_limits,
             "polish": polish,
             "constraints": constraints,
-            "clearance": clearance,
+            "clearance": q.new_tensor(clearance) if clearance and cuda_graphs else clearance,
             "contact_stability": contact_stability,
             "steady_grip": steady_grip,
+            # A tensor lets a retry release the extra grip without a separate CUDA program.
+            "face_grip": q.new_tensor(float(_face_lock)) if _polish_only and repair_passes == 2 and stabilize else None,
             "relaxation": relaxation,
             "stabilize": stabilize,
             "fps": fps,
@@ -684,16 +723,39 @@ class SurfaceRetargeter:
             repair_filter = gentle
             if _polish_only and acceleration:
                 repair_filter = TemporalFilter(valid, rig.dtype, fps, acceleration * 0.16)
+            if _polish_only and acceleration and any(o.prescribed for o in objects.values()):
+                # Suppress finger chatter before the nonlinear clearance check.
+                # Keep the arm at full rate so it can follow fast object motion.
+                fingers = [i for i, name in enumerate(rig.joints) if name.startswith(("l_", "r_"))]
+                if fingers:
+                    cols = rig.index(fingers)
+                    grip_filter = TemporalFilter(valid, rig.dtype, fps, acceleration * 0.5)
+                    joints = q[:, rig.offset :]
+                    filtered = grip_filter.apply(joints[:, cols]).flatten(0, 1)
+                    joints[:, cols] = filtered.clamp(rig.lower[cols], rig.upper[cols])
             q, checked_depth, repaired = recover(
-                self, q, objects, poses, valid, repair_filter, guards, sparse=_polish_only, passes=repair_passes
+                self,
+                q,
+                objects,
+                poses,
+                valid,
+                repair_filter,
+                guards,
+                sparse=_polish_only,
+                passes=repair_passes,
+                cuda_graphs=cuda_graphs,
             )
-            if _source_tracks is not None and len(free) == 1 and repair_passes == 2:
+            if _source_tracks is not None and len(free) == len(variable) == 1 and repair_passes == 2:
                 from eden.extensions.retargeting.surface.swing import transfer
 
                 key = free[0]
                 q, poses[key], checked_depth = transfer(
                     self, q, poses[key], _source_tracks[key], valid, fps, guards, checked_depth, graphs.get(key)
                 )
+            if _wrists is not None and gentle is not None:
+                from eden.extensions.retargeting.surface.contact import free_reach
+
+                q = free_reach(self, q, _wrists, objects, poses, valid, gentle, guards, floor)
         if _defer_repair:
             return (
                 q.view(B, T, -1),
@@ -776,6 +838,7 @@ def _updates(
     clearance,
     contact_stability,
     steady_grip,
+    face_grip,
     relaxation,
     stabilize,
     fps,
@@ -824,13 +887,18 @@ def _updates(
         for name, obj in objects.items():
             k = starts.get(name)
             pose = poses[name]
-            if not polishing and obj.anchors.sample.numel():
-                solver._interaction(H, g, geom, obj.anchors, pose, k)
+            if (not polishing or obj.prescribed) and obj.anchors.sample.numel():
+                solver._interaction(H, g, geom, obj.anchors, pose, k, scale=0.11 if polishing else 1.0)
+            if obj.hand_frame is not None:
+                track = tuple(x.flatten(0, 1) for x in obj.hand_frame)
+                solver._hold(H, g, geom, pose, k, track, 4.4 if polishing else 40.0)
             graph = graphs.get(name) if graphs else None
             if graph is not None:
-                solver._graph(H, g, geom, pose, k, graph, 0.04 if polishing else 0.5, close_face=_polish_only)
+                solver._graph(
+                    H, g, geom, pose, k, graph, 0.04 if polishing else 0.5, close_face=_polish_only, face_grip=face_grip
+                )
             if obj.half_extents is not None or obj.field is not None:
-                if _polish_only and stabilize and k is not None and name not in grips:
+                if _polish_only and stabilize and not obj.fixed and name not in grips:
                     rows = len(solver.links) + (len(graph.guards[1]) if graph is not None else 0)
                     grips[name] = link_confidence(obj.anchors, solver.k, rows)
                 depth = solver._collision(
@@ -845,8 +913,10 @@ def _updates(
                     graph=graph,
                     extended=_polish_only or _defer_repair,
                     grip=grips.get(name),
+                    prescribed=obj.prescribed,
+                    tabletop=obj.tabletop,
                 )
-                if stabilize and k is not None and polishing and obj.anchors.sample.numel():
+                if stabilize and not obj.fixed and polishing and obj.anchors.sample.numel():
                     if name not in locks:
                         centers = (geom[0] - pose[:, None, :3]) @ quat_to_R(pose[:, 3:])
                         active = valid & (obj.anchors.weight > 0).any(-1)
@@ -859,6 +929,12 @@ def _updates(
                         )
                         if constraints is not None:
                             w = normalize(w, contact_budget) * (1.0 if steady_grip else 1.45)
+                        if face_grip is not None and graph is not None:
+                            # The face and arm form a closed chain through the held object.
+                            # A continuous material lock lets the wrist follow the prop instead
+                            # of allowing the face constraint to slide it through the hand.
+                            close = graph.strength[..., :1].amax(1, keepdim=True)
+                            w = w * (1 + (5 * face_grip) * close)
                         locks[name] = y.flatten(0, 1), w.flatten(0, 1)
                     hold = 1.0
                     if settling:

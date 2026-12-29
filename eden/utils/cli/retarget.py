@@ -857,6 +857,18 @@ def _run_surface(extra_args: list[str]) -> None:
         default="v2",
         help="Enable semantic head and chest interactions with graph, or add constrained refinement with v4",
     )
+    p.add_argument(
+        "--object-motion",
+        choices=("adaptive", "source"),
+        default="adaptive",
+        help="Fit props jointly or follow the source path with floor and tabletop clearance",
+    )
+    p.add_argument(
+        "--adapt-lift",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Allow height adaptation. In source mode, only a lower-face interaction can adapt the lift.",
+    )
     p.add_argument("--cpu", action="store_true", help="Use CPU even if CUDA is available")
     p.add_argument(
         "--acceleration",
@@ -946,6 +958,9 @@ def _run_surface(extra_args: list[str]) -> None:
     fitted = mapping.retarget(
         [human],
         tracks,
+        object_motion=args.object_motion,
+        adapt_lift=args.adapt_lift,
+        object_meshes={prop.name: [prop.mesh] for prop in objects},
         acceleration=args.acceleration,
         clearance=args.clearance,
         contact_stability=args.contact_stability,

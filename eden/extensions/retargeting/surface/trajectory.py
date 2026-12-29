@@ -60,7 +60,11 @@ class TrajectoryGrid:
         # validate their original quaternions between knots as well.
         if not o.fixed:
             _check_pose(o.poses)
-        return replace(o, poses=self.take(o.poses), anchors=self.anchors(o.anchors))
+        tabletop = tuple(self.take(x) for x in o.tabletop) if o.tabletop is not None else None
+        hand_frame = tuple(self.take(x) for x in o.hand_frame) if o.hand_frame is not None else None
+        return replace(
+            o, poses=self.take(o.poses), anchors=self.anchors(o.anchors), tabletop=tabletop, hand_frame=hand_frame
+        )
 
     def graph(self, g):
         fields = {k: self.take(getattr(g, k)) for k in ("target", "direct", "context", "strength")}
@@ -77,7 +81,7 @@ class TrajectoryGrid:
             return y.flatten(0, 1)
         return temporal.pose(y) if floating else temporal.apply(y).flatten(0, 1)
 
-    def solve(self, solver, target, seed, tracks, graphs, pairs, config, fit, refine):
+    def solve(self, solver, target, seed, tracks, graphs, pairs, config, fit, refine, *, seed_clearance=None):
         """Keep contact detection at native rate. Only the expensive nonlinear fit uses knots."""
         rig = solver.rig
         finger = config["finger_pose"]
@@ -100,7 +104,7 @@ class TrajectoryGrid:
             graphs={k: self.graph(g) for k, g in graphs.items()},
             pairs=self.anchors(pairs),
             _defer_repair=True,
-            **refine,
+            **(refine if seed_clearance is None else dict(refine, clearance=seed_clearance)),
             **opts,
         )
         valid = config["valid"]
@@ -112,7 +116,8 @@ class TrajectoryGrid:
         q = self.expand(coarse, rig.floating, temporal)
         q[:, rig.offset :] = q[:, rig.offset :].clamp(rig.lower, rig.upper)
         poses = {
-            k: o.poses.flatten(0, 1) if o.fixed else self.expand(props[k], True, temporal) for k, o in tracks.items()
+            k: o.poses.flatten(0, 1) if o.fixed or o.prescribed else self.expand(props[k], True, temporal)
+            for k, o in tracks.items()
         }
         dense = {k: replace(o, poses=poses[k].view(*valid.shape, 7)) for k, o in tracks.items()}
         # Stronger stance and grip rows compensate for smoothing through

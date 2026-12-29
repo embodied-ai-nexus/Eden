@@ -177,7 +177,9 @@ class SurfaceMap:
         self.contact_budget = region_budget(self.link_names, rig)
         self.check_offsets = rig.tensor(check) - self.solver.center[:, None]
         self.rest_world = rig.tensor(world)
-        self.sole_height = rig.tensor((guards @ R[links].swapaxes(-1, -2) + p[links, None])[..., 2].min(1))
+        height = (guards @ R[links].swapaxes(-1, -2) + p[links, None])[..., 2]
+        self.sole_height = rig.tensor(height.min(1))
+        self.standing_height = float(np.ptp(height))
         self.solver.self_collision = SelfCollision(
             rig, kin, np.concatenate((local, guards[:, :42]), axis=1), links, (p, R), preset.self_collision_exclude
         )
@@ -236,6 +238,8 @@ class SurfaceMap:
         refinement=None,
         self_collision=True,
         adapt_lift=True,
+        object_motion="adaptive",
+        object_meshes=None,
         clearance=0.002,
         contact_stability=20.0,
         steady_grip=False,
@@ -245,6 +249,9 @@ class SurfaceMap:
         keyframe_stride=None,
         _maps=None,
         _width=None,
+        _standoff=0.0,
+        _seed_clearance=None,
+        _face_lock=True,
         repair_passes=1,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
@@ -253,8 +260,13 @@ class SurfaceMap:
         wxyz. The first fit resolves joint branches without contact forces. The
         second pass fits persistent contacts, warm-started from that motion.
         Fixed tracks are collision geometry, such as a table. For a prescribed
-        grasp use an ObjectTrack with explicit anchors in the low-level solver.
-        With adapt_lift, scale the free prop prior to the robot's leg length
+        grasp use object_motion="source" and supply object_meshes as a dict
+        from name to one local mesh per clip for floor and tabletop clearance.
+        SurfacePipeline supplies these meshes automatically. The source mode
+        keeps native rotations and retargets the hands to the moving mesh.
+        With adapt_lift, a demonstrated lower-face interaction can shift a lift
+        to reach the robot's face. Disable it to allow only support correction.
+        In adaptive mode, adapt_lift scales the free prop prior to the robot's leg length
         relative to the lowest demonstrated prop height in the valid prefix.
         Clearance is in metres. Set contact_stability to zero for intentional
         sliding contacts. It controls the local object-relative grip penalty.
@@ -281,6 +293,15 @@ class SurfaceMap:
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
 
+        if object_motion not in ("adaptive", "source"):
+            raise ValueError("Use object_motion='adaptive' or 'source'.")
+        if object_motion == "source" and objects:
+            table = objects.get("table")
+            on_table = table is not None and table[2]
+            for name, (_, _, fixed) in objects.items():
+                needed = (not fixed and (floor is not None or on_table)) or (name == "table" and on_table)
+                if needed and (not object_meshes or len(object_meshes.get(name, ())) != len(clips)):
+                    raise ValueError(f"Provide one local mesh per clip in object_meshes for {name!r}.")
         if type(repair_passes) is not int or repair_passes not in (1, 2):
             raise ValueError("repair_passes must be 1 or 2.")
         if repair_passes == 2 and interactions != "v4":
@@ -317,6 +338,8 @@ class SurfaceMap:
                         refinement=refinement,
                         self_collision=self_collision,
                         adapt_lift=adapt_lift,
+                        object_motion=object_motion,
+                        object_meshes={k: [v[i]] for k, v in object_meshes.items()} if object_meshes else None,
                         clearance=clearance,
                         contact_stability=contact_stability,
                         steady_grip=steady_grip,
@@ -427,6 +450,17 @@ class SurfaceMap:
                 goal.points[..., 2] += delta[..., None, None]
             support = stance(self, goal, raw, valid, fps, floor, weight=40.0)
         pairs = opposition(self, raw, valid, compact=_maps is not None)
+        wrists = None
+        if repair_passes == 2 and self.rig.floating:
+            from eden.extensions.retargeting.surface.contact import body_landmarks
+
+            if objects:
+                wrists = body_landmarks(self, clips, valid, None, wrists_only=True)
+            else:
+                tracked = body_landmarks(self, clips, valid, pairs)
+                if tracked is not pairs:
+                    acceleration *= 2.5
+                pairs = tracked
         tracks = {}
         for name, (poses, field, fixed) in (objects or {}).items():
             self.solver._check(poses, (*valid.shape, 7), name)
@@ -437,6 +471,10 @@ class SurfaceMap:
                     self.rig.index([]), raw.new_empty((*valid.shape, 0, 3)), raw.new_empty((*valid.shape, 0))
                 )
                 tracks[name] = ObjectTrack(poses, empty, field=field)
+                if object_motion == "source" and name == "table" and object_meshes:
+                    from eden.extensions.retargeting.surface.support import above_table
+
+                    tracks[name].tabletop = above_table(poses, object_meshes[name], raw, valid, fps)
             else:
                 obj = tracks[name] = grasp(
                     self,
@@ -453,7 +491,7 @@ class SurfaceMap:
                     # Seed on the demonstrated side of a broad, thin object.
                     # Dense polish uses measured distances, never this offset.
                     _, axis = field.query(obj.anchors.target)
-                    bias = 0.008
+                    bias = 0.008 + _standoff
                     if repair_passes == 2:
                         # A panel spanning the wrist or a knuckle can trap the
                         # whole hand. Keep the original distal grip targets.
@@ -462,6 +500,17 @@ class SurfaceMap:
                         )
                         bias = bias + 0.016 * palm[obj.anchors.sample // self.solver.k][None, None, :, None]
                     obj.anchors.target += axis * (bias * panels[name][:, None, None, None].to(q))
+                if object_motion == "source":
+                    from eden.extensions.retargeting.surface.contact import hand_frame
+                    from eden.extensions.retargeting.surface.support import supported_poses
+
+                    obj.prescribed = True
+                    obj.hand_frame = hand_frame(self, raw, poses, obj.anchors)
+
+                    if adapt_lift and name in graphs:
+                        adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
+                    obj.poses = supported_poses(name, objects, object_meshes, floor, valid, fps, obj.poses)
+                    continue
                 if adapt_lift and floor is not None and feet and self.rig.floating:
                     heights = [
                         float(m.template["rest_joint_pos"][m.joints[0], 2] - m.template["rest_vertices"][:, 2].min())
@@ -520,6 +569,11 @@ class SurfaceMap:
             "floor": floor,
             "finger_pose": finger_pose,
             "boost": boost,
+            "_wrists": wrists,
+            # Prescribed motion already couples the whole hand to the
+            # demonstrated grip. Keep the semantic graph, without the
+            # extra free-prop lock between the face and the wrist.
+            "_face_lock": _face_lock and object_motion != "source",
         }
         fit = {"iterations": iterations, "damping": 0.044, "posture": 0.005, "base_weight": 1.5, "relaxation": 0.85}
         refine = {
@@ -541,7 +595,9 @@ class SurfaceMap:
             from eden.extensions.retargeting.surface.trajectory import TrajectoryGrid
 
             grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride, width=valid.shape[1])
-            return grid.solve(self.solver, goal, q, tracks, graphs, pairs, config, fit, refine)
+            return grid.solve(
+                self.solver, goal, q, tracks, graphs, pairs, config, fit, refine, seed_clearance=_seed_clearance
+            )
         first = self.solver.retarget_motion(goal, q, **fit, **config)
         result = self.solver.retarget_motion(
             goal, first.qpos, objects=tracks, graphs=graphs, pairs=pairs, **refine, **config

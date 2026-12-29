@@ -175,7 +175,7 @@ def build(mapping, clips, poses, field, valid, clearance, *, maps=None):
     return InteractionGraph(patches, offsets, target, direct, context, strength, guards, active, enabled, style)
 
 
-def adapt(mapping, graph, goal, obj, smoother, clips):
+def adapt(mapping, graph, goal, obj, smoother, clips, *, valid=None):
     """Shift the free-prop prior toward the target surface before seeding arms."""
     poses = obj.poses.clone()
     R = quat_to_R(poses[..., 3:])
@@ -195,5 +195,10 @@ def adapt(mapping, graph, goal, obj, smoother, clips):
     delta = ((y - demo) * w[..., None]).sum((2, 3)) / w.sum((2, 3)).clamp_min(1)[..., None]
     if smoother is not None:
         delta = smoother.apply(delta)
-    poses[..., :3] += delta * 0.72
-    obj.poses = poses
+    if obj.prescribed:
+        from eden.extensions.retargeting.surface.support import guide
+
+        obj.poses = guide(poses, delta, graph.strength[..., 0], valid, clips[0].fps)
+    else:
+        poses[..., :3] += delta * 0.72
+        obj.poses = poses

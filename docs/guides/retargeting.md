@@ -762,6 +762,105 @@ the strikes, excluding pickup and return. Restoring a deliberate
 reversal can increase whole-body jerk. Check finger jerk, contact slip
 and peak joint steps separately.
 
+### V4 phase 8
+
+Use the same two-pass call shown above. The knot solver makes three
+changes to the fit.
+
+- For a demonstrated lower-face interaction, it increases the grip
+  weight in the object's frame and damps the coupled trajectory. If
+  the prop falls short of the face, the lower-face row gains weight too.
+  Each material lock still stops at a release. The multiplier depends on
+  graph strength, with no object or motion names in the decision.
+- For body motion without props, pelvis-relative hip, knee, ankle,
+  shoulder, elbow and wrist targets supplement the surface fit. The
+  scale uses the source rest height and the calibrated robot's vertical
+  extent. The acceleration penalty on the fit increases by a factor of
+  2.5. The feet keep their world-space stance targets.
+- For manipulation, a separate damped position solve can improve a
+  free wrist. A hand with any demonstrated grasp in the clip stays out
+  of this correction. Only joints exclusive to the free arm can move.
+  The full proposal must reduce wrist error, pass the step and jerk
+  checks, preserve capsule clearance within 0.25 mm of existing
+  overlap and clear the floor. Moving patches must stay at least 5 mm
+  from the sampled objects before and after the correction.
+
+#### Retrying a trapped grasp
+
+With `repair_passes=2`, `SurfacePipeline.retarget_many` also collects
+difficult clips with one movable object and at least four frames. It
+groups them for a second fit after the first batch schedule completes.
+The extra work depends on the number of trapped grasps. Direct
+`SurfaceMap.retarget` calls perform the primary fit only.
+
+The pipeline tries a different approach for a broad panel at 5 mm
+sampled penetration or a finger-scale object at 8 mm. It changes the
+initial wrist offset, knot clearance and acceleration penalty according
+to the geometry. A wrist already embedded at least 20 mm in a panel gets
+a smaller offset. The final dense fit uses the original clearance setting.
+For remaining intersections of at least 5 mm with the source object
+origin within 20 cm of the jaw, the alternative releases the additional
+face-grip weight while retaining the semantic graph.
+
+Selection uses a whole trajectory. Squared excess depth over 3 mm
+must fall by more than 10%. Peak depth may rise at most 0.4 mm, and
+counts over 5 and 10 mm cannot increase. Other checks bound surface
+tracking error, joint jerk, peak step and object velocity error at three
+off-axis points. The alternative must have no solver failures or pair
+overflows. These checks use solver samples. Evaluate independent mesh
+vertices, slip and motion fidelity on the intended workload.
+
+CUDA reuses the sparse correction program for padded blocks of 128
+frames. The final trial and line search need only signed distances,
+so the GPU skips gradient interpolation for these checks.
+
+#### Object-centric motion
+
+For a picked-up prop that needs to follow a recorded trajectory and land
+on a support, use the source mode. Keep the grasped object movable in the
+input. Reserve `fixed=True` for obstacles such as the table.
+
+```python
+results = pipeline.retarget_many(
+    jobs,
+    batch_mode="mixed",
+    batch_size=6,
+    interactions="v4",
+    repair_passes=2,
+    object_motion="source",
+)
+```
+
+The CLI equivalent adds `--object-motion source` to
+`eden retarget surface --interactions v4 --repair-passes 2`.
+The default `adaptive` mode still fits the prop and robot jointly.
+
+Source mode removes the prop's six optimization variables. Both the
+coarse fit and full-rate contact refinement use the demonstrated
+rotations and timing, including motion between knots. Each hand follows
+its demonstrated patch centers in the object's frame while it grasps.
+The fingers can release independently. Two corrections are possible.
+
+- The solver lifts a penetrating mesh just enough to clear the floor
+  or a fixed rectangular `table` and eases the correction over adjacent
+  frames. It uses the rotated mesh vertices for clearance. The table
+  test assumes the object's origin is over the slab and above its top,
+  and accepts a small table tilt. It does not handle arbitrary scene
+  geometry, overhangs or object-to-object collisions.
+- An active lower-face interaction can shift the lift to reach the
+  robot's face. The translation fades out as the prop returns to its
+  lowest height. Set `adapt_lift=False` or `--no-adapt-lift` to keep only
+  the vertical support correction. A shorter robot can lose its stance
+  when forced to reach the original human drinking height.
+
+`SurfacePipeline` and the CLI pass the meshes automatically. With
+`SurfaceMap.retarget`, pass `object_meshes` mapping each object name to
+a list of object-local meshes in clip order. Support clearance and
+robot–object clearance are separate checks. Compare finger slip, stance
+and `checked_depth_m` on the intended motions before changing modes.
+An exact prop path can increase sliding or joint speeds when the reach
+or finger geometry differs from the human's.
+
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.
 

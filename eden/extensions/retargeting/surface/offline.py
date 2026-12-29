@@ -50,6 +50,40 @@ def _trim(batch, row, length):
     return BatchResult(**{f.name: take(getattr(batch, f.name)) for f in fields(BatchResult)})
 
 
+def _prefer_retry(old, trial, prop, offset):
+    """Select one complete clip. No cut between IK branches inside a gesture."""
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+    from eden.utils.geom import quat_to_R
+
+    before, after = old.checked_depth_m, trial.checked_depth_m
+
+    # A thin shell can saturate both peaks near the medial axis. Allow
+    # sub-voxel noise only when the integrated violation clearly decreases.
+    def loss(depth):
+        return (depth - 0.003).clamp_min(0).square().sum()
+
+    better = (loss(after) < 0.9 * loss(before)) & (after.amax() <= before.amax() + 0.0004)
+    for threshold in (0.005, 0.010):
+        better &= (after > threshold).sum() <= (before > threshold).sum()
+    better &= ~(trial.failed | trial.pair_overflow).any()
+    better &= trial.position_rmse_m.mean() <= old.position_rmse_m.mean() + 0.004
+    better &= _motion_safe(old.qpos[..., offset:], trial.qpos[..., offset:], old.valid, step_slack=0.012).all()
+
+    # Check both translation and rotation against the demonstrated motion.
+    # Tracking three off-axis points also detects a stationary tool whose
+    # handle was supposed to pivot about the wrist.
+    def velocity(pose):
+        points = pose[..., None, :3] + 0.10 * quat_to_R(pose[..., 3:]).mT
+        return points.diff(dim=1)
+
+    source = velocity(before.new_tensor(prop.poses)[None])
+
+    def drift(result):
+        return (velocity(result.object_poses[prop.name]) - source).square().mean().sqrt()
+
+    return better & (drift(trial) <= drift(old) + 0.001)
+
+
 class SurfacePipeline:
     """Reuse maps and distance fields across an offline workload on one rig.
 
@@ -145,7 +179,7 @@ class SurfacePipeline:
             for start in range(0, len(jobs), stride):
                 yield jobs[start : start + stride]
 
-    def _solve_batch(self, batch, mode, interactions, **kwargs):
+    def _solve_batch(self, batch, mode, interactions, *, risks=None, **kwargs):
         maps = [self._mapping(template, h) for _, h, _, template, _ in batch]
         mapping = maps[0]
         mixed = mode == "mixed"
@@ -169,6 +203,10 @@ class SurfacePipeline:
                 grids.append(self._field(objects[j], signature[j][2], mapping.rig))
             grid = ObjectField.stack(grids) if mixed else grids[0]
             tracks[name] = mapping.rig.tensor(poses), grid, fixed
+        if kwargs.get("object_motion") == "source":
+            kwargs["object_meshes"] = {
+                name: [objects[j].mesh for _, _, objects, *_ in batch] for j, name in enumerate(tracks)
+            }
         out = mapping.retarget(
             [h for _, h, *_ in batch],
             tracks,
@@ -178,11 +216,77 @@ class SurfacePipeline:
             _width=width,
             **kwargs,
         )
+        if risks is not None and out.checked_depth_m is not None:
+            free = [field for _, field, fixed in tracks.values() if not fixed]
+            if len(free) == 1:
+                # Carry eligibility with its original lane. The field may
+                # already have fallen out of the LRU by the time we retry.
+                field = free[0]
+                broad = field.broad_surface().expand(len(batch))
+                thin = (field.thin_surface_boost() > 0).expand(len(batch))
+                flags = torch.stack((out.checked_depth_m.amax(1), broad, thin), -1)
+                risks.extend(zip(jobs, flags[: len(jobs)]))
         for row, (i, h, objects, _, _) in enumerate(jobs):
             item = out if len(batch) == 1 and h.num_frames == width else _trim(out, row, h.num_frames)
             if mixed:
                 item.object_poses = {o.name: item.object_poses[key] for o, key in zip(objects, tracks, strict=True)}
             yield i, item
+
+    def _retry_collisions(self, risks, results, size, mode, interactions, kwargs):
+        """Compact trapped grasps into new tiles, preserving each lane's original timing."""
+        if not risks:
+            return
+        # One readback for the full workload. Do not let a neighboring
+        # lane's collision trigger a change to a successful clip.
+        flags = torch.stack([f for _, f in risks]).tolist()
+        groups = {}
+        for ((i, h, objects, *_), _), (peak, broad, thin) in zip(risks, flags, strict=True):
+            if h.num_frames < 4 or peak < 0.005:
+                continue
+            prop = next(o for o in objects if not o.fixed)
+            if broad:
+                # Large corrections on an already embedded wrist can send
+                # the entire palm through to the opposite side of a panel.
+                approach = "embedded" if peak >= 0.020 else "panel"
+            elif thin and peak >= 0.008:
+                approach = "thin"
+            elif (
+                kwargs.get("object_motion") != "source"
+                and "jaw" in h.joint_names
+                and np.linalg.norm(h.joint_pos[:, h.joint_index("jaw")] - prop.poses[:, :3], axis=-1).min() < 0.20
+            ):
+                approach = "release"
+            else:
+                continue
+            groups.setdefault(approach, []).append((i, h, objects, prop))
+        for approach, selected in groups.items():
+            opts = dict(kwargs)
+            if approach != "release":
+                # Change the side from which the wrist approaches a thin
+                # wall. Return to the requested clearance for dense fitting.
+                margin, palm, damping = {
+                    "embedded": (0.002, 0.012, 1.125),
+                    "panel": (0.006, 0.024, 1.125),
+                    "thin": (0.010, 0.0, 1.25),
+                }[approach]
+                opts.update(
+                    _seed_clearance=kwargs.get("clearance", 0.002) + margin,
+                    _standoff=palm,
+                    acceleration=kwargs.get("acceleration", 64.0) * damping,
+                )
+            else:
+                # Release only the extra face lock used by adaptive fits.
+                # Source mode already uses the demonstrated hand frame.
+                opts.update(_face_lock=False)
+            work = [(h, obs) for _, h, obs, _ in selected]
+            choices = []
+            for batch in self._schedule(work, mode, size):
+                for j, trial in self._solve_batch(batch, mode, interactions, **opts):
+                    i, _, _, prop = selected[j]
+                    choices.append((i, trial, _prefer_retry(results[i], trial, prop, self.kin.n_base_q)))
+            for (i, trial, _), keep in zip(choices, torch.stack([x[2] for x in choices]).tolist(), strict=True):
+                if keep:
+                    results[i] = trial
 
     @torch.no_grad()
     def retarget_many(self, items, *, batch_size=4, batch_mode="stable", interactions="v4", **kwargs):
@@ -202,6 +306,8 @@ class SurfacePipeline:
         if batch_mode == "mixed" and interactions != "v4":
             raise ValueError("Use interactions='v4' for mixed-geometry batching.")
         results = {}
+        risks = [] if kwargs.get("repair_passes") == 2 else None
         for batch in self._schedule(items, batch_mode, batch_size):
-            results.update(self._solve_batch(batch, batch_mode, interactions, **kwargs))
+            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, **kwargs))
+        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, kwargs)
         return [results[i] for i in range(len(results))]
