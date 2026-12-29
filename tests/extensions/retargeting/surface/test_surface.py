@@ -1151,3 +1151,127 @@ def test_constrain_motion_checks_after_reverting_contacts():
     torch.testing.assert_close(result[1], old[1])
     torch.testing.assert_close(measured[1], depth[1])
     torch.testing.assert_close(result[2, 7:], old[2, 7:])
+
+
+def test_swing_activity_needs_sustained_grip_and_reversals():
+    from eden.extensions.retargeting.surface.swing import _activity
+
+    fps = 30
+    t = torch.arange(120) / fps
+    valid = torch.ones((5, len(t)), dtype=torch.bool)
+    valid[:, -15:] = False
+    x = torch.zeros((*valid.shape, 7))
+    x[..., 3] = 1
+    x[..., 0] = 0.08 * (t * 4 * torch.pi).sin()
+    x[1, :, 0] = t  # A fast reach without reversals.
+    x[2, :, 0] = t.clamp(max=1)  # Stop and hold.
+    x[3, :105, 0] = 0  # Motion only in padding.
+    mass = torch.zeros((*valid.shape, 2))
+    mass[..., 0] = 80
+    mass[0, 44:65, 0] = 0
+    mass[4, :, 1] = 80  # Two hands on the same prop.
+    mass[:, -15:, 1] = 10000
+    side, gain = _activity(x, mass, valid, fps)
+    assert side[0] == 0
+    assert gain[0, 25] > 0.8 and gain[0, 84] > 0.8
+    assert not gain[0, 44:65].any()
+    assert not gain[~valid].any()
+    assert not gain[1:].any()
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_separate_lifts_do_not_trigger_swing(fps):
+    from eden.extensions.retargeting.surface.swing import _activity, _repeated_strokes
+
+    t = torch.arange(6 * fps) / fps
+    x = torch.zeros(2, len(t), 7)
+    x[..., 3] = 1
+    # Two fast lifts, each followed by a return to rest, produce substantial
+    # excess travel but no sustained sequence of strikes.
+    x[..., 2] = sum((0.26 - (t - peak).abs()).clamp_min(0) for peak in (1, 4))
+    x[1, :, 2] = 0.07 * (t * 4 * torch.pi).sin()
+    valid = torch.ones(x.shape[:2], dtype=torch.bool)
+    valid[0, 5 * fps :] = False
+    x[0, 5 * fps :] = x[1, 5 * fps :]
+    mass = x.new_zeros(2, len(t), 2)
+    mass[..., 1] = 120
+    burst = _repeated_strokes(x[..., :3], valid, fps)
+    assert not burst[0].any() and burst[1, 3 * fps]
+    _, gain = _activity(x, mass, valid, fps)
+    assert not gain[0].any() and gain[1, 3 * fps] > 0.9
+
+
+def test_striking_tool_requires_a_narrow_shaft_in_each_orientation():
+    from eden.extensions.retargeting.surface import ObjectField
+    from eden.extensions.retargeting.surface.swing import _striking_tool
+
+    fields = []
+    for axis in range(3):
+        for shape in ("shaft", "pan", "rod"):
+            high = torch.tensor([0.14, 0.09, 0.05])
+            x, y, z = torch.meshgrid(*(torch.linspace(-r, r, 41) for r in high), indexing="ij")
+            grip = torch.maximum(x.abs() - 0.10, y.abs() - 0.01)
+            if shape == "shaft":
+                grip = torch.minimum(grip, torch.maximum((x + 0.085).abs() - 0.015, y.abs() - 0.05))
+            elif shape == "pan":
+                grip = torch.minimum(grip, torch.maximum((x + 0.04).abs() - 0.06, y.abs() - 0.05))
+            sdf = torch.maximum(grip, z.abs() - 0.01).transpose(0, axis)
+            extent = high.clone()
+            extent[0], extent[axis] = high[axis], high[0]
+            fields.append(ObjectField(sdf.expand(4, -1, -1, -1), -extent, extent))
+    assert _striking_tool(fields[0])
+    assert _striking_tool(ObjectField.stack(fields)).tolist() == [True, False, False] * 3
+
+
+def test_swing_preserves_wrist_transform_and_other_joints(kin):
+    from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
+    from eden.extensions.retargeting.surface.rig import mv
+    from eden.extensions.retargeting.surface.swing import transfer
+    from eden.utils.geom import R_to_quat, quat_to_R
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    links = rig.index([rig.names.index(n) for n in ("l_wrist", "r_wrist") if n in rig.names] or [0])
+    local = rig.tensor(np.zeros((len(links), 1, 3)))
+    normals = local.clone()
+    normals[..., 2] = 1
+    solver = SurfaceRetargeter(rig, links, local, normals)
+    q = rig.tensor(poses(kin, 1)).expand(180, -1).contiguous()
+    p, R = rig.fk(q)
+    wrist = links[-1]
+    offset = rig.tensor([0.02, 0, 0.08]).expand(len(q), -1)
+    pos = p[:, wrist] + mv(R[:, wrist], offset)
+    pose = torch.cat((pos, R_to_quat(R[:, wrist])), -1)
+    valid = torch.ones(2, 90, device=q.device, dtype=torch.bool)
+    valid[:, 80:] = False
+    src = pose.reshape(2, 90, 7).clone()
+    t = torch.arange(90, device=q.device) / 30
+    src[..., 1] += 0.065 * (t * 5 * torch.pi).sin()
+    src[:, ::2, 3:] *= -1  # Same motion under a different quaternion lift.
+    weight = q.new_full((2, 90, 1), 90.0)
+    weight[1] = 0
+    anchors = Anchors(rig.index([len(links) - 1]), q.new_zeros(2, 90, 1, 3), weight)
+    half = rig.tensor([0.10, 0.05, 0.01])
+    high = half + 0.04
+    x, y, z = torch.meshgrid(*(rig.tensor(np.linspace(-1, 1, 41)) * r for r in high), indexing="ij")
+    grip = torch.maximum(x.abs() - half[0], y.abs() - 0.01)
+    head = torch.maximum((x + 0.085).abs() - 0.015, y.abs() - half[1])
+    sdf = torch.maximum(torch.minimum(grip, head), z.abs() - half[2])
+    field = ObjectField(sdf.expand(4, -1, -1, -1).contiguous(), -high, high)
+    track = ObjectTrack(src, anchors, fixed=False, field=field)
+    new, obj, depth = transfer(solver, q, pose, track, valid, 30, local, q.new_zeros(valid.shape))
+    if len(links) < 2 or not rig.floating:
+        assert torch.equal(new, q) and torch.equal(obj, pose)
+        return
+
+    assert torch.equal(new[80:], q[80:]) and torch.equal(obj[80:], pose[80:])
+    assert torch.equal(new[:, :7], q[:, :7])
+    unchanged = (rig.moves[wrist] == 0) | (rig.moves[links[0]] != 0)
+    assert torch.equal(new[:, 7:][:, unchanged], q[:, 7:][:, unchanged])
+    assert (new[:, 7:] >= rig.lower).all() and (new[:, 7:] <= rig.upper).all()
+    assert depth.max() <= 0.0021
+    after, rot = rig.fk(new)
+    torch.testing.assert_close(mv(rot[:, wrist].mT, obj[:, :3] - after[:, wrist]), offset, atol=1e-6, rtol=0)
+    torch.testing.assert_close(quat_to_R(obj[:, 3:]), rot[:, wrist], atol=1e-6, rtol=0)
+    target = src[0, 15:65, 1]
+    assert (obj[15:65, 1] - target).norm() < 0.65 * (pose[15:65, 1] - target).norm()
+    assert (new - q).diff(dim=0).abs().max() <= 4.2 / 30 + 1e-6

@@ -731,6 +731,37 @@ initial fit can still increase depth, slip or joint jerk on individual
 clips compared with an earlier solver version. Evaluate the visual mesh
 separately and inspect contact transitions before replay.
 
+#### Repeated strokes with a held tool
+
+The two-pass knot solver keeps the native-rate object track through
+polish. After collision repair it can restore repeated strokes that the
+coarse fit and acceleration penalty attenuated. This pass requires a
+floating rig with Wuji wrist links, a single moving narrow tool, at
+least one second of valid data, a dominant grasp, and no active face
+interaction. In the object-local distance field, the shaft at the
+midpoint must be less than half the transverse width of the head. The solver
+measures activity with a moving average of path length in excess of
+displacement. To distinguish strokes from pickup and return, the
+solver also requires three distinct reversals in one second, each
+with over 2 cm of travel in both adjacent 0.2-second intervals. The
+correction fades in and out inside the grasp.
+
+The arm tracks the difference between the demonstrated and fitted
+oscillations. The solver uses the wrist transform achieved after joint
+limits to carry the object. Finger articulation, the opposite arm, the
+base and the slow reach from the original fit are preserved, subject to
+a small offset of the swinging arm when a stroke would intersect the
+other hand. Added joint speed is capped at 4.2 rad/s. The solver samples
+the moving field again and rejects the entire correction if a frame
+still exceeds the greater of the original sampled depth and 2 mm by
+more than 0.1 mm. This is a kinematic check. It does not model impact
+forces or certify clearance against the environment.
+
+For tool use, compare head travel and the direction of velocity through
+the strikes, excluding pickup and return. Restoring a deliberate
+reversal can increase whole-body jerk. Check finger jerk, contact slip
+and peak joint steps separately.
+
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.
 

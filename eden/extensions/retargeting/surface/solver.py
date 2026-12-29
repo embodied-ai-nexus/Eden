@@ -446,6 +446,7 @@ class SurfaceRetargeter:
         cuda_graphs=False,
         _defer_repair=False,
         _polish_only=False,
+        _source_tracks=None,
         repair_passes=1,
     ):
         """Solve [clips,frames] together. Initial is [B,T,Q], masks are nonempty valid prefixes.
@@ -686,6 +687,13 @@ class SurfaceRetargeter:
             q, checked_depth, repaired = recover(
                 self, q, objects, poses, valid, repair_filter, guards, sparse=_polish_only, passes=repair_passes
             )
+            if _source_tracks is not None and len(free) == 1 and repair_passes == 2:
+                from eden.extensions.retargeting.surface.swing import transfer
+
+                key = free[0]
+                q, poses[key], checked_depth = transfer(
+                    self, q, poses[key], _source_tracks[key], valid, fps, guards, checked_depth, graphs.get(key)
+                )
         if _defer_repair:
             return (
                 q.view(B, T, -1),

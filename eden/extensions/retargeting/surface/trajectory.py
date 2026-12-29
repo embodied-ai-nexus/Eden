@@ -130,6 +130,7 @@ class TrajectoryGrid:
             graphs=graphs,
             pairs=pairs,
             _polish_only=True,
+            _source_tracks=tracks,
             **refine,
             **config,
         )
