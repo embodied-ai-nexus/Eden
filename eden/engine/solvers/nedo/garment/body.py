@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c. See garment/LICENSE.
+# Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c.
 """Quadrants BVH refit and sign-cached closest-plane queries for recorded triangle bodies."""
 
 import numpy as np

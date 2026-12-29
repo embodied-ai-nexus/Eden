@@ -37,6 +37,12 @@ def _read(path):
             any(k not in data or not data[k].ndim for k in keys) or len({len(data[k]) for k in keys}) != 1
         ):
             raise ValueError(f"{path} needs equally many rows for {keys}.")
+    if "stitch_ratio" in data:
+        # Normalize each archive before joining flat and column-shaped seam arrays.
+        ratios = data["stitch_ratio"]
+        if ratios.shape not in ((len(ratios),), (len(ratios), 1)):
+            raise ValueError(f"{path} needs one stitch_ratio per stitch_indices row.")
+        data["stitch_ratio"] = ratios.reshape(-1)
     for key in ("triangles", "stitch_indices", "cloth_vertex_ids"):
         if key in data:
             ids = _indices(data, key, n)

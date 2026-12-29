@@ -8,7 +8,7 @@ optimizer (NeDO deformable) for cloth and tetrahedral solids, coupled one way to
 
 **Provenance.** The core Quadrants solver is written anew against newton-neural PR 8 and Newton 1.8.0. The optional
 CUDA garment acceleration under :mod:`eden.engine.solvers.nedo.garment` adapts operators from ``zhojyu/nedo`` at
-``7fdfb8c`` (Apache-2.0; see ``garment/LICENSE``). The hosting follows the MochiSolver's
+``7fdfb8c`` (Apache-2.0, see the repository root ``LICENSE``). The hosting follows the MochiSolver's
 (:mod:`eden.engine.solvers.mochi.hosting`), with one difference: the NeDO solver shares the scene with Genesis'
 RigidSolver and sits ahead of it in the simulator's solvers (see :mod:`.hosting`).
 

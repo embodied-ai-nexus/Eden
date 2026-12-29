@@ -57,10 +57,10 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     def tensor(value, dtype=torch.float32):
         return torch.as_tensor(np.array(value, copy=True), dtype=dtype, device=device)
 
+    seams, ratios, stitch_stiffness = validated_stitches(garment, len(start_positions), plan)
     checkpoint = load_standalone_checkpoint(options.checkpoint)
     network = LearnedOptimizer(initial_scale=checkpoint.settings["initial_scale"]).to(device).eval()
     network.load_state_dict(checkpoint.state)
-    seams, ratios = validated_stitches(garment, len(start_positions))
     stitches, ratios = tensor(seams, torch.long), tensor(ratios)
     model = ModelBuilder(
         tensor(model_data.particle_q), tensor(model_data.tri_indices, torch.long), stitches=(stitches, ratios)
@@ -84,9 +84,7 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
         if stiffness:
             ids, links, bary, offset = validated_attachments(garment, len(start), len(control.body_current))
             attachments = (tensor(links, torch.long), tensor(bary), tensor(offset))
-        solver.stitch = StitchEnergy(
-            stitches, ratios, plan.get("stitch_stiffness", 0.0), tensor(ids, torch.long), stiffness
-        )
+        solver.stitch = StitchEnergy(stitches, ratios, stitch_stiffness, tensor(ids, torch.long), stiffness)
     owner = None
     if coupled:
         owner = DeformableBody(

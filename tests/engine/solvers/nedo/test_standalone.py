@@ -101,16 +101,19 @@ def test_seam_balance_and_attachment_frame():
         "barycentric": np.array([[0.25, 0.25, 0.5]]),
         "local_offset": np.array([[0.2, 0.1, 0.3]]),
     }
-    _, ratios = validated_stitches(data | {"stitch_ratio": [[0.25]]}, 4)
+    plan = {"stitch_stiffness": 2.0, "attachment_stiffness": 1.0}
+    with pytest.raises(ValueError, match="stitch_stiffness"):
+        validated_stitches(data, 4, {})
+    _, ratios, _ = validated_stitches(data | {"stitch_ratio": [[0.25]]}, 4, plan)
     np.testing.assert_array_equal(ratios, data["stitch_ratio"])
     with pytest.raises(ValueError, match="stitch_ratio"):
-        validated_stitches(data | {"stitch_ratio": [[1.1]]}, 4)
+        validated_stitches(data | {"stitch_ratio": [[1.1]]}, 4, plan)
     with pytest.raises(ValueError, match="body_vertex_ids"):
         validated_attachments(data | {"body_vertex_ids": [[0, 1, -1]]}, 4, 3)
     with pytest.raises(ValueError, match="triangle"):
         validated_attachments(data | {"local_offset": [[0, 0]]}, 4, 3)
 
-    constraints = GarmentConstraints(data, 4, 3, {"stitch_stiffness": 2.0, "attachment_stiffness": 1.0})
+    constraints = GarmentConstraints(data, 4, 3, plan)
     pos = vectors(np.array([[1, 0, 0], [0, 0, 0], [0, 2, 0], [0, 0, 0]])[:, None])
     body = vectors(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])[:, None])
     out = vectors(np.zeros((4, 1, 3)))
@@ -761,10 +764,12 @@ def test_garment_selection_keeps_sewn_panels_together(tmp_path):
             triangles=[[0, 1, 2], [3, 4, 5]],
             component_id=[2, 2, 2, 7, 7, 7],
             stitch_indices=[[1, 4, 5]],
-            stitch_ratio=[0.5],
+            stitch_ratio=[0.5] if name == "a" else [[0.25]],
         )
     files = ["a.npz", "b.npz"]
-    np.testing.assert_array_equal(load_garments(tmp_path, files)["stitch_indices"], [[1, 4, 5], [7, 10, 11]])
+    combined = load_garments(tmp_path, files)
+    np.testing.assert_array_equal(combined["stitch_ratio"], [0.5, 0.25])
+    np.testing.assert_array_equal(combined["stitch_indices"], [[1, 4, 5], [7, 10, 11]])
     with pytest.raises(ValueError, match="cuts a seam"):
         load_garments(tmp_path, files, [0, 1, 2])
     np.testing.assert_array_equal(load_garments(tmp_path, files, [2, 3])["stitch_indices"], [[1, 4, 5]])

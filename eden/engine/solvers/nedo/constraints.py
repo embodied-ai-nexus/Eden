@@ -136,14 +136,17 @@ def _triangle_ids(data, key, limit):
     return ids.astype(np.int32, copy=False)
 
 
-def validated_stitches(data, n):
+def validated_stitches(data, n, plan):
     if not len(data.get("stitch_indices", ())):
-        return np.empty((0, 3), dtype=np.int32), np.empty(0, dtype=np.float32)
+        return np.empty((0, 3), dtype=np.int32), np.empty(0, dtype=np.float32), 0.0
     seams = _triangle_ids(data, "stitch_indices", n)
     ratios = np.asarray(data["stitch_ratio"]).reshape(-1)
     if len(seams) != len(ratios) or not ((ratios >= 0) & (ratios <= 1)).all():
         raise ValueError("Expected a stitch_ratio in [0, 1] for every stitch_indices row.")
-    return seams, ratios
+    stiffness = plan.get("stitch_stiffness")
+    if type(stiffness) not in (int, float) or not np.isfinite(stiffness) or stiffness < 0:
+        raise ValueError("Set stitch_stiffness to a finite nonnegative number for garments with seams.")
+    return seams, ratios, float(stiffness)
 
 
 def validated_attachments(data, n, body_count):
@@ -172,7 +175,7 @@ class GarmentConstraints:
             return tensor(vertices, qd.i32), tensor(ptr, qd.i32), np.argsort(row, kind="stable")
 
         self.seam = self.attachment = None
-        self.seams, self.ratios = validated_stitches(data, n)
+        self.seams, self.ratios, stiffness = validated_stitches(data, n, plan)
         if len(self.seams):
             vertices, ptr, order = csr(self.seams.ravel())
             self.seam = (
@@ -181,7 +184,7 @@ class GarmentConstraints:
                 tensor(order, qd.i32),
                 tensor(self.seams, qd.i32),
                 tensor(self.ratios),
-                float(plan["stitch_stiffness"]),
+                stiffness,
             )
         if plan.get("attachment_stiffness", 0):
             cloth, links, bary, offset = validated_attachments(data, n, body_count)
