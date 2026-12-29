@@ -1,4 +1,15 @@
-"""Run the example plans from https://github.com/zhojyu/nedo (7fdfb8c) on Eden."""
+"""Run a NeDO simulation from a standalone YAML plan and export its trajectory.
+
+---
+tier: recipe
+capabilities: [solver.nedo]
+hardware: cpu
+run: uv run python examples/recipes/nedo/standalone.py --config ../nedo/examples/configs/beam-stiffness-ratio.yaml --weights ../nedo/checkpoints/2026-12-05.pt -o outputs/beam -s 1
+---
+
+Use the plans and weights from https://github.com/zhojyu/nedo at 7fdfb8c.
+See docs/guides/nedo.md for asset setup and CUDA garment examples.
+"""
 
 import argparse
 import json
@@ -28,11 +39,18 @@ from eden.engine.solvers.nedo import (
     SolidMesh,
     create_nedo_scene,
 )
-from eden.engine.solvers.nedo.garments import load_garments
-from eden.engine.solvers.nedo.metrics import measure
 from eden.engine.solvers.nedo.model import bending_edges
 from eden.engine.solvers.nedo.motion import MotionStepper
 from eden.engine.solvers.nedo.solver import NedoErrorCode
+
+if __package__:
+    from examples.recipes.nedo._cuda import run as run_cuda
+    from examples.recipes.nedo._garments import load_garments
+    from examples.recipes.nedo._metrics import measure
+else:
+    from _cuda import run as run_cuda
+    from _garments import load_garments
+    from _metrics import measure
 
 
 def _reuse_contacts(plan):
@@ -596,16 +614,15 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
             or cfg.get("ee_buffer_size") is not None
         ):
             raise ValueError("warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse.")
+        simulation, inverse = _morton_order(example)
         try:
-            from eden.engine.solvers.nedo.garment.motion import run
+            scene, _, motion = simulation.build(weights, **overrides)
         except ModuleNotFoundError as exc:
             if exc.name is None or exc.name.split(".")[0] not in ("cuda", "triton"):
                 raise
             raise ImportError("Install the nedo-warp extra and Triton or disable --warp-contacts.") from exc
-        simulation, inverse = _morton_order(example)
-        scene, _, motion = simulation.build(weights, **overrides)
         try:
-            positions, bodies, result = run(scene, motion, example, inverse, weights, output, count, saved)
+            positions, bodies, result = run_cuda(scene, motion, example, inverse, weights, output, count, saved)
             return _save_rollout(
                 output, example, saved, positions, bodies, example.mesh.faces, example.body_faces, result
             )
@@ -771,10 +788,17 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("config", "weights", "output"):
-        parser.add_argument("--" + key, type=Path, required=True)
-    parser.add_argument("--assets", type=Path)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", type=Path, required=True, help="Standalone NeDO YAML plan.")
+    parser.add_argument("--weights", type=Path, required=True, help="Released NeDO checkpoint.")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        required=True,
+        help="Directory for the trajectory, plan and metrics.",
+    )
+    parser.add_argument("--assets", type=Path, help="Root of the extracted nedo-examples assets.")
     parser.add_argument(
         "--component-ids",
         type=int,
@@ -795,19 +819,25 @@ def main():
     parser.add_argument(
         "--warp-contacts", action=argparse.BooleanOptionalAction, help="Use the optional NeDO CUDA garment backend."
     )
-    parser.add_argument("--steps", type=int)
-    parser.add_argument("--network-backend", choices=("quadrants", "triton"))
-    parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
+    parser.add_argument("-s", "--steps", type=int, help="Steps to export (default: the entire plan).")
+    parser.add_argument("--network-backend", choices=("quadrants", "triton"), help="Backend for the learned optimizer.")
+    parser.add_argument(
+        "--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto", help="Network arithmetic precision."
+    )
     parser.add_argument(
         "--morton", action="store_true", help="Spatially order unpinned meshes while preserving exported vertex order."
     )
-    parser.add_argument("--deformable-body", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--body-target-stiffness", type=float)
-    parser.add_argument("--body-membrane-stiffness", type=float)
-    parser.add_argument("--body-regularization", choices=("membrane", "laplacian", "none"))
-    parser.add_argument("--body-query-radius-scale", type=float)
-    parser.add_argument("--collision-backend", choices=("grid", "counting"))
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument(
+        "--deformable-body", action=argparse.BooleanOptionalAction, help="Override the plan’s deformable body setting."
+    )
+    parser.add_argument("--body-target-stiffness", type=float, help="Body target spring stiffness.")
+    parser.add_argument("--body-membrane-stiffness", type=float, help="Body surface regularization stiffness.")
+    parser.add_argument(
+        "--body-regularization", choices=("membrane", "laplacian", "none"), help="Body surface regularization model."
+    )
+    parser.add_argument("--body-query-radius-scale", type=float, help="Multiplier for the joint contact query radius.")
+    parser.add_argument("--collision-backend", choices=("grid", "counting"), help="Broad-phase contact search.")
+    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu", help="Simulation device (default: cpu).")
     args = parser.parse_args()
     eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
     try:
@@ -833,7 +863,7 @@ def main():
             example,
             args.weights,
             args.output,
-            args.steps,
+            min(example.steps if args.steps is None else args.steps, 1) if eden.is_smoke() else args.steps,
             warp_contacts=warp_contacts,
             morton=args.morton,
             network_backend=args.network_backend or ("triton" if warp_contacts else "quadrants"),

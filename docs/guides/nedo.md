@@ -4,12 +4,12 @@ The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://gith
 
 ## Run one scene
 
-Use the Eden environment. Keep the standalone checkout for its config files, weights and optional renderer. Unpack the [example assets](https://github.com/zhojyu/nedo/tree/7fdfb8c#readme) next to that checkout or pass the extracted directory via `--assets`. The procedural beams and sphere need no asset download.
+Run the NeDO recipe in `examples/recipes/nedo/standalone.py` from an Eden source checkout. Keep the standalone checkout for its config files, weights and optional renderer. Unpack the [example assets](https://github.com/zhojyu/nedo/tree/7fdfb8c#readme) next to that checkout or pass the extracted directory via `--assets`. The procedural beams and sphere need no asset download.
 
 From the Eden repository root, with both checkouts side by side, run
 
 ```bash
-uv run python -m eden.engine.solvers.nedo.standalone \
+uv run python -m examples.recipes.nedo.standalone \
     --config ../nedo/examples/configs/beam-stiffness-ratio.yaml \
     --weights ../nedo/checkpoints/2026-12-05.pt \
     --output outputs/beam --backend cpu
@@ -26,12 +26,12 @@ The initial port in [Eden PR #82](https://github.com/embodied-ai-nexus/Eden/pull
 With the released assets and the standalone checkout described above, run the full stair climb or the first two seconds of basketball from the Eden repository root.
 
 ```bash
-uv run python -m eden.engine.solvers.nedo.standalone \
+uv run python -m examples.recipes.nedo.standalone \
     --config ../nedo/examples/configs/two-layers.yaml --assets ../nedo-examples \
     --weights ../nedo/checkpoints/2026-12-05.pt --output outputs/two-layers \
     --backend cuda --network-backend triton --precision fp16
 
-uv run python -m eden.engine.solvers.nedo.standalone \
+uv run python -m examples.recipes.nedo.standalone \
     --config ../nedo/examples/configs/basketball.yaml --assets ../nedo-examples \
     --weights ../nedo/checkpoints/2026-12-05.pt --output outputs/basketball \
     --backend cuda --network-backend triton --precision fp16 --steps 600
@@ -55,7 +55,7 @@ The comparison reports world-space RMS in millimeters for each component over al
 After initializing Eden, use
 
 ```python
-from eden.engine.solvers.nedo.standalone import load_example, rollout
+from examples.recipes.nedo.standalone import load_example, rollout
 
 example = load_example("../nedo/examples/configs/kick.yaml", assets="../nedo-examples")
 rollout(example, "../nedo/checkpoints/2026-12-05.pt", "outputs/kick", steps=1)
@@ -112,7 +112,7 @@ The garment model and its fused Triton evaluator live in `eden/engine/solvers/ne
 ```python
 import eden
 import genesis as gs
-from eden.engine.solvers.nedo.standalone import load_example
+from examples.recipes.nedo.standalone import load_example
 
 eden.init(backend=gs.cuda)
 example = load_example("data/examples/configs/basketball.yaml")
@@ -138,7 +138,7 @@ For headless recording, the CLI stages the animation and batches error checks at
 
 ```bash
 for scene in two-layers basketball; do
-    uv run --extra nedo-warp python -m eden.engine.solvers.nedo.standalone \
+    uv run --extra nedo-warp python -m examples.recipes.nedo.standalone \
         --config "data/examples/configs/$scene.yaml" \
         --weights data/checkpoints/2026-12-05.pt \
         --output "outputs/$scene-warp" --backend cuda --warp-contacts

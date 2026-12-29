@@ -27,7 +27,7 @@ from eden.engine.solvers.nedo.constraints import GarmentConstraints, validated_a
 from eden.engine.solvers.nedo.model import build_model
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
 from eden.engine.solvers.nedo.solver import NedoErrorCode
-from eden.engine.solvers.nedo.standalone import (
+from examples.recipes.nedo.standalone import (
     Example,
     _align,
     _contact_capacities,
@@ -755,7 +755,7 @@ def test_outfit_shared_body_and_panel_selection(recorded, weights, tmp_path):
 
 
 def test_garment_selection_keeps_sewn_panels_together(tmp_path):
-    from eden.engine.solvers.nedo.garments import load_garments
+    from examples.recipes.nedo._garments import load_garments
 
     for name in ("a", "b"):
         np.savez(

@@ -14,7 +14,7 @@ uv run --extra nedo-warp pytest -q "$V/test_warp_dat.py" "$V/validation/test_qd_
 for name in two-layers basketball; do
     args=(--config "data/examples/configs/$name.yaml" --weights data/checkpoints/2026-12-05.pt)
     uv run --extra nedo-warp python -m tests.engine.solvers.nedo.validation.check_warp_scene "${args[@]}"
-    uv run --extra nedo-warp python -m eden.engine.solvers.nedo.standalone "${args[@]}" \
+    uv run --extra nedo-warp python -m examples.recipes.nedo.standalone "${args[@]}" \
         --backend cuda --warp-contacts --predictor-stretch 1.5 --steps 1200 --output "$OUT/$name"
 done
 ```

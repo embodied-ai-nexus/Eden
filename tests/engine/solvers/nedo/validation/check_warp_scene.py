@@ -8,7 +8,7 @@ import genesis as gs  # isort: skip
 import torch
 
 from eden.engine.solvers.nedo.deformable_body import DeformableBodyConfig, body_config
-from eden.engine.solvers.nedo.standalone import load_example
+from examples.recipes.nedo.standalone import load_example
 
 
 def check_scene(config, weights, assets=None):
