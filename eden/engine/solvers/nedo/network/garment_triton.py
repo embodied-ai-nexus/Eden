@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted for Eden garment inference from zhojyu/nedo 7fdfb8c.
-"""Fused 4-stage Triton inference pipeline for LearnedOptimizer(width=96, depth=1).
+"""Fused 4-stage Triton inference pipeline for the width-96 garment network.
 
 Pipeline per solver iteration (batch size 1):
 1. fused_reduce: mask pinned gradients and compute partial peak/square statistics for free-vertex RMS.
@@ -15,47 +15,22 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from eden.engine.solvers.nedo.network.common import LAYER_NORM_EPS
 from eden.engine.solvers.nedo.network.garment import History
+from eden.engine.solvers.nedo.network.triton import _layer_norm_free, _linear, _mlp, _normalize, _weights
 
 WIDTH = 96
+BLOCK = 64
+FINISH_ROWS = 1024
 TINY = tl.constexpr(1.1754943508222875e-38)
-INV_SQRT2 = tl.constexpr(0.7071067811865476)
 POOL_SCALE = tl.constexpr(4294967296.0)  # 2**32 fixed-point for deterministic atomic_add
 MIN_LOG_SCALE = tl.constexpr(-20.0)
 
 
 @triton.jit
-def _weights(W, k0, n0, OUT: tl.constexpr, K: tl.constexpr, N: tl.constexpr):
-    k = k0 + tl.arange(0, K)
-    n = n0 + tl.arange(0, N)
-    return tl.load(W + k[:, None] * OUT + n[None, :])
-
-
-@triton.jit
-def _linear(xa, xb, W, B, n0, OUT: tl.constexpr, N: tl.constexpr):
-    acc = tl.dot(xa, _weights(W, 0, n0, OUT, 64, N), out_dtype=tl.float32)
-    acc = tl.dot(xb, _weights(W, 64, n0, OUT, 32, N), acc, out_dtype=tl.float32)
-    return acc + tl.load(B + n0 + tl.arange(0, N))[None, :]
-
-
-@triton.jit
-def _normalize(a, b, EPS: tl.constexpr):
-    mean = (tl.sum(a, 1) + tl.sum(b, 1)) * (1.0 / 96.0)
-    a = a - mean[:, None]
-    b = b - mean[:, None]
-    variance = (tl.sum(a * a, 1) + tl.sum(b * b, 1)) * (1.0 / 96.0)
-    scale = 1.0 / tl.sqrt(variance + EPS)
-    return a * scale[:, None], b * scale[:, None]
-
-
-@triton.jit
 def _silu(x):
+    # Preserve the released garment model’s multiply-by-reciprocal rounding.
     return x * tl.sigmoid(x)
-
-
-@triton.jit
-def _gelu(x):
-    return 0.5 * x * (1.0 + libdevice.erf(x * INV_SQRT2))
 
 
 @triton.jit
@@ -124,19 +99,17 @@ def fused_encode(
     dtype = W1.dtype.element_ty
     f = (10.0 * libdevice.tanh(x * 0.1)).to(dtype)
 
-    w = _weights(W1, 0, 0, 96, 16, 64)
+    w = _weights(W1, 0, 16, 0, 64, 96)
     xa = _silu(tl.dot(f, w, out_dtype=tl.float32) + tl.load(B1 + tl.arange(0, 64))[None, :]).to(dtype)
-    w = _weights(W1, 0, 64, 96, 16, 32)
+    w = _weights(W1, 0, 16, 64, 32, 96)
     xb = _silu(tl.dot(f, w, out_dtype=tl.float32) + tl.load(B1 + 64 + tl.arange(0, 32))[None, :]).to(dtype)
-    ha = _linear(xa, xb, W2, B2, 0, 96, 64)
-    hb = _linear(xa, xb, W2, B2, 64, 96, 32)
+    ha = _linear(xa, xb, W2, B2, 0, 96, 64, "fp16")
+    hb = _linear(xa, xb, W2, B2, 64, 96, 32, "fp16")
     ca = tl.arange(0, 64)
     cb = 64 + tl.arange(0, 32)
     tl.store(H0 + rows[:, None] * 96 + ca[None, :], ha.to(H0.dtype.element_ty))
     tl.store(H0 + rows[:, None] * 96 + cb[None, :], hb.to(H0.dtype.element_ty))
-    ha, hb = _normalize(ha, hb, EPS)
-    ha = ha * tl.load(GAMMA + ca)[None, :] + tl.load(BETA + ca)[None, :]
-    hb = hb * tl.load(GAMMA + cb)[None, :] + tl.load(BETA + cb)[None, :]
+    ha, hb = _layer_norm_free(ha, hb, GAMMA, BETA, ca, cb, 96, EPS)
     tl.store(V + rows[:, None] * 96 + ca[None, :], ha.to(V.dtype.element_ty))
     tl.store(V + rows[:, None] * 96 + cb[None, :], hb.to(V.dtype.element_ty))
 
@@ -185,30 +158,23 @@ def fused_update(
     rb = tl.load(H0 + rows[:, None] * 96 + cb[None, :]).to(tl.float32)
     pa = ma.to(dtype)
     pb = mb.to(dtype)
-    ra += _linear(pa, pb, P, BP, 0, 96, 64)
-    rb += _linear(pa, pb, P, BP, 64, 96, 32)
-    xa, xb = _normalize(ra, rb, EPS)
-    xa = xa.to(dtype)
-    xb = xb.to(dtype)
-
-    ha = tl.zeros((BM, 64), tl.float32)
-    hb = tl.zeros((BM, 32), tl.float32)
-    for chunk in range(6):
-        t = _gelu(_linear(xa, xb, W3, B3, chunk * 64, 384, 64)).to(dtype)
-        ha = tl.dot(t, _weights(W4, chunk * 64, 0, 96, 64, 64), ha, out_dtype=tl.float32)
-        hb = tl.dot(t, _weights(W4, chunk * 64, 64, 96, 64, 32), hb, out_dtype=tl.float32)
+    ra += _linear(pa, pb, P, BP, 0, 96, 64, "fp16")
+    rb += _linear(pa, pb, P, BP, 64, 96, 32, "fp16")
+    xa, xb = _normalize(ra, rb, 96, EPS)
+    ha, hb = _mlp(xa.to(dtype), xb.to(dtype), W3, B3, W4, 64, "fp16")
     ha += tl.load(B4 + ca)[None, :] + ra
     hb += tl.load(B4 + cb)[None, :] + rb
 
-    ha, hb = _normalize(ha, hb, EPS)
+    ha, hb = _normalize(ha, hb, 96, EPS)
     keep = (rows < N)[:, None]
-    tl.atomic_add(POOL + ca, (tl.sum(tl.where(keep, ha, 0.0), 0) * POOL_SCALE).to(tl.int64))
-    tl.atomic_add(POOL + cb, (tl.sum(tl.where(keep, hb, 0.0), 0) * POOL_SCALE).to(tl.int64))
+    # Only the following kernel reads the pool. The launch boundary orders those reads.
+    tl.atomic_add(POOL + ca, (tl.sum(tl.where(keep, ha, 0.0), 0) * POOL_SCALE).to(tl.int64), sem="relaxed")
+    tl.atomic_add(POOL + cb, (tl.sum(tl.where(keep, hb, 0.0), 0) * POOL_SCALE).to(tl.int64), sem="relaxed")
     xa = ha.to(dtype)
     xb = hb.to(dtype)
-    ua = _silu(_linear(xa, xb, D1, BD1, 0, 96, 64)).to(dtype)
-    ub = _silu(_linear(xa, xb, D1, BD1, 64, 96, 32)).to(dtype)
-    direction = libdevice.tanh(_linear(ua, ub, D2, BD2, 0, 16, 16))
+    ua = _silu(_linear(xa, xb, D1, BD1, 0, 96, 64, "fp16")).to(dtype)
+    ub = _silu(_linear(xa, xb, D1, BD1, 64, 96, 32, "fp16")).to(dtype)
+    direction = libdevice.tanh(_linear(ua, ub, D2, BD2, 0, 16, 16, "fp16"))
     dcol = tl.arange(0, 16)
     tl.store(DIRECTION + rows[:, None] * 4 + dcol[None, :], direction, mask=(dcol < 4)[None, :])
 
@@ -230,69 +196,16 @@ def fused_finish(POOL, DIRECTION, LS, S1, BS1, S2, BS2, UPDATE, LS_NEW, N, ROWS:
     tl.store(UPDATE + rows[:, None] * 3 + col[None, :], tl.exp(log_scale)[None, :] * direction, mask)
 
 
-def _pack_weight(linear, device, *, columns=None, rows=None, scale=None, out_dtype=torch.float16):
-    w = linear.weight.detach().double().T
-    if scale is not None:
-        w = scale.detach().double()[:, None] * w
-    out = torch.zeros(rows or w.shape[0], columns or w.shape[1], dtype=torch.float64, device=device)
-    out[: w.shape[0], : w.shape[1]] = w
-    return out.to(out_dtype).contiguous()
-
-
-def _pack_bias(linear, device, *, size=None, norm=None):
-    b = linear.bias.detach().double()
-    if norm is not None:
-        b = b + norm.bias.detach().double() @ linear.weight.detach().double().T
-    out = torch.zeros(size or len(b), dtype=torch.float64, device=device)
-    out[: len(b)] = b
-    return out.float()
-
-
 class FusedOptimizer:
-    """Fused FP16 Triton inference kernel for LearnedOptimizer(width=96, depth=1)."""
+    """Fused FP16 Triton inference kernel for the width-96 garment network."""
 
-    def __init__(self, network, graph):
+    def __init__(self, weights, graph):
         vertices = graph.row_ptr.numel() - 1
         device = graph.row_ptr.device
-        if network.width != WIDTH or network.depth != 1:
-            raise ValueError("fused inference requires width=96 and depth=1")
-        block, warps = (32, 2) if vertices < 12000 else (64, 4)
         self.vertices = vertices
-        self.block = block
-        self.warps = warps
-        padded = triton.cdiv(vertices, block) * block
+        padded = triton.cdiv(vertices, BLOCK) * BLOCK
 
-        encoder = network.input_encoder
-        block0 = network.blocks[0]
-        mlp = block0.mlp
-        direction = network.direction_head
-        scale = network.scale_head
-        norm1 = block0.norm1
-        norm2 = block0.norm2
-        out_norm = network.output_norm
-
-        self.eps = norm1.eps
-        self.w1 = _pack_weight(encoder[0], device, rows=16)
-        self.b1 = _pack_bias(encoder[0], device)
-        self.w2 = _pack_weight(encoder[2], device)
-        self.b2 = _pack_bias(encoder[2], device)
-        self.gamma = norm1.weight.detach().float().clone()
-        self.beta = norm1.bias.detach().float().clone()
-        self.p = _pack_weight(block0.projection, device)
-        self.bp = _pack_bias(block0.projection, device)
-        self.w3 = _pack_weight(mlp[0], device, scale=norm2.weight)
-        self.b3 = _pack_bias(mlp[0], device, norm=norm2)
-        self.w4 = _pack_weight(mlp[2], device)
-        self.b4 = _pack_bias(mlp[2], device)
-        self.d1 = _pack_weight(direction[0], device, scale=out_norm.weight)
-        self.bd1 = _pack_bias(direction[0], device, norm=out_norm)
-        self.d2 = _pack_weight(direction[2], device, columns=16)
-        self.bd2 = _pack_bias(direction[2], device, size=16)
-        self.s1 = _pack_weight(scale[0], device, columns=128, rows=128, scale=out_norm.weight, out_dtype=torch.float32)
-        self.bs1 = _pack_bias(scale[0], device, size=128, norm=out_norm)
-        self.s2 = _pack_weight(scale[2], device, columns=4, rows=128, out_dtype=torch.float32)
-        self.bs2 = _pack_bias(scale[2], device, size=4)
-
+        self.weights = weights
         self.padded = padded
         counts = graph.row_ptr[1:] - graph.row_ptr[:-1]
         degree = max(int(counts.max()), 1)
@@ -303,7 +216,7 @@ class FusedOptimizer:
         self.neighbors[slots, rows] = graph.neighbors.to(torch.int32)
         padded_counts = torch.zeros(padded, dtype=torch.int32, device=device)
         padded_counts[:vertices] = counts.to(torch.int32)
-        self.block_degree = padded_counts.view(-1, block).amax(dim=1).clamp_min(1).contiguous()
+        self.block_degree = padded_counts.view(-1, BLOCK).amax(dim=1).clamp_min(1).contiguous()
         self.inverse_degree = torch.ones(padded, device=device)
         self.inverse_degree[:vertices] = 1 / counts.clamp_min(1)
 
@@ -320,6 +233,7 @@ class FusedOptimizer:
     def __call__(self, *, gradient, history, pinned):
         if gradient.shape[0] != 1:
             raise ValueError(f"fused inference requires batch size 1, got {gradient.shape[0]}")
+        w = self.weights
         n = self.vertices
         raw = torch.empty_like(gradient)
         update = torch.empty_like(gradient)
@@ -328,66 +242,66 @@ class FusedOptimizer:
         fused_reduce[(self.parts,)](
             gradient, pinned_u8, raw, self.stat, self.pool, n, self.parts_padded, self.stat_rows, num_warps=4
         )
-        fused_encode[(triton.cdiv(n, self.block),)](
+        fused_encode[(triton.cdiv(n, BLOCK),)](
             raw,
             history.last_gradient,
             history.last_update,
             history.log_scale,
             pinned_u8,
             self.stat,
-            self.w1,
-            self.b1,
-            self.w2,
-            self.b2,
-            self.gamma,
-            self.beta,
+            w["enc1_wt"],
+            w["enc1_b"],
+            w["enc2_wt"],
+            w["enc2_b"],
+            w["norm1_g"],
+            w["norm1_b"],
             self.h0,
             self.v,
             n,
             self.parts,
             self.parts_padded,
-            self.block,
-            self.eps,
-            num_warps=self.warps,
+            BLOCK,
+            LAYER_NORM_EPS,
+            num_warps=4,
             num_stages=1,
         )
-        fused_update[(triton.cdiv(n, self.block),)](
+        fused_update[(triton.cdiv(n, BLOCK),)](
             self.v,
             self.neighbors,
             self.block_degree,
             self.inverse_degree,
             self.h0,
-            self.p,
-            self.bp,
-            self.w3,
-            self.b3,
-            self.w4,
-            self.b4,
-            self.d1,
-            self.bd1,
-            self.d2,
-            self.bd2,
+            w["proj_wt"],
+            w["proj_b"],
+            w["mlp1_wt"],
+            w["mlp1_b"],
+            w["mlp2_wt"],
+            w["mlp2_b"],
+            w["dir1_wt"],
+            w["dir1_b"],
+            w["dir2_wt"],
+            w["dir2_b"],
             self.pool,
             self.direction,
             n,
             self.padded,
-            self.block,
-            self.eps,
-            num_warps=self.warps,
-            num_stages=1,
+            BLOCK,
+            LAYER_NORM_EPS,
+            num_warps=4,
+            num_stages=3,
         )
-        fused_finish[(triton.cdiv(n, 512),)](
+        fused_finish[(triton.cdiv(n, FINISH_ROWS),)](
             self.pool,
             self.direction,
             history.log_scale,
-            self.s1,
-            self.bs1,
-            self.s2,
-            self.bs2,
+            w["sc1_wt"],
+            w["sc1_b"],
+            w["sc2_wt"],
+            w["sc2_b"],
             update,
             log_scale,
             n,
-            512,
+            FINISH_ROWS,
             num_warps=4,
         )
         return update, History(raw, update, log_scale)

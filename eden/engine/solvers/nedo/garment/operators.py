@@ -11,6 +11,7 @@ from eden.engine.solvers.nedo.garment.energy import Energy
 from eden.engine.solvers.nedo.garment.state import ContactSnapshot
 from eden.engine.solvers.nedo.network.garment import MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
+from eden.engine.solvers.nedo.network.triton import pack_weights
 
 _INIT_MODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
 
@@ -18,14 +19,15 @@ _INIT_MODES = {"inertial": 0, "adaptive": 1, "gravity": 2}
 class ClothOperators:
     """Immutable mesh operators and scratch storage for an Eden motion stepper."""
 
-    def __init__(self, model, network, body_faces, config):
-        self.model, self.network, self.config = model, network, config
+    def __init__(self, model, checkpoint, body_faces, config):
+        self.model, self.config = model, config
         self.energy = Energy(model, config)
         self.stitch = None
         self.detector = Detector(model, config)
         self.body_query = GarmentBodyQuery(body_faces)
         self.graph = MeshGraph.build(model.edges, len(model.rest))
-        self.fused = FusedOptimizer(network, self.graph)
+        weights = pack_weights(checkpoint, model.rest.device, "fp16", garment=True)
+        self.fused = FusedOptimizer(weights, self.graph)
         self.dat = DATWorkspace(model, query_radius=config.query_radius, gamma=config.dat_gamma)
         self.max_log_scale = math.log(0.5 * self.dat.gamma * self.dat.query_radius)
 

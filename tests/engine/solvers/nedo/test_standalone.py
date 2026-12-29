@@ -61,6 +61,37 @@ def weights(tmp_path):
     return path
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="The fused garment optimizer runs on CUDA.")
+def test_garment_optimizer_uses_bound_graph(weights):
+    pytest.importorskip("triton")
+    from eden.engine.solvers.nedo.network.garment import History, MeshGraph
+    from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
+    from eden.engine.solvers.nedo.network.triton import pack_weights
+
+    checkpoint = load_standalone_checkpoint(weights)
+    edges = torch.tensor([[0, 1], [1, 2]])
+    graph = MeshGraph.build(edges.cuda(), 3)
+    packed = pack_weights(checkpoint, "cuda", "fp16", garment=True)
+    state = checkpoint.state
+    folded = state["blocks.0.mlp.0.weight"].double() * state["blocks.0.norm2.weight"].double()
+    torch.testing.assert_close(packed["mlp1_wt"], folded.T.cuda().half(), atol=0, rtol=0)
+    optimizer = FusedOptimizer(packed, graph)
+    gradient = torch.ones((1, 3, 3), device="cuda")
+    initial = History.zeros(gradient)
+    pinned = torch.tensor([False, True, False], device="cuda")
+    update, history = optimizer(gradient=gradient, history=initial, pinned=pinned)
+    torch.testing.assert_close(history.last_gradient, gradient.masked_fill(pinned[None, :, None], 0))
+    torch.testing.assert_close(history.last_update, update)
+
+    # Free gradients have unit RMS and both history channels start at zero.
+    features = torch.zeros(3, 9)
+    features[:, :3] = history.last_gradient[0].cpu()
+    topology = NetworkTopology.from_pairs(edges.numpy(), 3, np.zeros(3, dtype=int))
+    direction, scale = torch_forward(checkpoint, topology, 10 * torch.tanh(features / 10), initial.log_scale[0].cpu())
+    torch.testing.assert_close(history.log_scale[0].cpu(), scale.float(), atol=1e-3, rtol=0)
+    torch.testing.assert_close((update / history.log_scale.exp())[0].cpu(), direction.float(), atol=1e-3, rtol=0)
+
+
 def test_axis_scales_and_lower_bound(weights):
     checkpoint = load_standalone_checkpoint(weights)
     graph = NetworkTopology(np.roll(np.arange(7), 1), np.arange(8), np.zeros(7, dtype=int))

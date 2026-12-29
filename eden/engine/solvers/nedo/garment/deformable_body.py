@@ -291,7 +291,7 @@ class DeformableBody:
                 self._att_offsets = attachments[2].float().contiguous()
 
         self.body_pinned = torch.zeros(self.n_surf, dtype=torch.bool, device=self.device)
-        self.body_net = FusedOptimizer(solver.network, MeshGraph.build(surf_edges, self.n_surf))
+        self.body_net = FusedOptimizer(solver.fused.weights, MeshGraph.build(surf_edges, self.n_surf))
         self.body_history: History | None = None
 
         self.metrics: dict = {}

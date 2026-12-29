@@ -20,7 +20,7 @@ from eden.engine.solvers.nedo.garment.model import ModelBuilder
 from eden.engine.solvers.nedo.garment.operators import ClothOperators
 from eden.engine.solvers.nedo.garment.recorded import OVERFLOW
 from eden.engine.solvers.nedo.garment.state import Control, State
-from eden.engine.solvers.nedo.network.garment import LearnedOptimizer
+from eden.engine.solvers.nedo.network.garment import History
 
 
 def _build(model_data, start_positions, body_faces, garment, plan, options, control):
@@ -56,21 +56,20 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
 
     seams, ratios, stitch_stiffness = validated_stitches(garment, len(start_positions), plan)
     checkpoint = load_standalone_checkpoint(options.checkpoint)
-    network = LearnedOptimizer(initial_scale=checkpoint.settings["initial_scale"]).to(device).eval()
-    network.load_state_dict(checkpoint.state)
+    initial_scale = checkpoint.settings["initial_scale"]
     stitches, ratios = tensor(seams, torch.long), tensor(ratios)
     model = ModelBuilder(
         tensor(model_data.particle_q), tensor(model_data.tri_indices, torch.long), stitches=(stitches, ratios)
     ).build(Material(**plan["material"]), PhysicsConfig(**plan["physics"]), filter_rings=cfg.filter_rings)
     faces = tensor(body_faces, torch.long)
-    solver = ClothOperators(model, network, faces, config=cfg)
+    solver = ClothOperators(model, checkpoint, faces, config=cfg)
     # The captured predictor handles step one as well. Initialize at rest
     # in the animation's first pose without projecting that step twice.
     start = start_positions.clone()
     state = State(
         start,
         tensor(model_data.particle_qd),
-        history=network.initial_history(start[None]),
+        history=History.zeros(start[None], initial_scale),
         candidate=start.clone(),
         inertial=start.clone(),
     )
@@ -93,7 +92,7 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
         )
         if attachments and owner._att_surf_ids is None:
             raise ValueError("Attachments require active body triangles.")
-        owner.body_history = network.initial_history(owner.body_surf[None])
+        owner.body_history = History.zeros(owner.body_surf[None], initial_scale)
         owner.joint.detect(owner.joint.pack(start, owner.body_surf))
         graph = DeformableBodyGraph(owner, state, control)
     else:

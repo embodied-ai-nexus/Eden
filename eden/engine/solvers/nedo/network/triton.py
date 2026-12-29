@@ -261,18 +261,24 @@ def _layer_norm_parts(a, b, gain, bias, ca, cb, W: tl.constexpr, EPS: tl.constex
 
 
 @triton.jit
-def _layer_norm_free(a, b, gain, bias, ca, cb, W: tl.constexpr, EPS: tl.constexpr):
+def _normalize(a, b, W: tl.constexpr, EPS: tl.constexpr):
     """:func:`_layer_norm_parts` with ``tl.sum`` and free contraction, for the encoder: its program is always one
     (tile, environment), so the layout is fixed by the mesh and the GPU, and the pinned steps would cost it up to 14
     times its time at 64-row tiles (118 registers against 64).
     """
-    mean = (tl.sum(a, axis=1) + tl.sum(b, axis=1)) / W
+    mean = (tl.sum(a, axis=1) + tl.sum(b, axis=1)) * (1.0 / W)
     da = a - mean[:, None]
     db = b - mean[:, None]
-    var = (tl.sum(da * da, axis=1) + tl.sum(db * db, axis=1)) / W
+    var = (tl.sum(da * da, axis=1) + tl.sum(db * db, axis=1)) * (1.0 / W)
     rstd = 1.0 / tl.sqrt(var + EPS)
-    na = da * rstd[:, None] * tl.load(gain + ca)[None, :] + tl.load(bias + ca)[None, :]
-    nb = db * rstd[:, None] * tl.load(gain + cb)[None, :] + tl.load(bias + cb)[None, :]
+    return da * rstd[:, None], db * rstd[:, None]
+
+
+@triton.jit
+def _layer_norm_free(a, b, gain, bias, ca, cb, W: tl.constexpr, EPS: tl.constexpr):
+    da, db = _normalize(a, b, W, EPS)
+    na = da * tl.load(gain + ca)[None, :] + tl.load(bias + ca)[None, :]
+    nb = db * tl.load(gain + cb)[None, :] + tl.load(bias + cb)[None, :]
     return na, nb
 
 
@@ -302,21 +308,34 @@ def _tf32(x, PRECISION: tl.constexpr):
 
 
 @triton.jit
-def _columns(
-    xa,
-    xb,
-    wt,
-    col0,
-    COLS: tl.constexpr,
-    acc,
-    WA: tl.constexpr,
-    WB: tl.constexpr,
-    STRIDE: tl.constexpr,
-    PRECISION: tl.constexpr,
-):
-    """``acc + [xa xb] @ wt[:, col0 : col0 + COLS]``, the first WA rows of the weight then the next WB, in order."""
-    acc = _product(xa, _weights(wt, 0, WA, col0, COLS, STRIDE), acc, PRECISION)
-    return _product(xb, _weights(wt, WA, WB, col0, COLS, STRIDE), acc, PRECISION)
+def _linear(xa, xb, wt, bias, col0, STRIDE: tl.constexpr, COLS: tl.constexpr, PRECISION: tl.constexpr):
+    """Evaluate COLS outputs of a linear layer with the input split across two tiles."""
+    WA: tl.constexpr = xa.shape[1]
+    WB: tl.constexpr = xb.shape[1]
+    acc = _product(xa, _weights(wt, 0, WA, col0, COLS, STRIDE), None, PRECISION)
+    acc = _product(xb, _weights(wt, WA, WB, col0, COLS, STRIDE), acc, PRECISION)
+    return acc + tl.load(bias + col0 + tl.arange(0, COLS))[None, :]
+
+
+@triton.jit
+def _mlp(xa, xb, mlp1_wt, mlp1_b, mlp2_wt, BC: tl.constexpr, PRECISION: tl.constexpr):
+    """Leave the output bias to the caller to preserve the residual addition order."""
+    T: tl.constexpr = xa.shape[0]
+    WA: tl.constexpr = xa.shape[1]
+    WB: tl.constexpr = xb.shape[1]
+    W: tl.constexpr = WA + WB
+    ya = tl.zeros((T, WA), dtype=tl.float32)
+    yb = tl.zeros((T, WB), dtype=tl.float32)
+    for chunk in range(4 * W // BC):
+        col = chunk * BC
+        u = _linear(xa, xb, mlp1_wt, mlp1_b, col, 4 * W, BC, PRECISION)
+        u = _tf32(_gelu(u), PRECISION)
+        if PRECISION == "fp16":
+            # Round before loading the next weights to keep the garment kernel’s instruction order.
+            u = u.to(tl.float16)
+        ya = _product(u, _weights(mlp2_wt, col, BC, 0, WA, W), ya, PRECISION)
+        yb = _product(u, _weights(mlp2_wt, col, BC, WA, WB, W), yb, PRECISION)
+    return ya, yb
 
 
 @triton.jit
@@ -439,7 +458,6 @@ def _block(
     node, valid, row, b = _tile_rows(pool_nodes, tile_start, tile_count, B, TN, E)
     ca = tl.arange(0, WA)
     cb = WA + tl.arange(0, WB)
-    j = tl.arange(0, BC)
 
     # neighbour mean of LN1(h): each row sums its CSR row in order, both parts of a source row per edge
     first = tl.load(row_ptr + node, mask=valid, other=0)
@@ -456,12 +474,12 @@ def _block(
     ma = _tf32(ma * inv, PRECISION)
     mb = _tf32(mb * inv, PRECISION)
     # h + P(mean)
-    pa = _columns(ma, mb, proj_wt, 0, WA, None, WA, WB, W, PRECISION)
-    pb = _columns(ma, mb, proj_wt, WA, WB, None, WA, WB, W, PRECISION)
+    pa = _linear(ma, mb, proj_wt, proj_b, 0, W, WA, PRECISION)
+    pb = _linear(ma, mb, proj_wt, proj_b, WA, W, WB, PRECISION)
     ha = tl.load(hidden + row[:, None] * W + ca[None, :], mask=valid[:, None], other=0.0)
     hb = tl.load(hidden + row[:, None] * W + cb[None, :], mask=valid[:, None], other=0.0)
-    ha = ha + (pa + tl.load(proj_b + ca)[None, :])
-    hb = hb + (pb + tl.load(proj_b + cb)[None, :])
+    ha = ha + pa
+    hb = hb + pb
 
     # h += M2(GELU(M1(LN2(h)))), the 4W hidden channels in BC-wide chunks summed in chunk order
     if PRECISION == "tf32":
@@ -470,14 +488,7 @@ def _block(
         xa, xb = _layer_norm_free(ha, hb, norm2_g, norm2_b, ca, cb, W, EPS)
     xa = _tf32(xa, PRECISION)
     xb = _tf32(xb, PRECISION)
-    ya = tl.zeros((T, WA), dtype=tl.float32)
-    yb = tl.zeros((T, WB), dtype=tl.float32)
-    for chunk in range(4 * W // BC):
-        col = chunk * BC
-        u = _columns(xa, xb, mlp1_wt, col, BC, None, WA, WB, 4 * W, PRECISION)
-        u = _tf32(_gelu(u + tl.load(mlp1_b + col + j)[None, :]), PRECISION)
-        ya = _product(u, _weights(mlp2_wt, col, BC, 0, WA, W), ya, PRECISION)
-        yb = _product(u, _weights(mlp2_wt, col, BC, WA, WB, W), yb, PRECISION)
+    ya, yb = _mlp(xa, xb, mlp1_wt, mlp1_b, mlp2_wt, BC, PRECISION)
     ha = ha + (ya + tl.load(mlp2_b + ca)[None, :])
     hb = hb + (yb + tl.load(mlp2_b + cb)[None, :])
     tile = tl.program_id(0).to(tl.int64)
@@ -508,8 +519,8 @@ def _block(
     d = tl.zeros((T, VP), dtype=tl.float32)
     for chunk in range(W // BC):
         col = chunk * BC
-        v = _columns(za, zb, dir1_wt, col, BC, None, WA, WB, W, PRECISION)
-        v = _tf32(_silu(v + tl.load(dir1_b + col + j)[None, :]), PRECISION)
+        v = _linear(za, zb, dir1_wt, dir1_b, col, W, BC, PRECISION)
+        v = _tf32(_silu(v), PRECISION)
         d = _product(v, _weights(dir2_wt, col, BC, 0, VP, VP), d, PRECISION)
     d = libdevice.tanh(d + tl.load(dir2_b + o)[None, :])
     tl.store(direction + row[:, None] * V + o[None, :], d, mask=valid[:, None] & (o[None, :] < V))
@@ -582,7 +593,7 @@ def _pad(value: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
     return out
 
 
-def _fold_norms(weights: dict[str, np.ndarray]) -> None:
+def _fold_norms(weights: dict[str, np.ndarray], *, direct_half: bool = False) -> None:
     """Absorb affine LayerNorm parameters before rounding the matrix operands."""
     for norm, layers in (("norm2", ("mlp1",)), ("out", ("dir1", "sc1"))):
         gain = weights[norm + "_g"].astype(np.float64)
@@ -590,9 +601,43 @@ def _fold_norms(weights: dict[str, np.ndarray]) -> None:
         for layer in layers:
             matrix = weights[layer + "_wt"].astype(np.float64)
             weights[layer + "_b"] = (weights[layer + "_b"] + shift @ matrix).astype(np.float32)
-            weights[layer + "_wt"] = (gain[:, None] * matrix).astype(np.float32)
+            # The released garment model rounds folded weights straight to half. An
+            # intermediate float32 cast can round twice. The scale head stays float32.
+            dtype = np.float16 if direct_half and layer != "sc1" else np.float32
+            weights[layer + "_wt"] = (gain[:, None] * matrix).astype(dtype)
         weights[norm + "_g"].fill(1)
         weights[norm + "_b"].fill(0)
+
+
+def pack_weights(checkpoint: NedoCheckpoint, device, precision: str, *, garment: bool = False):
+    """Transpose, fold affine norms and pad the matrices for both Triton evaluators."""
+    settings = checkpoint.settings
+    width = settings["width"]
+    wp = _power_of_two(width)
+    inp = _power_of_two(settings["input_size"])
+    vp = _power_of_two(settings["vector_size"])
+    sp = 4 if garment else _power_of_two(settings["scale_size"])
+    host = transposed_weights(checkpoint)
+    padded = {
+        "enc1_wt": (inp, width),
+        "dir2_wt": (width, vp),
+        "dir2_b": (vp,),
+        "sc1_wt": (wp, wp),
+        "sc1_b": (wp,),
+        "sc2_wt": (wp, sp),
+        "sc2_b": (sp,),
+    }
+    if precision == "fp16":
+        _fold_norms(host, direct_half=garment)
+        host = {
+            name: value.astype(np.float16, copy=False) if name.endswith("_wt") and not name.startswith("sc") else value
+            for name, value in host.items()
+        }
+    if precision == "tf32":
+        host = {name: _round_tf32_host(value) if name.endswith("_wt") else value for name, value in host.items()}
+    return {
+        name: torch.from_numpy(_pad(value, padded.get(name, value.shape))).to(device) for name, value in host.items()
+    }
 
 
 def _round_tf32_host(value: np.ndarray) -> np.ndarray:
@@ -779,29 +824,7 @@ class NedoTritonNetwork:
                 f"{[rows for rows in TILE_ROWS if rows <= max_program_rows(width)]}."
             )
 
-        host = transposed_weights(checkpoint)
-        inp, vp, sp = self.sizes["INP"], self.sizes["VP"], self.sizes["SP"]
-        padded = {
-            "enc1_wt": (inp, width),
-            "dir2_wt": (width, vp),
-            "dir2_b": (vp,),
-            "sc1_wt": (wp, wp),
-            "sc1_b": (wp,),
-            "sc2_wt": (wp, sp),
-            "sc2_b": (sp,),
-        }
-        if precision == "fp16":
-            _fold_norms(host)
-            host = {
-                name: value.astype(np.float16) if name.endswith("_wt") and not name.startswith("sc") else value
-                for name, value in host.items()
-            }
-        if precision == "tf32":
-            host = {name: _round_tf32_host(value) if name.endswith("_wt") else value for name, value in host.items()}
-        self.weights = {
-            name: torch.from_numpy(_pad(value, padded.get(name, value.shape))).to(device)
-            for name, value in host.items()
-        }
+        self.weights = pack_weights(checkpoint, device, precision)
 
         start, count, group_ptr = topology.chunks(self.tile_rows)
         self.tile_count = len(start)
