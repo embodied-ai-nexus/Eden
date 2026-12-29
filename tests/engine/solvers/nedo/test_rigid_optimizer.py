@@ -474,7 +474,9 @@ def test_apply_update_moves_the_centre_of_mass_and_turns_about_it():
     """
     com = np.array([[0.1, -0.2, 0.05], [0.0, 0.3, 0.0], [0.0, 0.0, 0.0]], dtype=np.float32)
     rotation = np.array([[1.0, 0.0, 0.0, 0.0], [math.cos(0.3), 0.0, 0.0, math.sin(0.3)], [0.8, 0.6, 0.0, 0.0]])
-    poses = np.concatenate((np.array([[1.0, 2.0, 3.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]]), rotation), -1)
+    # The second body's origin is small compared with its COM offset, so adding and subtracting
+    # that offset would change the pose even though its update is zero.
+    poses = np.concatenate((np.array([[1.0, 2.0, 3.0], [0.01, -0.01, 0.5], [0.0, 0.0, 0.0]]), rotation), -1)
     update = np.array(
         [[0.01, 0.0, -0.02, 0.0, 0.0, 0.2], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 5.0e-8, 0.0, 0.0]]
     )

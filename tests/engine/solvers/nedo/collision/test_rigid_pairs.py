@@ -581,8 +581,24 @@ def test_parallel_and_degenerate_capsule_capsule_contacts():
     m2 = _pair_model(0.5, 0.55)
     m2.detect(np.array([[0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, -0.45, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r2 = m2.records()
-    assert len(r2["normal"]) >= 1
+    assert len(r2["normal"]) == 2
     np.testing.assert_allclose(r2["normal"], np.broadcast_to([1.0, 0.0, 0.0], r2["normal"].shape), atol=1e-5)
+
+    # The same side contact survives float32 rounding of unequal half-lengths and a common rotation.
+    parallel = _pair_model(0.3, 0.12)
+    for angle in (0.0, 0.2):
+        quat = [np.cos(angle / 2), np.sin(angle / 2), 0.0, 0.0]
+        offset = [0.15, -0.32 * np.sin(angle), 0.32 * np.cos(angle)]
+        parallel.detect(np.array([[0.0, 0.0, 0.0, *quat], [*offset, *quat]], dtype=np.float32))
+        records = parallel.records()
+        np.testing.assert_allclose(records["normal"], [[1.0, 0.0, 0.0]] * 2, atol=1e-5)
+        np.testing.assert_allclose(np.sort(records["point0"][:, 2]), [0.2, 0.3], atol=1e-6)
+
+    # Short perpendicular segments still have just one closest pair, at their midpoints.
+    short = _pair_model(1.0e-4, 1.0e-4, r1=5.0e-5, r2=5.0e-5)
+    c = np.sqrt(0.5)
+    short.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [9.0e-5, 0.0, 0.0, c, c, 0.0, 0.0]]))
+    np.testing.assert_allclose(short.records()["normal"], [[1.0, 0.0, 0.0]], atol=1e-5)
 
     # 3. Zero-length capsule (half2 == 0): no 0/0 NaN
     m3 = _pair_model(0.5, 0.0)

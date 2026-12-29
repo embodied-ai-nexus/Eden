@@ -1534,3 +1534,87 @@ def test_sdf_box_edge_normal_and_mesh_deep_interior_and_face_normal(tmp_path):
         np.testing.assert_allclose(contacts.records.normal.to_numpy()[1, 0, 0], [0.0, 0.0, -1.0], atol=1e-5)
     finally:
         scene.destroy()
+
+
+def test_welded_nedo_rigid_link_collides_with_cloth_not_child_and_fixed_joint_no_oob(tmp_path):
+    """A fixed-base MJCF NedoRigidEntity's welded base link:
+    1) does not self-collide with its own child link;
+    2) is visible to NeDO particle collision (NedoBodyShapeContacts);
+    3) a fixed child joint reads no per-DOF arrays during NedoRigidForcePass.evaluate.
+    """
+    from eden.engine.solvers.nedo.materials import NedoRigid
+    from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass
+
+    mjcf = tmp_path / "welded_arm.xml"
+    mjcf.write_text(
+        """<mujoco model="welded_arm">
+  <worldbody>
+    <geom name="floor" type="plane" size="1 1 0.1"/>
+    <body name="base" pos="0 0 0.1">
+      <geom name="base_box" type="box" size="0.2 0.2 0.1"/>
+      <body name="arm" pos="0 0 0.25">
+        <joint name="hinge" type="hinge" axis="0 1 0"/>
+        <geom name="arm_box" type="box" size="0.05 0.05 0.15"/>
+        <body name="tip" pos="0 0 0.2">
+          <geom name="tip_box" type="box" size="0.04 0.04 0.04"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+    )
+    scene = _scene(show_viewer=False)
+    scene.add_entity(gs.morphs.MJCF(file=str(mjcf)), material=NedoRigid(), name="robot")
+    scene.add_entity(
+        NedoClothGrid(dim_x=2, dim_y=2, cell_x=0.05, cell_y=0.05, pos=(-0.05, -0.05, 0.201)),
+        material=NedoCloth(particle_radius=0.005),
+        name="cloth",
+    )
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        model = solver.rigid_model
+        # Shape 0 is the welded floor plane, shape 1 is the welded base box, shape 2 is the child arm (body 0).
+        # Base box (shape 1) must NOT pair with its direct child arm (shape 2).
+        pairs = set(map(tuple, model.shape_contact_pairs.tolist()))
+        assert (1, 2) not in pairs
+
+        # The fixed tip's first DOF index is one past the last valid entry.
+        assert model.joint_qd_start[-2] == model.joint_dof_count
+        fpass = NedoRigidForcePass.from_model(
+            model,
+            1,
+            distance_ke=solver.options.rigid_joint_linear_ke,
+            distance_kd=solver.options.rigid_joint_linear_kd,
+        )
+        info = solver.nedo_rigid_info
+        fpass.start(solver.nedo_bodies, info.bodies, info.joints, solver.nedo_info.dt, solver.nedo_info.gravity)
+        fpass.evaluate(solver.nedo_bodies, info.bodies, info.joints, solver.nedo_info.dt)
+        assert np.isfinite(fpass.force.to_numpy()).all()
+        assert np.isfinite(fpass.torque.to_numpy()).all()
+
+        # Particles hovering at z=0.201 right on top of the welded base box (top at z=0.2) must detect contacts
+        contacts = NedoBodyShapeContacts(
+            n_particles=solver.n_particles,
+            n_envs=1,
+            shape_type=model.shape_type,
+            shape_body=model.shape_body,
+            shape_scale=model.shape_scale,
+            n_bodies=model.body_count,
+            slots=solver.options.body_contact_slots,
+            contact_penalty=solver.options.contact_penalty,
+            after_colliders=False,
+            shape_collider=model.shape_collider,
+        )
+        contacts.detect(
+            solver.nedo_state.particles.pos,
+            solver.nedo_info.particles,
+            solver.nedo_bodies.q,
+            info.shapes,
+            solver.nedo_state.errno,
+            solver.options.soft_contact_gap,
+        )
+        assert int(contacts.records.count.to_numpy().sum()) > 0
+    finally:
+        scene.destroy()

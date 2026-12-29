@@ -21,13 +21,10 @@ import torch
 
 from eden.engine.solvers.nedo.collision.rigid_pairs import NEWTON_BOX
 from eden.utils.geom import axis_angle_to_quat, quat_to_R
-from tests.engine.solvers.nedo.collision.test_rigid_pairs import (  # noqa: F401
-    PROGRESS,
-    RECORD_KEYS,
-    Model,
-    genesis_on_cpu,
-)
+from tests.engine.solvers.nedo.collision.test_rigid_pairs import PROGRESS, RECORD_KEYS, Model
 from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+
+pytestmark = pytest.mark.usefixtures("genesis_on_cpu_debug")
 
 CASES = PROGRESS / "recordings" / "box_box_cases" / "cpu-fp32.pt"
 #: The case kinds of ``tools/record_box_box_cases.py``, in its order.

@@ -1,8 +1,7 @@
-"""The NeDO solver: a Genesis solver holding the cloth and solids NeDO steps, and the rigid geoms they collide with.
+"""The NeDO solver moves cloth, solids and NeDO rigid bodies in a Genesis scene.
 
-It is the Genesis side of the port of ``SolverNeDO`` (newton-neural pull request 8, head ``64911417``, Apache-2.0) in
-the configuration of spec section 1.1: Genesis' RigidSolver moves the bodies, NeDO moves the particles only, and the
-particles collide one way with the rigid geoms.
+This port of ``SolverNeDO`` (newton-neural pull request 8, head ``64911417``, Apache-2.0) couples particles and
+NeDO bodies in both directions. Genesis' RigidSolver supplies additional colliders that receive no reaction.
 
 One Genesis substep, in the order the simulator runs it (the hosting puts this solver ahead of the RigidSolver, see
 :mod:`eden.engine.solvers.nedo.hosting`):
@@ -14,16 +13,12 @@ One Genesis substep, in the order the simulator runs it (the hosting puts this s
 3. ``substep_post_coupling``: the pose of every collider as the substep ends is copied to ``pos_end`` / ``quat_end``,
    then for each of the ``NedoOptions.subcycles`` NeDO steps ``k`` the poses at its start and end are written to
    ``pos_prev`` / ``quat_prev`` and ``pos`` / ``quat`` (Newton's ``body_q_prev`` and ``body_q``, interpolated linearly
-   with several steps per substep), and the stepper advances the particles by one NeDO step;
+   with several steps per substep), and the stepper advances the particles and NeDO bodies by one NeDO step;
 4. the simulator commits the solver's change log, which redraws the bodies.
 
-NeDO bodies (spec section 12). A scene may also hold rigid bodies NeDO moves itself: ``NedoRigidSpec`` entities
-(``material=NedoRigid()``), each link one body (:class:`~eden.engine.solvers.nedo.entity.NedoRigidEntity`). The build
-turns them and the colliders into Newton's model arrays (:func:`~eden.engine.solvers.nedo.rigid_model.build_rigid_model`,
-:attr:`NedoSolver.rigid_model`), held in ``nedo_rigid_info`` and ``nedo_bodies`` (:mod:`eden.engine.solvers.nedo.data`)
-with the loop bounds :attr:`NedoSolver.rigid_sizes`. The colliders are then static shapes of the bodies at their pose
-at the build, so the RigidSolver may hold fixed entities only. A scene without NeDO bodies allocates none of this and
-launches no body kernel.
+For ``NedoRigidSpec`` entities, :func:`~eden.engine.solvers.nedo.rigid_model.build_rigid_model` creates one body
+per link not welded to the world. The solver stores the model in ``nedo_rigid_info`` and ``nedo_bodies`` with loop
+bounds in :attr:`NedoSolver.rigid_sizes`. In such scenes the RigidSolver may hold only fixed entities.
 
 The stepper is a :class:`NedoStepper`. Unless :meth:`NedoSolver.set_stepper` sets another before the build, it is the
 NeDO step, :class:`~eden.engine.solvers.nedo.stepper.NedoLearnedStepper`, which needs ``NedoOptions.checkpoint``.
@@ -133,6 +128,7 @@ class NedoErrorCode(ERROR_CODE):
     NEDO_BODY_CONTACT_OVERFLOW = auto()
     NEDO_SELF_CONTACT_VT_OVERFLOW = auto()
     NEDO_SELF_CONTACT_EE_OVERFLOW = auto()
+    NEDO_RIGID_NON_FINITE = auto()
 
 
 class NedoStepper:
@@ -384,6 +380,10 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                     "A NeDO particle position became non-finite (nan or inf). Check the external forces and the pose "
                     "of the rigid colliders over the step, or shorten the step (`SimOptions.substeps` or "
                     "`NedoOptions.subcycles`)."
+                ),
+                NedoErrorCode.NEDO_RIGID_NON_FINITE: lambda: (
+                    "A NeDO rigid body pose or velocity became non-finite (nan or inf). Check the body's pose, "
+                    "velocity and joint targets, or shorten the step with `SimOptions.substeps` or `NedoOptions.subcycles`."
                 ),
                 NedoErrorCode.NEDO_BODY_CONTACT_OVERFLOW: self._body_contact_overflow_message,
                 NedoErrorCode.NEDO_SELF_CONTACT_VT_OVERFLOW: lambda: (

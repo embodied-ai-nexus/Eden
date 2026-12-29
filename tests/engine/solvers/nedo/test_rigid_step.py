@@ -343,7 +343,7 @@ def test_a_body_that_leaves_the_finite_numbers_raises_at_the_next_step(tmp_path)
     scene, entities, _ = build_rigid_example("box_stack", tmp_path)
     entities[0].set_links_vel(vel=np.array([[np.nan, 0.0, 0.0]]))
     scene.step()
-    with pytest.raises(gs.GenesisException, match="non-finite"):
+    with pytest.raises(gs.GenesisException, match="rigid body pose or velocity became non-finite"):
         scene.step()
 
 

@@ -17,7 +17,7 @@ P7 per iteration, :meth:`NedoRigidStep.iterate`: the body-body contact wrenches 
    inputs, the network, the filtered update, its application to the iterate and the optimizer's commit. The
    particles' update of the same iteration follows; it reads nothing the body update writes.
 P9 :meth:`NedoRigidStep.finalize`: the adaptive scale of the next step, the velocity and ``q_prev``; an environment
-   with a pose or a velocity that is not finite flags ``NEDO_NON_FINITE``.
+   with a pose or a velocity that is not finite flags ``NEDO_RIGID_NON_FINITE``.
 
 Not ported: the contact force export (P8, Newton's ``CONTACT_F``), which Genesis has no request for
 (``NedoRigidPairs.export`` computes the body-body rows for a caller that wants them).
@@ -145,7 +145,7 @@ class NedoRigidStep:
             optimizer's arrays: a callable that runs it once (writing ``network_direction`` and ``new_log_scale``),
             with an ``arrays()`` method giving the structs to register with the solver.
         history_at_step_start: ``NedoOptions.rigid_history_at_step_start``.
-        non_finite_code: The solver's ``NEDO_NON_FINITE`` error code.
+        non_finite_code: The solver's ``NEDO_RIGID_NON_FINITE`` error code.
 
     After construction, :attr:`forces`, :attr:`pairs` (None without a shape pair that may touch),
     :attr:`shape_contacts` (None without particles or without a shape on a NeDO body), :attr:`optimizer` and

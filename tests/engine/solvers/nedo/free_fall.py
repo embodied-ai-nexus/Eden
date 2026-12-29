@@ -42,7 +42,7 @@ class NedoFreeFallStepper(NedoStepper):
                 solver.nedo_rigid_info.bodies,
                 solver.nedo_state.errno,
                 solver.nedo_info,
-                int(NedoErrorCode.NEDO_NON_FINITE),
+                int(NedoErrorCode.NEDO_RIGID_NON_FINITE),
             )
 
 

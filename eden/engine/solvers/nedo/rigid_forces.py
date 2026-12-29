@@ -554,6 +554,11 @@ def func_rb_joint_wrenches(
             r_c = x_c - func_rb_tf_point(child_pose, child_com)
             c_start = joints.constraint_start[j]
             i_dof = joints.qd_start[j]
+            # Quadrants can evaluate both sides of a boolean expression. A trailing fixed joint's
+            # qd_start is one past the end of the drive and limit arrays.
+            drive_or_limit = False
+            if jt == sizes.revolute or jt == sizes.prismatic:
+                drive_or_limit = func_rb_drive_limit_active(i_dof, joints)
             unit = qd.Matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dt=qd.f32)
 
             # The linear row (NW/rk:1653-1731): the parent takes f, the child -f, each with the torque r x f
@@ -594,7 +599,7 @@ def func_rb_joint_wrenches(
                             q_wp, q_wc, q_wp_prev, q_wc_prev, kappa, jacobian, projector_ang, k_ang,
                             joints.penalty_kd[c_start + 1], dt,
                         )  # fmt: skip
-                    if jt == sizes.revolute and func_rb_drive_limit_active(i_dof, joints):
+                    if jt == sizes.revolute and drive_or_limit:
                         theta = func_rb_dot(kappa, a)
                         theta_abs = func_rb_unwrap_hinge_angle(
                             theta + joints.rest_angle[i_dof], bodies.joint_angle_prev[i_dof, i_b]
@@ -610,7 +615,7 @@ def func_rb_joint_wrenches(
                             torque_ang = torque_ang + f_scalar * func_rb_mat_vec(jacobian, a)
 
             # The drive or limit of a PRISMATIC joint's slide: a force at the anchors along the parent's axis
-            if jt == sizes.prismatic and func_rb_drive_limit_active(i_dof, joints):
+            if jt == sizes.prismatic and drive_or_limit:
                 c_vec = x_c - x_p
                 axis_w = func_rb_normalize(func_rb_quat_rotate(q_wp, joints.axis[i_dof]))
                 along = func_rb_dot(c_vec, axis_w)

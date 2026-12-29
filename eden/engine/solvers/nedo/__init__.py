@@ -2,9 +2,9 @@
 
 The optional standalone inference runner is documented in docs/guides/nedo.md.
 
-A port to quadrants of the particle side of ``SolverNeDO`` from newton-physics/newton-neural pull request 8 (head
-``64911417``, Apache-2.0): the step of Newton's ``SolverVBD`` whose iterations are a force pass and a learned
-optimizer (NeDO deformable) for cloth and tetrahedral solids, coupled one way to Genesis' rigid bodies.
+A Quadrants port of ``SolverNeDO`` from newton-physics/newton-neural pull request 8 (head ``64911417``, Apache-2.0).
+The learned optimizers couple cloth and tetrahedral solids to NeDO rigid bodies in both directions. Particles
+can also collide one way with Genesis' rigid bodies.
 
 **Provenance.** The core Quadrants solver is written anew against newton-neural PR 8 and Newton 1.8.0. The optional
 CUDA garment acceleration under :mod:`eden.engine.solvers.nedo.garment` adapts operators from ``zhojyu/nedo`` at

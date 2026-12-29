@@ -55,7 +55,7 @@ halves of ``older`` hold directions (in (-1, 1), no unit), as the PR's history d
 
 The bodies. The kernels read the bodies through the arrays the caller passes, in the layouts of
 :class:`~eden.engine.solvers.nedo.data.NedoBodies` and :class:`~eden.engine.solvers.nedo.data.NedoBodiesInfo`:
-``body_q`` (N, B) 7-vectors, Newton's ``(x, y, z, qx, qy, qz, qw)`` of the body origin (``NedoBodies.q``, the
+``body_q`` (N, B) 7-vectors, Eden's ``(x, y, z, qw, qx, qy, qz)`` of the body origin (``NedoBodies.q``, the
 iterate); ``inv_mass`` (N,), the effective inverse mass (``NedoBodiesInfo.inv_mass_effective``); ``body_com`` (N,)
 3-vectors, the centre of mass in the body frame (``NedoBodiesInfo.com``), for :meth:`NedoRigidOptimizer.apply_update`;
 and ``body_force`` and ``body_torque`` (N, B) 3-vectors, world frame, the force pass's total with the kinematic rows
@@ -133,7 +133,7 @@ class NedoRigidOptimizerHistory(Data, kind=DataKind.STATE, shape=(BODIES, ENVS))
     """
     What one iteration or step of the optimizer leaves for the next, per environment.
 
-    `rotation` is the body rotation (``qx, qy, qz, qw``) in whose frame the stored vectors are. `last_gradient` /
+    `rotation` is the body rotation (``qw, qx, qy, qz``) in whose frame the stored vectors are. `last_gradient` /
     `last_update` are the gradient and the direction of the last iteration, `older` the (gradient, direction) pairs of
     the iterations before it, newest first, 12 values each. `log_scale` is the log step scale of each group, read by the
     next iteration's network. The environment is the last axis of every array.
@@ -517,14 +517,14 @@ def kernel_nedo_rigid_evaluate_update(
 def func_nedo_rigid_apply_update(
     sizes: qd.template(), update: qd.template(), body_com: qd.template(), body_q: qd.template()
 ):
-    """Move each body pose by its update (``apply_body_update``, ``PR/K:428-450``): the centre of mass by ``dx``, the
-    rotation by ``w`` on the left, ``quat_from_axis_angle(w / |w|, |w|)``, or ``normalize(quat(w / 2, 1))`` when
-    ``|w| <= 1e-7``; the body origin follows from the moved centre of mass.
-    """
+    """Translate the centre of mass by dx and rotate about it by w."""
+    # Skip zero updates to keep kinematic poses exact even when the centre of mass is offset from the origin.
     for i in range(qd.static(sizes.bodies * sizes.envs)):
         i_n = i // sizes.envs
         i_b = i % sizes.envs
         u = update[i_n, i_b]
+        if (u == qd.f32(0.0)).all():
+            continue
         pose = body_q[i_n, i_b]
         com_local = body_com[i_n]
         pos = func_tf_pos(pose)

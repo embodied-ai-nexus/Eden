@@ -1366,7 +1366,7 @@ class NedoLearnedStepper(NedoStepper):
                 weights,
                 self._rigid_network_factory(backend, precision, options),
                 history_at_step_start=options.rigid_history_at_step_start,
-                non_finite_code=self._non_finite_code,
+                non_finite_code=int(NedoErrorCode.NEDO_RIGID_NON_FINITE),
             )
             self.rigid.register(solver)
         if solver.n_particles:

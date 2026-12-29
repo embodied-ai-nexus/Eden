@@ -38,7 +38,7 @@ Export (:meth:`NedoRigidPairs.export`, ``export_body_body_contact_force``, ``PR/
 the wrench on body ``a`` of record ``r`` (force, then torque about its centre of mass, the world origin for a static
 shape), every other row zero.
 
-Layouts. Poses are Newton transforms, 7 float32 ``(px, py, pz, qx, qy, qz, qw)``: ``body_q`` and ``body_q_prev``
+Layouts. Poses are 7 float32 values ``(px, py, pz, qw, qx, qy, qz)`` in Eden order. ``body_q`` and ``body_q_prev`` are
 ``(BODIES, B)``, the shape transforms in their body's frame ``(SHAPES,)``. A shape on body -1 is static and its
 transform is its world pose. Shape types are Newton's ``GeoType`` codes (:data:`NEWTON_PLANE` and the others).
 """
@@ -323,7 +323,7 @@ def func_collide_sphere_sphere(pos1, radius1, pos2, radius2):
 
 @qd.func
 def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_unit, radius2, half2):
-    """``collide_capsule_capsule``: one contact for skew axes, two (the ends of capsule 1) for parallel ones.
+    """``collide_capsule_capsule``: one contact for skew axes, up to two at the ends of a parallel overlap.
 
     Returns the two distances (``MAXVAL`` for no contact), the two midpoints and the normal from capsule 1 to 2.
     """
@@ -342,8 +342,9 @@ def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_u
     u = -func_dot(axis1, dif)
     v = func_dot(axis2, dif)
     det = ma * mc - mb * mb
-    # Newton's MINVAL
-    if qd.abs(det) >= qd.f32(1.0e-15):
+    # det / (ma * mc) is sin² of the angle between the axes. The subtraction above can leave
+    # a few float32 ulps even for parallel axes. Use a relative tolerance independent of length.
+    if det > qd.f32(1.0e-6) * (ma * mc):
         inv_det = qd.f32(1.0) / det
         x1 = (mc * u - mb * v) * inv_det
         x2 = (ma * v - mb * u) * inv_det
