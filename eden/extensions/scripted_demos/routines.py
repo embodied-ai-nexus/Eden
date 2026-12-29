@@ -125,8 +125,8 @@ class RoutineDemonstrator:
         :meth:`Tools.object_footprint` / :meth:`Tools.grasped`, leaving the robot's own state and
         :meth:`Tools.locate`.
     cameras : tuple[str, ...]
-        Cameras :meth:`Tools.locate` may look through, the first being its default. Each must render
-        every env (``env_options.env_separate_rigid`` or the batch renderer) when there are several.
+        Cameras :meth:`Tools.locate` may look through, the first being its default. Lux renders
+        every env independently in one batched pass.
     contact_force : float
         Smallest force [N] on a finger link that stops a guarded move.
     holding_closure : float

@@ -79,10 +79,7 @@ class SliderGUI(DeviceBase):
         self._viewer = viewer
 
         if plugin is None:
-            plugin = next(
-                (p for p in viewer.plugins if isinstance(p, ImGuiOverlayPlugin) or hasattr(p, "register_panel")),
-                None,
-            )
+            plugin = next((p for p in viewer.plugins if isinstance(p, ImGuiOverlayPlugin)), None)
         if plugin is None:
             plugin = viewer.add_plugin(ImGuiOverlayPlugin())
         self._plugin = plugin

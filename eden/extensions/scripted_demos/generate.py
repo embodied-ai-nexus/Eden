@@ -169,10 +169,10 @@ def generate_demos(
         :data:`DEFAULT_EPISODE_LENGTH_S`) when None.
     camera_only : bool
         Run the demonstrator without the simulator's object state (``privileged=False``): it sees
-        through the task's cameras, which then render every env (``env_separate_rigid``). Only
-        demonstrators that take a ``privileged`` argument can.
+        through the task's cameras (Lux renders every env independently). Only demonstrators that
+        take a ``privileged`` argument can.
     show_viewer : bool
-        Open the Genesis viewer.
+        Open the Lux viewer.
 
     Returns
     -------
@@ -207,10 +207,6 @@ def generate_demos(
                 f"tasks that do: {camera_capable or 'none'}. Drop --camera_only for this task."
             )
         factory_kwargs["privileged"] = False
-        if config.env_options.num_envs > 1 and not config.env_options.env_separate_rigid:
-            # A camera shared by the envs renders env 0 only; a camera-only demonstrator would see one scene everywhere.
-            config.env_options.env_separate_rigid = True
-            en.logger.info("--camera_only: rendering every env's own view (env_options.env_separate_rigid = True).")
     if episode_length_s is None:
         episode_length_s = getattr(factory, "episode_length_s", DEFAULT_EPISODE_LENGTH_S)
     if not episode_length_s > 0:

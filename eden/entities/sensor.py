@@ -14,7 +14,7 @@ from genesis.utils.misc import qd_to_torch
 from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, UltrasonicOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.geom import quat_mul
-from eden.utils.misc import resolve_named_entity
+from eden.utils.misc import resolve_named_entity, sanitize_envs_idx
 
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
@@ -446,22 +446,31 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         """Whether this sensor is backed by a Lux GPU range sensor."""
         return self._is_lux
 
+    def _lux_rows(self, envs_idx) -> torch.Tensor | slice:
+        """Normalize ``envs_idx`` to a slice or 1D integer index tensor for Lux range sensors."""
+        if envs_idx is None:
+            return slice(None)
+        rows = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
+        if isinstance(rows, torch.Tensor) and rows.dtype == torch.bool:
+            rows = rows.nonzero().squeeze(-1)
+        return rows
+
     def _lux_frame_quat(self, like: torch.Tensor) -> torch.Tensor:
         q = _LUX_FRAME_FROM_ROBOTICS_QUAT if self._lux_align_frame else _IDENTITY_QUAT
         return torch.tensor(q, dtype=like.dtype, device=like.device).expand_as(like)
 
     def _push_lux_offset(self, envs_idx=None, *, sensor_idx: int = 0) -> None:
-        idx = slice(None) if envs_idx is None else envs_idx
+        rows = self._lux_rows(envs_idx)
         if self._lux_offset_pos.ndim == 3:
-            pos = self._lux_offset_pos[idx, sensor_idx]
-            quat = self._lux_offset_quat[idx, sensor_idx]
+            pos = self._lux_offset_pos[rows, sensor_idx]
+            quat = self._lux_offset_quat[rows, sensor_idx]
             cam_idx = sensor_idx
         else:
-            pos = self._lux_offset_pos[idx]
-            quat = self._lux_offset_quat[idx]
+            pos = self._lux_offset_pos[rows]
+            quat = self._lux_offset_quat[rows]
             cam_idx = 0
         q_cam = quat_mul(quat, self._lux_frame_quat(quat))
-        self._sensor.renderer.set_camera_pose(cam_idx, pos, q_cam, envs_idx=envs_idx)
+        self._sensor.renderer.set_camera_pose(cam_idx, pos, q_cam, envs_idx=None if envs_idx is None else rows)
 
     def get_pos(self, envs_idx=None) -> torch.Tensor:
         """Get the world position of the sensor.
@@ -476,17 +485,16 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             multi-transducer :class:`UltrasonicOptions` array).
         """
         if self._is_lux:
-            off_pos = self._lux_offset_pos if envs_idx is None else self._lux_offset_pos[envs_idx]
+            rows = self._lux_rows(envs_idx)
+            off_pos = self._lux_offset_pos[rows]
             if not self.is_attached:
                 return off_pos.clone()
-            link_pos = self._lux_link.get_pos(envs_idx, relative=False)
-            link_quat = self._lux_link.get_quat(envs_idx, relative=False)
+            link_pos = self._lux_link.get_pos(relative=False).reshape(-1, 3)[rows]
+            link_quat = self._lux_link.get_quat(relative=False).reshape(-1, 4)[rows]
             if off_pos.ndim == 3:
                 return link_pos.unsqueeze(1) + transform_by_quat(
                     off_pos,
-                    link_quat.unsqueeze(1).expand_as(
-                        self._lux_offset_quat if envs_idx is None else self._lux_offset_quat[envs_idx]
-                    ),
+                    link_quat.unsqueeze(1).expand_as(self._lux_offset_quat[rows]),
                 )
             return link_pos + transform_by_quat(off_pos, link_quat)
 
@@ -522,10 +530,11 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             ``(num_envs, n_transducers, 4)`` for a multi-transducer :class:`UltrasonicOptions` array).
         """
         if self._is_lux:
-            off_quat = self._lux_offset_quat if envs_idx is None else self._lux_offset_quat[envs_idx]
+            rows = self._lux_rows(envs_idx)
+            off_quat = self._lux_offset_quat[rows]
             if not self.is_attached:
                 return off_quat.clone()
-            link_quat = self._lux_link.get_quat(envs_idx, relative=False)
+            link_quat = self._lux_link.get_quat(relative=False).reshape(-1, 4)[rows]
             if off_quat.ndim == 3:
                 return quat_mul(link_quat.unsqueeze(1).expand_as(off_quat), off_quat)
             return quat_mul(link_quat, off_quat)
@@ -563,12 +572,12 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         if not self.is_attached:
             raise RuntimeError("Cannot set position offset on a static (unattached) sensor.")
         if self._is_lux:
-            idx = slice(None) if envs_idx is None else envs_idx
+            rows = self._lux_rows(envs_idx)
             pos_t = torch.as_tensor(pos_offset, dtype=gs.tc_float, device=self._env.device)
             if self._lux_offset_pos.ndim == 3:
-                self._lux_offset_pos[idx, sensor_idx] = pos_t
+                self._lux_offset_pos[rows, sensor_idx] = pos_t
             else:
-                self._lux_offset_pos[idx] = pos_t
+                self._lux_offset_pos[rows] = pos_t
             self._push_lux_offset(envs_idx=envs_idx, sensor_idx=sensor_idx)
             return
         self._sensor.set_pos_offset(pos_offset, envs_idx=envs_idx)
@@ -588,13 +597,13 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         if not self.is_attached:
             raise RuntimeError("Cannot set quaternion offset on a static (unattached) sensor.")
         if self._is_lux:
-            idx = slice(None) if envs_idx is None else envs_idx
+            rows = self._lux_rows(envs_idx)
             quat_t = torch.as_tensor(quat_offset, dtype=gs.tc_float, device=self._env.device)
             quat_t = quat_t / quat_t.norm(dim=-1, keepdim=True).clamp_min(1e-12)
             if self._lux_offset_quat.ndim == 3:
-                self._lux_offset_quat[idx, sensor_idx] = quat_t
+                self._lux_offset_quat[rows, sensor_idx] = quat_t
             else:
-                self._lux_offset_quat[idx] = quat_t
+                self._lux_offset_quat[rows] = quat_t
             self._push_lux_offset(envs_idx=envs_idx, sensor_idx=sensor_idx)
             return
         self._sensor.set_quat_offset(quat_offset, envs_idx=envs_idx)
@@ -613,7 +622,8 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         """
         if self._is_lux:
             raw = self._sensor.scan() if hasattr(self._sensor, "scan") else self._sensor.read()
-            return _slice_dataclass(raw, envs_idx=envs_idx)
+            rows = None if envs_idx is None else self._lux_rows(envs_idx)
+            return _slice_dataclass(raw, envs_idx=rows)
         return self._sensor.read(envs_idx=envs_idx)
 
     def read_ground_truth(self, envs_idx=None):
@@ -632,15 +642,18 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             saved = {a: getattr(self._sensor, a) for a in noise_attrs if hasattr(self._sensor, a)}
             is_radar = hasattr(self._sensor, "_pose_buffers") and hasattr(self._sensor, "_has_prev")
             saved_has_prev = self._sensor._has_prev if is_radar else None
+            did_scan = False
             try:
                 for attr in saved:
                     setattr(self._sensor, attr, 0.0)
                 raw = self._sensor.scan() if hasattr(self._sensor, "scan") else self._sensor.read()
-                return _slice_dataclass(raw, envs_idx=envs_idx, clone=True)
+                did_scan = True
+                rows = None if envs_idx is None else self._lux_rows(envs_idx)
+                return _slice_dataclass(raw, envs_idx=rows, clone=True)
             finally:
                 for attr, val in saved.items():
                     setattr(self._sensor, attr, val)
-                if is_radar:
+                if is_radar and did_scan:
                     self._sensor._pose_buffers.reverse()
                     self._sensor._has_prev = saved_has_prev
         return self._sensor.read_ground_truth(envs_idx=envs_idx)

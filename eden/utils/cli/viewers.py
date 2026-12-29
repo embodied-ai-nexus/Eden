@@ -8,16 +8,14 @@ import os
 import numpy as np
 
 
-def view_splat(splat_path: str, multiplier: float = 1.0, env_brightness: float = 0.5) -> None:
+def view_splat(splat_path: str, multiplier: float = 1.0) -> None:
     """Visualize a Gaussian-splat ``.ply`` or ``.spz`` file interactively with Lux."""
-    import inspect
     import time
 
     import genesis as gs
     import lux
     from lux.splats import Splat, SplatAsset
 
-    del env_brightness  # retained for CLI backwards compatibility; Lux renders the splat directly
     if not os.path.isfile(splat_path):
         raise FileNotFoundError(f"Splat file not found: {splat_path}")
 
@@ -41,44 +39,24 @@ def view_splat(splat_path: str, multiplier: float = 1.0, env_brightness: float =
     title = f"Eden Splat Viewer (Lux) — {os.path.basename(splat_path)}"
     print(f"viewing {splat_path}  gaussians={len(asset.means)}  center={center}  extent={extent:.3f}")
 
-    if "splats" in inspect.signature(lux.Viewer.__init__).parameters:
-        viewer = lux.Viewer(
-            scene,
-            res=res,
-            outputs=lux.Outputs(rgb=True),
-            pos=cam_pos,
-            lookat=cam_lookat,
-            fov=60.0,
-            splats=[slot],
-            title=title,
-        )
-        try:
-            while viewer.is_open:
-                viewer.update()
-                time.sleep(0.016)
-        except KeyboardInterrupt:
-            pass
-        finally:
-            viewer.close()
-        return
-
-    cam = lux.Camera(res=res, pos=cam_pos, lookat=cam_lookat, fov=60.0, near=0.05, far=max(cam_distance * 10, 100.0))
-    renderer = lux.Renderer(
+    viewer = lux.Viewer(
         scene,
-        [cam],
+        res=res,
         outputs=lux.Outputs(rgb=True),
+        pos=cam_pos,
+        lookat=cam_lookat,
+        fov=60.0,
         splats=[slot],
-        viewer={"res": res, "title": title},
+        title=title,
     )
     try:
-        while renderer.viewer is not None and renderer.viewer.is_open:
-            renderer.render()
+        while viewer.is_open:
+            viewer.update()
             time.sleep(0.016)
     except KeyboardInterrupt:
         pass
     finally:
-        if renderer.viewer is not None:
-            renderer.viewer.close()
+        viewer.close()
 
 
 def _viewer_scene_entities(options_cls, *, show_collision: bool, fixed_base: bool, hold_pose: bool):
@@ -352,8 +330,8 @@ def _run_gif(args) -> None:
 
 
 def _run_view(args) -> None:
-    if args.target.lower().endswith(".ply") and os.path.isfile(args.target):
-        view_splat(args.target, multiplier=args.multiplier, env_brightness=args.env_brightness)
+    if args.target.lower().endswith((".ply", ".spz")) and os.path.isfile(args.target):
+        view_splat(args.target, multiplier=args.multiplier)
     else:
         show_entity(args.target, args.collision)
 
@@ -371,20 +349,14 @@ def _configure_gif(parser: argparse.ArgumentParser) -> None:
 
 
 def _configure_view(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("target", type=str, help="Entity name, or path to a .ply gaussian splat")
+    parser.add_argument("target", type=str, help="Entity name, or path to a .ply/.spz Gaussian splat")
     parser.add_argument("-c", "--collision", action="store_true", help="Show collision geometry (entity mode)")
     parser.add_argument(
         "-m",
         "--multiplier",
         type=float,
         default=1.0,
-        help="Splat radiance scale, applied through LightFieldAsset.tint (splat mode)",
-    )
-    parser.add_argument(
-        "--env-brightness",
-        type=float,
-        default=0.5,
-        help="Constant-color env map brightness in [0, 1] (splat mode)",
+        help="Splat radiance scale multiplier (splat mode)",
     )
 
 

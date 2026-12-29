@@ -252,9 +252,8 @@ the object leans) — so a routine written against it runs privileged or camera-
 
 **Camera-only.** `RoutineDemonstrator(..., privileged=False, cameras=("agentview",))` refuses `object_footprint`
 and `grasped` with `PrivilegedToolError`, naming the camera tool to use instead, so a demonstrator meant for
-deployment cannot read simulator state by accident. With several envs each camera must render every env:
-`eden datagen --camera_only` sets `env_options.env_separate_rigid` for you; built by hand, the demonstrator refuses
-a shared camera. Camera-only runs render every env's view at each routine boundary, so they are slower.
+deployment cannot read simulator state by accident. Lux renders every env independently in one batched pass; camera-only
+runs render every env's view at each routine boundary, so they are slower than privileged runs.
 
 **The trace.** Every ended motion and every `tools.note(...)` is a line of `demo.trace(env_id)`:
 

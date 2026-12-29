@@ -194,11 +194,11 @@ cannot be combined. See [Training runs](../guides/training-runs.md) and the [pol
 
 | Flag | Meaning |
 |---|---|
-| `--vis`, `--show_viewer` | Open the interactive viewer (`lux.Viewer` under Lux, Genesis' viewer under the rasterizer). |
+| `--vis`, `--show_viewer` | Open the interactive Lux viewer (`lux.Viewer`). |
 | `--live_rewards [PORT]`, `--live-rewards` | Open the Viser browser viewer on `PORT` (default 8080; 0 lets the OS pick a free port) with per-term reward graphs, editable weights and interactive link impulses. Requires the `vis` extra and a task with a reward term of nonzero weight. |
 | `--live_rewards_host HOST` | The interface the `--live_rewards` viewer binds. Default `localhost`. `0.0.0.0` serves every interface, which lets anyone who can reach the port change weights and push links. |
 | `--rec` | Record an `.mp4` through a `rec` camera, saved in the run's log directory. |
-| `--rec_look {unlit,rasterizer,demo,pathtracer}` | With `--rec` in a Lux scene: override the `rec` camera's Lux look (`demo` and `pathtracer` render at 16 samples/frame). |
+| `--rec_look {unlit,rasterizer,demo,pathtracer}` | With `--rec`: override the `rec` camera's Lux look (`demo` and `pathtracer` render at 16 samples/frame). |
 | `--num_envs N` | Parallel evaluation environments. Default 1. |
 | `--steps N` | Stop after `N` steps. Default: one episode for a checkpoint, 1000 steps for `--policy`. |
 | `--episodes N` | Run until each environment has finished `ceil(N / num_envs)` episodes. Not with `--policy`. |
@@ -717,17 +717,16 @@ asks for a typed `yes` first, and refuses when there is no terminal to ask on.
 
 ```bash
 eden view Yam                     # an entity options class by name
-eden view scan.ply                # a Gaussian-splat .ply
+eden view scan.ply                # a Gaussian-splat .ply or .spz
 ```
 
-Opens an entity, by the name of its options class or a composite rig's name, or a Gaussian-splat `.ply` file, in a
-viewer.
+Opens an entity, by the name of its options class or a composite rig's name, or a Gaussian-splat `.ply`/`.spz` file, in
+the Lux viewer.
 
 | Flag | Meaning |
 |---|---|
 | `-c`, `--collision` | Show collision geometry (entity mode). |
 | `-m`, `--multiplier M` | The splat's radiance multiplier (splat mode). |
-| `--env-brightness B` | A constant-color environment map's brightness in [0, 1] (splat mode). |
 
 ### `eden arrange`
 

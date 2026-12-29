@@ -191,7 +191,7 @@ class EnvOptions(ConfigurableOptions):
     background_color: array-like[float, float, float]
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
     rasterizer_shadows: bool
-        Whether Rasterizer viewers and camera sensors render shadows. Defaults to True.
+        Whether Lux's ``"rasterizer"`` look renders shadows. Defaults to True.
     update_sensors_every_substep: bool
         If False (default), Genesis's ``SensorManager.step()`` runs only on the
         last sub-step of the env decimation loop. Intermediate sub-step sensor

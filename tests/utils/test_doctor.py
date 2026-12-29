@@ -155,6 +155,7 @@ def test_doctor_cpu_mode_passes_when_environment_is_healthy(monkeypatch, capsys)
     assert payload["status"] == "ok"
     assert "task_assets" in payload["data"]["checks_skipped"]
     assert "python_and_paths" in payload["data"]["checks_executed"]
+    assert "lux_package" in payload["data"]["checks_executed"]
 
 
 def test_doctor_lux_renderer_checks_eden_lux_package(monkeypatch, capsys):

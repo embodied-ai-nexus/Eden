@@ -170,8 +170,7 @@ class ArrangeGUI:
     output_path: str | None
         If given, the config snippet is also written to this file on export.
     viewer: lux.viewer.Viewer | None
-        Open viewer to attach the ImGui overlay to (typically ``env.viewer``).
-        Defaults to ``scene.viewer`` when omitted.
+        Open Lux viewer to attach the ImGui overlay to (typically ``env.viewer``).
     """
 
     def __init__(
@@ -183,15 +182,14 @@ class ArrangeGUI:
     ):
         from lux.viewer import ImGuiOverlayPlugin
 
-        resolved_viewer = viewer if viewer is not None else scene.viewer
-        if resolved_viewer is None:
+        if viewer is None:
             raise ValueError(
                 "ArrangeGUI requires an open viewer (`viewer=env.viewer`), got None. "
                 "Build the env with `show_viewer=True` before creating ArrangeGUI."
             )
 
         self._scene = scene
-        self._viewer: Viewer = resolved_viewer
+        self._viewer: Viewer = viewer
         self._output_path = output_path
         self._states = [_build_entity_state(key, cls_name, entity) for key, (cls_name, entity) in entities.items()]
 
@@ -200,10 +198,7 @@ class ArrangeGUI:
         self._export_requested = False
         self._frame = 0
 
-        plugin = next(
-            (p for p in self._viewer.plugins if isinstance(p, ImGuiOverlayPlugin) or hasattr(p, "register_panel")),
-            None,
-        )
+        plugin = next((p for p in self._viewer.plugins if isinstance(p, ImGuiOverlayPlugin)), None)
         if plugin is None:
             plugin = self._viewer.add_plugin(_make_overlay_plugin())
         self._plugin = plugin

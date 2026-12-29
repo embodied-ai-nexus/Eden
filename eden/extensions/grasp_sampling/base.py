@@ -14,9 +14,8 @@ description's base link), and with ``end_effector=`` an Eden robot's link, from 
 verified (:attr:`GraspSamplerBase.END_EFFECTORS`).
 
 One call samples for one env (``sample_grasps(..., env_idx=)``), or for several with one render and
-one batched model call (:meth:`GraspSamplerBase.sample_grasps_batch`). In a batched env the camera
-must render each env on its own (``EnvOptions(env_separate_rigid=True)`` or the batch renderer): a
-shared view holds every env's copy of the target under one segmentation id.
+one batched model call (:meth:`GraspSamplerBase.sample_grasps_batch`). Lux renders every env
+independently in one batched pass.
 """
 
 from __future__ import annotations

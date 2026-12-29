@@ -399,19 +399,13 @@ def test_on_lux_the_demo_look_is_refused_naming_the_look(look):
         build_env(config)
 
 
-def test_painting_a_torch_or_rgba_frame_keeps_its_type_and_alpha(env):
-    """Torch, numpy, and RGBA frames all paint identically and keep their array type and alpha channel."""
+def test_painting_preserves_tensor_device_and_dtype(env):
+    """Painting returns a uint8 torch tensor on the caller's device with the same shape."""
     cam = env.cameras["tinted"]
     raw, _, _, _ = cam.render()
-    raw_np = tensor_to_array(raw)
-    as_numpy = cam._paint_overlays(raw_np)
-
-    as_torch = cam._paint_overlays(raw)
-    assert isinstance(as_torch, torch.Tensor) and as_torch.dtype == torch.uint8
-    assert np.array_equal(tensor_to_array(as_torch), as_numpy)
-
-    rgba = cam._paint_overlays(np.concatenate([raw_np, np.full_like(raw_np[..., :1], 7)], axis=-1))
-    assert np.array_equal(rgba[..., :3], as_numpy) and (rgba[..., 3] == 7).all()
+    out = cam._paint_overlays(raw)
+    assert isinstance(out, torch.Tensor) and out.dtype == torch.uint8 and out.device == raw.device
+    assert out.shape == raw.shape
 
 
 def test_a_camera_paints_an_overlay_that_needs_no_point_cloud(env):
@@ -479,11 +473,11 @@ def test_the_marks_are_read_for_the_painted_envs_only(batched):
     assert metric.asked[-1] == [0, 1]
 
 
-def test_a_frame_count_mismatch_with_rendered_envs_is_refused(batched):
+def test_a_frame_count_mismatch_with_num_envs_is_refused(batched):
     cam = batched.cameras["cam"]
-    assert cam._frame_envs_idx(2, batched=True) == [0, 1]
-    with pytest.raises(RuntimeError, match=r"rendered 3 image\(s\).*Lux renderer draws \(2\)"):
-        cam._frame_envs_idx(3, batched=True)
+    wrong_batch = torch.zeros((3, *RES[::-1], 3), dtype=torch.uint8)
+    with pytest.raises(RuntimeError, match=r"expected an \(num_envs, H, W, 3\) frame with num_envs=2"):
+        cam._paint_overlays(wrong_batch)
 
 
 def test_overlays_survive_a_saved_config():

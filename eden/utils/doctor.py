@@ -31,11 +31,6 @@ from eden.utils.misc import get_assets_dir, get_eden_run_provenance
 #: Built-in renderer names accepted by ``eden doctor --renderer``.
 SUPPORTED_RENDERERS = ("lux",)
 
-#: Renderer -> (optional extra name or None, requires_cuda).
-_RENDERER_SPECS: dict[str, tuple[str | None, bool]] = {
-    "lux": (None, False),
-}
-
 
 def _find_package_locations(module_name: str) -> list[str]:
     """Locate a top-level package on disk without importing it."""
@@ -559,33 +554,25 @@ def run_doctor(
     _record(*check_python_and_paths())
     _record(*check_eden_version())
     _record(*check_genesis_api())
+    _record(*check_lux_package())
+
+    if renderer is not None and renderer not in SUPPORTED_RENDERERS:
+        return CommandResult(
+            command="doctor",
+            status="invalid_input",
+            reason_code="unknown_renderer",
+            message=f"Unknown renderer {renderer!r}; expected one of {list(SUPPORTED_RENDERERS)}.",
+            data={"supported_renderers": list(SUPPORTED_RENDERERS)},
+        )
 
     extras_to_check: list[str] = list(dict.fromkeys(extras))
-    renderer_requires_cuda = False
-    if renderer is not None:
-        if renderer not in _RENDERER_SPECS:
-            return CommandResult(
-                command="doctor",
-                status="invalid_input",
-                reason_code="unknown_renderer",
-                message=f"Unknown renderer {renderer!r}; expected one of {list(SUPPORTED_RENDERERS)}.",
-                data={"supported_renderers": list(SUPPORTED_RENDERERS)},
-            )
-        renderer_extra, renderer_requires_cuda = _RENDERER_SPECS[renderer]
-        if renderer_extra and renderer_extra not in extras_to_check:
-            extras_to_check.insert(0, renderer_extra)
-
-    if renderer == "lux":
-        _record(*check_lux_package())
-
     if extras_to_check:
         for extra in extras_to_check:
             _record(*_evaluate_extra(extra))
-    elif renderer != "lux":
-        checks_skipped.append("renderer_or_extras")
+    else:
+        checks_skipped.append("extras")
 
-    require_cuda = (not cpu) or renderer_requires_cuda
-    _record(*check_device_visibility(require_cuda=require_cuda, check_torch=check_torch))
+    _record(*check_device_visibility(require_cuda=not cpu, check_torch=check_torch))
 
     if task is not None:
         _record(*check_task_assets(task, offline=offline))

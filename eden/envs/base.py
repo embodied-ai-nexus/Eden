@@ -455,7 +455,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # show_viewer=True. Genesis keeps its internal rasterizer context, which Lux reads for deformable meshes,
         # VisOptions lights, and debug markers.
         self.lux_wrapper: LuxWrapper = LuxWrapper(self, self.renderer_options)
-        self.lux_viewer = None
+        self._viewer = None
         # `eval_mode` only flips training/randomization off; the env count is
         # always `num_envs` so an explicit override can't be silently shadowed.
         self.training = not eval_mode
@@ -1031,7 +1031,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.reset_state = self.scene.get_state()
 
         if not self.headless:
-            self.lux_viewer = self.lux_wrapper.open_viewer(self.scene.options.viewer)
+            self._viewer = self.lux_wrapper.open_viewer(self.scene.options.viewer)
 
     @assert_built
     def _verify_build(self):
@@ -1092,14 +1092,14 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 if error is None:
                     error = e
 
-        if self.lux_viewer is not None:
+        if self._viewer is not None:
             try:
-                self.lux_viewer.close()
+                self._viewer.close()
             except Exception as e:  # noqa: BLE001 - teardown continues; the error is re-raised below
                 en.logger.warning(f"Closing the Lux viewer failed: {e}")
                 if error is None:
                     error = e
-            self.lux_viewer = None
+            self._viewer = None
         self.scene.destroy()
 
         if error is not None:
@@ -1232,7 +1232,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     @property
     def viewer(self):
         """The open interactive ``lux.Viewer``, or ``None`` when ``show_viewer=False``."""
-        return self.lux_viewer
+        return self._viewer
 
     @property
     def coupler(self) -> LegacyCoupler | SAPCoupler | IPCCoupler:

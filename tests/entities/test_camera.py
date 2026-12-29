@@ -379,22 +379,19 @@ def test_entity_level_mask_is_the_renderer_background_plus_the_entity(env):
     assert env.cameras["overlay"]._overlays[0].background_ids == [0, *floor_ids]
 
 
-@pytest.mark.parametrize("frame_type", ["torch", "numpy"])
-def test_the_composite_replaces_the_background_pixels_only(env, frame_type):
-    """Either a torch or numpy frame is composited the same and comes back in its own array type."""
+def test_the_composite_replaces_the_background_pixels_only(env):
+    """A batched torch frame is composited on its background pixels only and keeps its device and dtype."""
     cam = env.cameras["overlay"]
     background_id = cam._overlays[0].background_ids[1]
-    segm = np.full(RES[::-1], background_id + 1000)
-    segm[:, : RES[0] // 2] = background_id  # the left half is background, the right half is not
-    rgb = np.zeros((*RES[::-1], 3), dtype=np.uint8)
-    if frame_type == "torch":
-        segm, rgb = torch.from_numpy(segm), torch.from_numpy(rgb)
+    segm = torch.full((1, *RES[::-1]), background_id + 1000, dtype=torch.int32)
+    segm[:, :, : RES[0] // 2] = background_id  # the left half is background, the right half is not
+    rgb = torch.zeros((1, *RES[::-1], 3), dtype=torch.uint8)
 
     out = cam._paint_overlays(rgb, segm)
 
-    assert isinstance(out, type(rgb))
-    out = tensor_to_array(out)
-    assert (out[:, : RES[0] // 2] == MAGENTA).all() and (out[:, RES[0] // 2 :] == 0).all()
+    assert isinstance(out, torch.Tensor) and out.dtype == torch.uint8 and out.device == rgb.device
+    out_np = tensor_to_array(out[0])
+    assert (out_np[:, : RES[0] // 2] == MAGENTA).all() and (out_np[:, RES[0] // 2 :] == 0).all()
 
 
 def test_a_camera_built_outside_an_env_is_named_by_its_uid():
@@ -525,20 +522,6 @@ def test_the_shadow_free_pass_leaves_the_scene_rendering_shadows(shadowed):
     before = tensor_to_array(cam.render()[0]).copy()
     cam.render_rgb()
     np.testing.assert_array_equal(tensor_to_array(cam.render()[0]), before)
-
-
-def test_torch_frames_are_shaded_like_numpy_frames(shadowed):
-    """``_paint_overlays`` returns the same shaded pixels whether handed a torch tensor or a numpy array."""
-    cam = shadowed.cameras["image"]
-    raw, _, segm, _ = cam.render(rgb=True, segmentation=True)
-    raw_np, segm_np = tensor_to_array(raw), tensor_to_array(segm)
-
-    from_numpy = cam._paint_overlays(raw_np, segm_np)
-    from_torch = cam._paint_overlays(raw, segm)
-
-    assert (from_numpy[_floor(shadowed, segm_np)] != GREY).any(), "test premise: the shadow darkened something"
-    assert isinstance(from_torch, torch.Tensor)
-    np.testing.assert_array_equal(tensor_to_array(from_torch), from_numpy)
 
 
 def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):

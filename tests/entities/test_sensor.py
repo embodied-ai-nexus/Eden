@@ -380,3 +380,17 @@ def test_lux_radar_and_ultrasonic_readings(lux_env):
     assert arr.valid.all()
     torch.testing.assert_close(arr.distance[:, 0].cpu(), torch.full((2,), 1.7), atol=2e-2, rtol=0)
     torch.testing.assert_close(arr.distance[:, 1].cpu(), torch.full((2,), 2.7), atol=2e-2, rtol=0)
+
+    # Scalar int and boolean mask envs_idx preserve batch rank for both single and multi-transducer Lux sensors.
+    assert array_sensor.get_pos(envs_idx=0).shape == (1, 2, 3)
+    assert array_sensor.get_quat(envs_idx=0).shape == (1, 2, 4)
+    mask = torch.tensor([False, True], device=lux_env.device)
+    assert array_sensor.read(envs_idx=mask).distance.shape == (1, 2)
+    fwd = lux_env.sensors["lidar_fwd"]
+    try:
+        fwd.set_pos_offset(torch.tensor([0.7, 0.0, 0.0], device=lux_env.device), envs_idx=mask)
+        ranges = fwd.read().ranges.cpu()
+        torch.testing.assert_close(ranges[0], torch.full((1, 1), 1.7), atol=1e-2, rtol=0)
+        torch.testing.assert_close(ranges[1], torch.full((1, 1), 1.2), atol=1e-2, rtol=0)
+    finally:
+        fwd.set_pos_offset(torch.tensor([0.2, 0.0, 0.0], device=lux_env.device), envs_idx=mask)

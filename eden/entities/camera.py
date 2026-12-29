@@ -29,7 +29,6 @@ from eden.options.camera import CameraOptions, CameraOverlayOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.geom import R_to_quat, T_to_trans_quat, quat_to_R, transform_by_quat, transform_quat_by_quat
 from eden.utils.misc import get_now, resolve_named_entity, sanitize_envs_idx
-from eden.utils.torch import numpy_to_tensor
 
 if TYPE_CHECKING:
     import lux
@@ -269,7 +268,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 "should replace."
             )
         self._overlays_built = False
-        self._frame_envs_idx_cache: dict[tuple[int, bool], torch.Tensor] = {}
+        self._overlay_envs_idx: torch.Tensor | None = None
 
     # -- lifecycle
 
@@ -293,7 +292,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
             )
             self._link = attach_entity.get_link(self.attach_link_name)
             self._set_offset(self.attach_T)
-            self._push_pose()
 
     def _build_lux_camera(self) -> None:
         """Create the underlying ``lux.Camera`` and per-row pose tables (called by ``LuxWrapper.build``)."""
@@ -327,7 +325,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
             self.lux_camera = lux.Camera(**kw, entity=self._link.entity, link=self._link.name, offset_T=offset_T)
             return
         device = self._env.device
-        rows = self._n_rows
+        rows = self._env.num_envs
         self._pos = torch.tensor(self.cam_pos, dtype=torch.float32, device=device).expand(rows, 3).clone()
         self._lookat = torch.tensor(self.cam_lookat, dtype=torch.float32, device=device).expand(rows, 3).clone()
         self._up = torch.tensor(self.cam_up, dtype=torch.float32, device=device).expand(rows, 3).clone()
@@ -364,20 +362,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def display_name(self) -> str:
         """How error messages name the camera: its key in ``EnvBase.cameras``, quoted, or its uid without one."""
         return f"'{self.key}'" if self.key else f"(uid {self._uid})"
-
-    @property
-    def _n_rows(self) -> int:
-        return self._env.num_envs if self._group.envs is None else len(self._group.envs)
-
-    @property
-    def n_rendered(self) -> int:
-        """How many environments the camera renders: one image row each."""
-        return self._n_rows
-
-    @property
-    def rendered_envs(self) -> list[int]:
-        """The scene environment each image row shows."""
-        return list(range(self._env.num_envs)) if self._group.envs is None else list(self._group.envs)
 
     @property
     def casts_shadows(self) -> bool:
@@ -423,39 +407,33 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """
         if envs_idx is None:
             return slice(None)
-        rows = sanitize_envs_idx(envs_idx, self._n_rows, prefer_slice=False)
+        rows = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
         if isinstance(rows, torch.Tensor) and rows.dtype == torch.bool:
             rows = rows.nonzero().squeeze(-1)
         return rows
 
     def _entity_pos(self) -> torch.Tensor:
         pos = self._follow_entity.get_pos(relative=False)
-        pos = pos.reshape(-1, 3).to(device=self._env.device, dtype=torch.float32)
-        if self._group.envs is not None:
-            pos = pos[list(self._group.envs)]
-        return pos.expand(self._n_rows, 3)
+        return pos.reshape(-1, 3).to(device=self._env.device, dtype=torch.float32).expand(self._env.num_envs, 3)
 
     def _link_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
         # The solver's link frame, which Lux's attached cameras mount on (not the authored frame).
         pos = self._link.get_pos(relative=False).reshape(-1, 3).to(dtype=torch.float32)
         quat = self._link.get_quat(relative=False).reshape(-1, 4).to(dtype=torch.float32)
-        if self._group.envs is not None:
-            rows = list(self._group.envs)
-            pos, quat = pos[rows], quat[rows]
-        return pos.expand(self._n_rows, 3), quat.expand(self._n_rows, 4)
+        return pos.expand(self._env.num_envs, 3), quat.expand(self._env.num_envs, 4)
 
     def _set_offset(self, offset_T) -> None:
         device = self._env.device
         T = torch.as_tensor(np.asarray(offset_T) if not isinstance(offset_T, torch.Tensor) else offset_T)
         T = T.to(device=device, dtype=torch.float32)
         if T.ndim == 2:
-            T = T.expand(self._n_rows, 4, 4)
+            T = T.expand(self._env.num_envs, 4, 4)
         pos, quat = T_to_trans_quat(T)
         self._offset_pos, self._offset_quat = pos.contiguous(), quat.contiguous()
 
-    def _push_pose(self, envs_idx=None, renderer=None) -> None:
-        """Write this camera's pose into its group's renderer (or ``renderer``), once there is one."""
-        renderer = self._group.renderer if renderer is None else renderer
+    def _push_pose(self, envs_idx=None) -> None:
+        """Write this camera's pose into its group's renderer, once there is one."""
+        renderer = self._group.renderer
         if renderer is None:
             return
         rows = self._rows(envs_idx)
@@ -491,14 +469,14 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def set_attach_transform(self, offset_T) -> None:
         """Replace the camera-to-link attach transform declared via ``attach_offset``/``attach_quat``.
 
-        Accepts a single ``(4, 4)`` transform or a batched ``(n_rendered, 4, 4)`` stack for
+        Accepts a single ``(4, 4)`` transform or a batched ``(num_envs, 4, 4)`` stack for
         per-env camera mounts (camera-extrinsics domain randomization).
 
         Parameters
         ----------
         offset_T : torch.Tensor | np.ndarray
             The new camera pose(s) relative to the attached link, shape ``(4, 4)`` or
-            ``(n_rendered, 4, 4)``.
+            ``(num_envs, 4, 4)``.
         """
         if self.attach_entity_name == "":
             raise RuntimeError(
@@ -507,11 +485,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
             )
         shape = tuple(offset_T.shape)
         if shape[-2:] != (4, 4) or len(shape) not in (2, 3):
-            raise ValueError(f"offset_T must be (4, 4) or (n_rendered, 4, 4), got {shape}.")
-        if len(shape) == 3 and shape[0] != self.n_rendered:
+            raise ValueError(f"offset_T must be (4, 4) or (num_envs, 4, 4), got {shape}.")
+        if len(shape) == 3 and shape[0] != self._env.num_envs:
             raise ValueError(
                 f"offset_T has batch size {shape[0]} but camera {self.display_name} renders "
-                f"{self.n_rendered} envs: provide one transform per rendered env, or a single (4, 4)."
+                f"{self._env.num_envs} envs: provide one transform per env, or a single (4, 4)."
             )
         self._set_offset(offset_T)
         self._push_pose()
@@ -582,6 +560,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 device=device, dtype=torch.float32
             )
 
+        if self._follow_entity is not None and transform is None and pos is None:
+            self._follow()
         if self._lookat is None:
             self._lookat = self.get_lookat()
         if transform is not None:
@@ -735,48 +715,44 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Whether :meth:`render_rgb` paints overlays: the camera has some, and they are built (the env is)."""
         return self._overlays_built and bool(self._overlays)
 
-    def _finish_frame(self, rgb, *, may_alias: bool = False, segmentation=None):
+    def _finish_frame(self, rgb: torch.Tensor, *, segmentation: torch.Tensor | None = None) -> torch.Tensor:
         """Paint the overlays onto a frame :meth:`render_rgb` produced, record it, and return it.
 
-        ``may_alias`` is :meth:`_record_frame`'s; it holds for the painted frame too, since an overlay that paints
-        nothing returns its input. ``segmentation`` is the sim pass's, rendered with ``rgb`` when an overlay reads it.
+        ``segmentation`` is the sim pass's, rendered with ``rgb`` when an overlay reads it.
         """
         if self._paints:
             rgb = self._paint_overlays(rgb, segmentation)
-        self._record_frame(rgb, may_alias=may_alias)
+        self._record_frame(rgb)
         return rgb
 
-    def _paint_overlays(self, rgb, segmentation=None):
-        """``rgb`` with every overlay painted on, in order, in its own array type, device, dtype and shape.
+    def _paint_overlays(self, rgb: torch.Tensor, segmentation: torch.Tensor | None = None) -> torch.Tensor:
+        """``rgb`` ``(N, H, W, 3)`` with every overlay painted on, in order.
 
-        The overlays work on a batch of images on the env's device, so a single image is painted as a batch of one;
-        see :meth:`_frame_envs_idx` for which env each image shows. Pixels an overlay replaced
-        (:meth:`~eden.entities.camera_overlays.CameraOverlay.replaced_pixels`, a background composite's) are left as
-        they are by the overlays after it: they no longer show the sim surface those locate their marks on.
+        Pixels an overlay replaced (:meth:`~eden.entities.camera_overlays.CameraOverlay.replaced_pixels`,
+        a background composite's) are left as they are by the overlays after it: they no longer show the
+        sim surface an overlay locates its marks on.
 
-        Painting by the point cloud costs a second render of the view (its depth), once per frame however many
-        overlays read it.
+        Painting by the point cloud costs a second render of the view (its depth), once per frame however
+        many overlays read it.
         """
         device = self._env.device
-        batched = rgb.ndim == 4
+        if rgb.ndim != 4 or rgb.shape[0] != self._env.num_envs:
+            raise RuntimeError(
+                f"Camera {self.display_name}: expected an (num_envs, H, W, 3) frame with num_envs="
+                f"{self._env.num_envs}, got shape {tuple(rgb.shape)}."
+            )
+        if self._overlay_envs_idx is None:
+            self._overlay_envs_idx = torch.arange(self._env.num_envs, device=device)
+        envs_idx = self._overlay_envs_idx
 
-        def as_batch(array, dtype=None):
-            tensor = numpy_to_tensor(array, dtype=dtype, device=device)
-            return tensor if batched else tensor[None]
-
-        layout = (rgb.shape[0] if batched else 1, batched)
-        if layout not in self._frame_envs_idx_cache:  # fixed once built, and a list of num_envs ints to upload
-            self._frame_envs_idx_cache[layout] = torch.as_tensor(self._frame_envs_idx(*layout), device=device)
-        envs_idx = self._frame_envs_idx_cache[layout]
-        frames = as_batch(rgb)
-        buffers = OverlayBuffers(segmentation=None if segmentation is None else as_batch(segmentation))
+        painted = rgb.to(device=device)
+        buffers = OverlayBuffers(segmentation=None if segmentation is None else segmentation.to(device=device))
         if any(overlay._needs_pointcloud for overlay in self._overlays):
             pointcloud, valid = self.render_pointcloud(world_frame=True)
             buffers = dataclasses.replace(
-                buffers, pointcloud=as_batch(pointcloud, dtype=torch.float32), pointcloud_valid=as_batch(valid)
+                buffers, pointcloud=pointcloud.to(device=device, dtype=torch.float32), pointcloud_valid=valid.to(device)
             )
 
-        painted = frames[..., :3]
         kept = None  # what an earlier overlay replaced, which the later ones leave as it is
         for overlay in self._overlays:
             before, painted = painted, overlay.paint(painted, buffers, envs_idx)
@@ -792,48 +768,20 @@ class Camera(ConfigurableMixin[CameraOptions]):
             if replaced is not None:
                 kept = replaced if kept is None else kept | replaced
 
-        if frames.shape[-1] == 3:
-            out = painted
-        else:  # RGBA: keep the renderer's alpha
-            out = frames.clone()
-            out[..., :3] = painted
-        out = out if batched else out[0]
-        if isinstance(rgb, torch.Tensor):
-            return out.to(rgb.device)
-        return out.cpu().numpy()
+        return painted.to(rgb.device)
 
-    def _frame_envs_idx(self, n_images: int, batched: bool) -> list[int]:
-        """The env each of the ``n_images`` images of a rendered frame shows."""
-        envs = self.rendered_envs if batched else [self.rendered_envs[0]]
-        if len(envs) != n_images:
-            raise RuntimeError(
-                f"Camera {self.display_name} rendered {n_images} image(s), but its overlays expected one per env of "
-                f"the envs the Lux renderer draws ({len(envs)}), so which env each image shows is unknown and none is "
-                "painted."
-            )
-        return envs
-
-    def _record_frame(self, rgb, *, may_alias: bool = False) -> None:
+    def _record_frame(self, rgb: torch.Tensor) -> None:
         """Append one rendered RGB frame to the active recording, if any.
 
         Called by every public entry point that produces a final RGB frame — exactly once
-        per call, so a composited frame (background overlay, splat background) is recorded
-        instead of the raw render it was built from.
-
-        Parameters
-        ----------
-        rgb : array-like
-            The frame, either a single image or one per rendered env.
-        may_alias : bool, optional
-            Whether ``rgb`` may share memory with a buffer its producer reuses. Defaults to False.
+        per call, so a composited frame (background overlay) is recorded instead of the raw
+        render it was built from.
         """
         recording = self._recording
         if recording is None:
             return
 
         frame = tensor_to_array(rgb)
-        # A batched camera hands back one image per rendered env; an unbatched one a single
-        # image. Both are recorded as a stack of one frame per video.
         frames = frame if frame.ndim == 4 else frame[None]
 
         if not recording.encoders:
@@ -845,7 +793,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
             )
 
         for env_frame, encoder in zip(frames, recording.encoders):
-            encoder.write(env_frame.copy() if may_alias else env_frame)
+            encoder.write(env_frame)
 
     @staticmethod
     def _open_encoders(recording: _Recording, n_videos: int) -> list[VideoEncoder]:

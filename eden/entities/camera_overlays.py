@@ -113,9 +113,8 @@ class CameraOverlay(ConfigurableMixin[CameraOverlayOptions]):
         Parameters
         ----------
         rgb : torch.Tensor
-            ``(N, H, W, 3)`` on the env's device, one image per rendered env, in the renderer's dtype (``uint8`` for
-            the rasterizer and the batch renderer). Return the same shape and dtype; never write into ``rgb``, which may
-            be the renderer's own buffer (returning it as is, when nothing is painted, is fine).
+            ``(N, H, W, 3)`` ``uint8`` on the env's device, one image per env. Return the same shape and dtype;
+            never mutate ``rgb`` in place (returning it unchanged when nothing is painted is fine).
         buffers : OverlayBuffers
             The extra renders of the same frame the overlay asked for.
         envs_idx : torch.Tensor
@@ -319,17 +318,17 @@ class PlanePaintOverlay(CameraOverlay):
     channel of it may be under :data:`MIN_SURFACE_CHANNEL`, below which the division amplifies the frame's 8-bit steps
     into visible banding. A channel the scaling lifts past 255 is clipped.
 
-    The multiplication is in each renderer's own colour space, as measured: on the rasterizer the pixel itself is the
-    colour times the light, while the batch renderer multiplies in linear light and encodes its pixels as sRGB, so
-    there the tint applies to the decoded pixel. Other renderers (the ray tracer, whose colour response has not been
-    measured) are refused at build. A surface that cannot be shaded against is refused too, with no flat-colour
-    fallback: an image-textured or multi-coloured surface (paint marks onto a plain-coloured entity laid over it).
+    The multiplication is in each Lux look's own colour space, as measured: ``"unlit"``, ``"rasterizer"`` and
+    ``"lights"`` with Genesis materials multiply in pixel space, while ``"lights"`` with ``materials="linear"``
+    multiplies in linear light and encodes as sRGB. Tone-mapped looks (``"demo"`` and ``"pathtracer"``) are refused
+    at build. A surface that cannot be shaded against is refused too, with no flat-colour fallback: an image-textured
+    or multi-coloured surface (paint marks onto a plain-coloured entity laid over it).
 
     The one thing the ratio cannot carry is light a surface reflects on top of its colour: a highlight, or the white
-    sheen the rasterizer's default plastic surface adds in direct light (about 20 of 255 under the default lights,
-    whatever the colour). It is scaled with the mark's colour, so in direct light a dark mark renders without it, up to
-    about that much darker in its dark channels than a surface of the mark's colour would. In shadow, where there is
-    no sheen, the marks match such a surface to within a level or two.
+    sheen the ``"rasterizer"`` look's default plastic surface adds in direct light (about 20 of 255 under the default
+    lights, whatever the colour). It is scaled with the mark's colour, so in direct light a dark mark renders without
+    it, up to about that much darker in its dark channels than a surface of the mark's colour would. In shadow, where
+    there is no sheen, the marks match such a surface to within a level or two.
 
     Marks of one colour (an ink's) are painted in ``color``, the camera's to choose, not the metric's: grading never
     reads it. A task's :meth:`~eden.utils.configs.EdenConfig.recording_camera` fills it from wherever the task keeps

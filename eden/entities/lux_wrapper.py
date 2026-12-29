@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from eden.options.splat import SplatOptions
 
 IMAGE_KINDS = ("rgb", "depth", "segmentation", "normal")
+# Exposure EV matching f/4, 1/24 s, ISO 100 (calibration constant 1.2) for the studio "demo" look.
+_STUDIO_EXPOSURE_EV = -math.log2(1.2 * (4.0**2) * 24 * 100 / 32000)
 
 
 def lux_outputs(
@@ -141,8 +143,7 @@ def lux_outputs(
                     splats=ray_traced_splats,
                     splat_shadows=splat_shadows,
                 )
-                nyx_ev = -math.log2(1.2 * 2.0 ** math.log2(4.0**2 * 24 * 100 / 32000))
-                kw["post"] = (shaders.Exposure(nyx_ev), shaders.ToneMap("reinhard"))
+                kw["post"] = (shaders.Exposure(_STUDIO_EXPOSURE_EV), shaders.ToneMap("reinhard"))
         else:
             # Multi-bounce Monte Carlo path tracing with automatic Glass/Metal/Emission conversion and Uncharted2
             # tone mapping.
@@ -163,10 +164,9 @@ def lux_outputs(
 
 @dataclass
 class _CameraGroup:
-    """Cameras that one ``lux.Renderer`` draws: one resolution, look, depth convention, and env set."""
+    """Cameras that one ``lux.Renderer`` draws: one resolution, look, and depth convention."""
 
     res: tuple[int, int]
-    envs: tuple[int, ...] | None
     markers: bool
     options: LuxRendererOptions
     convention: str = "planar"
@@ -206,6 +206,7 @@ class LuxWrapper:
         self.splats: list[Splat] = []
         self.splat_assets: dict[str, SplatAsset] = {}
         self._splat_ibl_cache: dict[tuple[float, float, float], object] = {}
+        self._orig_visualizer_update = None
         self._built = False
 
     def register_camera(self, camera: Camera) -> tuple[_CameraGroup, int]:
@@ -215,9 +216,9 @@ class LuxWrapper:
         res = (int(camera.cam_resolution[0]), int(camera.cam_resolution[1]))
         options = camera._options.lux_options or self.options
         convention = "radial" if camera.model == "fisheye" or isinstance(camera.lens, FisheyeLens) else "planar"
-        key = (res, None, bool(camera.debug), convention, options.model_dump_json())
+        key = (res, bool(camera.debug), convention, options.model_dump_json())
         group = self._groups.setdefault(
-            key, _CameraGroup(res=res, envs=None, markers=bool(camera.debug), options=options, convention=convention)
+            key, _CameraGroup(res=res, markers=bool(camera.debug), options=options, convention=convention)
         )
         index = len(group.cameras)
         group.cameras.append(camera)
@@ -380,7 +381,9 @@ class LuxWrapper:
             update_on_setters=bool(getattr(viewer_options, "update_on_setters", True)),
             headless=headless,
         )
-        visualizer_update = scene.visualizer.update
+        if self._orig_visualizer_update is None:
+            self._orig_visualizer_update = scene.visualizer.update
+        visualizer_update = self._orig_visualizer_update
 
         def update(*args, **kwargs):
             result = visualizer_update(*args, **kwargs)
@@ -436,19 +439,6 @@ class LuxWrapper:
         """The renderers made so far, one per group that rendered."""
         return [group.renderer for group in self._groups.values() if group.renderer is not None]
 
-    def device_bytes(self) -> int:
-        """Device memory held by the wrapper's image buffers (an estimate from the output tensors)."""
-        total = 0
-        for renderer in self.renderers:
-            for name in ("rgb", "depth", "segmentation", "normals", "flow", "points"):
-                try:
-                    tensor = getattr(renderer, name)
-                except RuntimeError:
-                    continue
-                if isinstance(tensor, torch.Tensor):
-                    total += tensor.numel() * tensor.element_size()
-        return total
-
     # -- rendering
 
     def _make_renderer(self, group: _CameraGroup, kinds: frozenset[str]) -> None:
@@ -483,7 +473,6 @@ class LuxWrapper:
             tuning=tuning,
             outputs=outputs,
             splats=self.splats,
-            envs=group.envs,
         )
         old = group.renderer
         group.renderer = renderer

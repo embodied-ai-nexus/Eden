@@ -46,9 +46,8 @@ Runnable versions:
 of them by default) with one render and one model call, where a call per env would render the whole batch each
 time; a scripted demonstrator running one routine per env samples every env there first.
 
-With `num_envs > 1`, a camera the sampler reads must render each env on its own — `EnvOptions(env_separate_rigid=True)`
-or the batch renderer — because a shared view holds every env's copy of the target under one segmentation id. The
-sampler checks this at construction. `object_cloud="surface"` reads no camera.
+With `num_envs > 1`, Lux renders every env independently in one batched pass, so each env gets its own segmentation and
+point cloud automatically. `object_cloud="surface"` reads no camera.
 
 ## Install
 

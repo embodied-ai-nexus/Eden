@@ -672,7 +672,7 @@ def _tcp_port(value: str) -> int:
     return port
 
 
-def _set_rec_look(config, look: str, parser) -> None:
+def _set_rec_look(config, look: str) -> None:
     """Give the config's ``rec`` camera its own Lux look ``look`` (``--rec_look``)."""
     from eden.options import LuxRendererOptions
 
@@ -760,9 +760,8 @@ def inference_task(extra_args: list[str]) -> None:
         "--rec_look",
         choices=("unlit", "rasterizer", "demo", "pathtracer"),
         default=None,
-        help="With --rec in a scene rendered by Lux: the 'rec' camera's own look. 'demo' renders PBR+AO frames and "
-        "'pathtracer' runs multi-bounce path tracing (both at 16 samples per frame) while the task's own cameras keep "
-        "theirs.",
+        help="With --rec: override the 'rec' camera's Lux look. 'demo' renders PBR+AO frames and 'pathtracer' runs "
+        "multi-bounce path tracing (both at 16 samples per frame) while the task's own cameras keep theirs.",
     )
     parser.add_argument(
         "--steps",
@@ -858,7 +857,7 @@ def inference_task(extra_args: list[str]) -> None:
         if args.rec:
             config.add_recording_camera()
             if args.rec_look is not None:
-                _set_rec_look(config, args.rec_look, parser)
+                _set_rec_look(config, args.rec_look)
         elif args.rec_look is not None:
             parser.error("--rec_look sets the look of the 'rec' camera, which only --rec adds: pass --rec too.")
 
