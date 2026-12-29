@@ -3,11 +3,12 @@
 """Coupled cloth + deformable body solver with shared NeDO weights, joint DAT, and CUDA Graph."""
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from weakref import proxy
 
 import torch
 
+from eden.engine.solvers.nedo.deformable_body import DeformableBodyConfig
 from eden.engine.solvers.nedo.garment import contact as gc
 from eden.engine.solvers.nedo.garment import kernels as garment
 from eden.engine.solvers.nedo.garment.compat import launch_qd
@@ -22,25 +23,6 @@ from eden.engine.solvers.nedo.garment.recorded import (
 from eden.engine.solvers.nedo.garment.topology import mesh_topology
 from eden.engine.solvers.nedo.network.garment import History, MeshGraph
 from eden.engine.solvers.nedo.network.garment_triton import FusedOptimizer
-
-
-@dataclass(frozen=True)
-class DeformableBodyConfig:
-    """Configuration for co-simulating an animated surface body with shared NeDO + joint DAT."""
-
-    target_stiffness: float = 100.0
-    membrane_stiffness: float = 800.0
-    regularization: str = "membrane"  # "membrane" (3 terms), "laplacian" (3 terms), or "none" (2 terms)
-    refresh_interval: int | None = None
-    init_substeps: int = 8
-    self_contact: bool = False
-    query_radius_scale: float = 1.2
-
-    def __post_init__(self):
-        if self.regularization not in ("membrane", "laplacian", "none"):
-            raise ValueError(f"Unknown body regularization: {self.regularization!r}")
-        if self.query_radius_scale <= 0.0:
-            raise ValueError(f"query_radius_scale must be positive, got {self.query_radius_scale}")
 
 
 class DeformableBodyGraph(RecordedGraph):

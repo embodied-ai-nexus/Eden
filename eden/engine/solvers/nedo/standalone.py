@@ -573,7 +573,7 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
     if stride <= 0 or example.plan.get("check_stride", stride) <= 0:
         raise ValueError("save_stride and check_stride must be positive.")
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
-    if overrides.pop("warp_contacts", False) or example.plan["solver"].get("warp_contacts"):
+    if overrides.get("warp_contacts", example.plan["solver"].get("warp_contacts")):
         cfg = example.plan["solver"]
         if (
             not count
@@ -588,7 +588,8 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
             or not cfg.get("cuda_graph", True)
             or cfg.get("collision_backend") != "counting"
             or cfg.get("iterations", 0) <= 0
-            or overrides.keys() - {"collision_backend", "reuse_contacts", "network_backend", "precision"}
+            or overrides.keys()
+            - {"warp_contacts", "collision_backend", "reuse_contacts", "network_backend", "precision"}
             or overrides.get("collision_backend", "counting") != "counting"
             or not overrides.get("reuse_contacts", True)
             or overrides.get("network_backend", "triton") != "triton"
@@ -604,7 +605,7 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
                 raise
             raise ImportError("Install the nedo-warp extra and Triton or disable --warp-contacts.") from exc
         simulation, inverse = _morton_order(example)
-        scene, _, motion = simulation.build(weights, warp_contacts=True, **overrides)
+        scene, _, motion = simulation.build(weights, **overrides)
         try:
             positions, bodies, result = run(scene, motion, example, inverse, weights, output, count, saved)
             return _save_rollout(
@@ -793,7 +794,9 @@ def main():
     parser.add_argument(
         "--predictor-stretch", type=float, help="Relax edges above this rest length ratio in the CUDA initial guess."
     )
-    parser.add_argument("--warp-contacts", action="store_true", help="Use the optional NeDO CUDA garment backend.")
+    parser.add_argument(
+        "--warp-contacts", action=argparse.BooleanOptionalAction, help="Use the optional NeDO CUDA garment backend."
+    )
     parser.add_argument("--steps", type=int)
     parser.add_argument("--network-backend", choices=("quadrants", "triton"))
     parser.add_argument("--precision", choices=("auto", "fp32", "tf32", "fp16"), default="auto")
@@ -825,15 +828,17 @@ def main():
         elif args.deformable_body or settings:
             config = example.plan.get("deformable_body")
             example.plan["deformable_body"] = (config if isinstance(config, dict) else {}) | settings
+        warp_contacts = args.warp_contacts
+        if warp_contacts is None:
+            warp_contacts = example.plan["solver"].get("warp_contacts", False)
         rollout(
             example,
             args.weights,
             args.output,
             args.steps,
-            warp_contacts=args.warp_contacts,
+            warp_contacts=warp_contacts,
             morton=args.morton,
-            network_backend=args.network_backend
-            or ("triton" if args.warp_contacts or example.plan["solver"].get("warp_contacts") else "quadrants"),
+            network_backend=args.network_backend or ("triton" if warp_contacts else "quadrants"),
             precision=args.precision,
             **({"collision_backend": args.collision_backend} if args.collision_backend else {}),
             **({"reuse_contacts": args.reuse} if args.reuse is not None else {}),

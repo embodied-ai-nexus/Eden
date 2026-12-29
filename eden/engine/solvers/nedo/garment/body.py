@@ -341,6 +341,12 @@ class GarmentBodyQuery:
             torch.empty((num_verts, self.n_comps, 3), dtype=torch.float32, device=device),
         )
 
+    def state_arrays(self):
+        yield "body_accum", self.body_accum
+        yield "cache_pos", self._cache_pos
+        yield "cache_bacc", self._cache_bacc
+        yield "cache_val", self._cache_val
+
     def invalidate_cache(self, prev_faces: torch.Tensor):
         prev_faces.fill_(-1)
         if self._cache_val is not None:

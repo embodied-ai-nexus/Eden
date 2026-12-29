@@ -763,6 +763,8 @@ def test_garment_selection_keeps_sewn_panels_together(tmp_path):
 
 def test_warp_contacts_require_cuda(recorded, weights, tmp_path):
     example, _, _ = recorded
+    example.plan["solver"]["warp_contacts"] = True
+    rollout(example, weights, tmp_path / "disabled", steps=2, warp_contacts=False)
     example.plan.pop("body_motion")
     example.plan["solver"].update(dat=True, reuse_contacts=True, collision_backend="counting")
     with pytest.raises(ValueError, match="CUDA"):

@@ -7,11 +7,15 @@ import eden  # isort: skip
 import genesis as gs  # isort: skip
 import torch
 
+from eden.engine.solvers.nedo.deformable_body import DeformableBodyConfig, body_config
 from eden.engine.solvers.nedo.standalone import load_example
 
 
 def check_scene(config, weights, assets=None):
     example = load_example(config, assets)
+    # Exercise the boolean shorthand when the released plan uses the defaults.
+    if example.plan.get("deformable_body") and body_config(example.plan) == DeformableBodyConfig():
+        example.plan["deformable_body"] = True
     scene, entity, motion = example.build(weights, warp_contacts=True)
     try:
         solver = scene.nedo_solver
@@ -28,7 +32,14 @@ def check_scene(config, weights, assets=None):
         assert torch.isfinite(vel).all()
         example.advance(scene, motion, 2)
         next_pos = entity.get_particles_pos().clone()
+        if backend.owner is None:
+            # Simulate unrelated contacts before restoring the saved face hints.
+            backend.graph.body.collision_points.fill_(float("nan"))
+            backend.operators.body_query._cache_val.fill_(-1.0)
         scene.reset(state)
+        if backend.owner is None:
+            assert torch.isfinite(backend.graph.body.collision_points).all()
+            assert not (backend.operators.body_query._cache_val == -1.0).all()
         torch.testing.assert_close(entity.get_particles_pos(), pos, atol=0, rtol=0)
         torch.testing.assert_close(solver.get_particles_vel(), vel, atol=0, rtol=0)
         for (name, tensor), previous in zip(backend.state_arrays(), saved, strict=True):

@@ -10,10 +10,10 @@ import torch
 from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+from eden.engine.solvers.nedo.deformable_body import body_config
 from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig, SolverConfig
 from eden.engine.solvers.nedo.garment.deformable_body import (
     DeformableBody,
-    DeformableBodyConfig,
     DeformableBodyGraph,
 )
 from eden.engine.solvers.nedo.garment.energy import StitchEnergy
@@ -39,6 +39,9 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     )
     coupled = plan.get("deformable_body") is not None and plan["deformable_body"] is not False
     if coupled:
+        config = body_config(plan)
+        if config.distance_bins or config.iteration_graph:
+            raise ValueError("Disable distance_bins and iteration_graph when using warp_contacts.")
         # A joint query also sees cloth against the body. Reserve roughly
         # twice the counting grid's per-vertex allowance before capture.
         vertices = len(start_positions) + len(control.body_current)
@@ -86,7 +89,7 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
             solver,
             control.body_current,
             faces,
-            DeformableBodyConfig(**plan["deformable_body"]),
+            config,
             attachments=attachments,
         )
         if attachments and owner._att_surf_ids is None:
@@ -162,7 +165,12 @@ class GarmentMotion:
             histories = (g.cloth_history, g.body_history)
         else:
             yield "previous_velocity", g.state.previous_velocity
+            # Cached faces can skip sign queries, and -2 skips writing the inactive plane.
             yield "previous_faces", g.body_prev_faces
+            yield "collision_points", g.body.collision_points
+            yield "collision_displacement", g.body.collision_displacement
+            yield "collision_normals", g.body.collision_normals
+            yield from g.solver.body_query.state_arrays()
             histories = (g.state.history,)
         for i, history in enumerate(histories):
             yield f"gradient_{i}", history.last_gradient
