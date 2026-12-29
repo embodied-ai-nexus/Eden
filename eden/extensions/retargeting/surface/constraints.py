@@ -86,7 +86,7 @@ def accept(old, new, valid, tolerance):
     return safe & (trial.square().sum(-1) < prior.square().sum(-1))
 
 
-def _motion_safe(old, new, valid):
+def _motion_safe(old, new, valid, *, step_slack=0.003):
     """Bound the extra pass's peak step and joint jerk on each valid prefix."""
     if valid.shape[1] < 2:
         return torch.ones(len(valid), dtype=torch.bool, device=valid.device)
@@ -99,7 +99,55 @@ def _motion_safe(old, new, valid):
 
     step, jerk = metrics(old)
     new_step, new_jerk = metrics(new)
-    return (new_step <= step + 0.003) & (new_jerk <= jerk + 1e-10)
+    return (new_step <= step + step_slack) & (new_jerk <= jerk + 1e-10)
+
+
+def _correction(J, error, active, damping, limit, *, bounds=None):
+    """Damped joint step with an optional second solve on the free coordinates."""
+    from eden.extensions.retargeting.surface.solver import _solve
+
+    H = J.mT @ J
+    H.diagonal(dim1=-2, dim2=-1).add_(damping)
+    rhs = mv(J.mT, error)
+    delta, info = _solve(H, rhs, bounds is not None)
+    if bounds is not None:
+        joints, lower, upper = bounds
+        block = ((joints <= lower + 0.001) & (delta < 0)) | ((joints >= upper - 0.001) & (delta > 0))
+        # Zeroing columns in J removes the corresponding rows and columns
+        # in the Gram matrix. Use unit pivots on these zero steps to reuse JᵀJ.
+        H.masked_fill_(block[:, :, None] | block[:, None, :], 0.0)
+        H.diagonal(dim1=-2, dim2=-1).add_(block)
+        delta, info = _solve(H, rhs.masked_fill(block, 0.0), True)
+    good = active.flatten() & (info == 0) & delta.isfinite().all(-1)
+    delta = torch.where(good[:, None], delta, 0.0)
+    return delta / (delta.abs().amax(-1, keepdim=True) / limit).clamp_min(1.0)
+
+
+def _relax_curvature(joints, valid):
+    """One descent step on squared second differences, with natural endpoints.
+
+    The spectral norm of D² is at most four. A 1/16 step on (D²)ᵀD²
+    damps alternating joint noise without reversing any frequency mode.
+    """
+    curvature = joints.diff(n=2, dim=1) * valid[:, 2:, None]
+    gradient = torch.nn.functional.pad(curvature, (0, 0, 2, 2)).diff(n=2, dim=1)
+    return joints - gradient * 0.0625
+
+
+def _constrain_motion(joints, trial, depth, after, valid, tolerance):
+    """Project a time-coupled proposal onto per-frame contact budgets.
+
+    Each field depends only on its frame. Reverting an unsafe frame restores
+    its exact measured depth. Test the jerk of this *projected* motion to
+    reject discontinuities introduced at the edges of reverted intervals.
+    """
+    ceiling = torch.minimum(depth.clamp_min(tolerance) + 0.00025, depth.amax(1, keepdim=True))
+    keep = valid & (after <= ceiling)
+    for threshold in (0.005, 0.010):
+        keep &= (depth > threshold) | (after <= threshold)
+    projected = torch.where(keep[..., None], trial, joints)
+    take = _motion_safe(joints, projected, valid, step_slack=0.0)
+    return torch.where(take[:, None, None], projected, joints), torch.where(take[:, None] & keep, after, depth)
 
 
 def _repair_blocks(indices):
@@ -120,11 +168,9 @@ def _repair_blocks(indices):
 def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.002, sparse=False, passes=1):
     """Projected active-set repair with frozen root and prop trajectories.
 
-    Evaluate proposals on the moving props’ nonlinear distance fields. Select a single scale
-    per clip so adjacent frames cannot switch independently between repairs.
+    Select a line search scale per clip using the moving props’ nonlinear
+    fields. Check the assembled motion again after local curvature relaxation.
     """
-    from eden.extensions.retargeting.surface.solver import _solve
-
     rig = solver.rig
     links = solver.links
     B, T = valid.shape
@@ -204,17 +250,7 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
             return d.masked_fill(lost.view(B, T), torch.inf)
         return d, torch.cat(jac, 1), torch.cat(residual, 1)
 
-    def correction(J, error, active, damping, limit):
-        H = J.mT @ J
-        H.diagonal(dim1=-2, dim2=-1).add_(damping)
-
-        delta, info = _solve(H, mv(J.mT, error), sparse)
-        good = active.flatten() & (info == 0) & delta.isfinite().all(-1)
-        delta = torch.where(good[:, None], delta, 0.0)
-        delta = delta / (delta.abs().amax(-1, keepdim=True) / limit).clamp_min(1.0)
-        return delta
-
-    def blend(q, change, depth, repaired, *, extra=False):
+    def blend(q, change, depth, repaired, *, extra=False, retry=None):
         if temporal is not None:
             change = temporal.apply(change).flatten(0, 1)
             if extra:
@@ -225,6 +261,8 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
                 change = change + 0.55 * (temporal.apply(joints).flatten(0, 1) - joints)
         baseline = q
         pending = depth.amax(-1) > (tolerance if sparse and not extra else 0.004)
+        if retry is not None:
+            pending &= retry
         for scale in (1.0, 0.5 if sparse else 0.4):
             joints = (baseline[:, rig.offset :] + scale * change).clamp(rig.lower, rig.upper)
             trial = torch.cat((baseline[:, : rig.offset], joints), -1)
@@ -242,7 +280,11 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
             take &= ((depth > 0.005) | (after <= 0.005)).all(-1)
             take &= (after - tolerance).relu().square().sum(-1) < (depth - tolerance).relu().square().sum(-1)
             if extra:
-                take &= _motion_safe(baseline[:, rig.offset :], joints, valid)
+                take &= _motion_safe(
+                    baseline[:, rig.offset :], joints, valid, step_slack=0.003 if retry is None else 0.0
+                )
+                if retry is not None:
+                    take &= ((depth > 0.010) | (after <= 0.010)).all(-1)
             q = torch.where(take.repeat_interleave(T)[:, None], trial, q)
             depth = torch.where(take[:, None], after, depth)
             pending &= ~take
@@ -256,11 +298,17 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
         # Gather only penetrating frames. Re-solve after freezing saturated
         # joints that would block propagation of the correction up the chain.
         depth = measure(q, False).masked_fill(~valid, 0.0)
-        for step in range(passes):
+        # Two-pass mode can relinearize a successful second-pass update
+        # once, without spending the joint step allowance a second time.
+        retry = None
+        for step in range(3 if passes == 2 else 1):
             # Re-linearize remaining deep contacts after the first filtered
             # update. Keep the original grip protection and frozen base/props.
             extra = step > 0
-            indices = (depth.flatten() > (max(0.004, tolerance) if extra else tolerance)).nonzero().flatten()
+            active = depth > (max(0.004, tolerance) if extra else tolerance)
+            if retry is not None:
+                active &= retry[:, None]
+            indices = active.flatten().nonzero().flatten()
             if not len(indices):
                 break
             change = torch.zeros_like(q[:, rig.offset :])
@@ -275,24 +323,32 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
                     lowest = torch.minimum(lowest, error)
                     if i == 3:
                         break
-                    delta = correction(J, rhs, error > tolerance * 0.6, 0.0015, 0.064)
                     joints = trial[:, rig.offset :]
-                    block = ((joints <= rig.lower + 0.001) & (delta < 0)) | (
-                        (joints >= rig.upper - 0.001) & (delta > 0)
+                    delta = _correction(
+                        J, rhs, error > tolerance * 0.6, 0.0015, 0.064, bounds=(joints, rig.lower, rig.upper)
                     )
-                    delta = correction(
-                        J.masked_fill(block[:, None, :], 0.0), rhs, error > tolerance * 0.6, 0.0015, 0.064
-                    )
-                    trial[:, rig.offset :] = (trial[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
+                    trial[:, rig.offset :] = (joints + delta).clamp(rig.lower, rig.upper)
                 active = idx[:count]
                 change[active] = best[:count, rig.offset :] - q[active, rig.offset :]
-            q, depth, repaired = blend(q, change, depth, repaired, extra=extra)
+            before = depth
+            q, depth, repaired = blend(q, change, depth, repaired, extra=extra, retry=retry)
+            if step == 1:
+                retry = (depth < before).any(-1)
+        if passes == 2 and temporal is not None and T > 2:
+            # Repair can switch active fingers abruptly. Relax the fitted
+            # joints as well as the displacement, then verify the real fields.
+            joints = q[:, rig.offset :].reshape(B, T, -1)
+            trial = _relax_curvature(joints, valid & repaired[:, None]).clamp(rig.lower, rig.upper)
+            config = torch.cat((q[:, : rig.offset], trial.flatten(0, 1)), -1)
+            after = measure(config, False).masked_fill(~valid, 0.0)
+            joints, depth = _constrain_motion(joints, trial, depth, after, valid, tolerance)
+            q = torch.cat((q[:, : rig.offset], joints.flatten(0, 1)), -1)
         return q, depth, repaired
     for _ in range(4):
         old, J, error = measure(q, True)
         if not ((old > tolerance) & valid).any():
             break
-        delta = correction(J, error, valid, 0.001, 0.045)
+        delta = _correction(J, error, valid, 0.001, 0.045)
         if temporal is not None:
             delta = temporal.apply(delta).flatten(0, 1)
         before = q
@@ -317,7 +373,7 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
         for _ in range(6):
             old, J, error = measure(proposal, True)
             active = valid & (old > tolerance)
-            delta = correction(J, error, active, 0.0005, 0.028)
+            delta = _correction(J, error, active, 0.0005, 0.028)
             joints = (proposal[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
             trial = torch.cat((proposal[:, : rig.offset], joints), -1)
             better = active.flatten() & (measure(trial, False) < old).flatten()

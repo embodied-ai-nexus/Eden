@@ -453,7 +453,15 @@ class SurfaceMap:
                     # Seed on the demonstrated side of a broad, thin object.
                     # Dense polish uses measured distances, never this offset.
                     _, axis = field.query(obj.anchors.target)
-                    obj.anchors.target += axis * (0.008 * panels[name][:, None, None, None].to(q))
+                    bias = 0.008
+                    if repair_passes == 2:
+                        # A panel spanning the wrist or a knuckle can trap the
+                        # whole hand. Keep the original distal grip targets.
+                        palm = self.rig.tensor(
+                            [float("wrist" in n or ("proximal" in n and "abd" in n)) for n in self.link_names]
+                        )
+                        bias = bias + 0.016 * palm[obj.anchors.sample // self.solver.k][None, None, :, None]
+                    obj.anchors.target += axis * (bias * panels[name][:, None, None, None].to(q))
                 if adapt_lift and floor is not None and feet and self.rig.floating:
                     heights = [
                         float(m.template["rest_joint_pos"][m.joints[0], 2] - m.template["rest_vertices"][:, 2].min())

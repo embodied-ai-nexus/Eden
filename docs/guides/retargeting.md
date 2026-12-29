@@ -694,6 +694,43 @@ For evaluation, distinguish a positive gap from intersection by reporting
 signed distances on the visual meshes alongside contact recall. The lower
 face is a virtual patch and can be offset from the physical faceplate.
 
+### V4 phase 7
+
+Use the Phase 4 call above with `repair_passes=2` for the temporally
+constrained repair. The default remains one pass. The two-pass knot
+solver uses geometry and source contacts, without motion or object labels.
+
+- On a broad object, the coarse fit seeds wrist and proximal abduction
+  links 24 mm out along the surface normal. The remaining hand witnesses
+  retain the 8 mm offset. This gives the palm space to approach the edge
+  while leaving the fingertips close. Dense fitting uses actual distances.
+- With grip stabilization enabled, the dense pose filter applies extra
+  acceleration damping to thin props. It estimates each object-local span
+  by subtracting the minimum distances on opposite grid boundaries from
+  the grid extent. The gain rises linearly from zero at 30 mm to one at
+  24 mm along the shortest axis. The largest of this gain and the existing
+  contact gain applies. An oblique or tapered tool can still have a wide
+  bounding box. This estimate depends on the object frame and resolution.
+- The second pass may retry once on clips that accepted a correction and
+  still have sampled penetration over 4 mm. Only affected frames are
+  linearized again. The retry must reduce squared excess depth, preserve
+  or improve peak depth, and create no new frames over 5 or 10 mm. It
+  cannot increase peak step or squared jerk beyond numerical tolerance.
+  The joint-limit solve reuses the same normal equations on free joints.
+- With temporal filtering enabled, a final update reduces squared joint
+  second differences on repaired clips. The solver checks each candidate
+  against the moving field and restores unsafe frames. It preserves the
+  peak, the protected grasp and both depth thresholds, allowing up to
+  0.25 mm above the greater of the previous depth and the 2 mm tolerance.
+  The assembled trajectory must still pass the peak step and jerk checks
+  with no additional step allowance. Padded frames never enter the stencil.
+
+Root and object poses stay fixed during sparse repair. These checks
+apply relative to the preceding candidate within one solve. Changing the
+initial fit can still increase depth, slip or joint jerk on individual
+clips compared with an earlier solver version. Evaluate the visual mesh
+separately and inspect contact transitions before replay.
+
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.
 

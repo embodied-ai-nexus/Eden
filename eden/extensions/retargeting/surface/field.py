@@ -119,6 +119,22 @@ class ObjectField:
         short, middle, _ = (self.high - self.low).sort(dim=-1).values.unbind(-1)
         return (middle > 0.30) & (middle > 1.6 * short)
 
+    def thin_surface_boost(self):
+        """Detect finger-scale thickness without counting padding around the mesh.
+
+        On a baked grid the nearest distance on each boundary plane
+        approximates the space from that plane to the surface. Subtract
+        the two margins independently along each object-local axis.
+        """
+        distance = self.grid.select(-4, 0)
+        margins = []
+        for axis in (-3, -2, -1):
+            lo = distance.select(axis, 0).amin((-2, -1))
+            hi = distance.select(axis, -1).amin((-2, -1))
+            margins.append(lo + hi)
+        short = (self.high - self.low - torch.stack(margins, -1)).amin(dim=-1)
+        return ((0.030 - short) / 0.006).clamp(0, 1)
+
     def for_clip(self, row, count):
         """Select one field when a stable batch is split into independent solves."""
         if self.grid.ndim == 4:

@@ -600,6 +600,13 @@ class SurfaceRetargeter:
         polish_scale = 0.425 if constraints is not None else 0.22 if stabilize else 0.04
         if _polish_only:
             polish_scale = 1.1 if stabilize else 0.74
+            if stabilize and repair_passes == 2:
+                # Resolve fast normal switches on narrow props in the fit,
+                # before sparse collision repair. Keep each clip independent.
+                thin = [objects[k].field.thin_surface_boost().expand(B) for k in free if objects[k].field is not None]
+                if thin:
+                    gain = torch.stack(thin).amax(0)
+                    boost = gain if boost is None else torch.maximum(boost.to(q), gain)
         gentle = (
             TemporalFilter(valid, rig.dtype, fps, acceleration * polish_scale, boost=boost)
             if acceleration and polish

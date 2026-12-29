@@ -666,6 +666,40 @@ def test_v4_repair_decreases_penetration_and_keeps_free_root(kin, local_only, sp
     torch.testing.assert_close(out[:, : rig.offset], q[:, : rig.offset])
     assert (out[:, rig.offset :] >= rig.lower).all() and (out[:, rig.offset :] <= rig.upper).all()
 
+    if sparse:
+        # A moving face passes through the hand, then retreats. Compare
+        # the final constrained motion to the exact first-pass trajectory.
+        from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+        frames = 11
+        valid = torch.arange(frames, device=q.device)[None] < rig.index([frames, 2])[:, None]
+        path = pose.repeat(2, frames, 1)
+        path[0, :, axis] += rig.tensor([0, 1, 3, 8, 12, 15, 10, 6, 3, 1, 0]) * 0.001
+        path[1, :, 0] += 1.0
+        prop = mesh_track(x.expand(2, frames, 1, 1, 3), path, field, fixed=False)
+        seed = q[:1].repeat(2 * frames, 1)
+        args = (
+            part,
+            seed,
+            {"box": prop},
+            {"box": path.flatten(0, 1)},
+            valid,
+            TemporalFilter(valid, q.dtype, 30, 0.4),
+            part.dx,
+        )
+        first, prior, _ = recover(*args, sparse=True)
+        final, checked, changed = recover(*args, sparse=True, passes=2)
+        assert changed.tolist() == [True, False]
+        assert _motion_safe(first[:, rig.offset :], final[:, rig.offset :], valid).all()
+        assert (checked.amax(1) <= prior.amax(1)).all()
+        assert ((checked <= 0.005) | (prior > 0.005)).all()
+        torch.testing.assert_close(final[frames:], seed[frames:])
+        torch.testing.assert_close(final[:, : rig.offset], seed[:, : rig.offset])
+        pos, rot = rig.fk(final[:frames])
+        points = pos[:, link] + (rot[:, link] @ part.center[0])
+        measured = -field.query(points - path[0, :, :3])[0].clamp_max(0)
+        torch.testing.assert_close(checked[0], measured)
+
 
 def test_winding_cache_and_internal_cavity(tmp_path, kin):
     import trimesh
@@ -1034,3 +1068,86 @@ def test_grip_retention_yields_to_penetration():
     torch.testing.assert_close(w[:, 0], w[:1, 0].expand(4, 1))
     assert w[0, 1] > w[1, 1] > w[2, 1] == w[3, 1] == w[0, 0]
     assert torch.isfinite(w).all()
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_bound_constrained_correction(device):
+    from eden.extensions.retargeting.surface.constraints import _correction
+
+    # Freezing a saturated finger must route the remaining correction to
+    # its wrist. A saturated finger moving away from its limit stays free.
+    J = torch.tensor([[[1.0, 1.0], [0.0, 1.0]]], device=device).repeat(5, 1, 1)
+    error = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]], device=device)
+    q = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [-1.0, 0.0], [1.0, 1.0], [0.0, 0.0]], device=device)
+    hi = q.new_ones(2)
+    active = torch.arange(len(J), device=device) < 4
+    actual = _correction(J, error, active, 0.02, 2.0, bounds=(q, -hi, hi))
+    masked = J.clone()
+    masked[:2, :, 0] = 0
+    masked[3] = 0
+    expected = _correction(masked, error, active, 0.02, 2.0)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+    assert actual[0, 1] > 0.4 and actual[1, 1] < -0.4 and actual[2, 0] > 0.9
+    assert not actual[3:].any()
+
+
+def test_thin_surface_boost():
+    from eden.extensions.retargeting.surface import ObjectField
+
+    fields = []
+    for i, (width, margin) in enumerate([(0.020, 0.01), (0.027, 0.015), (0.050, 0.038), (0.020, 0.04)]):
+        # The center of each boundary plane is nearest the solid box.
+        box = torch.full((3,), 0.10)
+        box[i % 3] = width / 2
+        high = box + margin
+        pos = torch.stack(torch.meshgrid(*(torch.linspace(-r, r, 9) for r in high), indexing="ij"), -1)
+        sdf = (pos.abs() - box).amax(-1)
+        fields.append(ObjectField(sdf.expand(4, -1, -1, -1), -high, high))
+    assert fields[0].thin_surface_boost().item() == 1.0
+    torch.testing.assert_close(ObjectField.stack(fields).thin_surface_boost(), torch.tensor([1.0, 0.5, 0.0, 1.0]))
+
+
+def test_relax_curvature_prefix_and_endpoints():
+    from eden.extensions.retargeting.surface.constraints import _relax_curvature
+
+    t = torch.arange(11, dtype=torch.float64)
+    valid = t[None] < torch.tensor([11, 7, 2, 1])[:, None]
+    joints = torch.stack((t * 0.125, (t % 2) * 0.08), -1).repeat(4, 1, 1)
+    joints[~valid] = 100.0
+    out = _relax_curvature(joints, valid)
+    # Constant velocity is in the null space, including at both boundaries.
+    torch.testing.assert_close(out[..., 0], joints[..., 0])
+    torch.testing.assert_close(out[2:], joints[2:])
+    torch.testing.assert_close(out[~valid], joints[~valid])
+    for row, n in enumerate([11, 7]):
+        solo = _relax_curvature(joints[row : row + 1, :n], valid[row : row + 1, :n])
+        torch.testing.assert_close(out[row, :n], solo[0])
+        assert solo.diff(n=3, dim=1).norm() < 0.25 * joints[row, :n].diff(n=3, dim=0).norm()
+
+
+def test_constrain_motion_checks_after_reverting_contacts():
+    from eden.extensions.retargeting.surface.constraints import _constrain_motion
+
+    valid = torch.ones(3, 8, dtype=torch.bool)
+    valid[2, 7] = False
+    old = torch.arange(8).remainder(2).float()[None, :, None].repeat(3, 1, 1) * 0.05
+    old[1] = 0.0
+    new = torch.zeros_like(old)
+    new[1] = 0.02
+    depth = torch.tensor([[4.99, 9.99, 12.0, 7.0, 0.0, 0.0, 7.0, 0.0]]).repeat(3, 1) * 0.001
+    after = torch.tensor([[5.01, 10.01, 12.01, 7.50, torch.inf, 1.0, 5.0, 0.0]]).repeat(3, 1) * 0.001
+    result, measured = _constrain_motion(old, new, depth, after, valid, 0.002)
+    # New deep or severe frames, a higher peak, larger breaches and a
+    # dropped anchor (infinity) must each restore the original frame.
+    torch.testing.assert_close(result[:, :5], old[:, :5])
+    torch.testing.assert_close(measured[:, :5], depth[:, :5])
+    torch.testing.assert_close(result[0, 5:], new[0, 5:])
+    torch.testing.assert_close(measured[0, 5:], after[0, 5:])
+    # A constant proposal would pass a jerk check before masking, but the
+    # boundary between the original and the candidate is a sudden jump.
+    torch.testing.assert_close(result[1], old[1])
+    torch.testing.assert_close(measured[1], depth[1])
+    torch.testing.assert_close(result[2, 7:], old[2, 7:])
