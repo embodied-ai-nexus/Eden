@@ -207,6 +207,7 @@ class IterationGraph(RecordedGraph):
                     self.status,
                     self.body.collision_points,
                     self.body.collision_normals,
+                    min(1.0, cfg.dt / 0.1),  # Relax excess strain over a 100 ms time scale.
                 ],
             )
         self._project(self.proposed, current, self.projected)

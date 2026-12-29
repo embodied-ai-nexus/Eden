@@ -71,6 +71,7 @@ def propose(
     status: IntArray,
     points: Planes,
     normals: Planes,
+    relaxation: qd.f32,
 ):
     """Stabilize overstretched edges and body crossings before the last DAT projection."""
     for i in range(size):
@@ -85,9 +86,10 @@ def propose(
                 limit2 = 4.0 * (rest[j] - rest[i]).norm_sqr()
                 if length2 > limit2:
                     delta = (candidate[j] + update[j] - x[j]) - (p - x[i])
-                    extension = delta.dot(d)
-                    if extension > 0.0:
-                        weight = extension / length2
+                    # Bias the relative velocity back toward the strain limit
+                    # without slowing edges that already recover faster.
+                    weight = delta.dot(d) / length2 + relaxation * (1.0 - qd.sqrt(limit2 / length2))
+                    if weight > 0.0:
                         correction += weight * mass[j] / (mass[i] + mass[j]) * d
                         count += 1
             p += correction / qd.max(count, 1)

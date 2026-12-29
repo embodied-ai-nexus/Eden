@@ -108,7 +108,7 @@ def test_predictor_relaxes_only_initial_guess(stretch):
     torch.testing.assert_close(target, expected)
 
 
-def test_final_proposal_damps_only_separating_motion():
+def test_final_proposal_relaxes_stretched_edges_before_projection():
     rest = torch.tensor([[0.0, 0, 0], [1.0, 0, 0]])
     x = 4 * rest
     update = torch.tensor([[0.0, 0, 0], [1.0, 1, 0]])
@@ -130,12 +130,14 @@ def test_final_proposal_damps_only_separating_motion():
         status,
         points,
         normals,
+        0.125,
     )
     propose(*args)
     torch.testing.assert_close(out, x + update)
     status[0] = 1
     propose(*args)
-    torch.testing.assert_close(out, torch.tensor([[0.75, 0, 0], [4.75, 1, 0]]))
+    # Remove the unit separation and recover 1/8 of the two units of excess length.
+    torch.testing.assert_close(out, torch.tensor([[0.9375, 0, 0], [4.6875, 1, 0]]))
     update.neg_()
     propose(*args)
     torch.testing.assert_close(out, x + update)
