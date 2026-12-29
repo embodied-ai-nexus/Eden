@@ -37,6 +37,7 @@ class Anchors:
     weight: Tensor  # [B,T,M]
     relative_to: Tensor | None = None  # [M] second material sample for a relative displacement
     offsets: Tensor | None = None  # [B,T,M,3] weighted witness relative to the link patch center
+    relative_offsets: Tensor | None = None  # optional second witness for per-clip opposition
 
 
 @dataclass
@@ -215,7 +216,12 @@ class SurfaceRetargeter:
         if anchors.relative_to is not None:
             other = anchors.relative_to
             b = other // self.k
-            r = mv(R.index_select(1, b), self.dx.flatten(0, 1).index_select(0, other))
+            delta = (
+                self.dx.flatten(0, 1).index_select(0, other)
+                if anchors.relative_offsets is None
+                else anchors.relative_offsets.flatten(0, 1)
+            )
+            r = mv(R.index_select(1, b), delta)
             x = x - c.index_select(1, b) - r
             J = J - jv.index_select(1, b) + skew(r) @ jw.index_select(1, b)
         if H.shape[-1] > self.rig.nv:
@@ -393,6 +399,7 @@ class SurfaceRetargeter:
         cuda_graphs=False,
         _defer_repair=False,
         _polish_only=False,
+        repair_passes=1,
     ):
         """Solve [clips,frames] together. Initial is [B,T,Q], masks are nonempty valid prefixes.
 
@@ -404,6 +411,8 @@ class SurfaceRetargeter:
         steady_grip tapers the time window with three passes and boosts grip weight by 50%.
         """
         rig = self.rig
+        if type(repair_passes) is not int or repair_passes not in (1, 2):
+            raise ValueError("repair_passes must be 1 or 2.")
         if initial.ndim != 3 or min(initial.shape) < 1:
             raise ValueError("Expected nonempty [B,T,Q] initial configurations.")
         B, T, _ = initial.shape
@@ -482,12 +491,12 @@ class SurfaceRetargeter:
                 if obj.half_extents is not None:
                     raise ValueError("Specify either box half_extents or an object field.")
                 field = obj.field
-                self._check(field.low, (3,), "low")
-                self._check(field.high, (3,), "high")
+                batch = (B,) if field.grid.ndim == 5 else ()
+                self._check(field.low, (*batch, 3), "low")
+                self._check(field.high, (*batch, 3), "high")
                 if (
-                    field.grid.ndim != 4
-                    or field.grid.shape[0] != 4
-                    or min(field.grid.shape[1:]) < 2
+                    field.grid.shape[:-3] != (*batch, 4)
+                    or min(field.grid.shape[-3:]) < 2
                     or (field.high <= field.low).any()
                 ):
                     raise ValueError("Specify an ordered grid extent and [4,X,Y,Z] distance/gradient grid.")
@@ -517,6 +526,10 @@ class SurfaceRetargeter:
                 raise ValueError("Anchor sample must index the flattened patch samples on the rig device.")
             if a.offsets is not None:
                 self._check(a.offsets, (B, T, len(a.sample), 3), "anchor offsets")
+            if a.relative_offsets is not None:
+                if a.relative_to is None:
+                    raise ValueError("Specify relative_to when providing relative_offsets.")
+                self._check(a.relative_offsets, (B, T, len(a.sample), 3), "relative offsets")
             self._check(a.target, (B, T, len(a.sample), 3), "anchor target")
             self._check(a.weight, (B, T, len(a.sample)), "anchor weight")
             if (a.weight < 0).any():
@@ -621,7 +634,7 @@ class SurfaceRetargeter:
             if _polish_only and acceleration:
                 repair_filter = TemporalFilter(valid, rig.dtype, fps, acceleration * 0.16)
             q, checked_depth, repaired = recover(
-                self, q, objects, poses, valid, repair_filter, guards, sparse=_polish_only
+                self, q, objects, poses, valid, repair_filter, guards, sparse=_polish_only, passes=repair_passes
             )
         if _defer_repair:
             return (

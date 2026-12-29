@@ -882,9 +882,22 @@ def _run_surface(extra_args: list[str]) -> None:
         type=int,
         help="Surface v4 knot spacing in frames (default 4 at 30 Hz with smoothing, 1 for full rate)",
     )
+    p.add_argument(
+        "--repair-passes",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="Use 2 to retry remaining deep contacts after the smoothed v4 fit",
+    )
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
     args = p.parse_args(extra_args)
+    if args.repair_passes == 2 and (
+        args.interactions != "v4"
+        or args.keyframe_stride == 1
+        or (args.keyframe_stride is None and not args.acceleration)
+    ):
+        p.error("--repair-passes 2 requires --interactions v4 and a knot stride above 1")
     if args.keyframe_stride is not None:
         if args.keyframe_stride < 1:
             p.error("--keyframe-stride must be at least 1")
@@ -940,6 +953,7 @@ def _run_surface(extra_args: list[str]) -> None:
         interactions=args.interactions,
         cuda_graphs=args.cuda_graphs,
         keyframe_stride=args.keyframe_stride,
+        repair_passes=args.repair_passes,
     )
     if fitted.failed.any():
         raise RuntimeError(f"Surface solve failed on {int(fitted.failed.sum())} frames.")

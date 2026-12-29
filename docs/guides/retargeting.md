@@ -513,7 +513,7 @@ for (motion, _), result in zip(jobs, results):
         raise ArithmeticError("Inspect the failed frame mask before exporting")
 ```
 
-The pipeline defaults to v4. It groups by template, frame rate, ordered
+The pipeline defaults to v4. Stable and packed modes group by template, frame rate, ordered
 object names, geometry and fixed flags. It sorts each group by length and
 returns unpadded results in input order. The in-memory caches keep up to
 four calibrated templates and sixteen fields by default. `clear()` releases
@@ -526,6 +526,10 @@ those references. Without a cache directory only memory caching is used.
   throughput when memory permits. Near-tied samples may change the solution
   as batch shape changes. Keep the same group composition for comparisons.
   V2 and graph mode retain their original packed default on `SurfaceMap`.
+- `batch_mode="mixed"` on `SurfacePipeline` lets v4 batch clips with
+  different human shapes, meshes and prop names. Keep the same joint order,
+  frame rate and ordered fixed/moving roles. Tables use a lower field
+  resolution, so table slots are grouped separately. See Phase 4 below.
 - V4 uses CUDA graph replay for repeated float32 solver updates on CUDA.
   The full-rate path captures steps inside the solve. Phase 3 also reuses
   captured steps across compatible calls.
@@ -581,6 +585,43 @@ calibration, mesh fields and per-clip values into program-owned tensors,
 then copies out the mutable results. New sizes may trigger capture. Use
 stable mode for clip-by-clip comparisons and packed mode for throughput.
 Keep the batch composition fixed when comparing packed results.
+
+### V4 phase 4
+
+Use the same rig and preset for a batch. The following call fits up to six
+different object and subject trajectories simultaneously, then retries
+residual penetration above 4 mm.
+
+```python
+results = pipeline.retarget_many(
+    jobs, interactions="v4", batch_mode="mixed", batch_size=6, repair_passes=2
+)
+```
+
+Each clip uses its own calibrated human surface, semantic vertex indices
+and leg-length ratio. The solver shares robot geometry and kinematics.
+Each object slot has independent voxel bounds and samples per clip,
+including when the repair selects a sparse subset of frames. Thumb and
+opposing finger witnesses are stored per clip. Outputs keep the original
+object names, durations and list order. A shorter clip can be padded in
+the solve. Inspect contact quality again if the batch composition changes.
+
+`repair_passes=2` also works in stable mode or on a single clip with
+`eden retarget surface --interactions v4 --repair-passes 2`. It requires
+the knot schedule for clips longer than two frames. The default is one
+pass. The second pass re-evaluates the active links after temporal
+filtering, keeping the root, props and original grip protection fixed.
+It also damps the fitted joints using the same temporal filter when
+enabled. It uses the Phase 3 depth tests plus two limits per clip. The peak
+joint step can increase by at most 0.003 rad. The sum of squared third
+differences must stay level or fall within numerical tolerance. These checks
+cover the valid prefix only and measure sampled geometry. Inspect
+independent mesh distances for thin or heavily intersecting objects.
+
+Use stable mode for comparisons that require the same solution regardless
+of neighboring clips. Reduce batch size if device memory is tight. When
+processing a long library, size the template and field caches for the
+working set or use smaller input lists to avoid repeated calibration.
 
 For body-only clips omit the tracks and select a body preset. For a standalone hand use
 `wuji_hand_preset("right")` or its left counterpart with `with_mount=False`. Align its

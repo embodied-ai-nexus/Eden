@@ -231,3 +231,29 @@ def test_flashdex_import_lists_every_source_the_importer_reads():
     from eden.utils.cli.retarget import _FLASHDEX_SOURCES
 
     assert sorted(_FLASHDEX_SOURCES) == sorted(SOURCE_DATASETS)
+
+
+@pytest.mark.parametrize(
+    "options", [[], ["--interactions", "v4", "--keyframe-stride", "1"], ["--interactions", "v4", "--acceleration", "0"]]
+)
+def test_surface_repair_requires_knot_solver(capsys, options):
+    with pytest.raises(SystemExit) as exc:
+        _run_surface(
+            [
+                "--source",
+                "grab",
+                "--src",
+                "missing",
+                "--objects",
+                "x",
+                "--out",
+                "result.npz",
+                "--body-model-path",
+                "x",
+                "--repair-passes",
+                "2",
+                *options,
+            ]
+        )
+    assert exc.value.code == 2
+    assert "--repair-passes 2 requires" in capsys.readouterr().err

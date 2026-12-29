@@ -11,9 +11,15 @@ import numpy as np
 import torch
 
 
+def field_bounds(field, points):
+    """Broadcast shared or per-clip bounds over dense [clip,...,xyz] points."""
+    shape = (-1,) + (1,) * (points.ndim - 2) + (3,)
+    return field.low.reshape(shape), field.high.reshape(shape)
+
+
 @dataclass
 class ObjectField:
-    """Distance then outward gradient in [4,X,Y,Z], with metric bounds in object coordinates."""
+    """Distance and gradient in [4,X,Y,Z], optionally prefixed by the clip axis."""
 
     grid: torch.Tensor
     low: torch.Tensor
@@ -95,19 +101,60 @@ class ObjectField:
         grid = np.stack([volume, *np.gradient(volume, *axes)])
         return cls(rig.tensor(grid), rig.tensor(lo), rig.tensor(hi))
 
-    def query(self, points):
-        """Trilinear distance and gradient. Out-of-grid points cannot be contacts."""
-        uvw = (points - self.low) * 2 / (self.high - self.low) - 1
+    @classmethod
+    def stack(cls, fields):
+        """One grid per clip. Keep the voxel coordinates and bounds independent."""
+        if not fields or any(f.grid.ndim != 4 or f.grid.shape != fields[0].grid.shape for f in fields):
+            raise ValueError("Stack nonempty, equally sized [4,X,Y,Z] object grids.")
+        if any(f.low.shape != (3,) or f.high.shape != (3,) for f in fields):
+            raise ValueError("Each field must have a single pair of xyz bounds.")
+        return cls(*(torch.stack([getattr(f, key) for f in fields]) for key in ("grid", "low", "high")))
+
+    def for_clip(self, row, count):
+        """Select one field when a stable batch is split into independent solves."""
+        if self.grid.ndim == 4:
+            return self
+        if self.grid.ndim != 5 or len(self.grid) != count:
+            raise ValueError(f"Expected a shared field or {count} grids, one per clip.")
+        return ObjectField(self.grid[row], self.low[row], self.high[row])
+
+    def query(self, points, *, clips=None):
+        """Query dense clip-major points or explicitly indexed sparse frame rows."""
+        if clips is not None and self.grid.ndim == 5:
+            # Sparse repair need not have the same number of frames per clip.
+            # Do not materialize a full copy of a voxel grid for every frame.
+            if (
+                clips.shape != points.shape[:1]
+                or clips.device != points.device
+                or clips.dtype != torch.long
+                or (clips < 0).any()
+                or (clips >= len(self.grid)).any()
+            ):
+                raise ValueError("Supply one valid integer grid index per sparse frame.")
+            distance = points.new_empty(points.shape[:-1])
+            normal = torch.empty_like(points)
+            for i, (grid, low, high) in enumerate(zip(self.grid, self.low, self.high, strict=True)):
+                rows = clips == i
+                if rows.any():
+                    distance[rows], normal[rows] = ObjectField(grid, low, high).query(points[rows])
+            return distance, normal
+        grid = self.grid[None] if self.grid.ndim == 4 else self.grid
+        b = len(grid)
+        if self.grid.ndim == 5 and points.shape[0] % b:
+            raise ValueError("Supply clip-major points with an equal number of frames per grid.")
+        x = points.reshape(b, -1, 3)
+        lo, hi = self.low.reshape(b, 1, 3), self.high.reshape(b, 1, 3)
+        uvw = (x - lo) * 2 / (hi - lo) - 1
         samples = (
             torch.nn.functional.grid_sample(
-                self.grid[None],
-                uvw.flip(-1).reshape(1, 1, 1, -1, 3),
+                grid,
+                uvw.flip(-1).view(b, 1, 1, -1, 3),
                 mode="bilinear",
                 padding_mode="border",
                 align_corners=True,
             )
-            .reshape(4, -1)
-            .T.reshape(*points.shape[:-1], 4)
+            .reshape(b, 4, -1)
+            .transpose(1, 2)
         )
         d = samples[..., 0].masked_fill(uvw.abs().amax(-1) > 1, torch.inf)
-        return d, torch.nn.functional.normalize(samples[..., 1:], dim=-1)
+        return d.view(points.shape[:-1]), torch.nn.functional.normalize(samples[..., 1:], dim=-1).reshape_as(points)

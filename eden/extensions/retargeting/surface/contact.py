@@ -146,7 +146,7 @@ def grasp(mapping, raw, poses, field, valid, *, fixed=False, weight=5.0, prior=6
     return ObjectTrack(poses, anchors, fixed=fixed, prior=prior, field=field)
 
 
-def opposition(mapping, raw, valid, weight=2.0):
+def opposition(mapping, raw, valid, weight=2.0, *, compact=False):
     """Preserve thumb-to-finger separation using a fixed opposing pair per clip and finger.
 
     Score each material pair by its closest demonstrated approach. Keep the winner
@@ -175,6 +175,23 @@ def opposition(mapping, raw, valid, weight=2.0):
     k = mapping.solver.k
     d = torch.cdist(raw.index_select(2, i), raw.index_select(2, j), compute_mode="donot_use_mm_for_euclid_dist")
     best = d.flatten(-2).masked_fill(~valid[..., None, None], torch.inf).amin(1).argmin(-1)
+    if compact:
+        # Only the material points vary by clip. The two link indices are
+        # shared, so each row needs P constraints instead of B*P masked ones.
+        x = raw.flatten(2, 3)
+        a, b = i * k + best // k, j * k + best % k
+        shape = (*valid.shape, len(i), 3)
+        delta = x.gather(2, a[:, None, :, None].expand(shape)) - x.gather(2, b[:, None, :, None].expand(shape))
+        confidence = ((0.08 - delta.norm(dim=-1)) / 0.06).clamp(0, 1) * valid[..., None]
+        local = mapping.solver.dx.flatten(0, 1)
+        return Anchors(
+            i * k,
+            delta,
+            confidence * weight,
+            j * k,
+            offsets=local[a][:, None].expand(shape),
+            relative_offsets=local[b][:, None].expand(shape),
+        )
     a = (i * k + best // k).flatten()
     b = (j * k + best % k).flatten()
     x = raw.flatten(2, 3)

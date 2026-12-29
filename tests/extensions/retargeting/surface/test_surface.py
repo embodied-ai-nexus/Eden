@@ -219,6 +219,24 @@ def test_template_transfer_and_padded_batch():
     assert pipe.retarget_many([]) == []
     with pytest.raises(ValueError, match="xyz"):
         pipe.retarget_many([(demo, [track(2)])])
+    # Different rest meshes, object meshes, names and durations share the
+    # same target rig. Verify routing after length sorting and cache eviction.
+    small = replace(short, rest_vertices=short.rest_vertices * 0.96)
+    other = trimesh.creation.box((0.16, 0.05, 0.09))
+    a = InteractionObject("a", box, obj[0, :2].cpu().numpy(), fixed=False)
+    b = InteractionObject("b", other, fixed[0].cpu().numpy(), fixed=False)
+    jobs = [(small, [a]), (demo, [b])]
+    assert len(list(pipe._schedule(jobs, "mixed", 2))) == 1
+    assert len(list(pipe._schedule(jobs, "packed", 2))) == 2
+    got = pipe.retarget_many(jobs, batch_size=2, batch_mode="mixed", repair_passes=2, **opts)
+    for (human, objects), result in zip(jobs, got, strict=True):
+        solo = pipe.retarget_many([(human, objects)], repair_passes=2, **opts)[0]
+        assert set(result.object_poses) == {objects[0].name}
+        assert result.valid.shape == (1, human.num_frames)
+        assert not result.failed.any() and torch.isfinite(result.qpos).all()
+        torch.testing.assert_close(result.object_poses, solo.object_poses, atol=1e-5, rtol=1e-5)
+    with pytest.raises(ValueError, match="repair_passes"):
+        pipe.retarget_many(jobs, repair_passes=3, **opts)
     pipe.clear()
     assert not pipe._fields and not pipe._maps
 
@@ -279,6 +297,24 @@ def test_canonical_surface_mappings(kin):
         positions[:, ids[2]] = positions[:, ids[1]] + [[0.020, 0, 0], [0, 0.020, 0]]
         moving = replace(human, joint_pos=positions, vertices=np.stack([V, V]), joint_rot=np.stack([R, R]))
         flex = m.retarget([moving], floor=None, iterations=3, refinement=2, acceleration=0.0, self_collision=False)
+        from eden.extensions.retargeting.surface.contact import opposition
+
+        # Compact rows must reproduce the same weighted relative material
+        # constraints as masking every other clip's pairs.
+        rng = np.random.default_rng(811)
+        sample = m.rig.tensor(rng.normal(0, 0.02, (3, 4, *m.solver.local.shape)))
+        mask = torch.arange(4, device=sample.device)[None] < m.rig.index([4, 3, 2])[:, None]
+        full = opposition(m, sample, mask)
+        compact = opposition(m, sample, mask, compact=True)
+        assert len(full.sample) == 3 * len(compact.sample)
+        for row in range(3):
+            block = slice(row * len(compact.sample), (row + 1) * len(compact.sample))
+            torch.testing.assert_close(compact.weight[row], full.weight[row, :, block])
+            torch.testing.assert_close(compact.target[row], full.target[row, :, block])
+            torch.testing.assert_close(compact.offsets[row, 0], m.solver.dx.flatten(0, 1)[full.sample[block]])
+            torch.testing.assert_close(
+                compact.relative_offsets[row, 0], m.solver.dx.flatten(0, 1)[full.relative_to[block]]
+            )
         col = m.rig.offset + m.rig.joints.index("r_index_finger_pip")
         assert flex.qpos[0, 1, col] - flex.qpos[0, 0, col] > 0.5
     # Device encoder and the NumPy reference should agree even for a one-frame bucket.
@@ -515,6 +551,12 @@ def test_graph_contact_gate():
     assert not graph.strength[1].any()
     assert graph.strength[0, 1:4].min() > 0
     assert build(mapping, clips[1:], poses[1:], field, valid[1:], 0.002) is None
+    # Replacing the only active neighbor in a mixed batch must keep the
+    # collision system shape fixed, with the inactive rows fully masked.
+    inactive = build(mapping, [clip([0.3] * 5), clips[1]], poses, field, valid, 0.002, maps=[mapping] * 2)
+    assert inactive.enabled.shape == graph.enabled.shape and not inactive.enabled.any()
+    assert not inactive.strength.any()
+    torch.testing.assert_close(inactive.target[1], graph.target[1])
 
 
 def test_constraint_acceptance_respects_clip_bounds():
@@ -736,3 +778,63 @@ def test_replay_eviction_before_capture(monkeypatch, reserved, kept, releases):
     _make_room(programs, torch.device("cuda:0"))
     assert list(programs) == [*range(13 - kept, 12), 0]
     assert len(events) == releases
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_mixed_fields_dense_and_sparse(device):
+    from eden.extensions.retargeting.surface import ObjectField
+    from eden.extensions.retargeting.surface.constraints import deepest
+
+    gen = torch.Generator(device=device).manual_seed(33)
+
+    def rnd(*dims):
+        return torch.rand(*dims, device=device, generator=gen, dtype=torch.float32)
+
+    fields = [ObjectField(rnd(4, 8, 9, 10) + i, rnd(3) * 0.1 + i, rnd(3) * 0.1 + 1 + i) for i in range(3)]
+    field = ObjectField.stack(fields)
+    x = rnd(3, 5, 4, 18, 3) * 0.6 + 0.2 + torch.arange(3, device=device)[:, None, None, None, None]
+    d, n = field.query(x)
+    with pytest.raises(ValueError, match="per clip"):
+        field.for_clip(0, 2)
+    with pytest.raises(ValueError, match="index per sparse"):
+        field.query(x, clips=torch.tensor([0, 1, 3], device=device))
+    for i, f in enumerate(fields):
+        torch.testing.assert_close(field.for_clip(i, len(fields)).grid, f.grid)
+        torch.testing.assert_close((d[i], n[i]), f.query(x[i]))
+    rows = torch.tensor([0, 2, 6, 10, 12, 14], device=device)
+    for idx in (None, rows):
+        v = x.flatten(0, 1)
+        if idx is not None:
+            v = v[idx]
+        a, j, norm = deepest(v, field, clips=None if idx is None else idx // 5)
+        ref = d.flatten(0, 1)
+        normal = n.flatten(0, 1)
+        if idx is not None:
+            ref = ref[idx]
+            normal = normal[idx]
+        value, ids = ref.min(-1)
+        torch.testing.assert_close(a, -value, atol=4e-6, rtol=1e-5)
+        assert torch.equal(j, ids)
+        torch.testing.assert_close(
+            norm, normal.gather(-2, ids[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2), atol=1e-5, rtol=1e-5
+        )
+
+
+def test_extra_pass_jerk_and_step_guard():
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+    valid = torch.arange(8)[None] < torch.tensor([8, 4, 6])[:, None]
+    old = torch.arange(8, dtype=torch.float64)[None, :, None].expand(3, -1, -1) * 0.01
+    new = old.clone()
+    new[0, 4] = 0.5
+    new[1, 4:] = 0.5
+    new[2, 3] += 0.001
+    assert _motion_safe(old, new, valid).tolist() == [False, True, False]
+    # Small oscillations can leave the peak step within tolerance while
+    # still increasing third-difference energy by less than one percent.
+    wave = torch.arange(8)[None, :, None].remainder(2).double() * 0.01
+    assert not _motion_safe(wave, wave * 1.003, valid[:1]).item()
+    assert _motion_safe(wave, wave * 0.995, valid[:1]).item()

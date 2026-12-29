@@ -43,6 +43,9 @@ def _deepest(
     R,
     O,
     Q,
+    CLIPS,
+    ROWS_PER_CLIP: tl.constexpr,
+    ROWS_PER_FRAME: tl.constexpr,
     L: tl.constexpr,
     K: tl.constexpr,
     X: tl.constexpr,
@@ -51,6 +54,14 @@ def _deepest(
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
+    if ROWS_PER_CLIP:
+        if CLIPS is None:
+            clip = row // ROWS_PER_CLIP
+        else:
+            clip = tl.load(CLIPS + row // ROWS_PER_FRAME)
+        G = G + clip.to(tl.int64) * (4 * X * Y * Z)
+        LO = LO + clip * 3
+        HI = HI + clip * 3
     i = tl.arange(0, BLOCK)
     if L:
         # Rigid link guards repeat across time. Transform them in registers,
@@ -90,7 +101,7 @@ def _deepest(
         tl.store(N + row * 3 + channel, g)
 
 
-def deepest(points, field, transform=None):
+def deepest(points, field, transform=None, *, clips=None):
     if transform is None:
         shape = points.shape[:-2]
         transforms = (None,) * 4
@@ -103,6 +114,15 @@ def deepest(points, field, transform=None):
     d = points.new_empty(shape)
     idx = torch.empty_like(d, dtype=torch.long)
     n = points.new_empty((*shape, 3))
+    batched = field.grid.ndim == 5
+    if (
+        batched
+        and clips is not None
+        and (clips.shape != (shape[0],) or clips.device != points.device or clips.dtype != torch.long)
+    ):
+        raise ValueError("Sparse distance reduction expects one grid index per frame on the same device.")
+    if batched and clips is None and shape[0] % len(field.grid):
+        raise ValueError("Each grid must have an equal number of frame rows.")
     with torch.cuda.device(points.device):
         _deepest[(d.numel(),)](
             points.contiguous(),
@@ -113,9 +133,12 @@ def deepest(points, field, transform=None):
             idx,
             n,
             *transforms,
+            clips.contiguous() if batched and clips is not None else None,
+            (d.numel() // len(field.grid) if clips is None else 1) if batched else 0,
+            d.numel() // shape[0],
             links,
             k,
-            *field.grid.shape[1:],
+            *field.grid.shape[-3:],
             triton.next_power_of_2(k),
         )
     return d, idx, torch.nn.functional.normalize(n, dim=-1)

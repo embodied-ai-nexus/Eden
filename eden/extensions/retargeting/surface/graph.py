@@ -9,6 +9,7 @@ import torch
 import trimesh
 from torch.nn import functional as F
 
+from eden.extensions.retargeting.surface.field import field_bounds
 from eden.extensions.retargeting.surface.temporal import contact_mask
 from eden.utils.geom import quat_to_R
 
@@ -109,33 +110,49 @@ def atlas(mapping, h):
     )
 
 
-def build(mapping, clips, poses, field, valid, clearance):
+def build(mapping, clips, poses, field, valid, clearance, *, maps=None):
     """Build a directed star per region, centered on the moving object.
 
     The same local object points persist through the fit. A direct edge
     preserves the gap between its two endpoints. The normalized graph row
     preserves their mean displacement across a larger neighborhood.
     """
-    if not hasattr(mapping, "_atlas"):
-        mapping._atlas = atlas(mapping, clips[0])
-    if mapping._atlas is None:
+    # Robot sites are shared, human mesh indices belong to the individual template.
+    atlases = []
+    for m, h in zip(maps if maps is not None else [mapping] * len(clips), clips, strict=True):
+        if not hasattr(m, "_atlas"):
+            m._atlas = atlas(m, h)
+        atlases.append(m._atlas)
+    ref = next((a for a in atlases if a is not None), None)
+    if ref is None:
         return None
-    _, patches, ids, sites, guards, style = mapping._atlas
+    regions, patches, _, sites, guards, style = ref
+    if any(a is not None and a[0] != regions for a in atlases):
+        raise ValueError("Semantic regions must match across a mixed batch.")
     B, T = valid.shape
-    points = [mapping.rig.tensor(h.vertices[:, ids]) for h in clips]
+    points = [
+        mapping.rig.tensor(h.vertices[:, a[2]]) if a is not None else poses.new_zeros(h.num_frames, *sites.shape)
+        for h, a in zip(clips, atlases, strict=True)
+    ]
+    if any(a is None for a in atlases):
+        valid = valid & mapping.rig.index([a is not None for a in atlases]).bool()[:, None]
     x = torch.stack([torch.cat((p, p[-1:].expand(T - len(p), -1, -1, -1))) for p in points])
     R = quat_to_R(poses[..., 3:])
     local = (x - poses[:, :, None, None, :3]) @ R[:, :, None]
-    bounded = local.clamp(field.low, field.high)
+    low, high = field_bounds(field, local)
+    bounded = local.clamp(low, high)
     # Keep the proximity estimate continuous outside the sampled grid.
-    interior = torch.lerp(bounded, (field.low + field.high) * 0.5, 1e-5)
+    interior = torch.lerp(bounded, (low + high) * 0.5, 1e-5)
     d, normal = field.query(interior)
     gap = d + (local - bounded).norm(dim=-1)
     nearest = gap.amin(-1)
     close = (nearest < 0.044) & valid[..., None]
     enter = close & F.pad(close[:, :-1], (0, 0, 1, 0))
     on = contact_mask(enter, nearest < 0.090, valid)
-    if not on.any():
+    # Mixed batches keep the same collision rows and temporal program even
+    # if the only clip with an active head or chest contact is replaced.
+    # Inactive rows receive zero strength and no extra collision guards.
+    if maps is None and not on.any():
         return None
     # A bounded anticipatory window lets the arms approach without a jump.
     radius = max(1, round(0.45 * clips[0].fps))

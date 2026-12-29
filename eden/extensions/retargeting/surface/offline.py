@@ -68,18 +68,26 @@ class SurfacePipeline:
         self._maps.clear()
         self._fields.clear()
 
-    @torch.no_grad()
-    def retarget_many(self, items, *, batch_size=4, batch_mode="stable", interactions="v4", **kwargs):
-        """Group compatible inputs by template, fps and geometry, then by length.
+    def _mapping(self, template, h):
+        if template not in self._maps:
+            self._maps[template] = SurfaceMap(self.kin, self.preset, h, **self.options)
+            if len(self._maps) > self.max_templates:
+                self._maps.popitem(last=False)
+        self._maps.move_to_end(template)
+        return self._maps[template]
 
-        Stable mode evaluates each clip at its native length. Packed mode
-        processes up to batch_size clips simultaneously with last-frame padding.
-        Return results in the original input order.
-        """
-        if type(batch_size) is not int or batch_size < 1:
-            raise ValueError("batch_size must be a positive integer.")
-        if batch_mode not in ("stable", "packed"):
-            raise ValueError("Use batch_mode='stable' or 'packed'.")
+    def _field(self, obj, key, rig):
+        resolution = 40 if obj.name == "table" else 80
+        ident = (key, resolution)
+        if ident not in self._fields:
+            self._fields[ident] = ObjectField.from_mesh(obj.mesh, rig, resolution=resolution, cache_dir=self.cache_dir)
+            if len(self._fields) > self.max_fields:
+                self._fields.popitem(last=False)
+        self._fields.move_to_end(ident)
+        return self._fields[ident]
+
+    @staticmethod
+    def _schedule(items, mode, batch_size):
         groups = {}
         for i, (h, objects) in enumerate(items):
             objects = tuple(objects)
@@ -92,43 +100,66 @@ class SurfacePipeline:
                 if obj.poses.shape != (h.num_frames, 7):
                     raise ValueError(f"Clip {i} object {obj.name!r} needs {h.num_frames} xyz+wxyz frames.")
                 signature.append((obj.name, obj.fixed, ObjectField.mesh_key(obj.mesh)))
-            group = (_template_key(h), h.fps, tuple(signature))
-            groups.setdefault(group, []).append((i, h, objects))
-        results = [None] * sum(map(len, groups.values()))
-        for (template, _, signature), jobs in groups.items():
+            template = _template_key(h)
+            if mode == "mixed":
+                # Same kinematic layout and grid dimensions, different material
+                # correspondences, object names, geometry and world trajectories.
+                layout = tuple((o.fixed, o.name == "table") for o in objects)
+                group = (tuple(h.joint_names), h.fps, layout)
+            else:
+                group = (template, h.fps, tuple(signature))
+            groups.setdefault(group, []).append((i, h, objects, template, signature))
+        stride = 1 if mode == "stable" else batch_size
+        for jobs in groups.values():
             jobs.sort(key=lambda x: -x[1].num_frames)
-            if template not in self._maps:
-                self._maps[template] = SurfaceMap(self.kin, self.preset, jobs[0][1], **self.options)
-                if len(self._maps) > self.max_templates:
-                    self._maps.popitem(last=False)
-            self._maps.move_to_end(template)
-            mapping = self._maps[template]
-            grids = []
-            for obj, (name, _, key) in zip(jobs[0][2], signature):
-                resolution = 40 if name == "table" else 80
-                ident = (key, resolution)
-                if ident not in self._fields:
-                    self._fields[ident] = ObjectField.from_mesh(
-                        obj.mesh, mapping.rig, resolution=resolution, cache_dir=self.cache_dir
-                    )
-                    if len(self._fields) > self.max_fields:
-                        self._fields.popitem(last=False)
-                self._fields.move_to_end(ident)
-                grids.append(self._fields[ident])
-            stride = batch_size if batch_mode == "packed" else 1
             for start in range(0, len(jobs), stride):
-                batch = jobs[start : start + stride]
-                width = batch[0][1].num_frames
-                tracks = {}
-                for j, (name, fixed, _) in enumerate(signature):
-                    poses = np.empty((len(batch), width, 7))
-                    for row, (_, h, objects) in enumerate(batch):
-                        poses[row, : h.num_frames] = objects[j].poses
-                        poses[row, h.num_frames :] = objects[j].poses[-1]
-                    tracks[name] = mapping.rig.tensor(poses), grids[j], fixed
-                out = mapping.retarget(
-                    [h for _, h, _ in batch], tracks, batch_mode=batch_mode, interactions=interactions, **kwargs
-                )
-                for row, (i, h, _) in enumerate(batch):
-                    results[i] = out if len(batch) == 1 else _trim(out, row, h.num_frames)
-        return results
+                yield jobs[start : start + stride]
+
+    def _solve_batch(self, batch, mode, interactions, **kwargs):
+        maps = [self._mapping(template, h) for _, h, _, template, _ in batch]
+        mapping = maps[0]
+        width = batch[0][1].num_frames
+        tracks = {}
+        for j, (name, fixed, _) in enumerate(batch[0][4]):
+            poses = np.empty((len(batch), width, 7))
+            grids = []
+            for row, (_, h, objects, _, signature) in enumerate(batch):
+                poses[row, : h.num_frames] = objects[j].poses
+                poses[row, h.num_frames :] = objects[j].poses[-1]
+                grids.append(self._field(objects[j], signature[j][2], mapping.rig))
+            grid = grids[0] if all(g is grids[0] for g in grids) else ObjectField.stack(grids)
+            tracks[name] = mapping.rig.tensor(poses), grid, fixed
+        mixed = mode == "mixed" and len(batch) > 1
+        out = mapping.retarget(
+            [h for _, h, *_ in batch],
+            tracks,
+            batch_mode="packed" if mixed or mode == "packed" else "stable",
+            interactions=interactions,
+            _maps=maps if mixed else None,
+            **kwargs,
+        )
+        for row, (i, h, objects, _, _) in enumerate(batch):
+            item = out if len(batch) == 1 else _trim(out, row, h.num_frames)
+            if mixed:
+                item.object_poses = {o.name: item.object_poses[key] for o, key in zip(objects, tracks, strict=True)}
+            yield i, item
+
+    @torch.no_grad()
+    def retarget_many(self, items, *, batch_size=4, batch_mode="stable", interactions="v4", **kwargs):
+        """Retarget a bounded list of loaded clips and return results in input order.
+
+        Stable solves each clip at native length. Packed groups identical templates
+        and objects. Mixed also batches different subjects and meshes with matching
+        joint order, fps and object roles, retaining each row's own calibration.
+        Both batched modes use last-frame padding and can change contact solutions.
+        """
+        if type(batch_size) is not int or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer.")
+        if batch_mode not in ("stable", "packed", "mixed"):
+            raise ValueError("Use batch_mode='stable', 'packed' or 'mixed'.")
+        if batch_mode == "mixed" and interactions != "v4":
+            raise ValueError("Use interactions='v4' for mixed-geometry batching.")
+        results = {}
+        for batch in self._schedule(items, batch_mode, batch_size):
+            results.update(self._solve_batch(batch, batch_mode, interactions, **kwargs))
+        return [results[i] for i in range(len(results))]

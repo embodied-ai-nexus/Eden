@@ -52,6 +52,7 @@ class TrajectoryGrid:
             target=self.take(a.target),
             weight=self.take(a.weight),
             offsets=self.take(a.offsets) if a.offsets is not None else None,
+            relative_offsets=self.take(a.relative_offsets) if a.relative_offsets is not None else None,
         )
 
     def track(self, o):

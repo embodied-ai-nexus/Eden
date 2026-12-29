@@ -15,6 +15,7 @@ from eden.extensions.retargeting.otretarget.presets import RigPreset
 from eden.extensions.retargeting.otretarget.probes import sample_human_probes, sample_rig_probes
 from eden.extensions.retargeting.otretarget.transport import normalize_cloud, transport_correspondence
 from eden.extensions.retargeting.surface.contact import SelfCollision
+from eden.extensions.retargeting.surface.field import field_bounds
 from eden.extensions.retargeting.surface.rig import SurfaceRig
 from eden.extensions.retargeting.surface.solver import Anchors, BatchResult, ObjectTrack, SurfaceRetargeter, Targets
 from eden.utils.geom import R_to_quat, quat_to_R
@@ -242,6 +243,8 @@ class SurfaceMap:
         cuda_graphs=None,
         batch_mode=None,
         keyframe_stride=None,
+        _maps=None,
+        repair_passes=1,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
 
@@ -271,10 +274,16 @@ class SurfaceMap:
         30 Hz), then fit contacts at every frame. Set keyframe_stride=1 to
         run the full-rate phase 2 schedule for fast events. Explicit iteration
         counts override the initialization and contact-fit budgets.
+        Use repair_passes=2 for an extra temporally filtered clearance pass
+        on remaining deep intersections in the v4 knot solver.
         """
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
 
+        if type(repair_passes) is not int or repair_passes not in (1, 2):
+            raise ValueError("repair_passes must be 1 or 2.")
+        if repair_passes == 2 and interactions != "v4":
+            raise ValueError("Use interactions='v4' for two repair passes.")
         if batch_mode is None:
             batch_mode = "stable" if interactions == "v4" else "packed"
         if batch_mode not in ("stable", "packed"):
@@ -290,7 +299,11 @@ class SurfaceMap:
             results = []
             for i, h in enumerate(clips):
                 tracks = {
-                    k: (poses[i : i + 1, : h.num_frames].contiguous(), field, fixed)
+                    k: (
+                        poses[i : i + 1, : h.num_frames].contiguous(),
+                        field.for_clip(i, len(clips)) if field is not None else None,
+                        fixed,
+                    )
                     for k, (poses, field, fixed) in (objects or {}).items()
                 }
                 results.append(
@@ -310,10 +323,12 @@ class SurfaceMap:
                         cuda_graphs=cuda_graphs,
                         batch_mode="packed",
                         keyframe_stride=keyframe_stride,
+                        repair_passes=repair_passes,
                     )
                 )
             return _stack_results(results, width)
-        goal, raw, q, valid = self.encode_batch(clips)
+        maps = [self] * len(clips) if _maps is None else _maps
+        goal, raw, q, valid = self.encode_batch(clips, _maps=maps)
         fps = clips[0].fps
         if interactions not in ("v2", "graph", "v4"):
             raise ValueError("Expected interactions='v2', 'graph' or 'v4'.")
@@ -327,6 +342,8 @@ class SurfaceMap:
             raise ValueError("Use interactions='v4' to enable keyframe_stride > 1.")
         if valid.shape[1] <= 2:
             keyframe_stride = 1
+        if keyframe_stride == 1 and repair_passes == 2 and valid.shape[1] > 2:
+            raise ValueError("Two repair passes require the v4 knot solver. Use keyframe_stride > 1.")
         if iterations is None:
             iterations = 14 if keyframe_stride > 1 else 24
         if refinement is None:
@@ -340,7 +357,7 @@ class SurfaceMap:
                 if fixed or field is None:
                     continue
                 self.solver._check(poses, (*valid.shape, 7), name)
-                graph = build(self, clips, poses, field, valid, clearance)
+                graph = build(self, clips, poses, field, valid, clearance, maps=_maps)
                 if graph is not None:
                     graphs[name] = graph
             if graphs:
@@ -400,7 +417,7 @@ class SurfaceMap:
                 q[..., 2] += delta
                 goal.points[..., 2] += delta[..., None, None]
             support = stance(self, goal, raw, valid, fps, floor, weight=40.0)
-        pairs = opposition(self, raw, valid)
+        pairs = opposition(self, raw, valid, compact=_maps is not None)
         tracks = {}
         for name, (poses, field, fixed) in (objects or {}).items():
             self.solver._check(poses, (*valid.shape, 7), name)
@@ -424,9 +441,12 @@ class SurfaceMap:
                     budget=self.contact_budget if interactions == "v4" else None,
                 )
                 if adapt_lift and floor is not None and feet and self.rig.floating:
-                    scale = -self.rest_world[feet, :, 2].amin() / float(
-                        self.template["rest_joint_pos"][self.joints[0], 2] - self.template["rest_vertices"][:, 2].min()
-                    )
+                    heights = [
+                        float(m.template["rest_joint_pos"][m.joints[0], 2] - m.template["rest_vertices"][:, 2].min())
+                        for m in maps
+                    ]
+                    height = heights[0] if _maps is None else self.rig.tensor(heights)[:, None]
+                    scale = -self.rest_world[feet, :, 2].amin() / height
                     lift = poses[..., 2] - poses[..., 2].masked_fill(~valid, torch.inf).amin(1, keepdim=True)
                     obj.poses = poses.clone()
                     obj.poses[..., 2] += lift * (scale - 1.0).clamp(-0.28, 0.08)
@@ -436,7 +456,9 @@ class SurfaceMap:
                     airborne = airborne.square() * (3.0 - 2.0 * airborne)
                     reach = poses[..., :2] - q[..., :2]
                     extension = ((reach.norm(dim=-1) - 0.50) / 0.20).clamp(0.0, 1.0)
-                    obj.poses[..., :2] += reach * (airborne * extension)[..., None] * (scale - 1.0).clamp(-0.2, 0.0)
+                    obj.poses[..., :2] += (
+                        reach * (airborne * extension)[..., None] * (scale - 1.0).clamp(-0.2, 0.0)[..., None]
+                    )
                 if name in graphs:
                     adapt(self, graphs[name], goal, obj, smoother, clips)
         # Shift hand patches as a group toward the demonstration before enabling
@@ -451,7 +473,7 @@ class SurfaceMap:
                 if obj.fixed:
                     continue
                 local = ((palm - obj.poses[..., :3]).unsqueeze(-2) @ quat_to_R(obj.poses[..., 3:])).squeeze(-2)
-                d = (local - local.clamp(obj.field.low, obj.field.high)).norm(dim=-1, keepdim=True)
+                d = (local - local.clamp(*field_bounds(obj.field, local))).norm(dim=-1, keepdim=True)
                 proximity = torch.maximum(proximity, (1.0 - d / 0.23).clamp(0.0, 1.0))
             height = torch.zeros_like(palm)
             reach = torch.zeros_like(palm[..., :1])
@@ -472,6 +494,7 @@ class SurfaceMap:
             "landmarks": support,
             "resolve_limits": True,
             "cuda_graphs": cuda_graphs,
+            "repair_passes": repair_passes,
             "floor": floor,
             "finger_pose": finger_pose,
             "boost": boost,
@@ -566,13 +589,14 @@ class SurfaceMap:
         tx = self.rig.tensor
         return Targets(tx(y[None]), tx(n[None])), tx(raw[None]), tx(seed[None])
 
-    def encode_batch(self, clips):
+    def encode_batch(self, clips, *, _maps=None):
         """Pack human clips with a shared template and fps. Repeat the last sample for finite padding."""
         if not clips or any(not c.num_frames or c.fps != clips[0].fps for c in clips):
             raise ValueError("Supply nonempty clips with a common fps.")
         lengths = [c.num_frames for c in clips]
         width = max(lengths)
-        items = [self.encode(c) for c in clips]
+        maps = [self] * len(clips) if _maps is None else _maps
+        items = [m.encode(c) for m, c in zip(maps, clips, strict=True)]
 
         def pack(tensors):
             return torch.cat(
