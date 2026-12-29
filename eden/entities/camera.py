@@ -1,4 +1,4 @@
-"""Camera entity wrapper for Eden cameras (rendered by Lux)."""
+"""Camera entity for Eden scenes (rendered by Lux via :class:`~eden.entities.lux_wrapper.LuxWrapper`)."""
 
 from __future__ import annotations
 
@@ -24,14 +24,21 @@ from eden.entities.camera_overlays import (
     OverlayBuffers,
     build_camera_overlay,
 )
-from eden.entities.lux_camera import LuxCameraHandle
+from eden.entities.lux_wrapper import IMAGE_KINDS, _CameraGroup
 from eden.options.camera import CameraOptions, CameraOverlayOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
-from eden.utils.misc import get_now, resolve_named_entity
+from eden.utils.geom import R_to_quat, T_to_trans_quat, quat_to_R, transform_by_quat, transform_quat_by_quat
+from eden.utils.misc import get_now, resolve_named_entity, sanitize_envs_idx
 from eden.utils.torch import numpy_to_tensor
 
 if TYPE_CHECKING:
+    import lux
+
     from eden.envs.base import EnvBase
+
+#: Default clipping planes (metres) when ``CameraOptions.cam_near`` / ``cam_far`` are left at ``None``.
+DEFAULT_NEAR = 0.1
+DEFAULT_FAR = 20.0
 
 
 @dataclass
@@ -60,8 +67,49 @@ def resolved_cam_fov(options: CameraOptions) -> float:
     return float(2 * np.arctan(intrinsic[1, 2] / intrinsic[1, 1]) * 180 / np.pi)
 
 
+def look_at_quat(pos: torch.Tensor, lookat: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    """Wxyz quaternions ``(..., 4)`` of cameras at ``pos`` looking at ``lookat``, ``up`` upward in the image.
+
+    The camera frame is Genesis' and Lux's: x right, y up, looking along -z.
+
+    Raises
+    ------
+    ValueError
+        A camera whose ``pos`` and ``lookat`` coincide, or whose ``up`` is parallel to its view.
+    """
+    forward = lookat - pos
+    norm = forward.norm(dim=-1, keepdim=True)
+    right = torch.cross(forward, up.expand_as(forward), dim=-1)
+    right_norm = right.norm(dim=-1, keepdim=True)
+    if bool((norm < 1e-9).any()) or bool((right_norm < 1e-9 * norm.clamp_min(1e-9)).any()):
+        raise ValueError(
+            "A camera pose has pos == lookat, or an up vector parallel to its view direction (lookat - pos); "
+            f"got pos={pos.tolist()}, lookat={lookat.tolist()}, up={up.tolist()}."
+        )
+    forward = forward / norm
+    right = right / right_norm
+    true_up = torch.cross(right, forward, dim=-1)
+    rot = torch.stack((right, true_up, -forward), dim=-1)
+    return R_to_quat(rot)
+
+
+def _colorize_segmentation(seg: torch.Tensor) -> torch.Tensor:
+    """A colour per segmentation index, ``(..., 3)`` uint8, black for 0 (nothing hit)."""
+    idx = seg.to(torch.int64)
+    hashed = (idx * 2654435761) & 0xFFFFFF
+    rgb = torch.stack(((hashed >> 16) & 255, (hashed >> 8) & 255, hashed & 255), dim=-1).to(torch.uint8)
+    return torch.where((idx == 0)[..., None], torch.zeros_like(rgb), rgb)
+
+
 class Camera(ConfigurableMixin[CameraOptions]):
-    """Eden camera entity backed by Lux (:class:`~eden.entities.lux_camera.LuxCameraHandle`).
+    """Eden camera entity rendered by Lux (:class:`~eden.entities.lux_wrapper.LuxWrapper`).
+
+    Poses are torch tensors on the env's device with one row per rendered environment: ``(N, 3)`` positions,
+    ``(N, 4)`` wxyz quaternions, ``(N, 4, 4)`` camera-to-world transforms in Genesis' camera frame (x right, y up,
+    looking along -z). Images have a leading environment dimension: RGB ``(N, H, W, 3)`` uint8, depth ``(N, H, W)``
+    float32 (planar for pinhole/thin-lens, radial for fisheye; the far plane where the ray hits nothing),
+    segmentation ``(N, H, W)`` int32 (indices of ``scene.segmentation_idx_dict``, 0 for nothing), normals
+    ``(N, H, W, 3)`` uint8.
 
     Parameters
     ----------
@@ -186,7 +234,25 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 np.array(self._options.attach_quat),
             )
 
-        self._cam: LuxCameraHandle | None = None
+        # Lux backend state (populated in pre_build / _build_lux_camera)
+        self._group: _CameraGroup | None = None
+        self._group_index: int = -1
+        self.lux_camera: lux.Camera | None = None
+        self.res: tuple[int, int] = (int(self.cam_resolution[0]), int(self.cam_resolution[1]))
+        self.near: float = DEFAULT_NEAR if self.cam_near is None else float(self.cam_near)
+        self.far: float = DEFAULT_FAR if self.cam_far is None else float(self.cam_far)
+        self.fov: float = float(self.cam_fov)
+        self._link = None  # RigidLink an attached camera follows
+        self._offset_pos: torch.Tensor | None = None  # (N, 3) camera-to-link, for an attached camera
+        self._offset_quat: torch.Tensor | None = None
+        self._follow_entity = None
+        self._follow_offset: torch.Tensor | None = None
+        self._pos: torch.Tensor | None = None  # (N, 3) world pose of a free camera
+        self._quat: torch.Tensor | None = None
+        self._lookat: torch.Tensor | None = None
+        self._up: torch.Tensor | None = None
+        self._pc_cache: tuple[torch.device, torch.Tensor, torch.Tensor] | None = None
+
         # Video recording is Eden-owned: one frame per render call, streamed to file (see start_recording).
         self._recording: _Recording | None = None
 
@@ -205,24 +271,80 @@ class Camera(ConfigurableMixin[CameraOptions]):
         self._overlays_built = False
         self._frame_envs_idx_cache: dict[tuple[int, bool], torch.Tensor] = {}
 
+    # -- lifecycle
+
     def pre_build(self):
         # Resolve the followed entity now so a bad name fails before scene.build() compiles anything. The follow
         # itself starts in post_build(), once the entity stands at its default root pose.
         if self.follow_entity_name != "":
             self._resolve_follow_entity()
-        self._cam = self._env.lux_rig.add_camera(self)
+        if self.far <= self.near:
+            raise ValueError(
+                f"Camera {self.display_name} near/far clipping planes are inverted once defaults (near "
+                f"{DEFAULT_NEAR}, far {DEFAULT_FAR}) fill the unset one: near={self.near}, far={self.far}."
+            )
+        self._group, self._group_index = self._env.lux_wrapper.register_camera(self)
+        self.res = self._group.res
         if self.attach_entity_name != "":
             attach_entity = resolve_named_entity(
                 self._env.entities,
                 self.attach_entity_name,
                 hint="CameraOptions.attach_entity_name names it; set it to one of those.",
             )
-            self._cam.attach(attach_entity.get_link(self.attach_link_name), self.attach_T)
+            self._link = attach_entity.get_link(self.attach_link_name)
+            self._set_offset(self.attach_T)
+            self._push_pose()
 
-    @property
-    def display_name(self) -> str:
-        """How error messages name the camera: its key in ``EnvBase.cameras``, quoted, or its uid without one."""
-        return f"'{self.key}'" if self.key else f"(uid {self._uid})"
+    def _build_lux_camera(self) -> None:
+        """Create the underlying ``lux.Camera`` and per-row pose tables (called by ``LuxWrapper.build``)."""
+        import lux
+
+        W, H = self.res
+        kw: dict[str, object] = {"res": (W, H), "near": self.near, "far": self.far, "model": self.model}
+        if self.lens is not None:
+            lens = self.lens
+            if isinstance(lens, ThinLens) and lens.focus_dist is None:
+                focus = float(np.linalg.norm(np.subtract(self.cam_lookat, self.cam_pos)))
+                lens = lux.ThinLens(aperture=float(lens.aperture), focal_len=float(lens.focal_len), focus_dist=focus)
+            kw["lens"] = lens
+        elif self.model == "thinlens":
+            # Thin lens: a 0.05 m focal length, in focus at the distance from cam_pos to cam_lookat (also for
+            # an attached camera, whose lookat the link pose replaces). Each render draws one point of the lens per
+            # pixel; the "demo" look's mean of `samples` renders blurs smoothly.
+            focus = float(np.linalg.norm(np.subtract(self.cam_lookat, self.cam_pos)))
+            kw["lens"] = lux.ThinLens(aperture=float(self.cam_aperture), focus_dist=focus)
+        if self._options.cam_intrinsic is not None:
+            kw["intrinsics"] = np.asarray(self._options.cam_intrinsic, dtype=np.float64)
+            kw["fov"] = None
+        elif isinstance(self.lens, FisheyeLens):
+            kw["fov"] = None
+        else:
+            kw["fov"] = self.fov
+        if self._link is not None:
+            offset_T = np.eye(4)
+            offset_T[:3, :3] = tensor_to_array(quat_to_R(self._offset_quat[0]), dtype=np.float64)
+            offset_T[:3, 3] = tensor_to_array(self._offset_pos[0], dtype=np.float64)
+            self.lux_camera = lux.Camera(**kw, entity=self._link.entity, link=self._link.name, offset_T=offset_T)
+            return
+        device = self._env.device
+        rows = self._n_rows
+        self._pos = torch.tensor(self.cam_pos, dtype=torch.float32, device=device).expand(rows, 3).clone()
+        self._lookat = torch.tensor(self.cam_lookat, dtype=torch.float32, device=device).expand(rows, 3).clone()
+        self._up = torch.tensor(self.cam_up, dtype=torch.float32, device=device).expand(rows, 3).clone()
+        self._quat = look_at_quat(self._pos, self._lookat, self._up)
+        self.lux_camera = lux.Camera(
+            **kw, pos=tuple(self.cam_pos), lookat=tuple(self.cam_lookat), up=tuple(self.cam_up)
+        )
+
+    def post_build(self):
+        if self._overlays:
+            self._env.register_post_build_hook(self._build_overlays)
+        # Measure the follow offset here rather than during scene.build(): EnvBase.post_build_setup() runs every
+        # entity's post_build() first, which writes the default root pose, so cam_pos / cam_lookat is measured while
+        # the entity stands at its default root pose.
+        if self.follow_entity_name != "":
+            self._follow_entity = self._resolve_follow_entity()._entity
+            self._follow_offset = self._pos - self._entity_pos()
 
     def _build_overlays(self) -> None:
         for overlay in self._overlays:
@@ -236,14 +358,135 @@ class Camera(ConfigurableMixin[CameraOptions]):
             hint="CameraOptions.follow_entity_name names it; set it to one of those.",
         )
 
-    def post_build(self):
-        if self._overlays:
-            self._env.register_post_build_hook(self._build_overlays)
-        # Measure the follow offset here rather than during scene.build(): EnvBase.post_build_setup() runs every
-        # entity's post_build() first, which writes the default root pose, so cam_pos / cam_lookat is measured while
-        # the entity stands at its default root pose.
-        if self.follow_entity_name != "":
-            self._cam.follow_entity(self._resolve_follow_entity()._entity, fix_orientation=True)
+    # -- properties
+
+    @property
+    def display_name(self) -> str:
+        """How error messages name the camera: its key in ``EnvBase.cameras``, quoted, or its uid without one."""
+        return f"'{self.key}'" if self.key else f"(uid {self._uid})"
+
+    @property
+    def _n_rows(self) -> int:
+        return self._env.num_envs if self._group.envs is None else len(self._group.envs)
+
+    @property
+    def n_rendered(self) -> int:
+        """How many environments the camera renders: one image row each."""
+        return self._n_rows
+
+    @property
+    def rendered_envs(self) -> list[int]:
+        """The scene environment each image row shows."""
+        return list(range(self._env.num_envs)) if self._group.envs is None else list(self._group.envs)
+
+    @property
+    def casts_shadows(self) -> bool:
+        """Whether this camera's Lux look shows shadows."""
+        return self._env.lux_wrapper.casts_shadows(self._group)
+
+    @property
+    def is_attached(self) -> bool:
+        """Whether this camera is attached to an entity link."""
+        return bool(self.attach_entity_name)
+
+    @property
+    def segmentation_idx_dict(self):
+        return self._env.scene.segmentation_idx_dict
+
+    # -- Genesis debug-frustum compatibility (gs.utils.mesh.create_camera_frustum)
+
+    @property
+    def intrinsics(self) -> np.ndarray:
+        """3x3 camera intrinsic matrix."""
+        if self.lux_camera.is_fisheye:
+            return np.asarray(self.lux_camera.fisheye_lens().intrinsics, dtype=np.float64)
+        fx, fy, cx, cy = self.lux_camera.focal
+        return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    @property
+    def distortion(self) -> tuple[float, float, float, float]:
+        """Kannala-Brandt distortion coefficients for fisheye cameras, zeros otherwise."""
+        if self.lux_camera.is_fisheye:
+            return tuple(float(c) for c in self.lux_camera.fisheye_lens().distortion)
+        return (0.0, 0.0, 0.0, 0.0)
+
+    @property
+    def transform(self) -> np.ndarray:
+        """Env-0 camera-to-world 4x4 transform matrix."""
+        return tensor_to_array(self.get_transform()[0], dtype=np.float64)
+
+    # -- poses
+
+    def _rows(self, envs_idx) -> torch.Tensor | slice:
+        """The rows ``envs_idx`` selects, as indices: ``Renderer.set_camera_pose`` reads its ``envs_idx`` as indices,
+        so a boolean mask is turned into the indices it keeps.
+        """
+        if envs_idx is None:
+            return slice(None)
+        rows = sanitize_envs_idx(envs_idx, self._n_rows, prefer_slice=False)
+        if isinstance(rows, torch.Tensor) and rows.dtype == torch.bool:
+            rows = rows.nonzero().squeeze(-1)
+        return rows
+
+    def _entity_pos(self) -> torch.Tensor:
+        pos = self._follow_entity.get_pos(relative=False)
+        pos = pos.reshape(-1, 3).to(device=self._env.device, dtype=torch.float32)
+        if self._group.envs is not None:
+            pos = pos[list(self._group.envs)]
+        return pos.expand(self._n_rows, 3)
+
+    def _link_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
+        # The solver's link frame, which Lux's attached cameras mount on (not the authored frame).
+        pos = self._link.get_pos(relative=False).reshape(-1, 3).to(dtype=torch.float32)
+        quat = self._link.get_quat(relative=False).reshape(-1, 4).to(dtype=torch.float32)
+        if self._group.envs is not None:
+            rows = list(self._group.envs)
+            pos, quat = pos[rows], quat[rows]
+        return pos.expand(self._n_rows, 3), quat.expand(self._n_rows, 4)
+
+    def _set_offset(self, offset_T) -> None:
+        device = self._env.device
+        T = torch.as_tensor(np.asarray(offset_T) if not isinstance(offset_T, torch.Tensor) else offset_T)
+        T = T.to(device=device, dtype=torch.float32)
+        if T.ndim == 2:
+            T = T.expand(self._n_rows, 4, 4)
+        pos, quat = T_to_trans_quat(T)
+        self._offset_pos, self._offset_quat = pos.contiguous(), quat.contiguous()
+
+    def _push_pose(self, envs_idx=None, renderer=None) -> None:
+        """Write this camera's pose into its group's renderer (or ``renderer``), once there is one."""
+        renderer = self._group.renderer if renderer is None else renderer
+        if renderer is None:
+            return
+        rows = self._rows(envs_idx)
+        if self._link is not None:
+            renderer.set_camera_pose(
+                self._group_index,
+                self._offset_pos[rows],
+                self._offset_quat[rows],
+                envs_idx=None if envs_idx is None else rows,
+            )
+        else:
+            renderer.set_camera_pose(
+                self._group_index,
+                self._pos[rows],
+                self._quat[rows],
+                envs_idx=None if envs_idx is None else rows,
+            )
+
+    def _follow(self) -> None:
+        """Move a following camera to its entity when the entity has moved: by a simulation step, a reset, or a
+        kinematic replay that sets the entity's pose without stepping. The pose is pushed only on a change, since a
+        pushed pose makes the next read render again.
+        """
+        if self._follow_entity is None:
+            return
+        pos = self._entity_pos() + self._follow_offset
+        if torch.equal(pos, self._pos):
+            return
+        self._pos = pos
+        self._lookat = None  # recomputed from the orientation on demand
+        self._push_pose()
 
     def set_attach_transform(self, offset_T) -> None:
         """Replace the camera-to-link attach transform declared via ``attach_offset``/``attach_quat``.
@@ -265,45 +508,59 @@ class Camera(ConfigurableMixin[CameraOptions]):
         shape = tuple(offset_T.shape)
         if shape[-2:] != (4, 4) or len(shape) not in (2, 3):
             raise ValueError(f"offset_T must be (4, 4) or (n_rendered, 4, 4), got {shape}.")
-        if len(shape) == 3 and shape[0] != self._cam.n_rendered:
+        if len(shape) == 3 and shape[0] != self.n_rendered:
             raise ValueError(
                 f"offset_T has batch size {shape[0]} but camera {self.display_name} renders "
-                f"{self._cam.n_rendered} envs: provide one transform per rendered env, or a single (4, 4)."
+                f"{self.n_rendered} envs: provide one transform per rendered env, or a single (4, 4)."
             )
-        self._cam.set_attach_offset(offset_T)
+        self._set_offset(offset_T)
+        self._push_pose()
         self.attach_T = offset_T
 
-    @property
-    def segmentation_idx_dict(self):
-        return self._env.scene.segmentation_idx_dict
-
-    def get_pos(self, envs_idx=None):
+    def get_pos(self, envs_idx=None) -> torch.Tensor:
         """Return the current position of the camera."""
-        return self._cam.get_pos(envs_idx=envs_idx)
+        rows = self._rows(envs_idx)
+        if self._link is None:
+            self._follow()
+            return self._pos[rows].clone()
+        link_pos, link_quat = self._link_pose()
+        return (link_pos + transform_by_quat(self._offset_pos, link_quat))[rows]
 
-    def get_quat(self, envs_idx=None):
-        """Return the current quaternion of the camera."""
-        return self._cam.get_quat(envs_idx=envs_idx)
+    def get_quat(self, envs_idx=None) -> torch.Tensor:
+        """Return the current quaternion of the camera (wxyz)."""
+        rows = self._rows(envs_idx)
+        if self._link is None:
+            return self._quat[rows].clone()
+        _, link_quat = self._link_pose()
+        return transform_quat_by_quat(self._offset_quat, link_quat)[rows]
 
-    def get_lookat(self, envs_idx=None):
+    def get_transform(self, envs_idx=None) -> torch.Tensor:
+        """Return the current camera-to-world transform matrix of the camera."""
+        pos, quat = self.get_pos(envs_idx), self.get_quat(envs_idx)
+        T = torch.zeros((*pos.shape[:-1], 4, 4), dtype=pos.dtype, device=pos.device)
+        T[..., :3, :3] = quat_to_R(quat)
+        T[..., :3, 3] = pos
+        T[..., 3, 3] = 1.0
+        return T
+
+    def get_lookat(self, envs_idx=None) -> torch.Tensor:
         """Return the current lookat point of the camera."""
-        return self._cam.get_lookat(envs_idx=envs_idx)
+        if self._link is None and self._lookat is not None:
+            return self._lookat[self._rows(envs_idx)]
+        T = self.get_transform(envs_idx)
+        return T[..., :3, 3] - T[..., :3, 2]
 
-    def get_up(self, envs_idx=None):
-        """Return the current up vector of the camera."""
-        return self._cam.get_up(envs_idx=envs_idx)
-
-    def get_transform(self, envs_idx=None):
-        """Return the current transform matrix of the camera."""
-        return self._cam.get_transform(envs_idx=envs_idx)
+    def get_up(self, envs_idx=None) -> torch.Tensor:
+        """Return the current up vector of the camera, orthogonal to its view direction."""
+        return self.get_transform(envs_idx)[..., :3, 1]
 
     def set_pose(self, transform=None, pos=None, lookat=None, up=None, envs_idx=None):
         """Set the camera pose.
 
         Parameters
         ----------
-        transform : np.ndarray, shape (4, 4) or (N, 4, 4), optional
-            The transform matrix of the camera.
+        transform : np.ndarray | torch.Tensor, shape (4, 4) or (N, 4, 4), optional
+            The camera-to-world transform matrix of the camera.
         pos : array-like, shape (3,) or (N, 3), optional
             The position of the camera.
         lookat : array-like, shape (3,) or (N, 3), optional
@@ -317,7 +574,34 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise RuntimeError(
                 "Cannot set pose on an attached camera. Detach it first or modify the attachment offset."
             )
-        self._cam.set_pose(transform=transform, pos=pos, lookat=lookat, up=up, envs_idx=envs_idx)
+        device = self._env.device
+        rows = self._rows(envs_idx)
+
+        def as_rows(value):
+            return torch.as_tensor(np.asarray(value) if not isinstance(value, torch.Tensor) else value).to(
+                device=device, dtype=torch.float32
+            )
+
+        if self._lookat is None:
+            self._lookat = self.get_lookat()
+        if transform is not None:
+            T = as_rows(transform)
+            new_pos, new_quat = T_to_trans_quat(T)
+            self._pos[rows] = new_pos
+            self._quat[rows] = new_quat
+            self._lookat[rows] = (T[..., :3, 3] - T[..., :3, 2]).expand_as(self._lookat[rows])
+            self._up[rows] = T[..., :3, 1].expand_as(self._up[rows])
+        else:
+            if pos is not None:
+                self._pos[rows] = as_rows(pos)
+            if lookat is not None:
+                self._lookat[rows] = as_rows(lookat)
+            if up is not None:
+                self._up[rows] = as_rows(up)
+            self._quat[rows] = look_at_quat(self._pos[rows], self._lookat[rows], self._up[rows])
+        if self._follow_entity is not None:
+            self._follow_offset[rows] = self._pos[rows] - self._entity_pos()[rows]
+        self._push_pose(envs_idx)
 
     def set_pos(self, pos, envs_idx=None):
         """Set the camera position, keeping current lookat and up.
@@ -333,7 +617,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise RuntimeError(
                 "Cannot set position on an attached camera. Detach it first or modify the attachment offset."
             )
-        self._cam.set_pose(pos=pos, envs_idx=envs_idx)
+        self.set_pose(pos=pos, envs_idx=envs_idx)
 
     def set_quat(self, quat, envs_idx=None):
         """Set the camera orientation from a quaternion (wxyz), keeping current position.
@@ -349,12 +633,16 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise RuntimeError(
                 "Cannot set orientation on an attached camera. Detach it first or modify the attachment offset."
             )
-        self._cam.set_quat(quat, envs_idx=envs_idx)
+        rows = self._rows(envs_idx)
+        quat = torch.as_tensor(np.asarray(quat) if not isinstance(quat, torch.Tensor) else quat)
+        quat = quat.to(device=self._env.device, dtype=torch.float32).expand(self._pos[rows].shape[0], 4)
+        T = torch.zeros((quat.shape[0], 4, 4), dtype=torch.float32, device=quat.device)
+        T[:, :3, :3] = quat_to_R(quat)
+        T[:, :3, 3] = self._pos[rows]
+        T[:, 3, 3] = 1.0
+        self.set_pose(transform=T, envs_idx=envs_idx)
 
-    @property
-    def is_attached(self) -> bool:
-        """Whether this camera is attached to an entity link."""
-        return bool(self.attach_entity_name)
+    # -- recording
 
     def start_recording(self, video_path: str | None = None, fps: float = 60.0):
         """Open a video file and record one frame per ``render()`` / ``render_rgb()`` call.
@@ -440,6 +728,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             # by the encoder when it happened.
             en.logger.warning(f"{e}")
 
+    # -- overlays & frame recording
+
     @property
     def _paints(self) -> bool:
         """Whether :meth:`render_rgb` paints overlays: the camera has some, and they are built (the env is)."""
@@ -481,7 +771,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         frames = as_batch(rgb)
         buffers = OverlayBuffers(segmentation=None if segmentation is None else as_batch(segmentation))
         if any(overlay._needs_pointcloud for overlay in self._overlays):
-            pointcloud, valid = self._cam.render_pointcloud(world_frame=True)
+            pointcloud, valid = self.render_pointcloud(world_frame=True)
             buffers = dataclasses.replace(
                 buffers, pointcloud=as_batch(pointcloud, dtype=torch.float32), pointcloud_valid=as_batch(valid)
             )
@@ -514,7 +804,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _frame_envs_idx(self, n_images: int, batched: bool) -> list[int]:
         """The env each of the ``n_images`` images of a rendered frame shows."""
-        envs = self._cam.rendered_envs if batched else [self._cam.rendered_envs[0]]
+        envs = self.rendered_envs if batched else [self.rendered_envs[0]]
         if len(envs) != n_images:
             raise RuntimeError(
                 f"Camera {self.display_name} rendered {n_images} image(s), but its overlays expected one per env of "
@@ -572,6 +862,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Threaded, so a render call only pays for handing the frame over.
         return [VideoEncoder(path, recording.fps, is_threaded=True) for path in paths]
 
+    # -- rendering
+
     def render(
         self,
         rgb: bool = True,
@@ -604,20 +896,23 @@ class Camera(ConfigurableMixin[CameraOptions]):
         Compositing renderers (background overlay, splat background) go through this one
         and record the frame they composited, so a recording never holds the raw pass.
         """
-        return self._cam.render(
-            rgb=rgb,
-            depth=depth,
-            segmentation=segmentation,
-            colorize_seg=colorize_seg,
-            normal=normal,
+        kinds = frozenset(
+            kind for kind, wanted in zip(IMAGE_KINDS, (rgb, depth, segmentation or colorize_seg, normal)) if wanted
         )
+        if not kinds:
+            return None, None, None, None
+        images = self._env.lux_wrapper.images(self, kinds)
+        seg = images.get("segmentation")
+        if colorize_seg and seg is not None:
+            seg = _colorize_segmentation(seg)
+        return images.get("rgb"), images.get("depth"), seg, images.get("normal")
 
     def render_unshadowed_rgb(self) -> torch.Tensor:
         """This view rendered again with the scene's shadows off, ``(N, H, W, 3)`` on the env's device, which lets
         :func:`~eden.utils.background_shadows.background_shadow_factor` compare every pixel with its own unshadowed
         brightness.
         """
-        return self._cam.render_unshadowed_rgb().to(self._env.device)
+        return self._env.lux_wrapper.unshadowed_rgb(self).to(self._env.device)
 
     def render_rgb(self):
         """The camera's RGB frame, with its background composite and overlays painted on, recorded if recording."""
@@ -630,23 +925,61 @@ class Camera(ConfigurableMixin[CameraOptions]):
         _, depth_out, _, _ = self.render(rgb=False, depth=True, segmentation=False, colorize_seg=False, normal=False)
         return depth_out
 
-    def render_pointcloud(self, world_frame=True):
+    def render_pointcloud(self, world_frame: bool = True):
         """Render a point cloud from the camera's current view.
+
+        Supports pinhole (including arbitrary ``cam_intrinsic``), thin-lens, and fisheye cameras.
 
         Parameters
         ----------
         world_frame : bool, optional
-            True returns the points in the world frame, False in the camera frame. Defaults to True.
+            True returns the points in the world frame, False in the OpenCV camera frame (x right, y down, z forward).
+            Defaults to True.
 
         Returns
         -------
         pc : torch.Tensor
             The point of each pixel, shape (N, H, W, 3).
         mask_arr : torch.Tensor
-            Boolean mask of the pixels with a valid depth, shape (N, H, W).
+            Boolean mask of the pixels whose depth lies strictly between the clipping planes, shape (N, H, W).
         """
-        pc, valid_mask = self._cam.render_pointcloud(world_frame=world_frame)
-        return pc, valid_mask
+        depth = self._env.lux_wrapper.images(self, frozenset({"depth"}))["depth"]
+        W, H = self.res
+        device = depth.device
+        valid = (self.near < depth) & (depth < self.far * (1.0 - 1e-3))
+        if self.lux_camera.is_fisheye:
+            # Fisheye cameras measure radial distance along each lens ray; cache unprojection rays per device.
+            if self._pc_cache is None or self._pc_cache[0] != device:
+                u_np, v_np = np.meshgrid(
+                    np.arange(W, dtype=np.float64) + 0.5,
+                    np.arange(H, dtype=np.float64) + 0.5,
+                    indexing="xy",
+                )
+                rays_np, angles_np = self.lux_camera.fisheye_lens().pixels_to_rays(np.stack((u_np, v_np), axis=-1))
+                rays = torch.as_tensor(rays_np, dtype=torch.float32, device=device)  # (H, W, 3), OpenCV frame
+                in_fov = torch.as_tensor(np.isfinite(angles_np), dtype=torch.bool, device=device)
+                self._pc_cache = (device, rays, in_fov)
+            _, rays, in_fov = self._pc_cache
+            points = depth.unsqueeze(-1) * rays.unsqueeze(0)
+            valid = valid & in_fov.unsqueeze(0)
+        else:
+            if self._pc_cache is None or self._pc_cache[0] != device:
+                fx, fy, cx, cy = self.lux_camera.focal
+                v, u = torch.meshgrid(
+                    torch.arange(H, device=device, dtype=torch.float32),
+                    torch.arange(W, device=device, dtype=torch.float32),
+                    indexing="ij",
+                )
+                self._pc_cache = (device, (u + 0.5 - cx) / fx, (v + 0.5 - cy) / fy)
+            _, nx, ny = self._pc_cache
+            points = torch.stack((depth * nx, depth * ny, depth), dim=-1)
+        if world_frame:
+            pos, quat = self.get_pos(), self.get_quat()
+            # OpenCV camera frame to Genesis' (OpenGL) one: y and z flip.
+            gl = points * torch.tensor((1.0, -1.0, -1.0), device=device)
+            rot = quat_to_R(quat)  # (N, 3, 3)
+            points = torch.einsum("nij,nhwj->nhwi", rot, gl) + pos[:, None, None, :]
+        return points, valid
 
     def render_segm(self):
         _, _, segmentation_out, _ = self.render(

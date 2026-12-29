@@ -212,8 +212,8 @@ def test_an_attached_camera_refuses_to_be_posed(env, setter):
 
 
 def test_clipping_planes_reach_the_built_camera(env):
-    """``cam_near``/``cam_far`` reach the Lux camera handle; left unset, the defaults stand."""
-    clipped, default = env.cameras["clipped"]._cam, env.cameras["cam"]._cam
+    """``cam_near``/``cam_far`` reach the camera; left unset, the defaults stand."""
+    clipped, default = env.cameras["clipped"], env.cameras["cam"]
     assert (clipped.near, clipped.far) == (0.1, 7.0)
     assert (default.near, default.far) != (0.1, 7.0)
 

@@ -433,7 +433,7 @@ class PlanePaintOverlay(CameraOverlay):
                 "orthonormal; the plane test and the cell lookup measure metres along them. Return unit, "
                 f"perpendicular axes from {type(metric).__name__}.painted_plane()."
             )
-        options = self._camera._cam.group.options
+        options = self._camera._group.options
         encoding = _lux_pixel_encoding(options)
         if encoding is None:
             raise ValueError(
@@ -631,7 +631,7 @@ class BackgroundComposite(CameraOverlay):
     def _check_sim_pass_casts_shadows(self) -> None:
         """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
         camera = self._camera
-        if not camera._cam.casts_shadows:
+        if not camera.casts_shadows:
             name = (
                 f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
             )

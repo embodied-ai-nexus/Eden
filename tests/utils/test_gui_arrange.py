@@ -74,8 +74,8 @@ def test_arrange_gui_attaches_lux_overlay_on_headless_viewer():
         with pytest.raises(ValueError, match="requires an open viewer"):
             ArrangeGUI(scene=env.scene, entities={"box": ("BoxOptions", env.entities["box"])})
 
-        assert env.lux_rig is not None
-        viewer = env.lux_rig.open_viewer(env.scene.options.viewer, headless=True)
+        assert env.lux_wrapper is not None
+        viewer = env.lux_wrapper.open_viewer(env.scene.options.viewer, headless=True)
         gui = ArrangeGUI(scene=env.scene, entities={"box": ("BoxOptions", env.entities["box"])}, viewer=viewer)
         assert isinstance(gui._plugin, ImGuiOverlayPlugin)
         assert gui._interactive is not None and gui._interactive.paused is True

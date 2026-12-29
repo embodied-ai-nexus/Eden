@@ -45,7 +45,7 @@ import eden as en
 from eden.constants import EventMode
 from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
-from eden.entities.lux_camera import LuxCameraRig
+from eden.entities.lux_wrapper import LuxWrapper
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
 from eden.envs.draw_debug_mixin import DrawDebugMixin
@@ -451,10 +451,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             )
 
         self.headless = not show_viewer
-        # Every Eden scene renders cameras with lux.Renderer (eden.entities.lux_camera) and opens lux.Viewer when
+        # Every Eden scene renders cameras with lux.Renderer (eden.entities.lux_wrapper) and opens lux.Viewer when
         # show_viewer=True. Genesis keeps its internal rasterizer context, which Lux reads for deformable meshes,
         # VisOptions lights, and debug markers.
-        self.lux_rig: LuxCameraRig = LuxCameraRig(self, self.renderer_options)
+        self.lux_wrapper: LuxWrapper = LuxWrapper(self, self.renderer_options)
         self.lux_viewer = None
         # `eval_mode` only flips training/randomization off; the env count is
         # always `num_envs` so an explicit override can't be silently shadowed.
@@ -1008,7 +1008,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for entity in self.entities.values():
             entity.post_build()
 
-        self.lux_rig.build()
+        self.lux_wrapper.build()
         # After the entities: a following camera measures its offset from its entity in post_build(), which must see
         # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
@@ -1028,7 +1028,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.reset_state = self.scene.get_state()
 
         if not self.headless:
-            self.lux_viewer = self.lux_rig.open_viewer(self.scene.options.viewer)
+            self.lux_viewer = self.lux_wrapper.open_viewer(self.scene.options.viewer)
 
     @assert_built
     def _verify_build(self):

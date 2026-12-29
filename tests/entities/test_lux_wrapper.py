@@ -1,4 +1,4 @@
-"""``eden.entities.lux_camera``: Eden's cameras rendered by Lux, on a scene of a floor and a cube in two envs.
+"""``eden.entities.lux_wrapper`` & ``eden.entities.camera``: Eden's cameras rendered by Lux, on a scene of a floor and a cube in two envs.
 
 Lux renders on Genesis' CPU backend, so these build real envs. The depth, segmentation and point-cloud checks compare
 against the scene's geometry: a camera 3 m above the floor looking straight down sees the cube's top face at its
@@ -199,7 +199,7 @@ def test_a_second_read_in_a_step_reuses_the_render_and_a_state_change_renders_ag
     """Read through ``render_version``, the count of ``lux.Renderer.render()`` calls: no public output shows a reuse."""
     cam = env.cameras["down"]
     first = cam.render_rgb().clone()
-    renderer = cam._cam.group.renderer
+    renderer = cam._group.renderer
     version = renderer.render_version
     torch.testing.assert_close(cam.render_rgb(), first)
     assert renderer.render_version == version
@@ -217,7 +217,7 @@ def test_a_second_read_in_a_step_reuses_the_render_and_a_state_change_renders_ag
 def test_a_new_image_kind_rebuilds_the_renderer_with_both(env, cube):
     """``kinds`` is alone in its group; which images the group's renderer writes is visible only on the group."""
     cam = env.cameras["kinds"]
-    group = cam._cam.group
+    group = cam._group
     rgb = cam.render_rgb().clone()
     first = group.renderer
     assert group.kinds == {"rgb"}
@@ -352,9 +352,9 @@ def test_a_following_camera_follows_a_pose_set_without_a_step(env, cube):
         atol=1e-5,
         rtol=0,
     )
-    version = cam._cam.group.renderer.render_version
+    version = cam._group.renderer.render_version
     cam.render_depth()
-    assert cam._cam.group.renderer.render_version == version, "a second read of an unmoved scene rendered again"
+    assert cam._group.renderer.render_version == version, "a second read of an unmoved scene rendered again"
     cube.set_pos(start)
 
 
@@ -500,10 +500,10 @@ def test_the_unshadowed_pass_leaves_the_shadowed_images_as_they_were(tmp_path):
         env.build()
         cam = env.cameras["down"]
         first = cam.render_rgb().clone()
-        sim = cam._cam.render(rgb=True)[0].clone()
+        sim = cam._render(rgb=True)[0].clone()
         unshadowed = cam.render_unshadowed_rgb()
         assert (sim.float() - unshadowed.float()).abs().max() > 20, "test premise: the floor has a shadow"
-        assert torch.equal(cam._cam.render(rgb=True)[0], sim)
+        assert torch.equal(cam._render(rgb=True)[0], sim)
         assert torch.equal(cam.render_rgb(), first)
     finally:
         env.destroy()
@@ -580,7 +580,7 @@ def test_arbitrary_pinhole_intrinsics_and_fisheye_unproject_pointcloud_onto_the_
             assert int(on_floor.sum()) > 50, name
             torch.testing.assert_close(points[on_floor][:, 2], torch.zeros(int(on_floor.sum())), atol=3e-3, rtol=0)
         # Verify the exact (fx, fy, cx, cy) reached lux.Camera rather than collapsing to a single symmetric fov.
-        assert env.cameras["pinhole_k"]._cam.lux_camera.focal == pytest.approx((50.0, 35.0, 14.0, 11.0))
+        assert env.cameras["pinhole_k"].lux_camera.focal == pytest.approx((50.0, 35.0, 14.0, 11.0))
     finally:
         env.destroy()
 
@@ -630,7 +630,7 @@ def test_debug_camera_reflects_debug_markers_drawn_and_cleared_on_a_static_scene
         env.build()
         cam = env.cameras["dbg"]
         before = cam.render_rgb().clone()
-        renderer = cam._cam.group.renderer
+        renderer = cam._group.renderer
         sphere = env.scene.draw_debug_sphere(pos=(0.0, 0.0, 0.5), radius=0.4, color=(1.0, 0.0, 0.0, 1.0))
         with_marker = cam.render_rgb().clone()
         assert float((with_marker.float() - before.float()).abs().max()) > 50.0
@@ -713,7 +713,7 @@ def test_show_world_frame_and_runtime_set_lights_refresh_lux_cameras():
 
         lit = env.cameras["lit"]
         dim = lit.render_rgb().clone()
-        renderer = lit._cam.group.renderer
+        renderer = lit._group.renderer
         brighter = lux.Lighting(
             lights=(lux.Light(kind="directional", dir=(0.0, 0.0, -1.0), intensity=3.0),),
             ambient=(0.1, 0.1, 0.1),

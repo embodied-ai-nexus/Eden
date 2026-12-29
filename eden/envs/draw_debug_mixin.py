@@ -150,8 +150,6 @@ class DrawDebugMixin:
         marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
-        if hasattr(camera, "_cam"):
-            camera = camera._cam
         return self.scene.draw_debug_frustum(camera, color)
 
     @assert_built

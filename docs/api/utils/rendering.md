@@ -1,7 +1,7 @@
 # Rendering Utilities
 
 Background shadow transfer that darkens a composited backdrop image (`BackgroundImageComposite`) where the simulation
-casts a shadow. Gaussian-splat scenes are rendered directly by Lux (`eden.entities.lux_camera`) with native depth
+casts a shadow. Gaussian-splat scenes are rendered directly by Lux (`eden.entities.lux_wrapper`) with native depth
 occlusion and shadow casting. The [sensors and rendering guide](../../guides/sensors-and-rendering.md) explains when
 each is used.
 

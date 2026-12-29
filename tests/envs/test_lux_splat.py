@@ -127,8 +127,8 @@ def test_unified_lux_splat_renders_and_hides_plane(tmp_path, config_cls, env_cls
     try:
         env.build()
         env.reset()
-        assert env.lux_rig is not None and len(env.lux_rig.splats) == 1
-        assert "bg" in env.lux_rig.splat_assets
+        assert env.lux_wrapper is not None and len(env.lux_wrapper.splats) == 1
+        assert "bg" in env.lux_wrapper.splat_assets
         rgb = env.cameras["main"].render_rgb()
         assert rgb.shape == (2, RES[1], RES[0], 3)
         # Magenta splat pixels (high R & B, low G) must appear in both envs.
@@ -208,8 +208,8 @@ def test_splat_to_ibl_bakes_lighting_and_rejects_splatless_scene(tmp_path):
         env.reset()
         rgb = env.cameras["main"].render_rgb()
         assert rgb.shape == (1, RES[1], RES[0], 3)
-        assert env.lux_rig is not None and len(env.lux_rig._splat_ibl_cache) == 1
-        assert env.lux_rig.splats[0].composite == "background"
+        assert env.lux_wrapper is not None and len(env.lux_wrapper._splat_ibl_cache) == 1
+        assert env.lux_wrapper.splats[0].composite == "background"
     finally:
         env.destroy()
 
