@@ -114,7 +114,23 @@ def test_final_proposal_damps_only_separating_motion():
     update = torch.tensor([[0.0, 0, 0], [1.0, 1, 0]])
     out = torch.empty_like(x)
     status = torch.tensor([0, 0, 2], dtype=torch.int32)
-    args = (2, x, x, update, out, torch.tensor([1, 0]), torch.arange(3), rest, torch.tensor([1.0, 3.0]), status)
+    points = torch.zeros((2, 1, 3))
+    normals = torch.zeros_like(points)
+    normals[:, :, 2] = 1.0
+    args = (
+        2,
+        x,
+        x,
+        update,
+        out,
+        torch.tensor([1, 0]),
+        torch.arange(3),
+        rest,
+        torch.tensor([1.0, 3.0]),
+        status,
+        points,
+        normals,
+    )
     propose(*args)
     torch.testing.assert_close(out, x + update)
     status[0] = 1
@@ -127,3 +143,6 @@ def test_final_proposal_damps_only_separating_motion():
     update.neg_()
     propose(*args)
     torch.testing.assert_close(out, x + update)
+    update[0, 2] = -0.001
+    propose(*args)
+    assert out[0, 2] == 0.0

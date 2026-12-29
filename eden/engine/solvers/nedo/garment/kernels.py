@@ -7,6 +7,7 @@ from genesis.utils.geom import qd_normalize
 
 Long = qd.types.ndarray(dtype=qd.i64, ndim=1)
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
+Planes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
 IntArray = qd.types.ndarray(dtype=qd.i32, ndim=1)
 F = qd.types.ndarray(dtype=qd.f32, ndim=1)
 M = qd.types.ndarray(dtype=qd.i32, ndim=2)
@@ -68,8 +69,10 @@ def propose(
     rest: V,
     mass: F,
     status: IntArray,
+    points: Planes,
+    normals: Planes,
 ):
-    """Damp separating motion along highly stretched edges before the last DAT projection."""
+    """Stabilize overstretched edges and body crossings before the last DAT projection."""
     for i in range(size):
         p = candidate[i] + update[i]
         if status[0] + 1 == status[2]:
@@ -88,6 +91,13 @@ def propose(
                         correction += weight * mass[j] / (mass[i] + mass[j]) * d
                         count += 1
             p += correction / qd.max(count, 1)
+            # A deep crossing can persist after the soft penalty iterations.
+            # Use the same moving contact planes, then let DAT limit the move.
+            for c in range(points.shape[1]):
+                n = normals[i, c]
+                gap = (p - points[i, c]).dot(n)
+                if gap < 0.0:
+                    p -= gap * n
         out[i] = p
 
 
@@ -331,7 +341,6 @@ def joint(
             condition[0] = qd.cast(step < status[2] and refresh[0] == 0, qd.i32)
 
 
-Planes = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
 LongRows = qd.types.ndarray(dtype=qd.i64, ndim=2)
 
 
