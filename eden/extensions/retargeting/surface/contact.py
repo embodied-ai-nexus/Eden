@@ -29,7 +29,7 @@ class SelfCollision:
         self.b = rig.tensor(capsules.b)
         self.radius = rig.tensor(capsules.radius)
 
-    def rows(self, geometry, center, *, limit=24):
+    def rows(self, geometry, center, *, limit=24, project=False):
         c, R, jv, jw = geometry
         i, j = self.pairs.T
         a = c[:, self.columns] + mv(R[:, self.columns], self.a - center[self.columns])
@@ -59,7 +59,12 @@ class SelfCollision:
         def jac(link, p):
             return jv[batch, link] - skew(p - c[batch, link]) @ jw[batch, link]
 
-        J = (n.unsqueeze(-2) @ (jac(ii, xp) - jac(jj, yp))).squeeze(-2)
+        if project and fused:
+            from eden.extensions.retargeting.surface._cuda import pair_rows
+
+            J = pair_rows(jv, jw, c, xp, yp, ii, jj, n)
+        else:
+            J = (n.unsqueeze(-2) @ (jac(ii, xp) - jac(jj, yp))).squeeze(-2)
         return J, d.clamp_max(0), (d < 0.001).to(d) * 12, (gap < 0).sum(-1) > count
 
 

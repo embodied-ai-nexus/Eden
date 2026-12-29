@@ -15,8 +15,8 @@ from eden.extensions.retargeting.surface.temporal import TemporalFilter
 class TrajectoryGrid:
     """Select nearly uniform knots with both endpoints of each clip, including short prefixes."""
 
-    def __init__(self, rig, lengths, stride):
-        width = max(lengths)
+    def __init__(self, rig, lengths, stride, *, width=None):
+        width = width or max(lengths)
         size = (width - 2) // stride + 2
         indices = np.empty((len(lengths), size), dtype=np.int64)
         basis = np.zeros((len(lengths), width, size))

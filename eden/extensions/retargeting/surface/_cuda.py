@@ -363,7 +363,19 @@ def lift(rig, q, local, shift, world):
 
 
 @triton.jit
-def _normal_rows(JV, JW, P, N, O, D: tl.constexpr, W: tl.constexpr, BLOCK: tl.constexpr):
+def _normal_rows(
+    JV,
+    JW,
+    P,
+    N,
+    O,
+    D: tl.constexpr,
+    W: tl.constexpr,
+    BLOCK: tl.constexpr,
+    L: tl.constexpr,
+    ROWS: tl.constexpr,
+    HEAD: tl.constexpr,
+):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
     x = tl.load(P + row * 3)
@@ -372,7 +384,11 @@ def _normal_rows(JV, JW, P, N, O, D: tl.constexpr, W: tl.constexpr, BLOCK: tl.co
     a = tl.load(N + row * 3)
     b = tl.load(N + row * 3 + 1)
     c = tl.load(N + row * 3 + 2)
-    j = row * 3 * D + col
+    source = row
+    if ROWS > L:
+        link = row % ROWS
+        source = (row // ROWS) * L + tl.where(link < L, link, HEAD)
+    j = source * 3 * D + col
     vx = tl.load(JV + j, col < D, 0.0)
     vy = tl.load(JV + j + D, col < D, 0.0)
     vz = tl.load(JV + j + 2 * D, col < D, 0.0)
@@ -383,12 +399,15 @@ def _normal_rows(JV, JW, P, N, O, D: tl.constexpr, W: tl.constexpr, BLOCK: tl.co
     tl.store(O + row * W + col, tl.where(col < D, v, 0.0), col < W)
 
 
-def normal_rows(jv, jw, offset, normal, width):
+def normal_rows(jv, jw, offset, normal, width, *, head=None):
     # Project the point Jacobian onto a normal without materializing [N,L,3,D].
     n, links, _, dim = jv.shape
-    out = jv.new_empty(n, links, width)
+    rows = offset.shape[1]
+    if rows < links or (rows != links and (head is None or not 0 <= head < links)):
+        raise ValueError("Extra contact rows require a valid head patch index.")
+    out = jv.new_empty(n, rows, width)
     with torch.cuda.device(jv.device):
-        _normal_rows[(n * links,)](
+        _normal_rows[(n * rows,)](
             jv.contiguous(),
             jw.contiguous(),
             offset.contiguous(),
@@ -397,6 +416,62 @@ def normal_rows(jv, jw, offset, normal, width):
             dim,
             width,
             triton.next_power_of_2(width),
+            links,
+            rows,
+            head,
+            num_warps=2,
+        )
+    return out
+
+
+@triton.jit
+def _point_velocity(V, W, C, P, link, pair, col, D: tl.constexpr):
+    x = tl.load(P + 3 * pair) - tl.load(C + 3 * link)
+    y = tl.load(P + 3 * pair + 1) - tl.load(C + 3 * link + 1)
+    z = tl.load(P + 3 * pair + 2) - tl.load(C + 3 * link + 2)
+    j = link * 3 * D + col
+    vx = tl.load(V + j, col < D, 0.0)
+    vy = tl.load(V + j + D, col < D, 0.0)
+    vz = tl.load(V + j + 2 * D, col < D, 0.0)
+    wx = tl.load(W + j, col < D, 0.0)
+    wy = tl.load(W + j + D, col < D, 0.0)
+    wz = tl.load(W + j + 2 * D, col < D, 0.0)
+    return vx - (y * wz - z * wy), vy - (z * wx - x * wz), vz - (x * wy - y * wx)
+
+
+@triton.jit
+def _pair_rows(V, W, C, X, Y, I, J, N, O, L: tl.constexpr, K: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    base = (row // K) * L
+    i = base + tl.load(I + row).to(tl.int32)
+    j = base + tl.load(J + row).to(tl.int32)
+    ax, ay, az = _point_velocity(V, W, C, X, i, row, col, D)
+    bx, by, bz = _point_velocity(V, W, C, Y, j, row, col, D)
+    v = tl.load(N + row * 3) * (ax - bx) + tl.load(N + row * 3 + 1) * (ay - by) + tl.load(N + row * 3 + 2) * (az - bz)
+    tl.store(O + row * D + col, v, col < D)
+
+
+def pair_rows(jv, jw, c, x, y, i, j, normal):
+    """Gather and project both capsule Jacobians without expanding pair tensors."""
+    n, links, _, dim = jv.shape
+    count = i.shape[1]
+    out = jv.new_empty(n, count, dim)
+    with torch.cuda.device(jv.device):
+        _pair_rows[(n * count,)](
+            jv.contiguous(),
+            jw.contiguous(),
+            c.contiguous(),
+            x.contiguous(),
+            y.contiguous(),
+            i.contiguous(),
+            j.contiguous(),
+            normal.contiguous(),
+            out,
+            links,
+            count,
+            dim,
+            triton.next_power_of_2(dim),
             num_warps=2,
         )
     return out

@@ -23,6 +23,21 @@ def _template_key(human):
     return key.digest()
 
 
+def _time_bucket(frames):
+    """Keep temporal systems independent of neighbors, including singleton tails."""
+    # Short snippets need small buckets. Longer motion can afford up to
+    # 29 padding frames without fragmenting the CUDA replay cache.
+    if frames <= 10:
+        return frames
+    step = 5 if frames <= 30 else 15 if frames <= 60 else 30
+    return (frames + step - 1) // step * step
+
+
+def _tile_size(frames):
+    """One solver shape per duration, with a smaller clip axis for long motions."""
+    return min(6, max(1, 1024 // _time_bucket(frames)))
+
+
 def _trim(batch, row, length):
     def take(x):
         if isinstance(x, dict):
@@ -105,12 +120,14 @@ class SurfacePipeline:
                 # Same kinematic layout and grid dimensions, different material
                 # correspondences, object names, geometry and world trajectories.
                 layout = tuple((o.fixed, o.name == "table") for o in objects)
-                group = (tuple(h.joint_names), h.fps, layout)
+                group = (tuple(h.joint_names), h.fps, layout, _time_bucket(h.num_frames))
             else:
                 group = (template, h.fps, tuple(signature))
             groups.setdefault(group, []).append((i, h, objects, template, signature))
-        stride = 1 if mode == "stable" else batch_size
         for jobs in groups.values():
+            stride = 1 if mode == "stable" else batch_size
+            if mode == "mixed":
+                stride = min(stride, _tile_size(jobs[0][1].num_frames))
             jobs.sort(key=lambda x: -x[1].num_frames)
             for start in range(0, len(jobs), stride):
                 yield jobs[start : start + stride]
@@ -118,7 +135,17 @@ class SurfacePipeline:
     def _solve_batch(self, batch, mode, interactions, **kwargs):
         maps = [self._mapping(template, h) for _, h, _, template, _ in batch]
         mapping = maps[0]
-        width = batch[0][1].num_frames
+        mixed = mode == "mixed"
+        length = batch[0][1].num_frames
+        width = _time_bucket(length) if mixed else length
+        jobs = batch
+        if mixed:
+            # Changing matrix shapes changes the CUDA reduction order. Near
+            # competing contacts even a sub-micron shift can select another
+            # nonlinear branch. Fill unused lanes without extra calibrations.
+            pad = _tile_size(length) - len(batch)
+            batch = batch + [batch[-1]] * pad
+            maps.extend([maps[-1]] * pad)
         tracks = {}
         for j, (name, fixed, _) in enumerate(batch[0][4]):
             poses = np.empty((len(batch), width, 7))
@@ -127,19 +154,19 @@ class SurfacePipeline:
                 poses[row, : h.num_frames] = objects[j].poses
                 poses[row, h.num_frames :] = objects[j].poses[-1]
                 grids.append(self._field(objects[j], signature[j][2], mapping.rig))
-            grid = grids[0] if all(g is grids[0] for g in grids) else ObjectField.stack(grids)
+            grid = ObjectField.stack(grids) if mixed else grids[0]
             tracks[name] = mapping.rig.tensor(poses), grid, fixed
-        mixed = mode == "mixed" and len(batch) > 1
         out = mapping.retarget(
             [h for _, h, *_ in batch],
             tracks,
             batch_mode="packed" if mixed or mode == "packed" else "stable",
             interactions=interactions,
             _maps=maps if mixed else None,
+            _width=width,
             **kwargs,
         )
-        for row, (i, h, objects, _, _) in enumerate(batch):
-            item = out if len(batch) == 1 else _trim(out, row, h.num_frames)
+        for row, (i, h, objects, _, _) in enumerate(jobs):
+            item = out if len(batch) == 1 and h.num_frames == width else _trim(out, row, h.num_frames)
             if mixed:
                 item.object_poses = {o.name: item.object_poses[key] for o, key in zip(objects, tracks, strict=True)}
             yield i, item
@@ -151,7 +178,9 @@ class SurfacePipeline:
         Stable solves each clip at native length. Packed groups identical templates
         and objects. Mixed also batches different subjects and meshes with matching
         joint order, fps and object roles, retaining each row's own calibration.
-        Both batched modes use last-frame padding and can change contact solutions.
+        Mixed uses a fixed tile per duration. batch_size caps the number of
+        real jobs in one tile, up to six. Smaller requests still allocate
+        the full tile. Packed uses variable shapes, which can change contacts.
         """
         if type(batch_size) is not int or batch_size < 1:
             raise ValueError("batch_size must be a positive integer.")

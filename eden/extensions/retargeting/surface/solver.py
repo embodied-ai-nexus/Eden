@@ -254,11 +254,18 @@ class SurfaceRetargeter:
         # One deepest sampled violation per link, recomputed at each iteration.
         c, R, jv, jw = geometry
         guards = self.collision_offsets
+        fused = c.is_cuda and c.dtype == torch.float32 and (pose is None or field is not None)
+        project = extended and fused
         if graph is not None:
             i, extra = graph.guards
             guards = torch.cat((guards, extra), 0)
-            c, R, jv, jw = [torch.cat((a, a[:, i : i + 1].expand(-1, len(extra), *a.shape[2:])), 1) for a in geometry]
-        fused = c.is_cuda and c.dtype == torch.float32 and (pose is None or field is not None)
+
+            def repeat_head(a):
+                return torch.cat((a, a[:, i : i + 1].expand(-1, len(extra), *a.shape[2:])), 1)
+
+            c, R = repeat_head(c), repeat_head(R)
+            if not project:
+                jv, jw = repeat_head(jv), repeat_head(jw)
         if not fused:
             d = guards @ R.mT
             x = c.unsqueeze(-2) + d
@@ -306,17 +313,33 @@ class SurfaceRetargeter:
                 support, index = (d @ plane.unsqueeze(-1)).squeeze(-1).min(-1)
             gap = -support - distance
             trapped = (amount > 0.003) & (gap > 0) & (gap < (0.08 if extended else 0.034)) & (distance < 0.019)
+            if extended:
+                broad = field.broad_surface()
+                broad = broad.reshape(-1, 1).expand(-1, len(amount) // broad.numel()).reshape(-1, 1)
+                # A palm can span a panel even when its center is clear.
+                # Extend the support test without increasing the grip margin.
+                trapped |= broad & (amount > 0.002) & (gap > 0) & (gap < 0.12) & (distance < 0.05)
+                gap = torch.where(broad, 1.35 * gap, gap)
             normal = torch.where(trapped[..., None], plane, normal)
             amount = torch.where(trapped, 1.6 * gap, amount)
             which = torch.where(trapped, index, which)
+            if graph is not None and extended:
+                # A prop at the lower face can pass through a faceplate.
+                # Keep the contact on its original side of the robot.
+                i = graph.guards[0]
+                front = graph.strength[..., 0].reshape(-1, 1)
+                sl = slice(len(self.links), None)
+                active = (front > 0.05) & (amount[:, sl] > 0.0)
+                normal[:, sl] = torch.where(active[..., None], -R[:, i : i + 1, :, 0], normal[:, sl])
+                amount[:, sl] = torch.where(active, 2.5 * amount[:, sl], amount[:, sl])
         if fused:
             offset = mv(R, guards[torch.arange(len(guards), device=c.device), which])
         else:
             offset = d.gather(-2, which[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
-        if fused and extended:
+        if project:
             from eden.extensions.retargeting.surface._cuda import normal_rows
 
-            J = normal_rows(jv, jw, offset, normal, H.shape[-1])
+            J = normal_rows(jv, jw, offset, normal, H.shape[-1], head=graph.guards[0] if graph else None)
         else:
             J = (normal.unsqueeze(-2) @ (jv - skew(offset) @ jw)).squeeze(-2)
             J = torch.nn.functional.pad(J, (0, H.shape[-1] - self.rig.nv))
@@ -758,7 +781,7 @@ def _updates(
             )
         if self_collision and len(solver.self_collision.pairs):
             J, depth, w, excess = solver.self_collision.rows(
-                geom, solver.center, limit=64 if constraints is not None else 24
+                geom, solver.center, limit=64 if constraints is not None else 24, project=_defer_repair or _polish_only
             )
             overflow |= excess
             _accumulate(H, g, torch.nn.functional.pad(J, (0, n - rig.nv)), depth, w)

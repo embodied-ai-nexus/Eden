@@ -110,6 +110,15 @@ class ObjectField:
             raise ValueError("Each field must have a single pair of xyz bounds.")
         return cls(*(torch.stack([getattr(f, key) for f in fields]) for key in ("grid", "low", "high")))
 
+    def broad_surface(self):
+        """Detect two large axes and one short axis in the object-local field.
+
+        The bounds include the field margin. This is a conservative shape
+        heuristic for panels, not a thickness estimate at the contact site.
+        """
+        short, middle, _ = (self.high - self.low).sort(dim=-1).values.unbind(-1)
+        return (middle > 0.30) & (middle > 1.6 * short)
+
     def for_clip(self, row, count):
         """Select one field when a stable batch is split into independent solves."""
         if self.grid.ndim == 4:

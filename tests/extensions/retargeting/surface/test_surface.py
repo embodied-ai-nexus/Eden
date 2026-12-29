@@ -226,7 +226,9 @@ def test_template_transfer_and_padded_batch():
     a = InteractionObject("a", box, obj[0, :2].cpu().numpy(), fixed=False)
     b = InteractionObject("b", other, fixed[0].cpu().numpy(), fixed=False)
     jobs = [(small, [a]), (demo, [b])]
-    assert len(list(pipe._schedule(jobs, "mixed", 2))) == 1
+    # Two frames use the full-rate solve and must never borrow the
+    # longer clip's knot schedule.
+    assert len(list(pipe._schedule(jobs, "mixed", 2))) == 2
     assert len(list(pipe._schedule(jobs, "packed", 2))) == 2
     got = pipe.retarget_many(jobs, batch_size=2, batch_mode="mixed", repair_passes=2, **opts)
     for (human, objects), result in zip(jobs, got, strict=True):
@@ -235,6 +237,21 @@ def test_template_transfer_and_padded_batch():
         assert result.valid.shape == (1, human.num_frames)
         assert not result.failed.any() and torch.isfinite(result.qpos).all()
         torch.testing.assert_close(result.object_poses, solo.object_poses, atol=1e-5, rtol=1e-5)
+    # Mix templates, meshes and names at the same temporal resolution.
+    # Neither row fills the time bucket. Swapping inputs also changes
+    # which map is used first and which row fills the unused lanes.
+    motion = robot_demonstration(kin, squat(kin, n_frames=14))
+    other_demo = replace(motion.slice(0, 12), rest_vertices=motion.rest_vertices * 0.96)
+    a = replace(a, poses=obj[0, :1].expand(12, 7).cpu().numpy())
+    b = replace(b, poses=obj[0, :1].expand(14, 7).cpu().numpy())
+    pair = [(other_demo, [a]), (motion, [b])]
+    assert len(list(pipe._schedule(pair, "mixed", 2))) == 1
+    together = pipe.retarget_many(pair, batch_size=2, batch_mode="mixed", repair_passes=2, **opts)
+    separate = pipe.retarget_many(pair[::-1], batch_size=1, batch_mode="mixed", repair_passes=2, **opts)
+    for x, y in zip(together, reversed(separate), strict=True):
+        for key in ("qpos", "object_poses", "valid", "checked_depth_m", "repaired"):
+            torch.testing.assert_close(getattr(x, key), getattr(y, key), rtol=0, atol=0)
+    assert [x.qpos.shape[1] for x in together] == [12, 14]
     with pytest.raises(ValueError, match="repair_passes"):
         pipe.retarget_many(jobs, repair_passes=3, **opts)
     pipe.clear()
@@ -723,7 +740,7 @@ def test_trajectory_prefixes_and_rotations(kin):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_fused_trajectory_kernels():
-    from eden.extensions.retargeting.surface._cuda import normal_rows, spd
+    from eden.extensions.retargeting.surface._cuda import normal_rows, pair_rows, spd
     from eden.utils.geom import skew
 
     gen = torch.Generator(device="cuda").manual_seed(671)
@@ -747,6 +764,22 @@ def test_fused_trajectory_kernels():
         ref = (axis.unsqueeze(-2) @ (v - skew(r) @ w)).squeeze(-2)
         torch.testing.assert_close(J[..., :n], ref, atol=4e-6, rtol=1e-5)
         assert not J[..., n:].any()
+        head = 4
+        owner = [*range(11), head, head]
+        d, normal = rand(3, 13, 3), rand(3, 13, 3)
+        ref = (normal.unsqueeze(-2) @ (v[:, owner] - skew(d) @ w[:, owner])).squeeze(-2)
+        with pytest.raises(ValueError, match="head patch"):
+            normal_rows(v, w, d, normal, n)
+        torch.testing.assert_close(normal_rows(v, w, d, normal, n, head=head), ref, atol=5e-6, rtol=1e-5)
+
+        links = torch.randint(11, (3, 7, 2), device="cuda", generator=gen)
+        i, j = links.unbind(-1)
+        c, x, y, normal = rand(3, 11, 3), rand(3, 7, 3), rand(3, 7, 3), rand(3, 7, 3)
+        batch = torch.arange(3, device="cuda")[:, None]
+        left = v[batch, i] - skew(x - c[batch, i]) @ w[batch, i]
+        right = v[batch, j] - skew(y - c[batch, j]) @ w[batch, j]
+        ref = (normal.unsqueeze(-2) @ (left - right)).squeeze(-2)
+        torch.testing.assert_close(pair_rows(v, w, c, x, y, i, j, normal), ref, atol=7e-6, rtol=1e-5)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -838,3 +871,43 @@ def test_extra_pass_jerk_and_step_guard():
     wave = torch.arange(8)[None, :, None].remainder(2).double() * 0.01
     assert not _motion_safe(wave, wave * 1.003, valid[:1]).item()
     assert _motion_safe(wave, wave * 0.995, valid[:1]).item()
+
+
+def test_mixed_time_buckets():
+    from eden.extensions.retargeting.surface.offline import _time_bucket
+
+    sizes = [_time_bucket(n) for n in range(1, 1001)]
+    assert sizes[:2] == [1, 2]
+    assert sizes == sorted(sizes)
+    assert all(n <= t < n + 30 and _time_bucket(t) == t for n, t in enumerate(sizes, start=1))
+    assert _time_bucket(146) == _time_bucket(150)
+
+
+def test_panel_classification_respects_each_field():
+    from eden.extensions.retargeting.surface import ObjectField
+
+    grid = torch.zeros(4, 2, 2, 2)
+    fields = [
+        ObjectField(grid, torch.zeros(3), torch.tensor(extent))
+        for extent in [(0.65, 0.55, 0.23), (0.09, 0.6, 0.5), (0.60, 0.10, 0.08), (0.6, 0.6, 0.6), (0.15, 0.16, 0.05)]
+    ]
+    assert fields[0].broad_surface().item()
+    assert ObjectField.stack(fields).broad_surface().tolist() == [True, True, False, False, False]
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_sparse_repair_blocks(device):
+    from eden.extensions.retargeting.surface.constraints import _repair_blocks
+
+    for count in [0, 1, 127, 128, 131, 256]:
+        indices = torch.arange(count, device=device) * 3 + 1
+        blocks = list(_repair_blocks(indices))
+        if not count:
+            assert not blocks
+            continue
+        assert all(len(rows) == (128 if device == "cuda" else count) for rows, n in blocks)
+        assert all((rows[n:] == indices[-1]).all() for rows, n in blocks)
+        torch.testing.assert_close(torch.cat([rows[:n] for rows, n in blocks]), indices)

@@ -244,6 +244,7 @@ class SurfaceMap:
         batch_mode=None,
         keyframe_stride=None,
         _maps=None,
+        _width=None,
         repair_passes=1,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
@@ -328,7 +329,7 @@ class SurfaceMap:
                 )
             return _stack_results(results, width)
         maps = [self] * len(clips) if _maps is None else _maps
-        goal, raw, q, valid = self.encode_batch(clips, _maps=maps)
+        goal, raw, q, valid = self.encode_batch(clips, _maps=maps, _width=_width)
         fps = clips[0].fps
         if interactions not in ("v2", "graph", "v4"):
             raise ValueError("Expected interactions='v2', 'graph' or 'v4'.")
@@ -362,6 +363,14 @@ class SurfaceMap:
                     graphs[name] = graph
             if graphs:
                 boost = torch.stack([g.active for g in graphs.values()]).any(0)
+        panels = {}
+        if interactions == "v4" and keyframe_stride > 1:
+            for name, (_, field, fixed) in (objects or {}).items():
+                if not fixed and field is not None:
+                    panels[name] = field.broad_surface().expand(len(clips))
+            if panels:
+                wide = torch.stack(list(panels.values())).any(0).to(q)
+                boost = 0.5 * wide if boost is None else boost.to(q) + 0.5 * wide * (1 + boost.to(q))
         smoother = TemporalFilter(valid, q.dtype, fps, acceleration, boost=boost) if acceleration else None
         # Start away from the straight-knee singularity on the two humanoid rigs.
         for name, val in [("knee", 0.5), ("hip_pitch", -0.25), ("ankle_pitch", -0.25), ("shoulder_pitch", -0.35)]:
@@ -440,6 +449,11 @@ class SurfaceMap:
                     prior=18.0,
                     budget=self.contact_budget if interactions == "v4" else None,
                 )
+                if name in panels:
+                    # Seed on the demonstrated side of a broad, thin object.
+                    # Dense polish uses measured distances, never this offset.
+                    _, axis = field.query(obj.anchors.target)
+                    obj.anchors.target += axis * (0.008 * panels[name][:, None, None, None].to(q))
                 if adapt_lift and floor is not None and feet and self.rig.floating:
                     heights = [
                         float(m.template["rest_joint_pos"][m.joints[0], 2] - m.template["rest_vertices"][:, 2].min())
@@ -518,7 +532,7 @@ class SurfaceMap:
         if keyframe_stride > 1:
             from eden.extensions.retargeting.surface.trajectory import TrajectoryGrid
 
-            grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride)
+            grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride, width=valid.shape[1])
             return grid.solve(self.solver, goal, q, tracks, graphs, pairs, config, fit, refine)
         first = self.solver.retarget_motion(goal, q, **fit, **config)
         result = self.solver.retarget_motion(
@@ -589,14 +603,19 @@ class SurfaceMap:
         tx = self.rig.tensor
         return Targets(tx(y[None]), tx(n[None])), tx(raw[None]), tx(seed[None])
 
-    def encode_batch(self, clips, *, _maps=None):
+    def encode_batch(self, clips, *, _maps=None, _width=None):
         """Pack human clips with a shared template and fps. Repeat the last sample for finite padding."""
         if not clips or any(not c.num_frames or c.fps != clips[0].fps for c in clips):
             raise ValueError("Supply nonempty clips with a common fps.")
         lengths = [c.num_frames for c in clips]
-        width = max(lengths)
+        width = _width or max(lengths)
         maps = [self] * len(clips) if _maps is None else _maps
-        items = [m.encode(c) for m, c in zip(maps, clips, strict=True)]
+        items = []
+        for i, (m, c) in enumerate(zip(maps, clips, strict=True)):
+            # Empty tile lanes repeat the previous clip. Reuse its encoded
+            # tensors until pack() copies each lane into independent storage.
+            repeat = i > 0 and c is clips[i - 1] and m is maps[i - 1]
+            items.append(items[-1] if repeat else m.encode(c))
 
         def pack(tensors):
             return torch.cat(

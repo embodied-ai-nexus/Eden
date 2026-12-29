@@ -529,7 +529,7 @@ those references. Without a cache directory only memory caching is used.
 - `batch_mode="mixed"` on `SurfacePipeline` lets v4 batch clips with
   different human shapes, meshes and prop names. Keep the same joint order,
   frame rate and ordered fixed/moving roles. Tables use a lower field
-  resolution, so table slots are grouped separately. See Phase 4 below.
+  resolution, so table slots are grouped separately. See Phase 5 below.
 - V4 uses CUDA graph replay for repeated float32 solver updates on CUDA.
   The full-rate path captures steps inside the solve. Phase 3 also reuses
   captured steps across compatible calls.
@@ -603,8 +603,8 @@ and leg-length ratio. The solver shares robot geometry and kinematics.
 Each object slot has independent voxel bounds and samples per clip,
 including when the repair selects a sparse subset of frames. Thumb and
 opposing finger witnesses are stored per clip. Outputs keep the original
-object names, durations and list order. A shorter clip can be padded in
-the solve. Inspect contact quality again if the batch composition changes.
+object names, durations and list order. Phase 5 changes how mixed
+batches are scheduled to keep the fitted motion independent of padding.
 
 `repair_passes=2` also works in stable mode or on a single clip with
 `eden retarget surface --interactions v4 --repair-passes 2`. It requires
@@ -618,10 +618,50 @@ differences must stay level or fall within numerical tolerance. These checks
 cover the valid prefix only and measure sampled geometry. Inspect
 independent mesh distances for thin or heavily intersecting objects.
 
-Use stable mode for comparisons that require the same solution regardless
-of neighboring clips. Reduce batch size if device memory is tight. When
-processing a long library, size the template and field caches for the
-working set or use smaller input lists to avoid repeated calibration.
+### V4 phase 5
+
+Use the mixed call above for offline throughput. Nonlinear contact fitting
+can amplify small changes in floating-point reduction order. Mixed mode
+keeps the arithmetic shapes tied to clip length, including when the
+final batch has just one item.
+
+- The scheduler rounds the time dimension up to the next 5 frames for
+  lengths 11 through 30, 15 for lengths 31 through 60 and 30 thereafter.
+  Shorter clips keep their exact length. Padding repeats the last frame.
+  Temporal losses, knots, repairs and the returned result use the valid prefix.
+- The solver processes up to six real clips per tile. For longer clips the
+  tile holds `max(1, min(6, 1024 // padded_frames))` clips. The requested
+  `batch_size` limits the number of real jobs. Unused lanes repeat a job and
+  their outputs are discarded. Use six or more to fill the GPU. Smaller
+  requests still allocate the whole tile. Use stable mode to reduce memory.
+  The mixed path uses per-row fields and compact opposition rows even for
+  a singleton. CUDA joint repair processes independent active frames in
+  blocks of 128 and discards padding before temporal blending.
+- Changing the input list size, order or companions should preserve each
+  clip's motion on the same rig, backend and precision. Compare like modes.
+  A packed solve with variable shapes can still select different contacts.
+  Bitwise reproducibility across GPU models or software versions is not guaranteed.
+
+Two geometric cues guide v4 knot fitting. During lower-face interaction,
+penetrating head guards push the object toward the front of the face.
+For a broad object, seed the hand witnesses 8 mm outward along the object
+normals and extend the contact plane test to palms spanning an edge.
+The solver increases acceleration regularization by 50% on these clips
+and uses the actual distance field during dense polish. A broad field has
+two local spans above 30 cm and a middle span more than 1.6 times the
+smallest. These spans include the field margin. Check the result on
+rotated scans, concave objects and thin surfaces. The estimate can miss
+panels or include other shapes.
+
+On CUDA float32 the knot solver gathers the two capsule Jacobians directly
+into the normal projection and reuses the head Jacobian across face guards.
+The optional second repair pass now blends 32% of the temporal smoothing
+residual into the proposed joint correction. All previous acceptance checks
+still apply. `checked_depth_m` measures sampled link points, so verify the
+visual meshes before using a trajectory for playback or simulation.
+
+When processing a long library, size the template and field caches for
+the working set or use smaller input lists to avoid repeated calibration.
 
 For body-only clips omit the tracks and select a body preset. For a standalone hand use
 `wuji_hand_preset("right")` or its left counterpart with `with_mount=False`. Align its

@@ -68,6 +68,21 @@ def _motion_safe(old, new, valid):
     return (new_step <= step + 0.003) & (new_jerk <= jerk + 1e-10)
 
 
+def _repair_blocks(indices):
+    """Pad the last CUDA block so sparse FK and both solves keep the same shape.
+
+    Each active frame is independent up to temporal blending. Discard the
+    repeated indices before scattering to avoid duplicate writes.
+    """
+    width = 128 if indices.is_cuda else max(1, len(indices))
+    for rows in indices.split(width):
+        n = len(rows)
+        if n:
+            if n < width:
+                rows = torch.cat((rows, rows[-1:].expand(width - n)))
+            yield rows, n
+
+
 def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.002, sparse=False, passes=1):
     """Projected active-set repair with frozen root and prop trajectories.
 
@@ -176,7 +191,7 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
                 # well as the new displacement. Test the resulting motion and
                 # the nonlinear contact distances before accepting this step.
                 joints = q[:, rig.offset :]
-                change = change + 0.16 * (temporal.apply(joints).flatten(0, 1) - joints)
+                change = change + 0.32 * (temporal.apply(joints).flatten(0, 1) - joints)
         baseline = q
         pending = depth.amax(-1) > (tolerance if sparse and not extra else 0.004)
         for scale in (1.0, 0.5 if sparse else 0.4):
@@ -214,26 +229,32 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
             # Re-linearize remaining deep contacts after the first filtered
             # update. Keep the original grip protection and frozen base/props.
             extra = step > 0
-            idx = (depth.flatten() > (max(0.004, tolerance) if extra else tolerance)).nonzero().flatten()
-            if not len(idx):
+            indices = (depth.flatten() > (max(0.004, tolerance) if extra else tolerance)).nonzero().flatten()
+            if not len(indices):
                 break
-            trial = q.index_select(0, idx)
-            best = trial.clone()
-            lowest = depth.flatten()[idx]
-            for i in range(4):
-                error, J, rhs = measure(trial, True, idx)
-                # A nearest-surface switch may undo an earlier improvement.
-                best = torch.where((error < lowest)[:, None], trial, best)
-                lowest = torch.minimum(lowest, error)
-                if i == 3:
-                    break
-                delta = correction(J, rhs, error > tolerance * 0.6, 0.0015, 0.064)
-                joints = trial[:, rig.offset :]
-                block = ((joints <= rig.lower + 0.001) & (delta < 0)) | ((joints >= rig.upper - 0.001) & (delta > 0))
-                delta = correction(J.masked_fill(block[:, None, :], 0.0), rhs, error > tolerance * 0.6, 0.0015, 0.064)
-                trial[:, rig.offset :] = (trial[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
             change = torch.zeros_like(q[:, rig.offset :])
-            change[idx] = best[:, rig.offset :] - q[idx, rig.offset :]
+            for idx, count in _repair_blocks(indices):
+                trial = q.index_select(0, idx)
+                best = trial.clone()
+                lowest = depth.flatten()[idx]
+                for i in range(4):
+                    error, J, rhs = measure(trial, True, idx)
+                    # A nearest-surface switch may undo an earlier improvement.
+                    best = torch.where((error < lowest)[:, None], trial, best)
+                    lowest = torch.minimum(lowest, error)
+                    if i == 3:
+                        break
+                    delta = correction(J, rhs, error > tolerance * 0.6, 0.0015, 0.064)
+                    joints = trial[:, rig.offset :]
+                    block = ((joints <= rig.lower + 0.001) & (delta < 0)) | (
+                        (joints >= rig.upper - 0.001) & (delta > 0)
+                    )
+                    delta = correction(
+                        J.masked_fill(block[:, None, :], 0.0), rhs, error > tolerance * 0.6, 0.0015, 0.064
+                    )
+                    trial[:, rig.offset :] = (trial[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
+                active = idx[:count]
+                change[active] = best[:count, rig.offset :] - q[active, rig.offset :]
             q, depth, repaired = blend(q, change, depth, repaired, extra=extra)
         return q, depth, repaired
     for _ in range(4):
