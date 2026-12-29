@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -14934,11 +14990,11 @@ joystick walking.</p>
         <p>Operator state machine for SONIC teleoperation (pure logic, no I/O).</p>
 <p>Port of the reference manager's mode table. Two chains share the VR_3PT
 sub-mode, which remembers its parent:</p>
-<div class="language-text highlight"><pre><span></span><code>chain 1:  POSE &lt;--(B+Y)--&gt; PLANNER_FROZEN_UPPER_BODY &lt;--(L-stick click)--&gt; PLANNER_VR_3PT
-chain 2:  POSE &lt;--(A+X)--&gt; PLANNER                   &lt;--(L-stick click)--&gt; PLANNER_VR_3PT
-VR_3PT --(A+X or B+Y)--&gt; POSE;  A+B+X+Y engages from OFF / disengages from anywhere
-POSE --(menu held)--&gt; POSE_PAUSE --(menu released)--&gt; POSE  (level-triggered)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>chain 1:  POSE &lt;--(B+Y)--&gt; PLANNER_FROZEN_UPPER_BODY &lt;--(L-stick click)--&gt; PLANNER_VR_3PT
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>chain 2:  POSE &lt;--(A+X)--&gt; PLANNER                   &lt;--(L-stick click)--&gt; PLANNER_VR_3PT
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>VR_3PT --(A+X or B+Y)--&gt; POSE;  A+B+X+Y engages from OFF / disengages from anywhere
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>POSE --(menu held)--&gt; POSE_PAUSE --(menu released)--&gt; POSE  (level-triggered)
+</span></code></pre></div>
 <p>Button combos are rising-edge except the menu pause. Each transition carries
 the side effects the manager must run before streaming the new mode's first
 tick, plus the <code>command</code> message to send after it.</p>
@@ -17461,8 +17517,7 @@ right-stick heading increment.</p>
 
         <p>One POSE-mode streaming iteration per manager tick.</p>
 
-        <p><code>send</code> publishes one packed message; <code>on_frame(vr_3pt_pose,
-smpl_joints_local)</code> is the visualization hook, called once per
+        <p><code>send</code> publishes one packed message; <code>on_frame(vr_3pt_pose, smpl_joints_local)</code> is the visualization hook, called once per
 processed device frame.</p>
 
 

@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -7447,10 +7503,10 @@ module they need:</p>
 <li>
 <p><strong>Curated manifest</strong> (:data:<code>MANIFEST</code>) — a hand-curated <em>semantic</em> subset. An asset is
   curated by decorating its Options class::</p>
-<div class="language-text highlight"><pre><span></span><code>@MANIFEST.curate("sofa", "furniture/seating", tags=("seating",), description="a couch")
-@REPLICA_CAD_OBJECT_REGISTRY.register(name="frl_apartment_sofa")
-class FRLApartmentSofa(ReplicaCADObjectOptions): ...
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>@MANIFEST.curate("sofa", "furniture/seating", tags=("seating",), description="a couch")
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>@REPLICA_CAD_OBJECT_REGISTRY.register(name="frl_apartment_sofa")
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>class FRLApartmentSofa(ReplicaCADObjectOptions): ...
+</span></code></pre></div>
 </li>
 </ul>
 <p>What's curated is <strong>semantic only</strong> (no <code>EntityOptions</code> field is re-declared): <code>category</code>
@@ -7462,8 +7518,8 @@ class FRLApartmentSofa(ReplicaCADObjectOptions): ...
 <p>Variant families (one Options class serving many mesh variants, e.g. Objaverse) curate each
   variant with the direct-call form and <code>make_kwargs</code> — the variant <em>selector</em> baked into
   :meth:<code>AssetSpec.make</code> (explicit <code>make()</code> overrides still win)::</p>
-<div class="language-text highlight"><pre><span></span><code>    MANIFEST.curate("apple_3", "food/fruit", make_kwargs={"variant": 3})(ObjaverseApple)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>    MANIFEST.curate("apple_3", "food/fruit", make_kwargs={"variant": 3})(ObjaverseApple)
+</span></code></pre></div>
 <p>Population is <strong>never eager</strong> — so importing Eden stays cheap no matter how many assets exist:
   a <code>@curate</code> decorator registers its asset only when that <em>family module</em> is imported, and
   re-import is idempotent (a true name collision raises); :meth:<code>AssetManifest.build</code> imports the
@@ -7471,14 +7527,14 @@ class FRLApartmentSofa(ReplicaCADObjectOptions): ...
 <p>Both layers share one <code>"module:Class"</code> spelling and one lazy resolver (:func:<code>_resolve</code>):
 <code>AssetSpec</code> stores <code>options_path</code> (so :meth:<code>AssetManifest.summary</code> rows are JSON-ready and
 :meth:<code>make</code> imports only the one class it constructs), and the auto-scan index stores the same.</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.options.catalog import MANIFEST, find_entity_options
-MANIFEST.ensure()                                  # populate (imports asset families)
-MANIFEST.facets()                                  # what can I query? axes → valid values
-MANIFEST.names(category="furniture/seating")       # drill down → ['armchair','chair','sofa']
-MANIFEST.search("mug")                             # free text → ['coffee_cup', ...]
-opts = MANIFEST.make("sofa", default_root_pos=(0, 0, 0))   # lazily imports + constructs
-cls = find_entity_options("RoboLabYcbBanana")      # exhaustive auto-scan lookup
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>from eden.options.catalog import MANIFEST, find_entity_options
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>MANIFEST.ensure()                                  # populate (imports asset families)
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>MANIFEST.facets()                                  # what can I query? axes → valid values
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>MANIFEST.names(category="furniture/seating")       # drill down → ['armchair','chair','sofa']
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>MANIFEST.search("mug")                             # free text → ['coffee_cup', ...]
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>opts = MANIFEST.make("sofa", default_root_pos=(0, 0, 0))   # lazily imports + constructs
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>cls = find_entity_options("RoboLabYcbBanana")      # exhaustive auto-scan lookup
+</span></code></pre></div>
 
 
 
@@ -7568,11 +7624,11 @@ lives in :meth:<code>_do_register</code>, the single chokepoint both the decorat
 direct-call registration forms funnel through, so the inherited <code>register()</code> API is
 extended (not disabled — unlike :class:<code>AssetManifest</code>, which forbids it).</p>
 <p>Robots register themselves in (or alongside) their option modules::</p>
-<div class="language-text highlight"><pre><span></span><code>@ROBOT_REGISTRY.register(name="g1")
-class G1Dofs29(RobotOptions): ...
-
-ROBOT_REGISTRY.register(FrankaEmikaPanda)   # direct-call form
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>@ROBOT_REGISTRY.register(name="g1")
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>class G1Dofs29(RobotOptions): ...
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>ROBOT_REGISTRY.register(FrankaEmikaPanda)   # direct-call form
+</span></code></pre></div>
 <p>Keys default to <code>to_snake_case(cls.__name__)</code>; pass <code>name=</code> for a cleaner alias.
 The exhaustive :func:<code>find_entity_options</code> index discovers this registry too and
 surfaces its entries as <code>robot/&lt;key&gt;</code> (plus a bare <code>&lt;key&gt;</code> when unambiguous).</p>

@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -5826,8 +5882,7 @@ calligraphy tasks to 256). Raise <code>--num_envs</code> only as far as your GPU
 <li><strong>Terminations.</strong> <code>timeout</code> and <code>painted</code>.</li>
 </ul>
 <h2 id="recording-the-marks">Recording the marks<a class="headerlink" href="#recording-the-marks" title="Permanent link">&para;</a></h2>
-<p>The ink and the paint live in the metric, not in the scene, so a plain camera shows a blank sheet. <code>eden inference
---rec</code> records each task's <code>recording_camera()</code>, which carries a <code>PlanePaintOverlay</code> painting the metric's marks
+<p>The ink and the paint live in the metric, not in the scene, so a plain camera shows a blank sheet. <code>eden inference --rec</code> records each task's <code>recording_camera()</code>, which carries a <code>PlanePaintOverlay</code> painting the metric's marks
 where the camera sees the sheet, shaded as the renderer shaded the sheet (so the tool's shadow falls across them) and
 hidden by the tool and the hand in front of them. The calligraphy camera looks down from above the robot's right
 side; the painting camera from high over the arm, so the painting reads upright. The training configs declare no

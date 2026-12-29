@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -15835,8 +15891,7 @@ the single place that renders a parameter (name, type, default) and the single p
 
         <p>One configurable parameter, as an author has to spell it: name, type, default.</p>
 <p>Every field is already-rendered text rather than a live object. The only consumers are
-human- and agent-readable listings, and the term modules use <code>from __future__ import
-annotations</code>, so a signature's annotations arrive as source text anyway.</p>
+human- and agent-readable listings, and the term modules use <code>from __future__ import annotations</code>, so a signature's annotations arrive as source text anyway.</p>
 
 
 
@@ -16685,8 +16740,8 @@ physical GPU so that Genesis and PyTorch both see <code>cuda:0</code>.  The NCCL
 initialized early in <code>eden.init()</code> — right after <code>gs.init()</code> and
 before any scene building — so that NCCL gets a clean CUDA context.</p>
 <p>Usage with <code>torchrun</code>::</p>
-<div class="language-text highlight"><pre><span></span><code>torchrun --standalone --nproc_per_node=2 my_script.py
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>torchrun --standalone --nproc_per_node=2 my_script.py
+</span></code></pre></div>
 <p>The module reads <code>LOCAL_RANK</code>, <code>RANK</code>, and <code>WORLD_SIZE</code> environment
 variables set by <code>torchrun</code> (or any compatible launcher).</p>
 
@@ -18581,8 +18636,7 @@ when it has none: an install from an index records none, and a corrupt record sa
         <p>The shell command that installs Eden with <code>extra</code>, e.g. <code>pip install "eden-world[vis]"</code>.</p>
 <p>For an extra with :data:<code>UNPUBLISHED_REQUIREMENTS</code> the command installs those too, so it is complete as printed.
 For one in :data:<code>REINSTALLED_PACKAGES</code> whose wheel is already installed, it then reinstalls that wheel alone at
-the installed version: <code>pip install "eden-world[onnx]" &amp;&amp; pip install --force-reinstall --no-deps
-"onnxruntime==1.27.0"</code> (<code>--no-deps</code>, or pip would reinstall torch with it). So the command reads this
+the installed version: <code>pip install "eden-world[onnx]" &amp;&amp; pip install --force-reinstall --no-deps "onnxruntime==1.27.0"</code> (<code>--no-deps</code>, or pip would reinstall torch with it). So the command reads this
 environment. Each requirement is double-quoted: single quotes reach pip verbatim from Windows <code>cmd</code>, double
 quotes work in every shell.</p>
 
@@ -18657,8 +18711,7 @@ name, so a reader synced with <code>--all-extras --all-groups</code> who pasted 
 error message would lose everything else. <code>tests/test_pyproject.py</code> holds the docs and examples to the same rule.</p>
 <p>For an extra with :data:<code>UNPUBLISHED_REQUIREMENTS</code> it also syncs the extra's <code>&lt;extra&gt;-git</code> dependency group,
 which holds them: <code>uv sync --inexact --extra flashsac --group flashsac-git</code>. For one in
-:data:<code>REINSTALLED_PACKAGES</code> it reinstalls that wheel: <code>uv sync --inexact --extra onnx --reinstall-package
-onnxruntime</code>.</p>
+:data:<code>REINSTALLED_PACKAGES</code> it reinstalls that wheel: <code>uv sync --inexact --extra onnx --reinstall-package onnxruntime</code>.</p>
 
 
             <details class="mkdocstrings-source">
@@ -18713,8 +18766,8 @@ onnxruntime</code>.</p>
 
         <p>How to install <code>extra</code>, for an error message or a help text, in both the ways a reader may need: with Eden
 from PyPI, and in a clone. For <code>vis</code> it reads::</p>
-<div class="language-text highlight"><pre><span></span><code>`pip install "eden-world[vis]"`, or `uv sync --inexact --extra vis` in a checkout
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>`pip install "eden-world[vis]"`, or `uv sync --inexact --extra vis` in a checkout
+</span></code></pre></div>
 <p>Both commands are complete as printed (see :func:<code>pip_install_extra</code> and :func:<code>uv_sync_extra</code>). An extra in
 :data:<code>UV_ONLY_EXTRAS</code> gets the checkout's command alone, and why pip cannot install it.</p>
 
@@ -18771,8 +18824,7 @@ from PyPI, and in a clone. For <code>vis</code> it reads::</p>
 config by name, builds its Genesis env, and steps it a few times with no
 action — a one-call end-to-end sanity check for refactors and cheap coverage.
 Task variants take the same route as the CLI's mod flags:
-<code>build_and_step("move_forward", modifier_kwargs={"robot": "go1"})</code> is <code>eden smoke --task
-move_forward --robot go1</code>.</p>
+<code>build_and_step("move_forward", modifier_kwargs={"robot": "go1"})</code> is <code>eden smoke --task move_forward --robot go1</code>.</p>
 <p>It encapsulates the steps that are otherwise easy to get wrong:</p>
 <ul>
 <li>initialize Genesis first (done here if the caller hasn't),</li>
@@ -19250,8 +19302,7 @@ constant every step and now dominates rollout collection — the only symptom is
 training run that feels slow. Measured on the Go1 backflip benchmark, two runs of
 the <em>same</em> task on the <em>same</em> GPU differed 35x in throughput purely because of
 per-call allocations inside a task's own terms (see <code>docs/guides/terms.md</code>).</p>
-<p>This profiler makes that cost <em>investigable on demand</em>. <code>eden smoke --task &lt;name&gt;
---profile</code> builds the task, steps it a bounded window, attributes wall time to
+<p>This profiler makes that cost <em>investigable on demand</em>. <code>eden smoke --task &lt;name&gt; --profile</code> builds the task, steps it a bounded window, attributes wall time to
 each term the per-step managers run, and writes a ranked, machine-readable
 <code>term_cost.json</code> — so an author (or a coding agent that just wrote the term) can
 see which term is the bottleneck and what fraction of the step it costs.</p>
@@ -20840,21 +20891,21 @@ spotting per-term CPU overhead). The two views answer different questions.</p>
 
         <p>Attribute RL-step wall time to individual manager terms.</p>
 <p>Typical usage::</p>
-<div class="language-text highlight"><pre><span></span><code>profiler = RLStepProfiler(env)
-profiler.attach()
-for _ in range(warmup):
-    env.step(sample_action())
-profiler.reset()            # discard warmup, keep instrumentation
-for _ in range(steps):
-    with profiler.step():   # times the whole env.step()
-        env.step(sample_action())
-print(profiler.report())
-profiler.detach()
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>profiler = RLStepProfiler(env)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>profiler.attach()
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>for _ in range(warmup):
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    env.step(sample_action())
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>profiler.reset()            # discard warmup, keep instrumentation
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>for _ in range(steps):
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    with profiler.step():   # times the whole env.step()
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        env.step(sample_action())
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>print(profiler.report())
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>profiler.detach()
+</span></code></pre></div>
 <p>Or as a context manager that attaches/detaches automatically::</p>
-<div class="language-text highlight"><pre><span></span><code>with RLStepProfiler(env) as profiler:
-    ...
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>with RLStepProfiler(env) as profiler:
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    ...
+</span></code></pre></div>
 
 
 

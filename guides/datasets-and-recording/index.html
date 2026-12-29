@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5525,8 +5581,7 @@ than creating an empty one. The keyboard recorder recipe replays a demo this way
 <p>Flags: <code>--hdf5</code> and <code>--output-dir</code> (both required), <code>--repo-id</code> (default <code>local/eden_teleoperation</code>),
 <code>--robot-type</code> (default <code>eden</code>), <code>--task</code> (the task string stored on every frame; default
 <code>teleoperate the robot</code>), <code>--image-writer-threads</code> (default <code>4</code>) and <code>--force</code>. The output is a LeRobot v3 dataset
-rooted at <code>--output-dir</code>. The same function is importable: <code>from eden.utils.lerobot import
-convert_hdf5_to_lerobot</code> takes an argv-style list.</p>
+rooted at <code>--output-dir</code>. The same function is importable: <code>from eden.utils.lerobot import convert_hdf5_to_lerobot</code> takes an argv-style list.</p>
 <p>What the converter reads and writes:</p>
 <ul>
 <li>Every <code>demo_&lt;n&gt;</code> group under <code>/data</code>, in numeric order. Each one needs <code>action</code>, <code>timestamp</code>, <code>state/qpos</code>,

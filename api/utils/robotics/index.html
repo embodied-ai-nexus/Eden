@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -18767,9 +18823,9 @@ total number of distributed points is exactly <code>n_points</code>.</p>
 <details class="note" open>
   <summary>Note</summary>
   <p>Apply the link's current pose to move the points to world space::</p>
-<div class="language-text highlight"><pre><span></span><code>link_points = get_link_surface_points(link, 100)  # [n_points, 3]
-update_sampled_points(link, link_points)  # [B, n_points, 3] or [n_points, 3]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>link_points = get_link_surface_points(link, 100)  # [n_points, 3]
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>update_sampled_points(link, link_points)  # [B, n_points, 3] or [n_points, 3]
+</span></code></pre></div>
 </details>
 
             <details class="mkdocstrings-source">
@@ -22418,8 +22474,7 @@ equals <code>n_subterrains</code> (rows x cols).</p>
 formula), so the surface undulates along x <em>and</em> y with peak deviation of about <code>amplitude</code>
 meters, and there are side-slopes everywhere — a robot traversing along +x is continuously
 perturbed laterally, so a consistent sideways drift on this terrain is geometry, not a policy
-or porting error. <code>div</code> is derived from the subterrain <em>length</em> only (<code>length /
-(num_waves * 2 * pi)</code>) and applied to both axes, so on a non-square subterrain the wave count
+or porting error. <code>div</code> is derived from the subterrain <em>length</em> only (<code>length / (num_waves * 2 * pi)</code>) and applied to both axes, so on a non-square subterrain the wave count
 along x differs from <code>num_waves</code>.</p>
 
 

@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -6077,8 +6133,7 @@ switching to your policy.</p>
 <h2 id="how-a-deployment-works">How a deployment works<a class="headerlink" href="#how-a-deployment-works" title="Permanent link">&para;</a></h2>
 <h3 id="picking-the-backend">Picking the backend<a class="headerlink" href="#picking-the-backend" title="Permanent link">&para;</a></h3>
 <p>The backend comes from the robot the task puts under <code>--entity_name</code> (default <code>robot</code>). Each
-backend module binds the robot options classes it drives with <code>bind_deployment(robot_cls,
-"&lt;registry key&gt;")</code>, and <code>resolve_deployment_for(robot_options)</code> walks the robot class's MRO to find
+backend module binds the robot options classes it drives with <code>bind_deployment(robot_cls, "&lt;registry key&gt;")</code>, and <code>resolve_deployment_for(robot_options)</code> walks the robot class's MRO to find
 one, so a robot subclass inherits its parent's backend. To support a new robot, write a
 <code>DeploymentBase</code> subclass, register it with <code>@DEPLOYMENT_REGISTRY.register()</code> and add one
 <code>bind_deployment(...)</code> line.</p>
@@ -6436,8 +6491,7 @@ term:</p>
 <li><code>--base_command</code> and an operator device are mutually exclusive: passing both is an error, not a
   silently ignored flag.</li>
 <li>Only an exact <code>UniformVelocityCommand</code> is substituted. A <em>subclass</em> carries behaviour a held
-  command would drop, so it is left running with a warning, and <code>--velocity_command
-  keyboard|gamepad</code> on one is refused. Two such terms on one entity are refused as ambiguous.</li>
+  command would drop, so it is left running with a warning, and <code>--velocity_command keyboard|gamepad</code> on one is refused. Two such terms on one entity are refused as ambiguous.</li>
 <li>The keyboard needs <code>pynput</code>, the gamepad <code>inputs</code>; both come with the <code>all</code> extra
   (<code>pip install 'eden-world[all]'</code>, or <code>uv sync --inexact --extra all</code> in a checkout). Each device
   says which package is missing.</li>
@@ -6469,8 +6523,7 @@ you pass <code>--velocity_command_scale</code>; an operator device there default
 <p class="admonition-title">A pinned axis is not controllable, and holds its trained value</p>
 <p><code>move_forward</code> ships <code>lin_vel_x_range=(0.5, 0.5)</code>: the policy has never seen another forward
 speed, so neither <code>--base_command</code> nor a device can change it. A <code>move_forward</code> deploy walks
-at 0.5 m/s from the moment the policy is armed, and the log says so (<code>Velocity command [0.0,
-0.0, 0.0] is outside the trained ranges ...; holding [0.5, 0.0, 0.0] instead.</code>). Read "stands
+at 0.5 m/s from the moment the policy is armed, and the log says so (<code>Velocity command [0.0, 0.0, 0.0] is outside the trained ranges ...; holding [0.5, 0.0, 0.0] instead.</code>). Read "stands
 until told otherwise" as applying to the axes the task left free.</p>
 </div>
 <div class="admonition note">
@@ -6792,8 +6845,7 @@ does deployed alone, with its backend's own option defaults, wire and hooks.</p>
   is read off forward kinematics through the weld; the hands have no IMU.</li>
 <li><strong>Gains.</strong> Commands carry each part's robot gains scaled by <code>--deploy_kp_kd_scale</code>, and each part
   applies the scale its own way (the Oli per command, a Wuji Hand 2 at connect, an XHand refuses
-  anything but 1.0). A part may run its own: <code>--deploy_kp_kd_scale 0.2 --part_option
-  hand.deploy_kp_kd_scale=1.0</code> commissions the body at 0.2 next to a hand that cannot be scaled.
+  anything but 1.0). A part may run its own: <code>--deploy_kp_kd_scale 0.2 --part_option hand.deploy_kp_kd_scale=1.0</code> commissions the body at 0.2 next to a hand that cannot be scaled.
   <code>--disable_joints</code> on a part that runs its own gains is refused, and so is an
   <code>init_dofs_kp_scale</code> / <code>init_dofs_kd_scale</code> other than 1.0 on a rig with such a part.</li>
 <li><strong><code>--part_option PART.OPTION=VALUE</code></strong> (repeatable) sets one option of one part's backend (its
@@ -6908,8 +6960,7 @@ and publishes state at its own rate whether or not the policy is ready; a policy
 period does not pause the robot, which keeps executing the previous command.</p>
 <p>By default <code>--mujoco</code> hides all of that. Physics advances exactly one control period inside each
 <code>send_payload</code> and then waits for the next command, so the loop's timing has <strong>no effect</strong> on the
-rollout: deterministic, and the right mode for comparing two runs, or a run against <code>eden
-inference</code>. It is the wrong mode for asking whether a policy that is <em>sometimes late</em> still stands.</p>
+rollout: deterministic, and the right mode for comparing two runs, or a run against <code>eden inference</code>. It is the wrong mode for asking whether a policy that is <em>sometimes late</em> still stands.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>eden<span class="w"> </span>deploy<span class="w"> </span>--policy<span class="w"> </span>sonic<span class="w"> </span>--mujoco<span class="w"> </span>--async<span class="w"> </span>--base_policy<span class="w"> </span>none<span class="w"> </span>--motion_file<span class="w"> </span>clip.npz
 </span></code></pre></div>
 <p><code>--async</code> (backend option <code>async_physics=True</code>) makes the simulation the robot. It advances on its
@@ -6927,8 +6978,7 @@ therefore leaves the robot on its previous command and observes an older state, 
   interval, so a 500 Hz thread routinely wakes a few substeps late; a burst under one held command
   is what lockstep does for a whole period, so only <em>when</em> a new command is picked up jitters.</li>
 <li><strong>A thread that cannot keep up says so.</strong> Past a 250 ms backlog it drops the missing simulated
-  time, counts it, and warns once a second while it keeps happening (<code>... fell behind wall clock
-  Nx ...</code>); the shutdown summary repeats it. A run that logs that line was not real-time, and its
+  time, counts it, and warns once a second while it keeps happening (<code>... fell behind wall clock Nx ...</code>); the shutdown summary repeats it. A run that logs that line was not real-time, and its
   timing conclusions do not hold.</li>
 <li><strong>A thread that dies fails the run</strong>: <code>read_state</code> and <code>send_payload</code> raise with its traceback,
   instead of the loop reading a robot frozen mid-air.</li>

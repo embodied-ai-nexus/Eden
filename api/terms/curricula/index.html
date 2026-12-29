@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -9128,11 +9184,11 @@ weights.</p>
                 <p>Stages, in any order (sorted by <code>step</code> on construction). Each dict has <code>step</code> (int) and optional
 <code>lin_vel_x</code>, <code>lin_vel_y</code>, <code>ang_vel_z</code> tuples for the new ranges.
 Example::</p>
-<div class="language-text highlight"><pre><span></span><code>[
-    {"step": 0, "lin_vel_x": (-0.5, 1.0), "lin_vel_y": (-0.5, 0.5)},
-    {"step": 120000, "lin_vel_x": (-1.0, 2.0), "lin_vel_y": (-1.0, 1.0)},
-]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>[
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    {"step": 0, "lin_vel_x": (-0.5, 1.0), "lin_vel_y": (-0.5, 0.5)},
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    {"step": 120000, "lin_vel_x": (-1.0, 2.0), "lin_vel_y": (-1.0, 1.0)},
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>]
+</span></code></pre></div>
               </div>
               <p>
                   <span class="doc-param-annotation">
@@ -10179,8 +10235,7 @@ that cut an episode short, and an episode the simulator flagged as corrupt
 recorded.</p>
 <p>At eval (<code>env.training</code> False) configurations are drawn uniformly and nothing is recorded:
 evaluation grades the policy on the task distribution, not on the sampler's current emphasis.</p>
-<p>The defaults are the paper's locomotion settings; it uses <code>target=0.5, concentration=1.0,
-floor=1e-4</code> for manipulation.</p>
+<p>The defaults are the paper's locomotion settings; it uses <code>target=0.5, concentration=1.0, floor=1e-4</code> for manipulation.</p>
 
 
 <table>

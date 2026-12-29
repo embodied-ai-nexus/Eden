@@ -1950,6 +1950,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -7320,8 +7376,7 @@ after the other. Place a skinned body through <code>default_root_pos</code> / <c
 link through penalty springs (<code>attach_to_link</code>), you can solve a tetrahedral <code>MochiSoftEntity</code> directly in an
 articulated <code>MochiRigidEntity</code>'s skinned coordinate frame from a pre-build hook:</p>
 <ul>
-<li><code>hand.attach_nested_soft_actor(pad, constrained_verts, link=...)</code> (or <code>pad.attach_nested(hand, constrained_verts,
-  bone_links=..., bone_weights=...)</code>): fixes <code>constrained_verts</code> in the link/LBS frame (<code>u = 0</code>) and couples the pad's
+<li><code>hand.attach_nested_soft_actor(pad, constrained_verts, link=...)</code> (or <code>pad.attach_nested(hand, constrained_verts, bone_links=..., bone_weights=...)</code>): fixes <code>constrained_verts</code> in the link/LBS frame (<code>u = 0</code>) and couples the pad's
   contact, posed inertia, posed gravity, and (for multi-link pads or <code>stress_mode="posed"</code>) elastic stress directly
   into the articulated joint DOFs. <code>stress_mode="auto"</code> (the default) uses unposed stress when every bound link shares
   one fixed/welded group and posed stress when the pad spans a movable joint. By default

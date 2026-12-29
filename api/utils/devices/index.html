@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -26185,8 +26241,7 @@ WebXR one the Meta Quest bridge publishes — index it with the OpenXR
     <div class="doc doc-contents ">
 
         <p>PICO motion trackers (up to 5) in the robot frame, keyed by role or serial.</p>
-<p>Each value is <code>{"serial", "role", "pos" (3), "quat" (4), "vel" (6),
-"acc" (6)}</code>; <code>role</code> is <code>None</code> for a tracker with no <code>tracker_roles</code>
+<p>Each value is <code>{"serial", "role", "pos" (3), "quat" (4), "vel" (6), "acc" (6)}</code>; <code>role</code> is <code>None</code> for a tracker with no <code>tracker_roles</code>
 entry, and such a tracker is keyed by its serial instead. <code>vel</code>/<code>acc</code> are
 <code>(vx, vy, vz, wx, wy, wz)</code> in the robot frame.</p>
 
@@ -26430,8 +26485,7 @@ before the poses, matching the in-process reader's dedupe order
     <div class="doc doc-contents ">
 
         <p>Snapshot every input as a JSON-safe dict, in the Genesis/robot frame.</p>
-<p>The controller keys deliberately match what <code>eden metaquest bridge
---tracking controller</code> publishes (<code>head</code>, <code>{side}_wrist</code>,
+<p>The controller keys deliberately match what <code>eden metaquest bridge --tracking controller</code> publishes (<code>head</code>, <code>{side}_wrist</code>,
 <code>{side}_trigger[_value]</code>, <code>{side}_squeeze[_value]</code>,
 <code>{side}_a_button</code>/<code>_b_button</code>, <code>{side}_thumbstick[_value]</code>), so an
 Eden-side teleop loop runs against either headset unchanged. PICO's extras
@@ -26873,10 +26927,10 @@ Eden's rendered stereo frames back to the headset as H.264 over the app's
 <em>Remote Vision</em> link.</p>
 <p>Data flow (see :mod:<code>eden.utils.devices.pico.protocol</code> for the headset link and
 :mod:<code>eden.utils.devices.metaquest.protocol</code> for the ZMQ channels)::</p>
-<div class="language-text highlight"><pre><span></span><code>PICO ──Wi-Fi──▶ XRoboToolkit PC Service ──▶ eden pico bridge
-                                             │  poses  (PUB :5557) ──▶ Eden
-  headset decoder ◀──H.264 / TCP─────────────┤  frames (PULL :5556) ◀──┘
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>PICO ──Wi-Fi──▶ XRoboToolkit PC Service ──▶ eden pico bridge
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                                             │  poses  (PUB :5557) ──▶ Eden
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  headset decoder ◀──H.264 / TCP─────────────┤  frames (PULL :5556) ◀──┘
+</span></code></pre></div>
 <p>The published state dict uses the <strong>same schema</strong> as
 <code>eden metaquest bridge --tracking controller</code>, so an Eden-side teleop loop runs
 against either headset unchanged; PICO's extras (menu buttons, motion trackers,
@@ -27212,12 +27266,12 @@ full-body joints) are additive keys. See
 </ul>
 <p>Two daemon threads do the work — one accepting control connections, one
 encoding — so the caller only ever does::</p>
-<div class="language-text highlight"><pre><span></span><code>link = PicoVideoLink()
-link.start()
-while ...:
-    link.push(rgb)   # (H, W, 3) uint8 RGB, left|right side-by-side
-link.stop()
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>link = PicoVideoLink()
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>link.start()
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>while ...:
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    link.push(rgb)   # (H, W, 3) uint8 RGB, left|right side-by-side
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>link.stop()
+</span></code></pre></div>
 <p><code>push()</code> is non-blocking and latest-frame-wins: it drops into a single slot
 that the encoder thread drains, so a slow encoder never stalls the sim loop and
 the headset always shows the newest frame rather than a growing backlog.</p>
@@ -27513,11 +27567,11 @@ control channel and the client on the video channel:</p>
 <ul>
 <li>
 <p><strong>control</strong> (headset -&gt; Eden), TCP <code>:13579</code>::</p>
-<div class="language-text highlight"><pre><span></span><code>[4B BE uint32 body_len][body]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>[4B BE uint32 body_len][body]
+</span></code></pre></div>
 <p>where <code>body</code> is a little-endian <code>NetworkDataProtocol</code> record::</p>
-<div class="language-text highlight"><pre><span></span><code>[4B LE int32 cmd_len][command][4B LE int32 data_len][data]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>[4B LE int32 cmd_len][command][4B LE int32 data_len][data]
+</span></code></pre></div>
 <p>The app sends <code>OPEN_CAMERA</code> (<code>data</code> = a <code>CameraRequestData</code> payload,
 see below) when the operator taps <em>Listen</em>, and <code>CLOSE_CAMERA</code> (no data)
 when they stop. Eden acknowledges each command with the same framing,
@@ -27526,18 +27580,18 @@ echoing the command name and an empty data field.</p>
 <li>
 <p><strong>video</strong> (Eden -&gt; headset), TCP to the <code>ip</code>/<code>port</code> the <code>OPEN_CAMERA</code>
     request names — that is where the app's <code>MediaDecoder</code> listens::</p>
-<div class="language-text highlight"><pre><span></span><code>[4B BE uint32 frame_size][H.264 / H.265 NAL data]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>[4B BE uint32 frame_size][H.264 / H.265 NAL data]
+</span></code></pre></div>
 </li>
 </ul>
 <p><code>CameraRequestData</code> (the <code>OPEN_CAMERA</code> payload) is::</p>
-<div class="language-text highlight"><pre><span></span><code>    [0xCA 0xFE]        magic
-    [0x01]             version
-    [7 x 4B LE int32]  width, height, fps, bitrate, enable_mv_hevc,
-                       render_mode, port
-    [1B len + bytes]   camera   (the app's source profile, e.g. "ZED")
-    [1B len + bytes]   ip       (the headset's own address)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>    [0xCA 0xFE]        magic
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    [0x01]             version
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    [7 x 4B LE int32]  width, height, fps, bitrate, enable_mv_hevc,
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>                       render_mode, port
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    [1B len + bytes]   camera   (the app's source profile, e.g. "ZED")
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>    [1B len + bytes]   ip       (the headset's own address)
+</span></code></pre></div>
 <p>This module is pure bytes &lt;-&gt; objects (stdlib only), so the framing is
 unit-testable without a headset; the sockets and the encoder live in
 :mod:<code>eden.utils.devices.pico.video</code>.</p>
@@ -28304,13 +28358,13 @@ wheels only, so this is Linux x86_64 / aarch64.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>.. code-block:: python</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.utils.devices.wuji import WujiGlove
-
-glove = WujiGlove(side="right", streams=("hand_skeleton", "tactile"))
-keypoints = glove.get_command()          # (21, 3) torch tensor, Eden hand frame
-pressure = glove.tactile()               # (24, 31), masked taxels are nan
-glove.close()
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from eden.utils.devices.wuji import WujiGlove
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>glove = WujiGlove(side="right", streams=("hand_skeleton", "tactile"))
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>keypoints = glove.get_command()          # (21, 3) torch tensor, Eden hand frame
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>pressure = glove.tactile()               # (24, 31), masked taxels are nan
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>glove.close()
+</span></code></pre></div>
 </details>
 
 
@@ -29907,19 +29961,19 @@ whole decode path is testable without a glove (or without <code>wuji_sdk</code> 
   <summary>Frames</summary>
   <p>Wuji publishes hand data in the <strong>wrist frame</strong> (<code>l_wrist</code> / <code>r_wrist</code>), which the
 vendor defines anatomically (docs, <em>Coordinate Frames</em>)::</p>
-<div class="language-text highlight"><pre><span></span><code>x = radial     (ulnar -&gt; radial, i.e. toward the thumb)
-z = proximal   (distal -&gt; proximal, i.e. along the bone toward the elbow)
-y = right-hand rule, so it MIRRORS between hands:
-    left glove  +y = dorsal (back of the hand)
-    right glove +y = ventral (palm)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>x = radial     (ulnar -&gt; radial, i.e. toward the thumb)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>z = proximal   (distal -&gt; proximal, i.e. along the bone toward the elbow)
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>y = right-hand rule, so it MIRRORS between hands:
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    left glove  +y = dorsal (back of the hand)
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    right glove +y = ventral (palm)
+</span></code></pre></div>
 <p>So +y means the <em>opposite</em> physical direction on the two gloves. Eden pins every axis
 to anatomy instead, in the Genesis basis — x forward along the fingers, y left, z up —
 so :data:<code>R_HAND_WUJI</code> maps::</p>
-<div class="language-text highlight"><pre><span></span><code>x_eden = -z_wuji                                  (distal, out along the fingers)
-z_eden = +y_wuji (left) / -y_wuji (right)         (dorsal, out of the back of the hand)
-y_eden = z_eden x x_eden = -x_wuji (left) / +x_wuji (right)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>x_eden = -z_wuji                                  (distal, out along the fingers)
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>z_eden = +y_wuji (left) / -y_wuji (right)         (dorsal, out of the back of the hand)
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>y_eden = z_eden x x_eden = -x_wuji (left) / +x_wuji (right)
+</span></code></pre></div>
 <p>Both per-side matrices are proper rotations (det = +1), and the per-side sign flip is exactly
 the vendor's own note that "left-hand glove data is mirrored from the right hand, with
 the Y direction inverted". Note what this does <em>not</em> buy: y is radial on a right hand
@@ -31523,13 +31577,13 @@ for the Eden hand frame.</p>
 that the glove is solving a hand pose, and that the tactile sheet responds to a touch,
 without building a Genesis scene.</p>
 <p>Run::</p>
-<div class="language-text highlight"><pre><span></span><code>eden wuji scan                                  # list the gloves on the bus
-eden wuji monitor                               # live status, Ctrl-C to stop
-eden wuji monitor --side right --seconds 30
-eden wuji monitor --streams hand_skeleton tactile_zones --rate-hz 30
-# or, equivalently:
-uv run python -m eden.utils.devices.wuji.monitor monitor
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>eden wuji scan                                  # list the gloves on the bus
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>eden wuji monitor                               # live status, Ctrl-C to stop
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>eden wuji monitor --side right --seconds 30
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>eden wuji monitor --streams hand_skeleton tactile_zones --rate-hz 30
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a># or, equivalently:
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>uv run python -m eden.utils.devices.wuji.monitor monitor
+</span></code></pre></div>
 
 
 

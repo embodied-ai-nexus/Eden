@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -34022,9 +34078,9 @@ publishes the couplings as <code>follower -&gt; (driver, multiplier, offset)</co
 <code>&lt;mimic&gt;</code> tags, so Genesis couples its followers itself and the mapping is descriptive; the DFQ asset has them
 stripped, and a task passes the mapping to the joint PD action term, which then commands each follower at
 <code>driver_target * multiplier + offset</code> (Weave's <code>MimicJointPositionAction</code>)::</p>
-<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name="left_hand", dofs_name=InspireRH56DFQ_L.actuated_dofs_name,
-                               mimic_dofs=InspireRH56DFQ_L.metadata.mimic_dofs)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>ImplicitPDController.configure(entity_name="left_hand", dofs_name=InspireRH56DFQ_L.actuated_dofs_name,
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                               mimic_dofs=InspireRH56DFQ_L.metadata.mimic_dofs)
+</span></code></pre></div>
 
 
 
@@ -37389,15 +37445,15 @@ robots in <code>eden/options/robots</code>, a composite is <em>itself</em> a val
 (a :class:<code>~eden.options.entities.CompositeEntityOptions</code>), so it round-trips
 through the config system, can declare its own fields, and is added to a scene by
 name like any other entity::</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.options.robots import Droid
-
-droid = Droid(base_pos=(0.0, 0.0, 0.4))
-scene = en.scenes.Empty(is_support_enabled=True, robot=droid)   # -&gt; robot (arm) + gripper + weld
-# ...the same object exposes the controller metadata as shortcut properties:
-DifferentialIKController.configure(entity_name=droid.arm_name,
-                                   ee_link_name=droid.ee_link,
-                                   dofs_name=droid.arm_dofs)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from eden.options.robots import Droid
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>droid = Droid(base_pos=(0.0, 0.0, 0.4))
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>scene = en.scenes.Empty(is_support_enabled=True, robot=droid)   # -&gt; robot (arm) + gripper + weld
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a># ...the same object exposes the controller metadata as shortcut properties:
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>DifferentialIKController.configure(entity_name=droid.arm_name,
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>                                   ee_link_name=droid.ee_link,
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>                                   dofs_name=droid.arm_dofs)
+</span></code></pre></div>
 <p>Two end-effector cases share one arm base (:class:<code>_ArmCompositeOptions</code>):
 :class:<code>ManipulatorOptions</code> bolts on a two-finger <strong>gripper</strong> (the <em>manipulator</em>);
 :class:<code>DexManipulatorOptions</code> bolts on a multi-DOF dexterous <strong>hand</strong>. Concrete
@@ -38159,11 +38215,11 @@ in :data:<code>COMPOSITE_ROBOT_REGISTRY</code>.</p>
 end-effector to one arm, a humanoid rig welds a <strong>left and a right</strong> one — a dexterous hand
 or a two-finger gripper, whichever the embodiment carries — onto the flange frames the
 humanoid asset declares, and so expands into <em>three</em> scene entities rather than two::</p>
-<div class="language-text highlight"><pre><span></span><code>rig = HumanoidOptions(robot=OliNoHands(), left_hand=..., right_hand=...,
-                      left_ee_link="left_hand_mount", right_ee_link="right_hand_mount")
-scene = en.scenes.Empty(robot=rig)
-# -&gt; entities "robot", "left_hand", "right_hand"
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>rig = HumanoidOptions(robot=OliNoHands(), left_hand=..., right_hand=...,
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                      left_ee_link="left_hand_mount", right_ee_link="right_hand_mount")
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>scene = en.scenes.Empty(robot=rig)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a># -&gt; entities "robot", "left_hand", "right_hand"
+</span></code></pre></div>
 <p>The humanoid is the composite's primary body, so the scene placement key must equal
 :attr:<code>robot_name</code>. Concrete rigs (LimX Oli + Wuji hands, …) subclass this with default
 fields and register in :data:<code>COMPOSITE_ROBOT_REGISTRY</code>; the useful default is the
@@ -38171,9 +38227,9 @@ fields and register in :data:<code>COMPOSITE_ROBOT_REGISTRY</code>; the useful d
 the real end-effector's mass and not that plus a moulded phantom one.</p>
 <p>Everything a controller needs is a shortcut property over the sub-options, so the DOF lists
 and grasp links cannot drift from the robot definitions::</p>
-<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
-DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
+</span></code></pre></div>
 <p>A gripper-ended rig reads its open/close targets off the sub-option
 (<code>rig.left_hand.open_dofs_pos</code>): unlike :class:<code>ManipulatorOptions</code>, this base stays
 end-effector agnostic, since a humanoid can wear a different one per side.</p>
@@ -40610,11 +40666,11 @@ policy's ±0.25 rad finger action clips ~0.07 rad earlier than in the source.</p
         <p>KukaSharpa = KUKA LBR iiwa 14 + SharPa Wave (left), the 29-DOF rig SimToolReal trains on.</p>
 <p>SimToolReal's merged 29-DOF URDF (<code>iiwa14_left_sharpa_adjusted_restricted.urdf</code>) reaches the hand
 through two intermediate frames::</p>
-<div class="language-text highlight"><pre><span></span><code>iiwa14_link_7
-  --[iiwa14_joint_ee     xyz=(0, 0, 0.045)  rpy=(0, 0, 0)      ]--&gt; iiwa14_link_ee
-  --[iiwa14_sharpa       xyz=(0, 0, 0)      rpy=(0, 0, +15 deg)]--&gt; sharpa_mount
-  --[sharpa_mount_joint  xyz=(0, 0, 0.05)   rpy=(0, 0, -90 deg)]--&gt; left_hand_C_MC
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>iiwa14_link_7
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  --[iiwa14_joint_ee     xyz=(0, 0, 0.045)  rpy=(0, 0, 0)      ]--&gt; iiwa14_link_ee
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>  --[iiwa14_sharpa       xyz=(0, 0, 0)      rpy=(0, 0, +15 deg)]--&gt; sharpa_mount
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  --[sharpa_mount_joint  xyz=(0, 0, 0.05)   rpy=(0, 0, -90 deg)]--&gt; left_hand_C_MC
+</span></code></pre></div>
 <p>Both are pure frames (<code>sharpa_mount</code> carries only a 50 g placeholder mass) and every
 rotation is about z, so the chain collapses to the one <code>attach_offset</code> / <code>attach_quat</code>
 weld below. Verified against that URDF: 36/36 links, forward kinematics &lt;= 9e-7 m /
@@ -40865,8 +40921,8 @@ and are inherited here.</p>
 <p>The SimToolReal rig as two unit robots welded at the arm flange (see the module docstring
 for the mount derivation), so arm and hand each stay swappable. The scene expands it into
 the <code>robot</code> (arm) and <code>hand</code> entities::</p>
-<div class="language-text highlight"><pre><span></span><code>scene = en.scenes.Empty(robot=KukaSharpa(base_pos=(0.0, 0.8, 0.0)))
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scene = en.scenes.Empty(robot=KukaSharpa(base_pos=(0.0, 0.8, 0.0)))
+</span></code></pre></div>
 <p><code>base_pos</code> there is SimToolReal's training placement, 0.8 m behind a workspace at the
 world origin.</p>
 
@@ -41261,15 +41317,15 @@ base pose of the reference from the same constants.</p>
         <p>Unitree G1 + two Inspire RH56DFQ hands, a 53-DOF bimanual humanoid (29 body + 2 x 12, 6 of each hand coupled).</p>
 <p>Expands into three scene entities — the body under
 :attr:<code>~eden.options.robots.composite.base.HumanoidOptions.robot_name</code> plus a hand per wrist::</p>
-<div class="language-text highlight"><pre><span></span><code>scene = en.scenes.Empty(robot=G1Inspire())
-# -&gt; entities "robot", "left_hand", "right_hand"
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scene = en.scenes.Empty(robot=G1Inspire())
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a># -&gt; entities "robot", "left_hand", "right_hand"
+</span></code></pre></div>
 <p>A hand's six mimic followers are driven in software, so a position controller commands only
 :attr:<code>~eden.options.robots.composite.base.HumanoidOptions.left_hand_actuated_dofs</code> and passes the couplings
 through::</p>
-<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name=rig.left_hand_name, dofs_name=rig.left_hand_actuated_dofs,
-                               mimic_dofs=rig.left_hand_mimic_dofs)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>ImplicitPDController.configure(entity_name=rig.left_hand_name, dofs_name=rig.left_hand_actuated_dofs,
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>                               mimic_dofs=rig.left_hand_mimic_dofs)
+</span></code></pre></div>
 
 
 
@@ -41670,9 +41726,9 @@ because the per-side chirality lives in the <code>_L</code> / <code>_R</code> ha
         <p>Unitree G1 + two Wuji Hand 2 (hand2_2) hands, a 69-DOF bimanual humanoid (29 body + 2 x 20).</p>
 <p>Expands into three scene entities — the humanoid under
 :attr:<code>~eden.options.robots.composite.base.HumanoidOptions.robot_name</code> plus a hand per wrist::</p>
-<div class="language-text highlight"><pre><span></span><code>scene = en.scenes.Empty(robot=G1Wuji(base_pos=(0.0, 0.0, 0.793)))
-# -&gt; entities "robot", "left_hand", "right_hand"
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scene = en.scenes.Empty(robot=G1Wuji(base_pos=(0.0, 0.0, 0.793)))
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a># -&gt; entities "robot", "left_hand", "right_hand"
+</span></code></pre></div>
 
 
 
@@ -42009,14 +42065,14 @@ is a floating-base humanoid whose arms must carry the payload they are given.</p
 <p>Added to a scene by name like any other entity; it expands into three — the humanoid
 under :attr:<code>~eden.options.robots.composite.base.HumanoidOptions.robot_name</code> plus a hand per
 wrist, each welded to the asset's own <code>*_hand_mount</code> flange frame::</p>
-<div class="language-text highlight"><pre><span></span><code>scene = en.scenes.Empty(robot=OliWuji(base_pos=(0.0, 0.0, 0.903)))
-# -&gt; entities "robot", "left_hand", "right_hand"
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scene = en.scenes.Empty(robot=OliWuji(base_pos=(0.0, 0.0, 0.903)))
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a># -&gt; entities "robot", "left_hand", "right_hand"
+</span></code></pre></div>
 <p>The rig exposes what a controller needs as shortcut properties over the sub-options, so
 the DOF lists and fingertip links cannot drift from the robot definitions::</p>
-<div class="language-text highlight"><pre><span></span><code>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
-DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>ImplicitPDController.configure(entity_name=rig.robot_name, dofs_name=rig.robot_dofs)
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>DifferentialIKController.configure(entity_name=rig.robot_name, ee_link_name=rig.right_ee_link)
+</span></code></pre></div>
 
 
 

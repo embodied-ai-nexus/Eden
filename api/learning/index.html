@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -23150,8 +23206,7 @@ imports lightweight.</p>
 
 
         <p>PPO plus an adversarial motion prior (AMP) style reward; defaults are the HUSKY release's.</p>
-<p>The env must publish the observation group <code>amp_obs_group</code> as <code>[joint positions x amp_num_frames (oldest
-first), style gate]</code>: the style reward is added only where the gate is set (&gt; 0.5), and every window is banked as
+<p>The env must publish the observation group <code>amp_obs_group</code> as <code>[joint positions x amp_num_frames (oldest first), style gate]</code>: the style reward is added only where the gate is set (&gt; 0.5), and every window is banked as
 a policy sample for the discriminator.</p>
 
 
@@ -35379,8 +35434,7 @@ learning-rate decay spans the derived run too.</p>
         <p>:class:<code>RslRlVecEnvWrapper</code> plus what FlashSAC needs of the env.</p>
 <ul>
 <li>The action bounds FlashSAC reads (<code>action_bias</code> / <code>action_scale</code>), applied here: the policy emits tanh
-  actions in <code>[-1, 1]</code> and the env receives <code>action_bias + action_scale * a</code>, i.e. <code>[-action_bound_scale,
-  action_bound_scale]</code>.</li>
+  actions in <code>[-1, 1]</code> and the env receives <code>action_bias + action_scale * a</code>, i.e. <code>[-action_bound_scale, action_bound_scale]</code>.</li>
 <li>On time-outs, the observation before the reset (<code>extras["time_outs_obs"]</code>), so a truncated episode
   bootstraps from its true last state. The env must record it (<code>EnvOptions.record_final_observations</code>), or
   every truncation would bootstrap from the next episode's first observation.</li>
@@ -39814,8 +39868,7 @@ clip once with one env per clip.</p>
 <p>The bins lie on the library timeline, not within each clip as <code>motion_bin_length_s</code> bins do, because the
 training loop that sets the distribution values a bin by the return earned from it and follows that return
 across a clip's end. This sampling replaces the base term's, so the options of the base sampling
-(:meth:<code>MotionTermOptions.start_sampling_defaults
-&lt;eden.options.managers.motions.MotionTermOptions.start_sampling_defaults&gt;</code>) must keep their defaults.</p>
+(:meth:<code>MotionTermOptions.start_sampling_defaults &lt;eden.options.managers.motions.MotionTermOptions.start_sampling_defaults&gt;</code>) must keep their defaults.</p>
 
 
 <table>
@@ -40516,8 +40569,7 @@ term's first link is the robot's base link.</p>
 
         <p>Raise unless the two observation groups the runner reads hold what it decodes.</p>
 <p>The state group is one :class:<code>~eden.learning.wrappers.rsl_rl.supermimic.terms.RootJointState</code> of the
-controlled entity. The actor group is the proprioception <code>[projected_gravity, base_ang_vel, q - q0, qd,
-last_action]</code>, flat and without history, which <code>policy.proprio_noise</code> and the world model's imagined
+controlled entity. The actor group is the proprioception <code>[projected_gravity, base_ang_vel, q - q0, qd, last_action]</code>, flat and without history, which <code>policy.proprio_noise</code> and the world model's imagined
 reading follow term by term. Its joint term is a
 :class:<code>~eden.learning.wrappers.rsl_rl.supermimic.terms.DofsPosBiased</code> exactly when the simulation context
 carries an encoder bias, which the imagined reading then adds.</p>

@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5567,8 +5623,7 @@ action terms. To save what you teleoperate as a dataset, see
 </tr>
 </tbody>
 </table>
-<p>Every recipe folder above is runnable as-is and lists its options with <code>--help</code>; <code>eden examples list --capability
-teleop.gello</code> (or <code>teleop.keyboard</code>, <code>teleop.metaquest</code>, …) finds them by capability. The headset and glove
+<p>Every recipe folder above is runnable as-is and lists its options with <code>--help</code>; <code>eden examples list --capability teleop.gello</code> (or <code>teleop.keyboard</code>, <code>teleop.metaquest</code>, …) finds them by capability. The headset and glove
 folders carry a <code>README.md</code> with the full hardware setup; this page summarizes them and points at the parts that
 are easy to get wrong.</p>
 <h2 id="desktop-devices">Desktop devices<a class="headerlink" href="#desktop-devices" title="Permanent link">&para;</a></h2>
@@ -5890,8 +5945,7 @@ reads that service and drives the headset's <em>Remote Vision</em> video link:</
 </span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>  headset decoder ◀── H.264 / TCP ──────────┤ frames (ZMQ PULL :5556) ◀──┘
 </span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>                                            └ control server TCP :13579
 </span></code></pre></div>
-<p>The bridge publishes the <strong>same dict schema and ZMQ channels</strong> as <code>eden metaquest bridge --tracking
-controller</code>, so the Meta Quest controller recipes run unchanged against a PICO. PICO adds keys:
+<p>The bridge publishes the <strong>same dict schema and ZMQ channels</strong> as <code>eden metaquest bridge --tracking controller</code>, so the Meta Quest controller recipes run unchanged against a PICO. PICO adds keys:
 <code>{side}_menu_button</code>, <code>trackers</code> (up to 5 motion trackers), <code>body_ready</code> / <code>body</code> (the 24 SMPL-ordered joints in
 Full-body mode), and <code>body_raw</code> / <code>body_raw_timestamp_ns</code> (the untouched service-frame poses).</p>
 <p>Setup:</p>

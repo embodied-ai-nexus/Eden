@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -10261,8 +10317,7 @@ protection comes from validating those extras against the registered term instea
   <code>__setattr__</code>): when <code>name</code> resolves in the kind's term registry — stamped onto
   this class as <code>_term_registry_</code> by <code>TermRegistry.__init__</code> — extras must be
   parameters of the registered term, and for function terms the <code>params</code> keys must
-  be arguments of the registered function. <code>RewardTermOptions(name="upright",
-  wieght=2.0)</code> and <code>options.wieght = 2.0</code> both raise in the config file that
+  be arguments of the registered function. <code>RewardTermOptions(name="upright", wieght=2.0)</code> and <code>options.wieght = 2.0</code> both raise in the config file that
   contains the typo (a rejected assignment is rolled back).</li>
 <li><strong>On copy-with-changes</strong> (<code>updated(...)</code> / <code>model_copy(update=...)</code>): the same check
   runs on the copy — pydantic's <code>update=</code> is otherwise unvalidated and would park
@@ -10494,14 +10549,14 @@ this class.</p>
 <p>Stores term options as extra fields, validates their types via <code>model_post_init</code>,
 and provides <code>disable_term</code> for runtime removal.</p>
 <p>Usage::</p>
-<div class="language-text highlight"><pre><span></span><code>class EventManagerOptions(ManagerOptions[EventTermOptions]):
-    pass
-
-# Entries forming a union parametrize with `|` — accepted types stay visible
-# in the class signature (e.g. reward managers accept flat terms or groups):
-class RewardManagerOptions(ManagerOptions[RewardTermOptions | RewardGroupOptions]):
-    pass
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>class EventManagerOptions(ManagerOptions[EventTermOptions]):
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    pass
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a># Entries forming a union parametrize with `|` — accepted types stay visible
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a># in the class signature (e.g. reward managers accept flat terms or groups):
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>class RewardManagerOptions(ManagerOptions[RewardTermOptions | RewardGroupOptions]):
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    pass
+</span></code></pre></div>
 <p>The term options class (or union) is automatically extracted from the generic
 parameter; <code>isinstance</code> accepts union types directly.</p>
 
@@ -15622,8 +15677,7 @@ weights via <code>motion_weight_failure_rate_max_over_mean</code> +
   counts — no history compounds. <code>success_discount</code> /
   <code>failure_amplify</code> / <code>floor</code> are ignored under this mode.</li>
 <li><code>"compound"</code> (opt-in): log-space additive update
-  <code>log_w += n_success * log(success_discount) + n_failure *
-  log(failure_amplify)</code>. Integrates <strong>all historical outcomes</strong>
+  <code>log_w += n_success * log(success_discount) + n_failure * log(failure_amplify)</code>. Integrates <strong>all historical outcomes</strong>
   forever; any persistent failure-rate bias compounds exponentially
   until a motion saturates at the floor or at 1.0. Observed to
   collapse to a single motion at LAFAN1 scale; kept only for
@@ -15688,8 +15742,7 @@ in between. Defaults to 1.</p>
               <div class="doc-md-description">
                 <p>Emit per-motion-id distributions as <code>wandb.Histogram</code> panels under
 <code>MotionPerMotion/Weights</code> (current sampling weights) and
-<code>MotionPerMotion/Outcome/{success_count, failure_count, total,
-success_rate}</code> (per-drain counts). One histogram per metric per iter
+<code>MotionPerMotion/Outcome/{success_count, failure_count, total, success_rate}</code> (per-drain counts). One histogram per metric per iter
 — independent of motion count.</p>
 <p>Useful for diagnosing curriculum collapse: a long tail forming in the
 weight distribution shows up immediately as a skewed histogram. One

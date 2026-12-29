@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5862,8 +5918,7 @@ of the two mutually exclusive runtime extras:</p>
 </div>
 </div>
 </div>
-<p>Without it, the policy fails at startup, before anything connects, with <code>onnxruntime is not
-installed</code> and both install commands.</p>
+<p>Without it, the policy fails at startup, before anything connects, with <code>onnxruntime is not installed</code> and both install commands.</p>
 <p>The two wheels share the <code>onnxruntime/</code> package directory. To switch, reinstall the one you want
 on top of the other: <code>pip install --force-reinstall --no-deps "onnxruntime-gpu==&lt;its version&gt;"</code>, or
 <code>uv sync --inexact --extra onnx-gpu --reinstall-package onnxruntime-gpu</code> in a checkout (the error
@@ -6012,8 +6067,7 @@ setup above does <strong>not</strong> apply.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">EDEN_GO1_SDK_PATH</span><span class="o">=</span>/path/to/unitree_go1_sdk
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import robot_interface; print('OK')"</span>
 </span></code></pre></div>
-<p>When missing, <code>connect()</code> raises <code>RuntimeError: Unitree Go1 SDK (the legacy 'robot_interface'
-module) failed to import</code>, with both options.
+<p>When missing, <code>connect()</code> raises <code>RuntimeError: Unitree Go1 SDK (the legacy 'robot_interface' module) failed to import</code>, with both options.
 - <strong>No ONNX runtime is needed</strong>: Holosoma is a G1-only policy, and <code>--base_policy auto</code> loads no
   base policy on a Go1, so your <code>--checkpoint</code> is slot 1.
 - Put the robot in <strong>low-level mode</strong> on the remote: L2 + A → L2 + B → L1 + L2 + start.</p>
@@ -6166,8 +6220,7 @@ from a worker thread, so a step never blocks on the gripper.</p>
 <p><code>panda-python</code> wheels ship inside per-libfranka zips on panda-py's GitHub releases, with no
   direct wheel URL; install the one whose libfranka matches your controller's server version (server
   v4 → libfranka 0.8.0). The comment above the <code>franka</code> extra in <code>pyproject.toml</code> has the
-  download-and-install commands for that case. Without it, <code>connect()</code> raises <code>panda-python package
-  is not installed</code>.</p>
+  download-and-install commands for that case. Without it, <code>connect()</code> raises <code>panda-python package is not installed</code>.</p>
 </li>
 <li>
 <p>Activate FCI in Desk and release the joint brakes.</p>

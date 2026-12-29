@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -18288,15 +18344,13 @@ is nowhere near, on a biped.</p>
 
         <p>Sync <code>state</code> onto the env's robot entity and compute the policy's observation dict.</p>
 <p><code>post_physics_refresh</code> is the deploy loop's phase 7. :meth:<code>step</code> passes <code>True</code> so an
-observation term with per-step state (:meth:<code>ObservationTerm.post_physics_refresh
-&lt;eden.managers.observation_manager.ObservationTerm.post_physics_refresh&gt;</code>) advances exactly once
+observation term with per-step state (:meth:<code>ObservationTerm.post_physics_refresh &lt;eden.managers.observation_manager.ObservationTerm.post_physics_refresh&gt;</code>) advances exactly once
 per control tick, on the freshly synced robot state and before the read — the sim step runs it
 at phase 7 and a deploy that skipped it would hand the policy a value frozen at its last
 simulated step, silently (the class of bug <code>_advance_motion_reference</code> documents). The reset
 paths leave it <code>False</code>: <code>EnvBase.reset</code> runs no phase 7 either, so a term reads as zero
 there in both places. A command term's <code>post_physics_refresh</code> still does not run on this path
-(see :meth:<code>CommandTerm.post_physics_refresh
-&lt;eden.managers.command_manager.CommandTerm.post_physics_refresh&gt;</code>); the observation hook does
+(see :meth:<code>CommandTerm.post_physics_refresh &lt;eden.managers.command_manager.CommandTerm.post_physics_refresh&gt;</code>); the observation hook does
 because the policy's observations <em>are</em> the hardware path.</p>
 <p>The first read of an episode -- after construction, :meth:<code>reset</code> or START -- also clears the
 observation manager's per-step state and the action manager's last actions, in the order an
@@ -19524,20 +19578,20 @@ a yaw-consistent base orientation (e.g. mocap).</p>
 <p>publish_rate: float | None
     Rate at which the held <code>LowCmd_</code> is re-sent between control ticks (default
     500 Hz, Unitree's own low-level rate). <code>None</code> sends one packet per control tick.</p>
-<div class="language-text highlight"><pre><span></span><code>The G1's ankle *and* -- on the 3-DOF-waist 29-DOF build -- waist roll/pitch are
-parallel A/B linkages, driven here in PR (pitch/roll) mode via ``mode_pr``. That is
-the same joint class whose per-packet PD made the LimX Oli's waist buzz at one
-packet per 50 Hz tick: the derivative term acts on a 20 ms-old velocity,
-which at 25 Hz is anti-damping. 500 Hz is what both vendor references use --
-Unitree's own ``g1_low_level_example`` publishes at ``control_dt_ = 0.002``, and
-NVIDIA's SONIC G1 deploy runs a dedicated 500 Hz ``LowCommandWriter`` thread beside
-its 50 Hz control thread -- so it is the rate the robot is expected to be fed at,
-independent of how fast any policy runs.
-
-Unlike the Oli case this has **not** been measured on a G1: the mechanism and the
-rate are taken from those two references, not from a hardware fit. ``--publish_rate 0``
-sends one packet per tick, which is the A/B to run before concluding anything.
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>The G1's ankle *and* -- on the 3-DOF-waist 29-DOF build -- waist roll/pitch are
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>parallel A/B linkages, driven here in PR (pitch/roll) mode via ``mode_pr``. That is
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>the same joint class whose per-packet PD made the LimX Oli's waist buzz at one
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>packet per 50 Hz tick: the derivative term acts on a 20 ms-old velocity,
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>which at 25 Hz is anti-damping. 500 Hz is what both vendor references use --
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>Unitree's own ``g1_low_level_example`` publishes at ``control_dt_ = 0.002``, and
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>NVIDIA's SONIC G1 deploy runs a dedicated 500 Hz ``LowCommandWriter`` thread beside
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>its 50 Hz control thread -- so it is the rate the robot is expected to be fed at,
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>independent of how fast any policy runs.
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>Unlike the Oli case this has **not** been measured on a G1: the mechanism and the
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>rate are taken from those two references, not from a hardware fit. ``--publish_rate 0``
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>sends one packet per tick, which is the A/B to run before concluding anything.
+</span></code></pre></div>
 
 
 
@@ -19714,14 +19768,14 @@ sends one packet per tick, which is the A/B to run before concluding anything.
 <p>publish_rate: float | None
     Rate at which the held <code>LowCmd_</code> is re-sent between control ticks (default 500 Hz).
     <code>None</code> sends one packet per control tick.</p>
-<div class="language-text highlight"><pre><span></span><code>This is vendor-rate parity, not a fault fix. The Go2's twelve joints are all serial --
-its ``LowCmd_`` has no ``mode_pr``, as there is no parallel linkage to transform -- so
-the per-packet parallel-linkage fault the republisher exists for on the Oli and G1
-does not apply here. 500 Hz is what Unitree's own Go2 low-level example feeds the robot
-at (``go2_stand_example.py``: ``dt = 0.002`` and a 2 ms ``RecurrentThread`` writer),
-independent of any policy rate; one packet per 50 Hz tick is outside that example's own
-``0.001~0.01`` s range. ``--publish_rate 0`` sends one packet per tick.
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>This is vendor-rate parity, not a fault fix. The Go2's twelve joints are all serial --
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>its ``LowCmd_`` has no ``mode_pr``, as there is no parallel linkage to transform -- so
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>the per-packet parallel-linkage fault the republisher exists for on the Oli and G1
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>does not apply here. 500 Hz is what Unitree's own Go2 low-level example feeds the robot
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>at (``go2_stand_example.py``: ``dt = 0.002`` and a 2 ms ``RecurrentThread`` writer),
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>independent of any policy rate; one packet per 50 Hz tick is outside that example's own
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>``0.001~0.01`` s range. ``--publish_rate 0`` sends one packet per tick.
+</span></code></pre></div>
 
 
 
@@ -27358,11 +27412,11 @@ entity; a part with none (a mount) is not deployed.</p>
 <p>Every other option of a part's backend keeps its own default, as when the part is deployed
 alone. Each part also runs the composite's :data:<code>FORWARDED_OPTIONS</code> (no backend changes their
 defaults); <code>parts_options</code> overrides those, and sets each backend's own options, per part::</p>
-<div class="language-text highlight"><pre><span></span><code>CompositeDeployment.configure(parts_options={
-    "robot": {"robot_ip": "172.16.0.2"},
-    "hand": {"protocol": "EtherCAT"},
-})
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>CompositeDeployment.configure(parts_options={
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    "robot": {"robot_ip": "172.16.0.2"},
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    "hand": {"protocol": "EtherCAT"},
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>})
+</span></code></pre></div>
 <p>(<code>eden deploy --part_option robot.robot_ip=172.16.0.2 --part_option hand.protocol=EtherCAT</code>.)</p>
 <p>Not supported yet, and refused at construction: a part whose backend overrides a method the
 composite never calls on a part (<code>step</code>, <code>reset</code>, the hold payload -- anything outside
@@ -27551,8 +27605,7 @@ that part's backend except the composite-owned base options.</p>
     <div class="doc doc-contents ">
 
         <p>The backend each jointed part of <code>rig</code> deploys through, parent first.</p>
-<p>Raises as construction would for a part that has none or cannot run inside a rig. <code>eden
-deploy</code> asks before constructing, to hand a backend-specific flag (<code>--publish_rate</code>) to
+<p>Raises as construction would for a part that has none or cannot run inside a rig. <code>eden deploy</code> asks before constructing, to hand a backend-specific flag (<code>--publish_rate</code>) to
 the parts that declare it.</p>
 
 
@@ -28015,17 +28068,17 @@ is late for real). See :class:<code>~eden.extensions.deployment.utils.realtime_p
     Point this at any hand-authored MuJoCo scene for one-off sim-to-sim runs.
 mjcf_source: str
     Which model to load when <code>mjcf_path</code> is unset (default <code>"eden"</code>):</p>
-<div class="language-text highlight"><pre><span></span><code>- ``"eden"``: the robot's own Genesis training asset (``robot_options.file``).
-  Always available; the MuJoCo backend reconstructs armature/floor for it.
-- ``"menagerie"``: a community-tuned `MuJoCo Menagerie
-  &lt;https://github.com/google-deepmind/mujoco_menagerie&gt;`_ model (with the
-  armature/damping/contact params MuJoCo needs), fetched from an HF dataset — the
-  higher-fidelity, more independent sim-to-sim target. Errors if the robot has no
-  Menagerie mapping or the download fails. Selected by ``eden deploy --menagerie``.
-- ``"auto"``: Menagerie when the robot is mapped and the download succeeds,
-  otherwise fall back to the Eden asset. Not reachable from the CLI, which keeps
-  the loaded model deterministic.
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>- ``"eden"``: the robot's own Genesis training asset (``robot_options.file``).
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>  Always available; the MuJoCo backend reconstructs armature/floor for it.
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>- ``"menagerie"``: a community-tuned `MuJoCo Menagerie
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  &lt;https://github.com/google-deepmind/mujoco_menagerie&gt;`_ model (with the
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  armature/damping/contact params MuJoCo needs), fetched from an HF dataset — the
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  higher-fidelity, more independent sim-to-sim target. Errors if the robot has no
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>  Menagerie mapping or the download fails. Selected by ``eden deploy --menagerie``.
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>- ``"auto"``: Menagerie when the robot is mapped and the download succeeds,
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>  otherwise fall back to the Eden asset. Not reachable from the CLI, which keeps
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>  the loaded model deterministic.
+</span></code></pre></div>
 <p>menagerie_registry: str
     HF org for the Menagerie dataset (default <code>"Kashu7100"</code>).
 menagerie_dataset: str
@@ -28050,12 +28103,12 @@ provide_ground_truth_base: bool
     (default True). Unlike hardware — where these must be estimated — the simulator
     knows them, so policies that observe base position / linear velocity work without
     <code>--estimate_lin_vel</code>. Set False to emulate a hardware-blind base.</p>
-<div class="language-text highlight"><pre><span></span><code>Combining it with ``estimate_lin_vel`` is the useful sim-to-sim rehearsal of the
-estimator, not a conflict: the estimate is installed *after* the ground-truth
-reading, so it is what the policy observes, while the truth stays alongside it in
-``state.extra["base_lin_vel"]`` for the estimate
-(``state.extra["base_lin_vel_estimate"]``) to be scored against.
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>Combining it with ``estimate_lin_vel`` is the useful sim-to-sim rehearsal of the
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>estimator, not a conflict: the estimate is installed *after* the ground-truth
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>reading, so it is what the policy observes, while the truth stays alongside it in
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>``state.extra["base_lin_vel"]`` for the estimate
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>(``state.extra["base_lin_vel_estimate"]``) to be scored against.
+</span></code></pre></div>
 <p>imu_acc_noise, imu_gyro_noise: float
     Standard deviation of white noise added to every accelerometer (m/s^2) and gyro (rad/s)
     reading, per axis. Default 0: MuJoCo's IMU is otherwise exact, which hides how an
@@ -28082,9 +28135,9 @@ gantry: bool
     :meth:<code>~eden.extensions.deployment.utils.mujoco_sim.MujocoSim.set_gantry</code> for the rope
     model; it is a tension-only spring-damper to a fixed anchor, attached above the centre
     of mass so it produces a real restoring torque rather than just cancelling weight.</p>
-<div class="language-text highlight"><pre><span></span><code>Re-rigged on every :meth:`reset` from wherever the robot then stands, so the anchor
-follows a re-placed robot instead of yanking it back to the first episode's spot.
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>Re-rigged on every :meth:`reset` from wherever the robot then stands, so the anchor
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>follows a re-placed robot instead of yanking it back to the first episode's spot.
+</span></code></pre></div>
 <p>gantry_body: tuple[str, ...]
     Bodies the ropes are tied to, one rope each. Empty (default) uses the robot's own
     :attr:<code>~eden.options.entities.RobotOptions.gantry_links_name</code> — the two shoulders for a

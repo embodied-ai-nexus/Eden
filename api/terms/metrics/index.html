@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -10349,13 +10405,13 @@ count as grasping.  Lower values are more sensitive.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>MetricTermAND.configure(
-    terms=[
-        EeNearEntity.configure(robot_name="robot", ...),
-        IsGrasping.configure(robot_name="robot", ...),
-    ],
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>MetricTermAND.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    terms=[
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        EeNearEntity.configure(robot_name="robot", ...),
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        IsGrasping.configure(robot_name="robot", ...),
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    ],
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>)
+</span></code></pre></div>
 </details>
 
 
@@ -10448,13 +10504,13 @@ count as grasping.  Lower values are more sensitive.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>MetricTermOR.configure(
-    terms=[
-        entity_near_target.configure(entity_name="apple", ...),
-        entity_near_target.configure(entity_name="orange", ...),
-    ],
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>MetricTermOR.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    terms=[
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        entity_near_target.configure(entity_name="apple", ...),
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        entity_near_target.configure(entity_name="orange", ...),
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    ],
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>)
+</span></code></pre></div>
 </details>
 
 
@@ -10546,10 +10602,10 @@ count as grasping.  Lower values are more sensitive.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>MetricTermNOT.configure(
-    term=IsGrasping.configure(robot_name="robot", ...),
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>MetricTermNOT.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    term=IsGrasping.configure(robot_name="robot", ...),
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>)
+</span></code></pre></div>
 </details>
 
 
@@ -10829,38 +10885,38 @@ transition happens per call.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>SequentialMetricTerm.configure(
-    phases=[
-        PhaseOptions(
-            name="reach",
-            term=EeNearEntity.configure(
-                robot_name="robot",
-                ee_link_names=["finger_l", "finger_r"],
-                entity_name="apple",
-                threshold=0.15,
-            ),
-            threshold=0.5,
-        ),
-        PhaseOptions(
-            name="grasp",
-            term=IsGrasping.configure(
-                robot_name="robot",
-                left_gripper_link_name="left_gripper_pad",
-                right_gripper_link_name="right_gripper_pad",
-                force_threshold=0.5,
-            ),
-            threshold=1.0,
-            hold=True,
-            hold_until="place",
-        ),
-        PhaseOptions(
-            name="place",
-            term=entity_near_target.configure(entity_name="apple", target_pos=[0.5, 0.0, 0.8]),
-        ),
-    ],
-    allow_skip=False,
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>SequentialMetricTerm.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    phases=[
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        PhaseOptions(
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>            name="reach",
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>            term=EeNearEntity.configure(
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>                robot_name="robot",
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>                ee_link_names=["finger_l", "finger_r"],
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>                entity_name="apple",
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>                threshold=0.15,
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>            ),
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>            threshold=0.5,
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        ),
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>        PhaseOptions(
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>            name="grasp",
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>            term=IsGrasping.configure(
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>                robot_name="robot",
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>                left_gripper_link_name="left_gripper_pad",
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>                right_gripper_link_name="right_gripper_pad",
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>                force_threshold=0.5,
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>            ),
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>            threshold=1.0,
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>            hold=True,
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>            hold_until="place",
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>        ),
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>        PhaseOptions(
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>            name="place",
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>            term=entity_near_target.configure(entity_name="apple", target_pos=[0.5, 0.0, 0.8]),
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>        ),
+</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>    ],
+</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>    allow_skip=False,
+</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>)
+</span></code></pre></div>
 </details>
 
 
@@ -11585,14 +11641,14 @@ criterion can be reached in the same step as the ones it depends on.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>RubricMetricTerm.configure(
-    criteria=[
-        CriterionOptions(name="reach", term=EeNearEntity.configure(robot_name="gripper", ...)),
-        CriterionOptions(name="lift", term=object_above_height.configure(...), after=["reach"]),
-        CriterionOptions(name="in_bowl", term=object_a_within_b_xy.configure(...), after=["lift"]),
-    ]
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>RubricMetricTerm.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    criteria=[
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        CriterionOptions(name="reach", term=EeNearEntity.configure(robot_name="gripper", ...)),
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        CriterionOptions(name="lift", term=object_above_height.configure(...), after=["reach"]),
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        CriterionOptions(name="in_bowl", term=object_a_within_b_xy.configure(...), after=["lift"]),
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    ]
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>)
+</span></code></pre></div>
 </details>
 
 

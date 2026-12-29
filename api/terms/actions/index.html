@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -10101,19 +10157,19 @@ to extend with domain randomization (e.g., randomizing kp/kd, adding motor delay
 <p>An optional <code>modifier</code> can be provided to compose post-processing steps
 (delay, backlash, DC saturation, friction, effort clipping, motor strength scaling)
 on top of the PD controller::</p>
-<div class="language-text highlight"><pre><span></span><code>ExplicitPDController.configure(
-    entity_name="robot",
-    dofs_name=["joint1", "joint2"],
-    modifier=Compose.configure(
-        modifiers=[
-            ActionDelay.configure(delay_range_steps=(1, 3)),
-            FrictionModel.configure(static_friction=2.4, dynamic_friction=0.24),
-            EffortClip.configure(driving_torque_limit=111.0, ...),
-            MotorStrength.configure(motor_strength=0.8),
-        ]
-    ),
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>ExplicitPDController.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    entity_name="robot",
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    dofs_name=["joint1", "joint2"],
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    modifier=Compose.configure(
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        modifiers=[
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>            ActionDelay.configure(delay_range_steps=(1, 3)),
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>            FrictionModel.configure(static_friction=2.4, dynamic_friction=0.24),
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>            EffortClip.configure(driving_torque_limit=111.0, ...),
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>            MotorStrength.configure(motor_strength=0.8),
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        ]
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>    ),
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>)
+</span></code></pre></div>
 
 
 <details class="note" open>

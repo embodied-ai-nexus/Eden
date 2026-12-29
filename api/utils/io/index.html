@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -9411,15 +9467,15 @@ attrs of data group:
         <p>NPZ dataset file handler for storing and loading episode data.</p>
 <p>Since NPZ files are flat key-value stores of numpy arrays, we use a
 naming convention to represent the hierarchical episode structure:</p>
-<div class="language-text highlight"><pre><span></span><code>dataset_file.npz
-├── __meta__env_cfg              # JSON string stored as bytes array
-├── __meta__total                # scalar: number of episodes
-├── demo_0/actions               # episode data (slash-separated hierarchy)
-├── demo_0/states/obs            # nested episode data
-├── demo_0/__attrs__             # episode attrs as a JSON bytes array
-├── demo_1/actions
-└── ...
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>dataset_file.npz
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>├── __meta__env_cfg              # JSON string stored as bytes array
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>├── __meta__total                # scalar: number of episodes
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>├── demo_0/actions               # episode data (slash-separated hierarchy)
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>├── demo_0/states/obs            # nested episode data
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>├── demo_0/__attrs__             # episode attrs as a JSON bytes array
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>├── demo_1/actions
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>└── ...
+</span></code></pre></div>
 
 
 
@@ -10119,9 +10175,9 @@ naming convention to represent the hierarchical episode structure:</p>
 
         <p>Convert an Eden teleoperation HDF5 recording into a LeRobot v3 dataset.</p>
 <p>Used as a library:</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.utils.lerobot import convert_hdf5_to_lerobot
-convert_hdf5_to_lerobot([...])  # argparse-style argv
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from eden.utils.lerobot import convert_hdf5_to_lerobot
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>convert_hdf5_to_lerobot([...])  # argparse-style argv
+</span></code></pre></div>
 <p>or via CLI: <code>eden lerobot convert --hdf5 ... --output-dir ...</code>.</p>
 
 

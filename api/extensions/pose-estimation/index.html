@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -7396,8 +7452,7 @@ absorbed into the body motion.</p>
               <div class="doc-md-description">
                 <p><code>global</code> — SMPL-X params in GVHMR's gravity-aligned <strong>Y-up</strong> world
 (<code>global_orient (T, 3)</code>, <code>body_pose (T, 63)</code>, <code>betas (T, 10)</code>,
-<code>transl (T, 3)</code>); <code>incam</code> — the same in the camera frame; <code>pelvis_j0
-(T, 3)</code>; <code>K_fullimg</code>; <code>output_dir</code>; <code>video_fps</code> (the source rate).
+<code>transl (T, 3)</code>); <code>incam</code> — the same in the camera frame; <code>pelvis_j0 (T, 3)</code>; <code>K_fullimg</code>; <code>output_dir</code>; <code>video_fps</code> (the source rate).
 :meth:<code>estimate_clip</code> returns the Z-up, AMASS-style form Eden reads.</p>
               </div>
             </td>
@@ -7752,8 +7807,8 @@ sees a change of world frame.</p>
 <p>The translation is <strong>not</strong> simply <code>R @ transl</code>: SMPL-X rotates the body about the
 rest-pose pelvis <code>J0(betas)</code> (<code>BodyModelSMPLX.get_skeleton(betas)[..., 0, :]</code>), which
 puts the pelvis at <code>J0 + transl</code> in the world, so rotating about the origin needs::</p>
-<div class="language-text highlight"><pre><span></span><code>transl' = R @ (transl + J0) - J0
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>transl' = R @ (transl + J0) - J0
+</span></code></pre></div>
 <p><code>global_orient</code> / <code>transl</code> are <code>(T, 3)</code>, <code>pelvis_j0</code> <code>(T, 3)</code> or <code>(3,)</code>;
 returns the Z-up pair as float32.</p>
 

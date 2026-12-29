@@ -1696,6 +1696,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5858,8 +5914,7 @@ specific leaf first, because the configs form an inheritance chain:</p>
 </table>
 <p>A config of none of these types raises <code>TypeError</code>. The splat classes are imported only when a splat
 config asks for them, so a splat config without the optional renderer dependencies raises <code>ImportError</code>
-(install the <code>batch-splat</code> or <code>nyx</code> extra), rather than falling back to a plain environment. <code>eden
-inference</code>, the training wrappers and the smoke harness (<code>eden.utils.smoke.build_and_step</code>) all dispatch
+(install the <code>batch-splat</code> or <code>nyx</code> extra), rather than falling back to a plain environment. <code>eden inference</code>, the training wrappers and the smoke harness (<code>eden.utils.smoke.build_and_step</code>) all dispatch
 through it, and new code should too.</p>
 <p>Before it constructs anything, <code>from_config()</code> also calls <code>cfg.check_bindings()</code>, which names any field a
 TaskMod should have filled (<a href="../task-mods/#check_bindings-name-what-is-still-unset">TaskMods</a>).</p>

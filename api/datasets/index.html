@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -17572,18 +17628,18 @@ step).</p>
 <p>The on-disk layout is a single <code>torch.save</code> call over a plain dict
 with a <code>_meta</code> envelope (matching the project's config-serialisation
 convention in <code>eden/utils/configs.py</code>)::</p>
-<div class="language-text highlight"><pre><span></span><code>{
-    "_meta": {
-        "_format_version": 4,
-        "eden": {"version": ..., "commit": ...}, "genesis": {...},
-        "target_framerate": ..., "motion_sequence_keys": [...],
-        "motion_dofs_name": ..., "motion_links_name": ...,
-        "cache_identity": {...}, "frame_window": ..., "cache_semantics": ...,
-        "all_motion_files": [...], ...,  # plus the dataset's own metadata keys
-    },
-    "sequences": {key: state_dict, ...},
-}
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>{
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    "_meta": {
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        "_format_version": 4,
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        "eden": {"version": ..., "commit": ...}, "genesis": {...},
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        "target_framerate": ..., "motion_sequence_keys": [...],
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>        "motion_dofs_name": ..., "motion_links_name": ...,
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        "cache_identity": {...}, "frame_window": ..., "cache_semantics": ...,
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        "all_motion_files": [...], ...,  # plus the dataset's own metadata keys
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>    },
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    "sequences": {key: state_dict, ...},
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>}
+</span></code></pre></div>
 <p>Each per-key <code>state_dict</code> is produced by
 <code>BatchMotionSequence.to_state_dict()</code> and contains only tensors and
 primitive Python types — no custom objects — so the file is
@@ -21476,11 +21532,11 @@ whose invalid frames are not contiguously at the start are skipped with a
 warning so <code>BatchMotionSequence</code> always sees a contiguous range.</p>
 <p>Expected on-disk layout (after extracting <code>dex-ycb-20210415.tar.gz</code> or
 the per-subject tarballs from https://dex-ycb.github.io/)::</p>
-<div class="language-text highlight"><pre><span></span><code>&lt;root&gt;/&lt;YYYYMMDD-subject-NN&gt;/&lt;YYYYMMDD_HHMMSS&gt;/
-    ├── meta.yml          # ycb_ids, ycb_grasp_ind, mano_sides, ...
-    ├── pose.npz          # world-frame ground-truth poses
-    └── &lt;camera_serial&gt;/  # color/depth/per-camera labels (unused here)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>&lt;root&gt;/&lt;YYYYMMDD-subject-NN&gt;/&lt;YYYYMMDD_HHMMSS&gt;/
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    ├── meta.yml          # ycb_ids, ycb_grasp_ind, mano_sides, ...
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    ├── pose.npz          # world-frame ground-truth poses
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    └── &lt;camera_serial&gt;/  # color/depth/per-camera labels (unused here)
+</span></code></pre></div>
 <p><code>pose.npz</code> carries:</p>
 <ul>
 <li><code>pose_y</code> — shape <code>(T, num_objects, 7)</code>, layout
@@ -23733,10 +23789,10 @@ never kept: at 778 x 3 per frame they would hold a whole release in memory until
 
         <p>TACO: one clip per recording, both hands and the tool and target objects.</p>
 <p>Layout (github.com/Satorinal/TACO)::</p>
-<div class="language-text highlight"><pre><span></span><code>&lt;root&gt;/Hand_Poses/&lt;(action, tool, target)&gt;/&lt;seq&gt;/{right,left}_hand.pkl, {right,left}_hand_shape.pkl
-&lt;root&gt;/Object_Poses/&lt;(action, tool, target)&gt;/&lt;seq&gt;/{tool,target}_&lt;id&gt;.npy
-&lt;root&gt;/object_models_released/&lt;id&gt;_cm.obj
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>&lt;root&gt;/Hand_Poses/&lt;(action, tool, target)&gt;/&lt;seq&gt;/{right,left}_hand.pkl, {right,left}_hand_shape.pkl
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>&lt;root&gt;/Object_Poses/&lt;(action, tool, target)&gt;/&lt;seq&gt;/{tool,target}_&lt;id&gt;.npy
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>&lt;root&gt;/object_models_released/&lt;id&gt;_cm.obj
+</span></code></pre></div>
 <p>Hands are MANO relative to the flat hand, with the wrist given; objects (4, 4) per frame; 30 Hz, z-up, turned
 180 degrees about z (CHORD's frame). Each hand holds the object it stays nearest to over the clip (both hands
 the one object when there is only one). Clip names <code>taco_&lt;action&gt;__&lt;tool&gt;__&lt;target&gt;_&lt;seq&gt;</code>. Needs the MANO
@@ -23963,10 +24019,10 @@ model files (<code>body_model_dir</code>); see :class:<code>~eden.datasets.hand_
 
         <p>OakInk2: each recording cut into the stages of its program, one clip per stage.</p>
 <p>Layout::</p>
-<div class="language-text highlight"><pre><span></span><code>&lt;root&gt;/anno_preview/&lt;seq&gt;.pkl               # raw_mano and obj_transf per mocap frame
-&lt;root&gt;/program/program_info/&lt;seq&gt;.json      # the program's stages: frame spans, objects per hand
-&lt;root&gt;/object_repair/align_ds/&lt;id&gt;/model.obj
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>&lt;root&gt;/anno_preview/&lt;seq&gt;.pkl               # raw_mano and obj_transf per mocap frame
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>&lt;root&gt;/program/program_info/&lt;seq&gt;.json      # the program's stages: frame spans, objects per hand
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>&lt;root&gt;/object_repair/align_ds/&lt;id&gt;/model.obj
+</span></code></pre></div>
 <p>120 Hz, y-up turned z-up. A stage is the frames from its first span's start to its last span's end (clip
 <code>&lt;seq&gt;__stNN</code>). Each hand holds the object its 16 MANO links touch most (a vertex within <code>contact</code> of the
 object's mesh, counted per link and frame), as CHORD assigns them, since the program can name the other hand's
@@ -24351,10 +24407,10 @@ files (<code>body_model_dir</code>).</p>
 
         <p>HOT3D, read as CHORD's <code>hot3d_loader.py</code> and cut into hand-object segments as its <code>segment_to_atomic.py</code>.</p>
 <p>Layout::</p>
-<div class="language-text highlight"><pre><span></span><code>&lt;root&gt;/dataset/&lt;recording&gt;/{mano_hand_pose_trajectory.jsonl, dynamic_objects.csv,
-                            headset_trajectory.csv, metadata.json}
-&lt;root&gt;/_assets/assets/&lt;uid&gt;.glb
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>&lt;root&gt;/dataset/&lt;recording&gt;/{mano_hand_pose_trajectory.jsonl, dynamic_objects.csv,
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                            headset_trajectory.csv, metadata.json}
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>&lt;root&gt;/_assets/assets/&lt;uid&gt;.glb
+</span></code></pre></div>
 <p>Recordings with hand and object ground truth; one timestamp per 10 ms, 30 Hz; the frames with both hands and
 every object (a segment across a missing frame is skipped). Quest3's y-up world is turned z-up, then yawed so the
 workspace (the mean of every object position and hand <code>transl</code>) lies along +y from the headset's first position,
@@ -24982,10 +25038,10 @@ useful for data augmentation and canonicalization — e.g. spatial offsets,
 rotations, time warps, or dropping fields that the downstream task does not
 need. Modifiers are composed via :class:<code>Compose</code>, similar to
 :class:<code>~eden.managers.modifiers.actions.actuators.Compose</code>::</p>
-<div class="language-text highlight"><pre><span></span><code>modifiers = [
-    Translate.configure(offset=(0.0, 0.0, 0.05)),
-]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>modifiers = [
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    Translate.configure(offset=(0.0, 0.0, 0.05)),
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>]
+</span></code></pre></div>
 <p>Subclasses override :meth:<code>apply_to_sequence</code> to transform a single
 :class:<code>~eden.utils.motion_reference.motion_data.BatchMotionSequence</code>.
 The default :meth:<code>apply</code> iterates over the configured keys (or every key
@@ -25316,16 +25372,16 @@ use that to temporarily disable a modifier without removing it.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>Compose.configure(
-    modifiers=[
-        Translate.configure(offset=(0.0, 0.0, 0.05)),
-        Translate.configure(
-            offset=(0.5, 0.0, 0.0),
-            motion_sequence_keys=("obj",),
-        ),
-    ]
-)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>Compose.configure(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    modifiers=[
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>        Translate.configure(offset=(0.0, 0.0, 0.05)),
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        Translate.configure(
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>            offset=(0.5, 0.0, 0.0),
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>            motion_sequence_keys=("obj",),
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        ),
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    ]
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>)
+</span></code></pre></div>
 </details>
 
 
@@ -27889,8 +27945,7 @@ the object key — translating the robot alone would desync them.</p>
     <div class="doc doc-contents first">
 
         <p>Smooth start-transition dataset modifier.</p>
-<p>Pre-pends every clip with a synthesized <code>stand-still → IK-stepped → SLERP-
-merged</code> segment so RSI from a default pose to clip-frame-0 is no longer a
+<p>Pre-pends every clip with a synthesized <code>stand-still → IK-stepped → SLERP- merged</code> segment so RSI from a default pose to clip-frame-0 is no longer a
 teleport. Ports OpenTrack's <code>StartEndTransitionHandler</code> to Eden's
 :class:<code>DatasetModifier</code> API. The actual IK math lives in
 :mod:<code>eden.utils.motion_reference.bipedal_ik</code>; this module is the glue that

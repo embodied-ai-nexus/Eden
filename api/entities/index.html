@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -26211,8 +26267,7 @@ links, regardless of which side Genesis happened to label "a" or
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>The contact partner. Must be a different entity (<code>other is not
-self</code>); self-contact is not supported by this layer — use
+                <p>The contact partner. Must be a different entity (<code>other is not self</code>); self-contact is not supported by this layer — use
 :meth:<code>get_contacts</code> directly with <code>with_entity=self</code>.</p>
               </div>
               <p>
@@ -26314,8 +26369,7 @@ False.</p>
             </td>
             <td class="doc-returns-details">
               <div class="doc-md-description">
-                <p>aggregate force-norm is strictly positive (<code>force_norm_sum &gt;
-0</code>), matching the DexMachina reference. Pairs whose contacts
+                <p>aggregate force-norm is strictly positive (<code>force_norm_sum &gt; 0</code>), matching the DexMachina reference. Pairs whose contacts
 all carry zero force — a quasi-static initial overlap or the
 frame of make/break — are reported invalid because no
 force-weighted mean position is defined for them. Callers that
@@ -31962,13 +32016,13 @@ tensors by name — so no bare index from either space passes through the caller
 <p>Made by :meth:<code>DofDefaultsMixin.find_named_dofs</code>, in <code>build()</code>, and kept. The index fields list
 the same DOFs in the same order, one entry per DOF (a ball joint's name repeats once per DOF):</p>
 <p>.. code-block:: python</p>
-<div class="language-text highlight"><pre><span></span><code>dofs = robot.find_named_dofs([".*_knee_joint"])          # in build()
-robot.soft_dofs_pos_limits[:, dofs.columns]              # GPU property tensor: columns
-dof_lo_np[list(dofs.column_indices)]                     # NumPy / Python: host int tuple
-robot.get_dofs_pos(dofs)                                 # DOF getter / setter / controller
-robot.get_jacobian(ee_link, dofs=dofs)                   # Jacobian columns (base offset handled)
-robot.get_default_dofs_kp(dofs)                          # default-property getter
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>dofs = robot.find_named_dofs([".*_knee_joint"])          # in build()
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>robot.soft_dofs_pos_limits[:, dofs.columns]              # GPU property tensor: columns
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>dof_lo_np[list(dofs.column_indices)]                     # NumPy / Python: host int tuple
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>robot.get_dofs_pos(dofs)                                 # DOF getter / setter / controller
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>robot.get_jacobian(ee_link, dofs=dofs)                   # Jacobian columns (base offset handled)
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>robot.get_default_dofs_kp(dofs)                          # default-property getter
+</span></code></pre></div>
 <p>The tensor fields live on the entity's device for zero-sync GPU indexing; <code>column_indices</code>,
 <code>local_indices</code>, and <code>jacobian_column_indices</code> hold the same indices as host-side
 <code>tuple[int, ...]</code> (populated from the host lists built during resolution, with no device-to-host
@@ -32380,11 +32434,11 @@ columns and local indices together. <code>get_default_dofs_&lt;property&gt;</cod
 :meth:<code>get_soft_dofs_pos_limits</code>) is <code>get_</code> plus the config field it reads. It takes names, or a
 selection, where the <code>get_dofs_*</code> getters take <code>dofs_idx_local</code>, and the same <code>envs_idx</code>:</p>
 <p>.. code-block:: python</p>
-<div class="language-text highlight"><pre><span></span><code>robot.get_default_dofs_kp()                         # (num_envs, num_dofs), dofs_name order
-robot.get_default_dofs_kp(["left_knee_joint"])      # (num_envs, 1)
-robot.get_default_dofs_pos(envs_idx=[0])            # (1, num_dofs)
-robot.get_default_dofs_pos_limits(".*_knee_joint")  # (num_envs, 2, 2): lower, upper
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>robot.get_default_dofs_kp()                         # (num_envs, num_dofs), dofs_name order
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>robot.get_default_dofs_kp(["left_knee_joint"])      # (num_envs, 1)
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>robot.get_default_dofs_pos(envs_idx=[0])            # (1, num_dofs)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>robot.get_default_dofs_pos_limits(".*_knee_joint")  # (num_envs, 2, 2): lower, upper
+</span></code></pre></div>
 <p>The <code>default_*</code> value is what the entity was <em>configured</em> with, resolved at build; the
 <code>get_dofs_*</code> getter beside it reads what the solver holds now. They differ wherever something
 writes the solver afterwards: domain randomization, the explicit-integrator armature bump, a
@@ -35068,8 +35122,7 @@ to the sim device, so a host tensor, array or list is fine.</p>
                 <p>If <code>offset</code> is not rank-1/2 with a trailing dim of 3, or looks like
 per-vertex data (a <code>(n_vertices, 3)</code> array — use
 :meth:<code>set_vertex_positions</code>). The <code>(num_envs, 3)</code> vs
-<code>(n_vertices, 3)</code> shapes only collide when <code>num_envs ==
-n_vertices</code>; then the per-env offset reading this method is named
+<code>(n_vertices, 3)</code> shapes only collide when <code>num_envs == n_vertices</code>; then the per-env offset reading this method is named
 for is taken. (Genesis <code>set_position</code>, and so :meth:<code>set_pos</code>,
 reads that shape the other way, as per-vertex positions.)</p>
               </div>
@@ -36913,9 +36966,9 @@ centroid, <code>get_quat</code> the identity, and <code>set_quat</code> raises �
 what the solver assembles: :meth:<code>attach_to_link</code>, :meth:<code>set_visual_mesh</code>,
 :meth:<code>set_contact_skin</code> and :meth:<code>set_rest_positions</code>. Register them with <code>env.register_pre_build_hook</code>
 so they run after <code>scene.add_entity</code> (when :attr:<code>init_positions</code> exists) and before <code>scene.build()</code>::</p>
-<div class="language-text highlight"><pre><span></span><code>env.register_pre_build_hook(lambda: finger.attach_to_link(gripper, "finger_link", verts_idx))
-env.build()
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>env.register_pre_build_hook(lambda: finger.attach_to_link(gripper, "finger_link", verts_idx))
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>env.build()
+</span></code></pre></div>
 <p>:meth:<code>set_visual_mesh</code> goes through the morph transform, so it must precede
 :meth:<code>set_rest_positions</code> (it raises otherwise). :meth:<code>set_contact_skin</code> cannot be combined with
 :meth:<code>set_rest_positions</code> in either order (both raise). :meth:<code>attach_to_link</code> only records indices
@@ -41804,8 +41857,7 @@ produces. Declare them in <code>CameraOptions.overlays</code>.</p>
 whiteboard, the strokes a brush leaves on paper. The task tracks it as a tensor, so a plain camera shows a clean
 surface. An overlay draws that tensor onto the camera's frames after the renderer has made them.</p>
 <p>A camera declares its overlays in :attr:<code>CameraOptions.overlays &lt;eden.options.camera.CameraOptions&gt;</code>, by registry key,
-so they survive a saved <code>config.json</code>. They are applied in :meth:<code>Camera.render_rgb
-&lt;eden.entities.camera.Camera.render_rgb&gt;</code> and so reach everything built on it: the returned frame, the camera's
+so they survive a saved <code>config.json</code>. They are applied in :meth:<code>Camera.render_rgb &lt;eden.entities.camera.Camera.render_rgb&gt;</code> and so reach everything built on it: the returned frame, the camera's
 recording, :meth:<code>~eden.entities.camera.Camera.snapshot</code>, and an observation that reads the camera.
 :meth:<code>~eden.entities.camera.Camera.render</code> stays the raw multi-output pass.</p>
 <p>A background composite is an overlay too: :class:<code>BackgroundImageComposite</code> replaces a camera's background with an

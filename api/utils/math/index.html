@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -7652,9 +7708,9 @@ math at a call site; if an operation is missing, add it here with a test in <cod
         <p>Return a rotation matrix R that realigns an asset's canonical axes to world axes.</p>
 <p>The asset's canonical up and front axes are given by <code>up</code> and <code>front</code> (in the
 asset's own mesh frame) so that after applying R::</p>
-<div class="language-text highlight"><pre><span></span><code>R @ up    = (0, 0, 1)   (asset's up aligned to world Z)
-R @ front = (1, 0, 0)   (asset's front aligned to world X)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>R @ up    = (0, 0, 1)   (asset's up aligned to world Z)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>R @ front = (1, 0, 0)   (asset's front aligned to world X)
+</span></code></pre></div>
 
 
 <table>
@@ -10751,29 +10807,29 @@ consumers call. This keeps the math single-sourced.</p>
 - Quaternion under XZ mirror (wxyz): negate the x and z components (indices 1 and 3).
 - Linear velocity / position under XZ mirror: negate the y component.</p>
 <p>Usage::</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.utils.symmetry import SymmetryAugmentation
-
-sym = SymmetryAugmentation(
-    dofs_name=robot_options.dofs_name,
-    symmetry_joint_names={"left_hip_pitch_joint": "right_hip_pitch_joint", ...},
-    flip_sign_joint_names=["left_hip_roll_joint", "right_hip_roll_joint", ...],
-    obs_components={
-        "base_lin_vel": 3,
-        "base_ang_vel": 3,
-        "projected_gravity": 3,
-        "dofs_pos": 29,
-        "dofs_vel": 29,
-        "last_action": 29,
-        "sin_phase": 2,
-        "cos_phase": 2,
-        "command_lin_vel": 2,
-        "command_ang_vel": 1,
-    },
-)
-
-aug_obs = sym.augment_observations(obs_batch)    # (2*B, obs_dim)
-aug_act = sym.augment_actions(action_batch)      # (2*B, act_dim)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from eden.utils.symmetry import SymmetryAugmentation
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>sym = SymmetryAugmentation(
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    dofs_name=robot_options.dofs_name,
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    symmetry_joint_names={"left_hip_pitch_joint": "right_hip_pitch_joint", ...},
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    flip_sign_joint_names=["left_hip_roll_joint", "right_hip_roll_joint", ...],
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    obs_components={
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        "base_lin_vel": 3,
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        "base_ang_vel": 3,
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        "projected_gravity": 3,
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        "dofs_pos": 29,
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>        "dofs_vel": 29,
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>        "last_action": 29,
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>        "sin_phase": 2,
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>        "cos_phase": 2,
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>        "command_lin_vel": 2,
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>        "command_ang_vel": 1,
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>    },
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>)
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>aug_obs = sym.augment_observations(obs_batch)    # (2*B, obs_dim)
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>aug_act = sym.augment_actions(action_batch)      # (2*B, act_dim)
+</span></code></pre></div>
 
 
 
@@ -13063,8 +13119,7 @@ getup / handstand terms, 42 -&gt; 31 us) is.</p>
 
         <p>A tensor of a numpy array (or a tensor), sharing its memory where it can.</p>
 <p>A tensor passes through. An array goes through <code>np.ascontiguousarray</code> first, because
-<code>torch.from_numpy</code> refuses negative strides (a flipped image, <code>x[::-1]</code>). Then <code>.to(dtype,
-device)</code> when either is given, which copies only when it converts: a contiguous array already in
+<code>torch.from_numpy</code> refuses negative strides (a flipped image, <code>x[::-1]</code>). Then <code>.to(dtype, device)</code> when either is given, which copies only when it converts: a contiguous array already in
 <code>dtype</code> on the CPU stays shared with the tensor.</p>
 
 
@@ -13367,8 +13422,7 @@ a 1-D tensor on <code>device</code>.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>Subject of the error message, naming the offending term (e.g. <code>"Observation term 'x' in
-group 'policy'"</code>).</p>
+                <p>Subject of the error message, naming the offending term (e.g. <code>"Observation term 'x' in group 'policy'"</code>).</p>
               </div>
               <p>
                   <span class="doc-param-annotation">

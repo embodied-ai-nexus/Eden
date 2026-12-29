@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -30934,9 +30990,9 @@ term for X, and where is it defined?" and leaves "what does it take?" to <code>e
         <p>Regenerate both checked-in catalog pages from the registries (<code>--check</code>: report, don't write).</p>
 <p>Run it from a repo checkout after adding, renaming or re-parameterizing a term;
 <code>tests/resources/test_term_catalog.py</code> fails while either page is stale::</p>
-<div class="language-text highlight"><pre><span></span><code>uv run python -m eden.managers.catalog          # write both pages
-uv run python -m eden.managers.catalog --check  # exit 1 if either would change
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>uv run python -m eden.managers.catalog          # write both pages
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>uv run python -m eden.managers.catalog --check  # exit 1 if either would change
+</span></code></pre></div>
 
 
             <details class="mkdocstrings-source">

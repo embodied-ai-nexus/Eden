@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -26266,8 +26322,7 @@ keeps plain open-loop execution.</p>
 
 
         <p>Merged options for policies that combine <code>ClientMixin</code> and <code>PolicyBase</code>.</p>
-<p>Use as the type argument when subclassing both: <code>class FooPolicy(
-ClientMixin[RemotePolicyOptions], PolicyBase[RemotePolicyOptions]):</code>. Without
+<p>Use as the type argument when subclassing both: <code>class FooPolicy( ClientMixin[RemotePolicyOptions], PolicyBase[RemotePolicyOptions]):</code>. Without
 parameterizing both bases, <code>__init_subclass__</code> resolves <code>_options_class_</code> to
 whichever parent appears first in MRO, hiding the other parent's fields.</p>
 
@@ -27067,15 +27122,15 @@ remote RL controller, ...) and owns three things:</p>
   :meth:<code>ClientMixin.reset</code>.</li>
 </ul>
 <p>Every step runs the same pipeline::</p>
-<div class="language-text highlight"><pre><span></span><code>obs -&gt; observe(obs)                                   per-step hooks (frame history, measured pose)
-    -&gt; [if scheduler.needs_inference]
-          payload = pack_request(obs)                 default: pack_observations(obs)
-          reply   = transport.infer(payload, request_options())
-          chunk   = decode_response(reply)            -&gt; (num_envs, T, D)
-          scheduler.accept(chunk)
-    -&gt; row = scheduler.pop()                          -&gt; (num_envs, D)
-    -&gt; unpack_actions(row)                            -&gt; {action_term: tensor}
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>obs -&gt; observe(obs)                                   per-step hooks (frame history, measured pose)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    -&gt; [if scheduler.needs_inference]
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>          payload = pack_request(obs)                 default: pack_observations(obs)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>          reply   = transport.infer(payload, request_options())
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>          chunk   = decode_response(reply)            -&gt; (num_envs, T, D)
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>          scheduler.accept(chunk)
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    -&gt; row = scheduler.pop()                          -&gt; (num_envs, D)
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    -&gt; unpack_actions(row)                            -&gt; {action_term: tensor}
+</span></code></pre></div>
 <p><code>step</code> is also exposed as its stages <code>observe</code> (every step: frame histories, measured
 poses) / <code>pack_request</code> / <code>infer_payload</code> / <code>accept_chunk</code> / <code>pop_action</code> (plus
 :attr:<code>ClientMixin.needs_inference</code>). An evaluator can then run the blocking round-trip on a
@@ -28515,8 +28570,7 @@ state the policy needs even on steps that do not query the server, and
 <li><code>ClientMixin</code> must appear <strong>before</strong> <code>PolicyBase</code> so that its concrete
    :meth:<code>step</code> takes precedence over the abstract one.</li>
 <li>Both bases must be parameterized with the merged options type
-   <code>RemotePolicyOptions</code> (<code>class FooPolicy(ClientMixin[RemotePolicyOptions],
-   PolicyBase[RemotePolicyOptions]):</code>); otherwise <code>__init_subclass__</code> inherits
+   <code>RemotePolicyOptions</code> (<code>class FooPolicy(ClientMixin[RemotePolicyOptions], PolicyBase[RemotePolicyOptions]):</code>); otherwise <code>__init_subclass__</code> inherits
    <code>_options_class_</code> from whichever parent is first in MRO and :meth:<code>configure</code>
    rejects the other parent's fields.</li>
 </ol>
@@ -31973,8 +32027,8 @@ and <code>dt=1/15</code> s); the default <code>action_scale=1.0</code> is a pass
 velocity command consumed by :class:<code>ImplicitVelocityController</code>.</p>
 <p>In <code>mode="velocity_integrate"</code>, this
 adapter integrates velocities to joint-position targets on the client side::</p>
-<div class="language-text highlight"><pre><span></span><code>target_pos = current_pos + dt * action_scale * clip(v, -1, 1)
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>target_pos = current_pos + dt * action_scale * clip(v, -1, 1)
+</span></code></pre></div>
 <p>and the integrated target is consumed by a standard
 :class:<code>ImplicitPDController</code>.</p>
 <p>Limitation: client-side integration assumes the downstream position
@@ -35850,8 +35904,7 @@ in one place.</p>
 
         <p>Shared <code>requests.Session</code> plumbing and error mapping for the HTTP transports.</p>
 <p><code>knobs</code>: <code>set_task_as_query</code> (send the task as a URL query parameter instead of a
-JSON body; Octo) and <code>reset_with_payload</code> (send <code>{reset_payload_key:
-task_description}</code> on reset, else a bare POST).</p>
+JSON body; Octo) and <code>reset_with_payload</code> (send <code>{reset_payload_key: task_description}</code> on reset, else a bare POST).</p>
 
 
 
@@ -38626,12 +38679,12 @@ GR00T's tag.</p>
 :class:<code>RuntimeError</code>, so callers that already distinguish "server unreachable" from
 "protocol failure" with those builtins keep working.</p>
 <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>ClientError (RuntimeError)
-├── TransportError (…, ConnectionError)   server unreachable / connection dropped
-│   └── TransportTimeoutError             request timed out
-├── ServerError                           server answered with an error (HTTP 4xx/5xx, {"error": …})
-└── SerializationError                    payload or reply could not be (de)serialised
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>ClientError (RuntimeError)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>├── TransportError (…, ConnectionError)   server unreachable / connection dropped
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>│   └── TransportTimeoutError             request timed out
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>├── ServerError                           server answered with an error (HTTP 4xx/5xx, {"error": …})
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>└── SerializationError                    payload or reply could not be (de)serialised
+</span></code></pre></div>
 
 
 
@@ -42312,8 +42365,7 @@ The policy resolves the per-clip checkpoint and motion file from the dataset's
 <code>BeyondMimicConfig</code> task), since the upstream g1-moves env.yaml is functionally identical:</p>
 <ul>
 <li><code>decimation=4</code>, <code>sim_dt=0.005</code>, 29-DOF G1</li>
-<li>Observation (160 dims): <code>[motion(58), motion_anchor_pos_b(3), motion_anchor_ori_b(6),
-  base_lin_vel(3), base_ang_vel(3), dofs_pos_rel(29), dofs_vel(29), last_action(29)]</code></li>
+<li>Observation (160 dims): <code>[motion(58), motion_anchor_pos_b(3), motion_anchor_ori_b(6), base_lin_vel(3), base_ang_vel(3), dofs_pos_rel(29), dofs_vel(29), last_action(29)]</code></li>
 <li>Joint order is the MuJoCo XML declaration order (no permutation needed).</li>
 </ul>
 <p>The robot entity <code>default_dofs_pos</code> MUST equal :data:<code>G1_MOVES_DEFAULT_DOFS_POS</code>,

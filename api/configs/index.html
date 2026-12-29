@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -11032,23 +11088,22 @@ see them without importing anything; a script can also call
 <ul>
 <li>The scan recognizes <code>@&lt;name&gt;.register</code> where <code>&lt;name&gt;</code> is bound, in
   the same file, to <code>TASK_REGISTRY</code> via an absolute import from
-  <code>eden.tasks</code> or <code>eden.tasks.registry</code> (<code>from ... import
-  TASK_REGISTRY</code> or <code>... as X</code>). Both forms work.</li>
+  <code>eden.tasks</code> or <code>eden.tasks.registry</code> (<code>from ... import TASK_REGISTRY</code> or <code>... as X</code>). Both forms work.</li>
 <li>Using the literal name <code>TASK_REGISTRY</code> without importing it from a
   recognized location emits a warning — the scan will not silently miss
   the registration.</li>
 </ul>
 <p>Usage::</p>
-<div class="language-text highlight"><pre><span></span><code># Preferred: decorator at definition site; modifiers passed to the
-# decorator so they live on the registry (not on the config class,
-# which is a Pydantic model and should only hold serializable schema).
-@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,))
-class ReacherConfig(EdenRLConfig):
-    ...
-
-cfg = TASK_REGISTRY.build("reacher", difficulty="hard")  # a configured instance, mods applied
-cls = TASK_REGISTRY.get("reacher")                       # the bare class; cls() runs no mod
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a># Preferred: decorator at definition site; modifiers passed to the
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a># decorator so they live on the registry (not on the config class,
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a># which is a Pydantic model and should only hold serializable schema).
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>@TASK_REGISTRY.register(modifiers=(ReacherDifficultyMod,))
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>class ReacherConfig(EdenRLConfig):
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    ...
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>cfg = TASK_REGISTRY.build("reacher", difficulty="hard")  # a configured instance, mods applied
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>cls = TASK_REGISTRY.get("reacher")                       # the bare class; cls() runs no mod
+</span></code></pre></div>
 
 
 
@@ -11276,8 +11331,7 @@ with no registered ancestor gets none either way.</p>
             </td>
             <td class="doc-param-details">
               <div class="doc-md-description">
-                <p>The task's categories, each a key of :data:<code>TASK_TAGS</code>; <code>eden list
---tag</code> filters on them. Write them as a literal tuple of strings: the
+                <p>The task's categories, each a key of :data:<code>TASK_TAGS</code>; <code>eden list --tag</code> filters on them. Write them as a literal tuple of strings: the
 AST scan reads them from the decorator without importing the module, and
 warns on anything else. Not inherited: a subclass registered under its own
 name declares its own, and a registration that replaces a task with
@@ -11542,9 +11596,9 @@ decorators declare.</p>
         <p>Register an additional package root to AST-scan for decorated tasks.</p>
 <p>Only the process that calls it sees the package, so it suits a script that does its own
 lookups::</p>
-<div class="language-text highlight"><pre><span></span><code>from eden.tasks import TASK_REGISTRY
-TASK_REGISTRY.add_search_path("my_project.tasks")
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from eden.tasks import TASK_REGISTRY
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>TASK_REGISTRY.add_search_path("my_project.tasks")
+</span></code></pre></div>
 <p>For the <code>eden</code> CLI to see an installed project's tasks, name the package under the
 :data:<code>TASK_ENTRY_POINT_GROUP</code> entry-point group in the project's <code>pyproject.toml</code>
 instead. A package that cannot be found is skipped, unlike a broken entry point.</p>
@@ -12858,15 +12912,15 @@ and implement :meth:<code>apply</code>. Non-CLI constructor state goes in
 <strong>keyword-only</strong> parameters (after <code>*</code>) — the CLI introspection skips
 those.</p>
 <p>Quick reference (this is the convention agents miss most often)::</p>
-<div class="language-text highlight"><pre><span></span><code>def __init__(
-    self,
-    difficulty: Literal["easy", "hard"] = "easy",  # ← CLI flag (--difficulty)
-    *,
-    entity_name: str = "robot",                    # ← non-CLI ctor state
-):
-    self.difficulty = difficulty
-    self.entity_name = entity_name
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>def __init__(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    self,
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    difficulty: Literal["easy", "hard"] = "easy",  # ← CLI flag (--difficulty)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    *,
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    entity_name: str = "robot",                    # ← non-CLI ctor state
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>):
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    self.difficulty = difficulty
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    self.entity_name = entity_name
+</span></code></pre></div>
 <p>Calling <code>super().__init__()</code> is <strong>optional</strong> — <code>TaskMod</code> keeps no
 instance state of its own; <code>_prefix</code> is a class-attribute default that
 :meth:<code>with_prefix</code> shadows on assignment. So your subclass <code>__init__</code>
@@ -12874,8 +12928,8 @@ can just store its parameters and return.</p>
 <p>For per-field CLI <code>--help</code> text, wrap the annotation in
 <code>typing.Annotated[T, "help text"]</code>. The string metadata is forwarded
 to <code>argparse</code>; the inner type is what drives validation::</p>
-<div class="language-text highlight"><pre><span></span><code>difficulty: Annotated[Literal["easy", "hard"], "Task difficulty preset."] = "easy"
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>difficulty: Annotated[Literal["easy", "hard"], "Task difficulty preset."] = "easy"
+</span></code></pre></div>
 <p>Implement :meth:<code>apply</code> to return the modified config; in-place mutation
 is fine because :meth:<code>TaskRegistry.build</code> calls <code>cls()</code> fresh on every
 build (and Pydantic deep-copies the config's BaseModel defaults per
@@ -12894,35 +12948,35 @@ subclass can be registered multiple times with distinct prefixes.</p>
 <details class="example" open>
   <summary>Example</summary>
   <p>::</p>
-<div class="language-text highlight"><pre><span></span><code>from typing import Annotated, Literal
-
-class RobotMod(TaskMod):
-    def __init__(
-        self,
-        robot: Annotated[
-            Literal["allegro", "shadow", "xhand1"],
-            "Hand model to load into the scene.",
-        ] = "xhand1",
-        *,
-        entity_name: str = "robot",  # keyword-only → not CLI-exposed
-    ):
-        self.robot = robot
-        self.entity_name = entity_name
-
-    def apply(self, config):
-        setattr(config.scene_options, self.entity_name, ROBOT_REGISTRY.get(self.robot)())
-        return config
-
-@TASK_REGISTRY.register(modifiers=(
-    RobotMod(robot="shadow", entity_name="robot_left").with_prefix("left"),
-    RobotMod(entity_name="robot_right").with_prefix("right"),
-))
-class TwoArmTask(EdenRLConfig):
-    ...
-
-# CLI: --left_robot shadow --right_robot xhand1
-TASK_REGISTRY.build("two_arm_task", left_robot="allegro", right_robot="shadow")
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>from typing import Annotated, Literal
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>class RobotMod(TaskMod):
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    def __init__(
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        self,
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>        robot: Annotated[
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>            Literal["allegro", "shadow", "xhand1"],
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>            "Hand model to load into the scene.",
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        ] = "xhand1",
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>        *,
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        entity_name: str = "robot",  # keyword-only → not CLI-exposed
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    ):
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>        self.robot = robot
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>        self.entity_name = entity_name
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    def apply(self, config):
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>        setattr(config.scene_options, self.entity_name, ROBOT_REGISTRY.get(self.robot)())
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>        return config
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>@TASK_REGISTRY.register(modifiers=(
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>    RobotMod(robot="shadow", entity_name="robot_left").with_prefix("left"),
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>    RobotMod(entity_name="robot_right").with_prefix("right"),
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>))
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>class TwoArmTask(EdenRLConfig):
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>    ...
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a># CLI: --left_robot shadow --right_robot xhand1
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>TASK_REGISTRY.build("two_arm_task", left_robot="allegro", right_robot="shadow")
+</span></code></pre></div>
 </details>
 
 
@@ -12984,8 +13038,8 @@ TASK_REGISTRY.build("two_arm_task", left_robot="allegro", right_robot="shadow")
 
         <p>Set this instance's CLI/kwarg prefix and return self for chaining.</p>
 <p>Chain at registration time::</p>
-<div class="language-text highlight"><pre><span></span><code>RobotMod(entity_name="robot_left").with_prefix("left")
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>RobotMod(entity_name="robot_left").with_prefix("left")
+</span></code></pre></div>
 
 
             <details class="mkdocstrings-source">

@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5658,9 +5714,7 @@ file, which your file would fail:</p>
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">OliVelocityLocoPolicy</span><span class="o">.</span><span class="n">use_local_checkpoint</span><span class="p">(</span><span class="s2">"logs/velocity_tracking_flat/&lt;run&gt;/model_3000.pt"</span><span class="p">)</span>
 </span></code></pre></div>
-<p>A policy that loads several files names the one to redirect: <code>SonicPolicy.use_local_checkpoint(path,
-checkpoint_attr="decoder_checkpoint_path")</code>. On the command line, <code>eden deploy --policy NAME --policy_checkpoint
-NAME=PATH</code> does the same for a deployment.</p>
+<p>A policy that loads several files names the one to redirect: <code>SonicPolicy.use_local_checkpoint(path, checkpoint_attr="decoder_checkpoint_path")</code>. On the command line, <code>eden deploy --policy NAME --policy_checkpoint NAME=PATH</code> does the same for a deployment.</p>
 <p>To fetch every policy's files from a mirror (an offline cluster, a shared read-only cache), export
 <code>EDEN_ASSETS_DIR=/data/mirror</code>: policies then cache under <code>/data/mirror/policies/</code>.</p>
 <h2 id="policies-on-hardware-and-in-mujoco">Policies on hardware and in MuJoCo<a class="headerlink" href="#policies-on-hardware-and-in-mujoco" title="Permanent link">&para;</a></h2>

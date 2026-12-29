@@ -1679,6 +1679,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -6191,8 +6247,7 @@ ways depending on a recording flag. They now tick in <code>post_physics_refresh<
   increment, <code>reset()</code> then zeroes the envs that restart, and the new episode's first observation reads zero.
   <code>EnvBase.reset()</code> and the build probe run no phase 7, so the term reads zero there too. Every instance is
   ticked, including the duplicates the cross-group cache computes once, which keeps their states identical.</li>
-<li><strong>On hardware</strong>, the deploy loop ticks it once per control tick (<code>DeploymentBase.state_to_observation(...,
-  post_physics_refresh=True)</code>) after the robot state is synced, and resets the manager (<code>reset</code>, then
+<li><strong>On hardware</strong>, the deploy loop ticks it once per control tick (<code>DeploymentBase.state_to_observation(..., post_physics_refresh=True)</code>) after the robot state is synced, and resets the manager (<code>reset</code>, then
   <code>post_reset</code>) on each episode's first read. Unlike a command term's <code>post_physics_refresh</code>, this one runs on
   the robot: the policy's observations <em>are</em> the hardware path.</li>
 <li><strong><code>build()</code> allocates, <code>reset(envs_idx)</code> zeroes rows, <code>post_reset(envs_idx)</code> rebuilds</strong> what the post-reset

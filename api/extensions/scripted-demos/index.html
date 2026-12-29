@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -29475,16 +29531,16 @@ along heading <code>finger_axis_yaw</code>; the rotation maps that pair onto the
 :class:<code>~eden.extensions.scripted_demos.tools.Tools</code> handle. It yields motions and gets each
 one's :class:<code>~eden.extensions.scripted_demos.tools.Outcome</code> back, so checks and retries are plain
 Python::</p>
-<div class="language-text highlight"><pre><span></span><code>def pick(tools):
-    cube = tools.object_footprint("cube")
-    above = cube.center + (0.0, 0.0, 0.10)
-    yield tools.move_to(above, yaw=cube.yaw - tools.finger_axis_yaw + math.pi / 2)
-    yield tools.move_to(cube.center)
-    yield tools.close_gripper()
-    yield tools.move_to(above)
-    if not tools.holding():
-        tools.note("missed the cube")
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>def pick(tools):
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    cube = tools.object_footprint("cube")
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    above = cube.center + (0.0, 0.0, 0.10)
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    yield tools.move_to(above, yaw=cube.yaw - tools.finger_axis_yaw + math.pi / 2)
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>    yield tools.move_to(cube.center)
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    yield tools.close_gripper()
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    yield tools.move_to(above)
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    if not tools.holding():
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        tools.note("missed the cube")
+</span></code></pre></div>
 <p>:class:<code>RoutineDemonstrator</code> gives each env its own instance of the routine and runs their motions
 together: the routines are resumed only when an env's motion has ended (once per motion, not per
 step), and every motion in flight is evaluated as batched torch on the env device and turned into
@@ -32924,20 +32980,20 @@ the footprint's short side. A footprint about as long as wide is all body.</p>
 run concurrently — each arm resumes its routine when its own motion ends — and coordinate through
 :attr:<code>Tools.shared &lt;eden.extensions.scripted_demos.tools.Tools.shared&gt;</code>, a dict both routines of an
 env share for the episode. A hand-off is one routine writing a key and the other waiting for it::</p>
-<div class="language-text highlight"><pre><span></span><code>def giver(tools):
-    ...  # carry the object to the hand-off pose
-    tools.shared["offered"] = True
-    while not tools.shared.get("taken"):
-        yield tools.wait(0.1)
-    yield tools.open_gripper()
-
-
-def taker(tools):
-    while not tools.shared.get("offered"):
-        yield tools.wait(0.1)
-    ...  # close on the object
-    tools.shared["taken"] = True
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>def giver(tools):
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    ...  # carry the object to the hand-off pose
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    tools.shared["offered"] = True
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>    while not tools.shared.get("taken"):
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        yield tools.wait(0.1)
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>    yield tools.open_gripper()
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>def taker(tools):
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    while not tools.shared.get("offered"):
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>        yield tools.wait(0.1)
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>    ...  # close on the object
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    tools.shared["taken"] = True
+</span></code></pre></div>
 <p>:class:<code>MultiArmDemonstrator</code> runs one
 :class:<code>~eden.extensions.scripted_demos.routines.RoutineDemonstrator</code> per arm, merges their actions
 into the task's, and has the interface <code>eden datagen</code> drives (<code>reset</code> / <code>update_subgoals</code> /

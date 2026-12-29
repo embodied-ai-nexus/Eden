@@ -1337,6 +1337,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../guides/nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../guides/nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../guides/aero-sheet/" class="md-nav__link">
         
   
@@ -29779,20 +29835,20 @@ the upstream <code>SeqRetargeting</code> semantics (mean-of-limits warm start, o
 low-pass filter) into a single <code>DexRetargeter</code> entity-extension.</p>
 <p>Typical usage:</p>
 <p>.. code-block:: python</p>
-<div class="language-text highlight"><pre><span></span><code>retargeter = DexRetargeter(
-    env=env,
-    options=DexRetargeter.configure(
-        entity_name="robot",
-        type="vector",
-        target_origin_link_names=["wrist", "wrist", "wrist", "wrist"],
-        target_task_link_names=["index_tip", "middle_tip", "ring_tip", "pinky_tip"],
-        target_link_human_indices=np.array([[0, 0, 0, 0], [8, 12, 16, 20]]),
-        scaling_factor=1.6,
-    ),
-)
-qpos = retargeter.retarget(ref_value)              # one frame
-qpos_seq = retargeter.retarget_motion(ref_seq)     # batch
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>retargeter = DexRetargeter(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    env=env,
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    options=DexRetargeter.configure(
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        entity_name="robot",
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        type="vector",
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>        target_origin_link_names=["wrist", "wrist", "wrist", "wrist"],
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        target_task_link_names=["index_tip", "middle_tip", "ring_tip", "pinky_tip"],
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>        target_link_human_indices=np.array([[0, 0, 0, 0], [8, 12, 16, 20]]),
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>        scaling_factor=1.6,
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    ),
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>)
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>qpos = retargeter.retarget(ref_value)              # one frame
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>qpos_seq = retargeter.retarget_motion(ref_seq)     # batch
+</span></code></pre></div>
 
 
 
@@ -36630,8 +36686,8 @@ hands.</p>
 
         <p>OTRetarget: joint robot and multi-object motion retargeting via optimal transport (arXiv 2609.36602).</p>
 <p>Per frame <code>t</code> the retargeter solves (Eq. 1)::</p>
-<div class="language-text highlight"><pre><span></span><code>min_{q_t, {T^o_t}}  E_int + E_sty_r + E_sty_o + |q_t (-) q_{t-1}|^2      s.t.  C(q_t, {T^o_t})
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>min_{q_t, {T^o_t}}  E_int + E_sty_r + E_sty_o + |q_t (-) q_{t-1}|^2      s.t.  C(q_t, {T^o_t})
+</span></code></pre></div>
 <ul>
 <li><code>E_int</code> (Eq. 5-6) carries the demonstration's surface interactions. Every probe <code>p</code> (dense surface
   samples on the robot links and on the objects) reads a proximity triple <code>(d, w, n)</code> from every
@@ -49583,8 +49639,8 @@ fingertip, which no single entity's <code>get_jacobian</code> provides.</p>
 <p>:class:<code>RigKinematics</code> builds that from the entities' joint anchors and axes. Forward kinematics
 stays Genesis' (<code>set_qpos</code> + link poses), so the link frames, joint placements and the meshes
 probes are sampled from all come from one source. The tangent space is::</p>
-<div class="language-text highlight"><pre><span></span><code>v = [base translation (3, world), base rotation (3, world rotation vector), joints...]
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>v = [base translation (3, world), base rotation (3, world rotation vector), joints...]
+</span></code></pre></div>
 <p>for a floating root (the base block is absent for a fixed one), with the retraction
 <code>p &lt;- p + dp</code> and <code>R &lt;- exp(dtheta) R</code> — the same convention the paper uses for object poses, and
 independent of how Genesis parameterises its free joint internally.</p>
@@ -58852,18 +58908,18 @@ floating-base robot (Unitree G1 29-DOF, LimX Oli 31-DOF), returning
 Genesis-compatible qpos.</p>
 <p>Usage mirrors <code>DexRetargeter</code> / <code>OmniRetargeter</code>:</p>
 <p>.. code-block:: python</p>
-<div class="language-text highlight"><pre><span></span><code>retargeter = SomaRetargeter(
-    env=env,
-    options=SomaRetargeter.configure(
-        entity_name="robot",
-        body_model="smplx",
-        body_model_path="/path/to/SMPLX_NEUTRAL.npz",
-        target_fps=30.0,
-    ),
-)
-qpos = retargeter.retarget_motion(poses=..., trans=..., betas=..., source_fps=120.0)
-qpos_batch = retargeter.retarget_motions([clip0, clip1, ...])
-</code></pre></div>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>retargeter = SomaRetargeter(
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>    env=env,
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    options=SomaRetargeter.configure(
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>        entity_name="robot",
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>        body_model="smplx",
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>        body_model_path="/path/to/SMPLX_NEUTRAL.npz",
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>        target_fps=30.0,
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    ),
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>)
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>qpos = retargeter.retarget_motion(poses=..., trans=..., betas=..., source_fps=120.0)
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>qpos_batch = retargeter.retarget_motions([clip0, clip1, ...])
+</span></code></pre></div>
 <p><strong>Why a worker subprocess.</strong> Retargeting runs in a persistent Genesis-free worker
 process; this class streams clips to it and permutes results into
 <code>entity.dofs_name</code> order. The isolation is precautionary — it keeps the Warp

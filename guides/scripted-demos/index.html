@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5844,8 +5900,7 @@ avoid. Each binding sizes its peak speed and step clip to what its action realiz
 <code>max_step_translation</code>.</p>
 <h2 id="writing-a-demonstrator">Writing a demonstrator<a class="headerlink" href="#writing-a-demonstrator" title="Permanent link">&para;</a></h2>
 <p>Register a factory under the task's name, next to the task (<code>eden/tasks/&lt;suite&gt;/scripted_demos.py</code>), and list
-that module in <code>SCRIPTED_DEMO_REGISTRY</code>'s <code>populated_by</code>. A factory is <code>(env, *, seed, p_mistake) -&gt;
-demonstrator</code>; one that also takes <code>privileged</code> has a camera-only mode, and one whose episodes need longer than
+that module in <code>SCRIPTED_DEMO_REGISTRY</code>'s <code>populated_by</code>. A factory is <code>(env, *, seed, p_mistake) -&gt; demonstrator</code>; one that also takes <code>privileged</code> has a camera-only mode, and one whose episodes need longer than
 90 s declares it as an attribute (<code>my_factory.episode_length_s = 200.0</code>).</p>
 <h3 id="keyframe-demonstrators">Keyframe demonstrators<a class="headerlink" href="#keyframe-demonstrators" title="Permanent link">&para;</a></h3>
 <p>A keyframe demonstrator is a batched state machine: fast, but a new kind of task means a new subclass. Block

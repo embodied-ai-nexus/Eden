@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5719,8 +5775,7 @@ poll far more cheaply than it can tail the training log:</p>
 </span></code></pre></div>
 <p><code>status</code> is <code>"running"</code> while training and <code>"completed"</code> once <code>learn()</code> returns normally. <code>updated_at</code> is wall-clock
 epoch seconds, so a poller can tell a finished run (<code>"completed"</code>) from a stalled or killed one (still <code>"running"</code>
-with a stale <code>updated_at</code>: a hard stop never reaches the final write), and compute progress from <code>iteration /
-total_iterations</code>. The file is written only by rank 0 and never by an evaluation runner.</p>
+with a stale <code>updated_at</code>: a hard stop never reaches the final write), and compute progress from <code>iteration / total_iterations</code>. The file is written only by rank 0 and never by an evaluation runner.</p>
 <p>A FlashSAC run (<code>RslRlFlashSacRunnerOptions</code>) refreshes the file once per log line, every <code>log_interval</code> iterations,
 and its <code>"running"</code> snapshots trail slightly: <code>total_timesteps</code> and <code>elapsed_s</code> leave out the latest window's
 iterations but one. The <code>"completed"</code> snapshot is exact.</p>

@@ -1568,6 +1568,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5612,8 +5668,7 @@ tensor for a dict or <code>scale_ratio</code>) and <code>effective_offset</code>
 under <code>"default"</code>, plus any <code>dofs_pos_offset</code>).</p>
 <h3 id="coupled-mimic-joints">Coupled (mimic) joints<a class="headerlink" href="#coupled-mimic-joints" title="Permanent link">&para;</a></h3>
 <p><code>mimic_dofs</code> derives extra position targets from the action instead of reading them off it — an underactuated
-hand whose follower joints track a driver at a fixed ratio. Each entry is <code>follower: (driver, multiplier,
-offset)</code>, and the follower is commanded <code>driver_target * multiplier + offset</code>:</p>
+hand whose follower joints track a driver at a fixed ratio. Each entry is <code>follower: (driver, multiplier, offset)</code>, and the follower is commanded <code>driver_target * multiplier + offset</code>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">ImplicitPDController</span><span class="o">.</span><span class="n">configure</span><span class="p">(</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="n">entity_name</span><span class="o">=</span><span class="s2">"left_hand"</span><span class="p">,</span>
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">dofs_name</span><span class="o">=</span><span class="n">InspireRH56DFQ_L</span><span class="o">.</span><span class="n">actuated_dofs_name</span><span class="p">,</span>  <span class="c1"># the 6 drivers: the action columns</span>

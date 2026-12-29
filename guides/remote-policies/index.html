@@ -1353,6 +1353,62 @@
   
   
     <li class="md-nav__item">
+      <a href="../nedo/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Standalone NeDO Inference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../nedo-garment-graph/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recorded Garment Graph
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../aero-sheet/" class="md-nav__link">
         
   
@@ -5892,8 +5948,7 @@ fails at env construction) and read entities through <code>resolve_entity</code>
 </tbody>
 </table>
 <p>Terms in one group concatenate in declaration order: an 8-D DROID state is <code>DofsPos</code> plus <code>GripperState</code>. Builders in
-<code>eden/extensions/policies/adapters.py</code> cover the recurring layouts: <code>make_ee_pose_group</code> (<code>[pos, quat_wxyz,
-openness]</code>), <code>make_droid_joint_state_group</code> (<code>[q(7), gripper]</code>) and <code>make_image_groups</code>. Camera images, resizing and
+<code>eden/extensions/policies/adapters.py</code> cover the recurring layouts: <code>make_ee_pose_group</code> (<code>[pos, quat_wxyz, openness]</code>), <code>make_droid_joint_state_group</code> (<code>[q(7), gripper]</code>) and <code>make_image_groups</code>. Camera images, resizing and
 channel order go through <code>eden.utils.image</code> (<code>to_uint8_hwc</code>, <code>to_chw_uint8</code>, <code>resize_uint8</code>, <code>resize_with_pad</code>).</p>
 <h2 id="actions">Actions<a class="headerlink" href="#actions" title="Permanent link">&para;</a></h2>
 <p><code>eden/extensions/policies/adapters.py</code> holds the reusable action decoders for manipulation. Each is an
