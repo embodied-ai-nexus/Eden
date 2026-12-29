@@ -12,6 +12,9 @@ graph cannot exist, and Genesis cannot be re-initialised in-process. Scenarios:
 * ``task_replay TASK`` — exercise both default graphs across changing reset masks and scheduled updates.
 * ``masked_reset`` — compare the graphed rigid restore with Genesis on identical state for three mask shapes.
 * ``observation_replay`` — compare history windows with eager previews across partial resets.
+* ``observation_contact_reset`` — a box resting on a plane whose observation reads ``GroupedContactFlags`` before
+  and after forced auto-resets with a pose write through the transient ``env.reset_buf`` mask. Verifies
+  zero recaptures and exact parity with eager contact observations (regression for the ``contrack`` recapture storm).
 * ``python_state`` — a box env whose reward reads a Python counter it advances in ``compute()``. Reports the
   error a validated replay raises.
 * ``host_read`` — a box env whose reward reads a value back with ``.item()``. Reports the capture error.
@@ -395,6 +398,92 @@ def _observation_replay() -> dict:
     return {"replays": replays}
 
 
+def _observation_contact_reset() -> dict:
+    """Contact observation (GroupedContactFlags) across forced bool-mask auto-resets under ObservationPhaseGraph."""
+    import torch
+
+    from eden.constants import EventMode
+    from eden.envs.base import env_class_for_config
+    from eden.managers.event_manager import EVENT_TERM_REGISTRY
+    from eden.managers.terms.observations.contact import GroupedContactFlags
+    from eden.managers.terms.terminations.common import time_out
+    from eden.options import (
+        BoxOptions,
+        CudaGraphOptions,
+        EnvOptions,
+        EventManagerOptions,
+        ObservationGroupOptions,
+        ObservationManagerOptions,
+        PlaneOptions,
+        SceneOptions,
+        TerminationManagerOptions,
+    )
+    from eden.terms import DoneTerm, EventTerm
+    from eden.utils.configs import EdenRLConfig
+
+    @EVENT_TERM_REGISTRY.register()
+    def reset_contact_probe_box(env, envs_idx):
+        # Scene reset uses integer IDs. Keep the bool mask on this write so Genesis
+        # must merge both selections when the observation reads contacts.
+        box = env.entities["box"]
+        pos, _ = box.get_default_root_pose()
+        box.set_pos(pos[envs_idx], envs_idx=envs_idx)
+
+    config = EdenRLConfig(
+        env_options=EnvOptions(
+            num_envs=8,
+            # Read contacts before reset to consume the full-batch physics change.
+            # Otherwise it hides the later partial writes from the collider tracker.
+            record_final_observations=True,
+            cuda_graph_options=CudaGraphOptions(
+                warmup_steps=2,
+                validation_steps=1,
+                max_recaptures_per_window=2,
+                capture_observations=True,
+                fast_masked_reset=False,
+            ),
+        ),
+        event_options=EventManagerOptions(
+            reset_box=EventTerm.configure(func=reset_contact_probe_box, mode=EventMode.RESET),
+        ),
+        termination_options=TerminationManagerOptions(time_out=DoneTerm.configure(func=time_out, time_out=True)),
+        scene_options=SceneOptions(
+            plane=PlaneOptions(),
+            box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05)),
+        ),
+        observation_options=ObservationManagerOptions(
+            policy=ObservationGroupOptions(
+                contact=GroupedContactFlags.configure(
+                    entity_name="box",
+                    object_entity_name="plane",
+                    links_name=[".*"],
+                ),
+            ),
+        ),
+    )
+    env = env_class_for_config(config).from_config(config, show_viewer=False)
+    env.build()
+    env.reset(seed=0)
+    graph = env._obs_graph
+    assert graph is not None
+    action = torch.zeros(env.num_envs, env.action_manager.total_action_dim, device=env.device)
+    with torch.inference_mode():
+        for step in range(10):
+            # Force a partial timeout every step so _reset_idx receives a fresh env.reset_buf bool mask.
+            rows = slice(step % 4, step % 4 + 2)
+            expected_reset = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+            expected_reset[rows] = True
+            env.episode_length_buf[rows] = env.max_episode_length - 1
+            obs, _, _, truncated, _ = env.step(action)
+            torch.testing.assert_close(truncated, expected_reset)
+            torch.testing.assert_close(env.episode_length_buf == 0, expected_reset)
+            if graph._graph is not None:
+                eager = env.observation_manager.compute(update_history=False)
+                torch.testing.assert_close(obs["policy"], eager["policy"], rtol=0, atol=0)
+    assert graph._graph is not None
+    return {"recaptures": len(graph._recaptures), "steps": graph._steps}
+
+
 def _task_replay(task: str) -> int:
     import torch
 
@@ -457,9 +546,14 @@ def main(scenario: str, task: str | None) -> None:
 
     GradedPhaseGraph._capture = counting_capture
 
-    if scenario in ("masked_reset", "observation_replay"):
+    if scenario in ("masked_reset", "observation_replay", "observation_contact_reset"):
         _register_probe_terms()
-        result = _masked_reset() if scenario == "masked_reset" else _observation_replay()
+        if scenario == "masked_reset":
+            result = _masked_reset()
+        elif scenario == "observation_replay":
+            result = _observation_replay()
+        else:
+            result = _observation_contact_reset()
         print("RESULT " + json.dumps(result))
         return
 
@@ -558,7 +652,17 @@ def main(scenario: str, task: str | None) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("scenario", choices=("task", "task_replay", "masked_reset", "observation_replay", *BOX_REWARDS))
+    parser.add_argument(
+        "scenario",
+        choices=(
+            "task",
+            "task_replay",
+            "masked_reset",
+            "observation_replay",
+            "observation_contact_reset",
+            *BOX_REWARDS,
+        ),
+    )
     parser.add_argument("task", nargs="?")
     args = parser.parse_args()
     main(args.scenario, args.task)

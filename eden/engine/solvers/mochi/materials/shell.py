@@ -73,10 +73,20 @@ class Shell(Base["MochiSoftEntity"]):
     bending_beta: PositiveFloat | None = None
     mass_damping: NonNegativeFloat = 0.0
     stiffness_damping: NonNegativeFloat = 0.0
+    membrane_collapse_barrier_scale: NonNegativeFloat = 1e-3
+    """Dimensionless scale of the membrane collapse barrier `k * max(tr(C^-1) - 2, 0)^3` with stiffness
+    `k = 2 * membrane_collapse_barrier_scale * membrane_mu`, guarding against element collapse under strong
+    in-plane compression. Set to 0 to disable. Default is 1e-3."""
+    membrane_strain_stiffening_scale: NonNegativeFloat = 0.0
+    """Dimensionless scale of the tension-only membrane strain stiffening `k * sum_i max(eps_i, 0)^3` with stiffness
+    `k = membrane_strain_stiffening_scale * membrane_mu`. Set to 0 to disable. Default is 0."""
     collider_type: ShellColliderType = "auto"
     collider_radius: PositiveFloat = 1e-2
     self_contact: StrictBool = False
     self_contact_exclusion_ratio: Annotated[ValidFloat, Field(gt=1.0)] = 1.5
+    reorder_for_locality: StrictBool = False
+    """Reorder mesh nodes (Reverse Cuthill-McKee) and triangles (lexicographic) at entity creation for better memory
+    locality in shell assembly and PCG, preserving triangle winding and visual-mesh mapping. Default is False."""
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)

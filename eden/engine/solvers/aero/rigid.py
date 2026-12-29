@@ -9,7 +9,7 @@ from genesis.utils.geom import quat_to_R
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.aero.air import MACGrid
-from eden.engine.solvers.aero.coupling import _project_interface, _raise_out_of_bounds
+from eden.engine.solvers.aero.coupling import ShellMap, _project_interface, _raise_out_of_bounds
 from eden.engine.solvers.aero.options import AeroOptions
 
 # Instance attributes (`Simulator._sensor_manager`, `RigidSolver._options`) are not class members.
@@ -96,6 +96,7 @@ def _project_bodies(
     blocks,
     *,
     shell=None,
+    faces=None,
     check_bounds: bool = False,
     prepared: PreparedBodies | None = None,
 ):
@@ -110,20 +111,20 @@ def _project_bodies(
         return [(r @ p.unsqueeze(-1)).squeeze(-1) for r, p in zip(responses, x.split(counts, dim=1))]
 
     rigid_count = sum(counts)
+    boundary: ShellMap | None = None
     if shell is not None:
-        # The shell contributes diagonal mobility, including zeros at pins.
-        # Append it without constructing a dense vertex-by-vertex matrix.
+        # Append the shell without constructing a dense vertex-by-vertex matrix.
         shell_velocity, inverse_mass = shell
-        shell_normals = normals[:, rigid_count:]
-        shell_speed = (shell_velocity * shell_normals).sum(-1)
+        boundary = ShellMap(normals[:, rigid_count:], inverse_mass, faces)
+        shell_speed = boundary.speed(shell_velocity)
         normal_speed = torch.cat((normal_speed, shell_speed), dim=1)
-        diagonal = torch.cat((diagonal, inverse_mass), dim=1)
+        diagonal = torch.cat((diagonal, boundary.diagonal), dim=1)
 
     def mobility(p):
         rigid = speed(delta(p[:, :rigid_count]))
-        if shell is None:
+        if boundary is None:
             return rigid
-        return torch.cat((rigid, inverse_mass * p[:, rigid_count:]), dim=1)
+        return torch.cat((rigid, boundary.mobility(p[:, rigid_count:])), dim=1)
 
     updated, x, sampled, in_bounds = _project_interface(
         grid, air, points, normals, normal_speed, diagonal, mobility, check_bounds=check_bounds
@@ -131,14 +132,16 @@ def _project_bodies(
     projected = [v + change for v, change in zip(velocities, delta(x[:, :rigid_count]))]
     corrected = speed(projected)
     impulse = normals * x.unsqueeze(-1)
-    if shell is not None:
-        vertices = shell_velocity + inverse_mass.unsqueeze(-1) * impulse[:, rigid_count:]
+    if shell is not None and boundary is not None:
+        nodal = boundary.impulse(x[:, rigid_count:])
+        impulse = torch.cat((impulse[:, :rigid_count], nodal), dim=1)
+        vertices = shell_velocity + inverse_mass.unsqueeze(-1) * nodal
         projected.append(vertices)
-        corrected = torch.cat((corrected, (vertices * shell_normals).sum(-1)), dim=1)
+        corrected = torch.cat((corrected, boundary.speed(vertices)), dim=1)
     return updated, projected, impulse, sampled - corrected, in_bounds
 
 
-def project_bodies(grid, air, points, normals, blocks, *, shell=None):
+def project_bodies(grid, air, points, normals, blocks, *, shell=None, faces=None):
     """Each (B, M, v) block covers one entity, including all its registered links.
 
     Form M^-1 B^T once per tree. The rigid mobility is block diagonal across
@@ -147,7 +150,7 @@ def project_bodies(grid, air, points, normals, blocks, *, shell=None):
     entry of the projected velocities, after the rigid generalized velocities.
     """
     updated, projected, impulse, slip, _ = _project_bodies(
-        grid, air, points, normals, blocks, shell=shell, check_bounds=True
+        grid, air, points, normals, blocks, shell=shell, faces=faces, check_bounds=True
     )
     return updated, projected, impulse, slip
 
@@ -292,7 +295,7 @@ class SharedRigidAero(RigidBoundaries):
                 "Increase iterations or space samples farther apart."
             )
         self.apply(projected, impulse, slip)
-        self.grid.velocity.copy_(air)
+        self.grid.commit(air)
 
 
 class RigidAero(SharedRigidAero):

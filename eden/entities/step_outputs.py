@@ -434,3 +434,50 @@ class StepOutputStaleness:
             return {**contacts, "valid_mask": valid & ~self.stale_envs()[0]}
         stale = self._select_stale(envs_idx)
         return {**contacts, "valid_mask": valid & ~stale[:, None]}
+
+
+_COLLIDER_TRACKER_ATTRS = (
+    "_detected_tracker",
+    "_detected_contacts_cache",
+    "_is_all_contacts_valid",
+    "_is_all_detected",
+    "_detected_envs_mask",
+)
+
+
+def validate_collider_detected_tracker(collider: Any) -> None:
+    """Verify ``collider`` exposes the private Genesis 1.7 attributes used by :func:`flush_collider_detected_tracker`.
+
+    Called once at env build time (e.g. ``ObservationPhaseGraph.__init__``) so a Genesis refactor
+    fails loudly during setup instead of mid-rollout or on every step.
+    """
+    missing = [name for name in _COLLIDER_TRACKER_ATTRS if not hasattr(collider, name)]
+    if missing:
+        raise RuntimeError(
+            f"eden.entities.step_outputs.validate_collider_detected_tracker: Genesis Collider is missing "
+            f"{missing}. Genesis changed Collider's contact-detection invalidation tracker: update "
+            "flush_collider_detected_tracker to match Collider.get_contacts."
+        )
+
+
+def flush_collider_detected_tracker(collider: Any) -> None:
+    """Pull any pending contact-detection invalidation off ``collider`` outside a CUDA graph.
+
+    In Genesis 1.7+, ``Collider.get_contacts`` lazily pulls ``collider._detected_tracker`` and
+    evaluates ``record.envs`` (which merges the ``envs_idx`` masks passed to recent pose writes,
+    such as ``env.reset_buf`` during auto-reset). If that pull happens inside a CUDA-graph
+    capture (e.g. an observation phase with a contact term like ``GroupedContactFlags``), the
+    graph captures the transient ``env.reset_buf`` tensor and hits a recapture storm on later
+    steps. Mirror ``Collider.get_contacts``'s tracker-pull step eagerly right before capture.
+    """
+    if (record := collider._detected_tracker.pull()) is not None:
+        collider._detected_contacts_cache.clear()
+        collider._is_all_contacts_valid = False
+        if record.envs is None:
+            collider._is_all_detected = False
+            collider._detected_envs_mask = None
+        elif collider._is_all_detected:
+            collider._is_all_detected = False
+            collider._detected_envs_mask = ~record.envs
+        elif collider._detected_envs_mask is not None:
+            collider._detected_envs_mask = collider._detected_envs_mask & ~record.envs

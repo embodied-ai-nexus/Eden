@@ -14,6 +14,7 @@ def source_fields(
     dx = options.spacing
     size = options.resolution
     bounded = options.boundaries is not None
+    lagrangian = options.transport in ("particles", "flowmap")
     rate = torch.zeros_like(like[:1])
     drive = torch.zeros_like(rate)
     divergence = like.new_zeros(size)
@@ -52,14 +53,19 @@ def source_fields(
             flow = math.pi * source.radius**2 * source.speed
             volume = flow * weights / (weights.sum() * dx**3)
             divergence += volume if source.kind == "jet" else -volume
-            # Jets inject directed momentum. Suction removes the local
-            # momentum carried by the withdrawn volume.
+            # Conservative flux transport (-div(u u)) already supplies -(div u) u:
+            # -k u for jets and +k u for suction. Lagrangian particle/flowmap
+            # transport advances Du/Dt = 0 without -(div u) u, so jets must relax
+            # toward the jet speed (rate += k) while suction withdraws fluid at
+            # its local velocity without extra drag (rate = 0).
             for i in range(3):
                 padded = torch.cat((volume.narrow(i, 0, 1), volume, volume.narrow(i, -1, 1)), i)
                 k = (padded.narrow(i, 0, size[i] + 1) + padded.narrow(i, 1, size[i] + 1)) / 2
                 region = (slice(None), i, *(slice(n + int(i == j)) for j, n in enumerate(size)))
                 if source.kind == "jet":
+                    if lagrangian:
+                        rate[region] += k
                     drive[region] += k * (source.speed * axis[i])
-                else:
+                elif not lagrangian:
                     rate[region] += k
     return rate, drive, divergence

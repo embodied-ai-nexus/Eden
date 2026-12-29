@@ -51,6 +51,10 @@ class MochiRigid(Base["RigidEntity"], RigidMaterial):
     collider_type: ColliderType = "auto"
     needs_coup: StrictBool = False
     sdf_cell_size: PositiveFloat = 2.5e-3
+    self_contact: StrictBool = True
+    """Whether links of this articulated entity collide with each other by default. Adjacent links, links joined only
+    through fixed joints or shapeless links, loop-closure pairs and MJCF contact exclusions stay disabled by
+    default and can be overridden with `enable_link_contact`. Default is True."""
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)

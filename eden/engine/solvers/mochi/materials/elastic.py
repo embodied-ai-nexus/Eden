@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 from genesis.constants import STRUCTURE
 from genesis.typing import NonNegativeFloat, PositiveFloat, ValidFloat
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from eden.engine.solvers.mochi.materials.base import Base
 
@@ -43,7 +43,7 @@ class Elastic(Base["MochiSoftEntity"]):
     collider_type : str, optional
         Whether other bodies' sample points collide against this body: "sdf" (and "auto") builds a signed distance
         field of the rest shape that is queried through the deformed tetrahedra (contact only registers for points
-        inside the body, the activation threshold is zero), "none" makes the body collide only through its own samples.
+        inside the body, with the threshold capped at zero). "none" uses only the body’s own samples.
         Default is "auto".
     """
 
@@ -57,6 +57,9 @@ class Elastic(Base["MochiSoftEntity"]):
     mass_damping: NonNegativeFloat = 0.0
     stiffness_damping: NonNegativeFloat = 0.0
     collider_type: SoftColliderType = "auto"
+    reorder_for_locality: StrictBool = False
+    """Reorder mesh nodes (Reverse Cuthill-McKee) and elements (lexicographic) at entity creation for better memory
+    locality in FEM assembly and PCG, preserving element orientation and visual-mesh mapping. Default is False."""
 
     # Derived rather than stored: genesis-world materials are frozen, as Genesis' FEM material derives its own
     @property
