@@ -314,6 +314,21 @@ def test_garment_contact_planes_after_refit(runtime, components):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_open_body_rim(runtime):
+    from eden.engine.solvers.nedo.garment.body import GarmentBodyQuery
+
+    # Below a face and its shared diagonal, then beyond an exposed edge and a corner.
+    vertices = torch.tensor([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], dtype=torch.float32, device="cuda")
+    query = GarmentBodyQuery(torch.tensor([[0, 1, 2], [1, 3, 2]], device="cuda"))
+    x = vertices.new_tensor([[0.2, 0.2, -0.001], [0.5, 0.5, -0.001], [1.03, 0.5, -0.001], [1.03, 1.03, -0.001]])
+    planes = query.allocate_planes(len(x), x.device)
+    query.query_into(x, vertices, vertices, planes, cull_radius=0.05)
+    gap = ((x[:, None] - planes.collision_points) * planes.collision_normals).sum(-1)
+    assert (gap[:2] < 0).all() and (gap[2:] > 0).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_body_parity_shared_edge(runtime):
     """Diagonal rays exit the box through a vertex or a shared face diagonal."""
     import trimesh

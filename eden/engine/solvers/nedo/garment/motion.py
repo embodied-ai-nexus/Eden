@@ -10,6 +10,7 @@ import torch
 from genesis.utils.misc import qd_to_torch
 
 from eden.engine.solvers.nedo.checkpoint import load_standalone_checkpoint
+from eden.engine.solvers.nedo.constraints import validated_attachments, validated_stitches
 from eden.engine.solvers.nedo.deformable_body import body_config
 from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig, SolverConfig
 from eden.engine.solvers.nedo.garment.deformable_body import (
@@ -59,8 +60,8 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     checkpoint = load_standalone_checkpoint(options.checkpoint)
     network = LearnedOptimizer(initial_scale=checkpoint.settings["initial_scale"]).to(device).eval()
     network.load_state_dict(checkpoint.state)
-    stitches = tensor(garment.get("stitch_indices", np.empty((0, 3))), torch.long)
-    ratios = tensor(garment.get("stitch_ratio", []))
+    seams, ratios = validated_stitches(garment, len(start_positions))
+    stitches, ratios = tensor(seams, torch.long), tensor(ratios)
     model = ModelBuilder(
         tensor(model_data.particle_q), tensor(model_data.tri_indices, torch.long), stitches=(stitches, ratios)
     ).build(Material(**plan["material"]), PhysicsConfig(**plan["physics"]), filter_rings=cfg.filter_rings)
@@ -79,14 +80,13 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     attachments = None
     stiffness = plan.get("attachment_stiffness", 0.0)
     if len(stitches) or stiffness:
-        ids = tensor(garment["cloth_vertex_ids"] if stiffness else [], torch.long)
-        solver.stitch = StitchEnergy(stitches, ratios, plan.get("stitch_stiffness", 0.0), ids, stiffness)
+        ids = []
         if stiffness:
-            attachments = (
-                tensor(garment["body_vertex_ids"], torch.long),
-                tensor(garment["barycentric"]),
-                tensor(garment["local_offset"]),
-            )
+            ids, links, bary, offset = validated_attachments(garment, len(start), len(control.body_current))
+            attachments = (tensor(links, torch.long), tensor(bary), tensor(offset))
+        solver.stitch = StitchEnergy(
+            stitches, ratios, plan.get("stitch_stiffness", 0.0), tensor(ids, torch.long), stiffness
+        )
     owner = None
     if coupled:
         owner = DeformableBody(

@@ -129,6 +129,34 @@ class ConstraintRows:
     stiffness: qd.f32
 
 
+def _triangle_ids(data, key, limit):
+    ids = np.asarray(data[key])
+    if ids.ndim != 2 or ids.shape[1] != 3 or ids.dtype.kind not in "iu" or (ids < 0).any() or (ids >= limit).any():
+        raise ValueError(f"{key} must hold rows of 3 indices in [0, {limit}), got shape {ids.shape}.")
+    return ids.astype(np.int32, copy=False)
+
+
+def validated_stitches(data, n):
+    if not len(data.get("stitch_indices", ())):
+        return np.empty((0, 3), dtype=np.int32), np.empty(0, dtype=np.float32)
+    seams = _triangle_ids(data, "stitch_indices", n)
+    ratios = np.asarray(data["stitch_ratio"]).reshape(-1)
+    if len(seams) != len(ratios) or not ((ratios >= 0) & (ratios <= 1)).all():
+        raise ValueError("Expected a stitch_ratio in [0, 1] for every stitch_indices row.")
+    return seams, ratios
+
+
+def validated_attachments(data, n, body_count):
+    cloth = np.asarray(data["cloth_vertex_ids"]).reshape(-1)
+    if cloth.dtype.kind not in "iu" or (cloth < 0).any() or (cloth >= n).any():
+        raise ValueError(f"cloth_vertex_ids must be indices in [0, {n}).")
+    links = _triangle_ids(data, "body_vertex_ids", body_count)
+    bary, offset = np.asarray(data["barycentric"]), np.asarray(data["local_offset"])
+    if any(x.shape != (len(cloth), 3) for x in (links, bary, offset)) or not np.isfinite([bary, offset]).all():
+        raise ValueError("Each attachment requires one body triangle, barycentric triple and finite local offset.")
+    return cloth, links, bary, offset
+
+
 class GarmentConstraints:
     """CSR rows for the source garment.npz schema, indexed in the original vertex order."""
 
@@ -137,12 +165,6 @@ class GarmentConstraints:
             x = np.asarray(x, dtype=np.int32 if dtype == qd.i32 else np.float32)
             return _array(dtype, x.shape, x)
 
-        def ids(key, width, limit):
-            a = np.asarray(data[key])
-            if a.ndim != 2 or a.shape[1] != width or a.dtype.kind not in "iu" or (a < 0).any() or (a >= limit).any():
-                raise ValueError(f"{key} must hold rows of {width} indices in [0, {limit}), got shape {a.shape}.")
-            return a.astype(np.int32)
-
         def csr(row):
             # Skip empty rows without changing the per-vertex summation order.
             vertices, counts = np.unique(row, return_counts=True)
@@ -150,11 +172,8 @@ class GarmentConstraints:
             return tensor(vertices, qd.i32), tensor(ptr, qd.i32), np.argsort(row, kind="stable")
 
         self.seam = self.attachment = None
-        if len(data.get("stitch_indices", ())):
-            self.seams = ids("stitch_indices", 3, n)
-            self.ratios = np.asarray(data["stitch_ratio"]).reshape(-1)
-            if len(self.seams) != len(self.ratios) or not ((self.ratios >= 0) & (self.ratios <= 1)).all():
-                raise ValueError("Expected a stitch_ratio in [0, 1] for every stitch_indices row.")
+        self.seams, self.ratios = validated_stitches(data, n)
+        if len(self.seams):
             vertices, ptr, order = csr(self.seams.ravel())
             self.seam = (
                 vertices,
@@ -165,16 +184,8 @@ class GarmentConstraints:
                 float(plan["stitch_stiffness"]),
             )
         if plan.get("attachment_stiffness", 0):
-            cloth = np.asarray(data["cloth_vertex_ids"]).reshape(-1)
-            if cloth.dtype.kind not in "iu" or (cloth < 0).any() or (cloth >= n).any():
-                raise ValueError(f"cloth_vertex_ids must be indices in [0, {n}).")
+            cloth, links, bary, offset = validated_attachments(data, n, body_count)
             vertices, ptr, order = csr(cloth)
-            links = ids("body_vertex_ids", 3, body_count)
-            bary, offset = data["barycentric"], data["local_offset"]
-            if any(x.shape != (len(cloth), 3) for x in (links, bary, offset)) or not np.isfinite([bary, offset]).all():
-                raise ValueError(
-                    "Each attachment requires one body triangle, barycentric triple and finite local offset."
-                )
             self.attachment = (
                 vertices,
                 ptr,

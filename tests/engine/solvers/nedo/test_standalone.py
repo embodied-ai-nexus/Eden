@@ -23,7 +23,7 @@ from eden.engine.solvers.nedo import (
 )
 from eden.engine.solvers.nedo.checkpoint import expected_state_shapes, load_standalone_checkpoint
 from eden.engine.solvers.nedo.collision.animated import AnimatedContact
-from eden.engine.solvers.nedo.constraints import GarmentConstraints
+from eden.engine.solvers.nedo.constraints import GarmentConstraints, validated_attachments, validated_stitches
 from eden.engine.solvers.nedo.model import build_model
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
 from eden.engine.solvers.nedo.solver import NedoErrorCode
@@ -101,6 +101,15 @@ def test_seam_balance_and_attachment_frame():
         "barycentric": np.array([[0.25, 0.25, 0.5]]),
         "local_offset": np.array([[0.2, 0.1, 0.3]]),
     }
+    _, ratios = validated_stitches(data | {"stitch_ratio": [[0.25]]}, 4)
+    np.testing.assert_array_equal(ratios, data["stitch_ratio"])
+    with pytest.raises(ValueError, match="stitch_ratio"):
+        validated_stitches(data | {"stitch_ratio": [[1.1]]}, 4)
+    with pytest.raises(ValueError, match="body_vertex_ids"):
+        validated_attachments(data | {"body_vertex_ids": [[0, 1, -1]]}, 4, 3)
+    with pytest.raises(ValueError, match="triangle"):
+        validated_attachments(data | {"local_offset": [[0, 0]]}, 4, 3)
+
     constraints = GarmentConstraints(data, 4, 3, {"stitch_stiffness": 2.0, "attachment_stiffness": 1.0})
     pos = vectors(np.array([[1, 0, 0], [0, 0, 0], [0, 2, 0], [0, 0, 0]])[:, None])
     body = vectors(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])[:, None])

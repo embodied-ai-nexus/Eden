@@ -154,6 +154,7 @@ def body_query_planes(
     lo: V,
     hi: V,
     comp_closed: IntArray,
+    boundary: Int2D,
     body_accum: F,
     prev_faces: Int2D,
     cache_pos: V2D,
@@ -272,8 +273,16 @@ def body_query_planes(
                         if length > 1.0e-7:
                             sign = cached_sign
                             if not is_closed:
-                                # A ray may escape through a cutout. Use the local face winding instead.
-                                sign = -1.0 if rel.dot((pb - pa).cross(pc - pa)) < 0.0 else 1.0
+                                # The back side of a face ends at its exposed rim. There the
+                                # distance is unsigned, so cloth outside a cutout is not pulled in.
+                                rim = False
+                                for j in qd.static(range(3)):
+                                    if best_bary[j] == 0.0 and boundary[winner, j] != 0:
+                                        rim = True
+                                    if best_bary[j] == 1.0 and boundary[winner, j + 3] != 0:
+                                        rim = True
+                                if not rim and rel.dot((pb - pa).cross(pc - pa)) < 0.0:
+                                    sign = -1.0
                             elif sign_valid == 0:
                                 sign = _parity_sign(pt, root, nodes, faces, nxt, lo, hi)
                             normals[idx, comp] = sign * (rel / length)
@@ -285,13 +294,11 @@ def body_query_planes(
                             cache_val[idx, comp] = 0.0
 
 
-def _is_closed(faces: np.ndarray) -> bool:
-    if len(faces) == 0:
-        return False
-    edges = np.concatenate((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]), axis=0)
-    edges = np.sort(edges, axis=1)
-    _, counts = np.unique(edges, axis=0, return_counts=True)
-    return bool((counts == 2).all())
+def _edge_counts(faces):
+    # Column j is the edge opposite vertex j, where barycentric weight j vanishes.
+    edges = faces[:, [[1, 2], [2, 0], [0, 1]]].reshape(-1, 2)
+    _, inverse, counts = np.unique(np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True)
+    return counts[inverse].reshape(-1, 3)
 
 
 class GarmentBodyQuery:
@@ -305,7 +312,8 @@ class GarmentBodyQuery:
         # Match the forest's sorted component order and omit unused body vertices.
         vertices = np.unique(self._faces_np)
         components, ids = np.unique(labels[vertices], return_inverse=True)
-        closed = [_is_closed(self._faces_np[labels[self._faces_np[:, 0]] == c]) for c in components]
+        counts = _edge_counts(self._faces_np)
+        closed = [bool((counts[labels[self._faces_np[:, 0]] == c] == 2).all()) for c in components]
         self.n_comps = len(components)
         self.all_closed = all(closed)
         self.comp_closed = torch.as_tensor(closed, dtype=torch.int32, device=self._device)
@@ -323,6 +331,12 @@ class GarmentBodyQuery:
         dev = self._device
         verts_np = vertices.detach().cpu().numpy().astype(np.float32)
         nodes, roots, ordered_faces, levels = _forest(verts_np, self._faces_np)
+        boundary = np.empty((0, 6), dtype=np.int32)
+        if not self.all_closed:
+            exposed = _edge_counts(ordered_faces) == 1
+            endpoints = ordered_faces[:, [[1, 2], [2, 0], [0, 1]]][exposed]
+            boundary = np.column_stack((exposed, np.isin(ordered_faces, endpoints)))
+        self.boundary = torch.as_tensor(boundary, dtype=torch.int32, device=dev)
         self.levels = _RefitLevels(levels)
         self.order = torch.as_tensor(np.concatenate(levels), dtype=torch.int32, device=dev)
         self.nodes = torch.as_tensor(np.asarray(nodes, dtype=np.int32), device=dev)
@@ -409,6 +423,7 @@ class GarmentBodyQuery:
                 self.lo,
                 self.hi,
                 self.comp_closed,
+                self.boundary,
                 self.body_accum,
                 pf,
                 self._cache_pos,
