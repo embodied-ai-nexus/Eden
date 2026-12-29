@@ -529,7 +529,7 @@ those references. Without a cache directory only memory caching is used.
 - `batch_mode="mixed"` on `SurfacePipeline` lets v4 batch clips with
   different human shapes, meshes and prop names. Keep the same joint order,
   frame rate and ordered fixed/moving roles. Tables use a lower field
-  resolution, so table slots are grouped separately. See Phase 5 below.
+  resolution, so table slots are grouped separately. See Phases 5 and 6 below.
 - V4 uses CUDA graph replay for repeated float32 solver updates on CUDA.
   The full-rate path captures steps inside the solve. Phase 3 also reuses
   captured steps across compatible calls.
@@ -655,10 +655,44 @@ panels or include other shapes.
 
 On CUDA float32 the knot solver gathers the two capsule Jacobians directly
 into the normal projection and reuses the head Jacobian across face guards.
-The optional second repair pass now blends 32% of the temporal smoothing
-residual into the proposed joint correction. All previous acceptance checks
-still apply. `checked_depth_m` measures sampled link points, so verify the
+Phase 5 blended 32% of the smoothing residual into the second repair
+proposal. Phase 6 changes that fraction and keeps the acceptance checks.
+`checked_depth_m` measures sampled link points, so verify the
 visual meshes before using a trajectory for playback or simulation.
+
+### V4 phase 6
+
+The same mixed call uses these refinements automatically. They operate
+on geometry and source contact strength without action labels.
+
+- During dense polish, the lower-face graph compares the demonstrated
+  material points with the robot patch along the head's forward axis.
+  Extra weight starts at 6 mm of excess forward separation and saturates
+  at 27 mm. It fades with contact confidence. Lateral error alone cannot
+  trigger the extra pull. The head guards still constrain penetration.
+- For a free object with positive `contact_stability`, each link with a
+  demonstrated grasp can close a small gap along the nearest surface
+  normal. The correction is capped at 7 mm per linearization and tapers
+  to zero 22 mm beyond the clearance margin. A violation over 6 mm past
+  the margin adds up to 16 mm of outward correction.
+- During the final iterations, demonstrated contacts hold their fitted
+  object-frame locations more firmly. The extra hold fades as the worst
+  carrier penetration on that prop rises from 2 to 5 mm. Turning off
+  `contact_stability` disables this hold and the new grasp normal terms.
+- Stabilized motions use a stronger acceleration penalty in dense polish.
+  The optional second repair blends in 55% of the temporal smoothing
+  residual before testing the trial trajectory. The existing step and
+  jerk checks compare the trial to the first pass on that same clip.
+
+Mixed lists of at least twelve jobs use up to four host threads to compute
+template and mesh keys. The scheduler collects the keys in submission order
+before sorting each group by length. On CUDA float32, the solver reduces
+floor and support-plane distances directly from the link-local samples.
+Links fully outside a distance grid skip interpolation.
+
+For evaluation, distinguish a positive gap from intersection by reporting
+signed distances on the visual meshes alongside contact recall. The lower
+face is a virtual patch and can be offset from the physical faceplate.
 
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.

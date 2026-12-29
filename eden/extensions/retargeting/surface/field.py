@@ -32,7 +32,7 @@ class ObjectField:
         for array, dtype in ((mesh.vertices, "<f8"), (mesh.faces, "<i8")):
             data = np.ascontiguousarray(array, dtype=dtype)
             key.update(str(data.shape).encode())
-            key.update(data.tobytes())
+            key.update(data)
         return key.hexdigest()
 
     @classmethod

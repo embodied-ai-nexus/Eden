@@ -28,6 +28,12 @@ class InteractionGraph:
     style: np.ndarray
 
 
+def face_gain(residual, forward, strength):
+    """Boost the lower-face graph row only for a positive forward gap."""
+    gap = -(residual * forward).sum(-1, keepdim=True)
+    return 1 + 20 * ((gap - 0.006) / 0.021).clamp(0, 1) * strength.pow(3)
+
+
 def atlas(mapping, h):
     """Return fixed material samples in aligned rest frames. +x forward and +z up."""
     names = mapping.link_names

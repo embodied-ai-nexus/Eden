@@ -226,6 +226,16 @@ def test_template_transfer_and_padded_batch():
     a = InteractionObject("a", box, obj[0, :2].cpu().numpy(), fixed=False)
     b = InteractionObject("b", other, fixed[0].cpu().numpy(), fixed=False)
     jobs = [(small, [a]), (demo, [b])]
+
+    # Mixed workloads fingerprint large immutable host arrays concurrently.
+    # Compare submission indices, calibration keys and object signatures with
+    # the serial iterator, and ensure a worker error retains the clip index.
+    def signatures(items):
+        return [[(i, key, sig) for i, _, _, key, sig in group] for group in pipe._schedule(items, "mixed", 6)]
+
+    assert signatures(jobs * 8) == signatures(iter(jobs * 8))
+    with pytest.raises(ValueError, match="Clip 12"):
+        signatures(jobs * 6 + [(demo, [a])])
     # Two frames use the full-rate solve and must never borrow the
     # longer clip's knot schedule.
     assert len(list(pipe._schedule(jobs, "mixed", 2))) == 2
@@ -911,3 +921,116 @@ def test_sparse_repair_blocks(device):
         assert all(len(rows) == (128 if device == "cuda" else count) for rows, n in blocks)
         assert all((rows[n:] == indices[-1]).all() for rows, n in blocks)
         torch.testing.assert_close(torch.cat([rows[:n] for rows, n in blocks]), indices)
+
+
+def test_face_gain_preserves_contact_side_and_releases():
+    from eden.extensions.retargeting.surface.graph import face_gain
+
+    # The head faces world +y. Lateral error, penetration, weak approach
+    # and complete release must not get the full correction.
+    forward = torch.tensor([0.0, 1.0, 0.0]).expand(7, 3)
+    residual = torch.tensor(
+        [[0, -0.05, 0], [0, 0.05, 0], [0.1, 0, 0], [0, -0.004, 0], [0, -0.05, 0], [0, -0.05, 0], [0, -0.015, 0]]
+    )
+    strength = torch.tensor([1, 1, 1, 1, 0, 0.5, 1.0])[:, None]
+    gain = face_gain(residual, forward, strength)
+    assert gain.shape == (7, 1)
+    torch.testing.assert_close(gain[1:5], torch.ones(4, 1))
+    assert 1 < gain[5] < gain[6] < gain[0]
+    assert gain[0] == face_gain(10 * residual, forward, strength)[0]
+
+
+def test_link_confidence_resets_per_frame_and_clip():
+    from eden.extensions.retargeting.surface.constraints import link_confidence
+    from eden.extensions.retargeting.surface.solver import Anchors
+
+    samples = torch.tensor([0, 1, 4])
+    weight = torch.tensor([[[2.0, 8.0, 3.0], [0.0, 0.0, 2.0]], [[0.0, 0.0, 0.0], [1.0, 4.0, 0.0]]])
+    anchors = Anchors(samples, torch.zeros(2, 2, 3, 3), weight)
+    got = link_confidence(anchors, 2, 4)
+    expected = torch.tensor([[8.0, 0.0, 3.0, 0.0], [0.0, 0.0, 2.0, 0.0], [0.0, 0.0, 0.0, 0.0], [4.0, 0.0, 0.0, 0.0]])
+    torch.testing.assert_close(got, expected)
+    empty = Anchors(samples[:0], anchors.target[:, :, :0], weight[:, :, :0])
+    assert not link_confidence(empty, 2, 4).any()
+
+
+def test_contact_rows_respect_release_and_priority():
+    from eden.extensions.retargeting.surface.constraints import contact_rows
+
+    # First row carries a demonstrated contact, the second row is inactive.
+    amount = torch.tensor([-torch.inf, -0.032, -0.019, -0.007, -0.003, -0.0002, 0.0, 0.001, 0.014, 0.08]).expand(2, -1)
+    before = amount.clone()
+    confidence = torch.tensor([[8.0], [0.0]]).expand_as(amount)
+    residual, weight = contact_rows(amount, confidence)
+    torch.testing.assert_close(amount, before)
+    force = residual * weight
+    assert torch.isfinite(force).all()
+    assert not force[:, :2].any()
+    assert not force[1, :7].any()
+    assert force[0, 3] < force[0, 2] < 0
+    assert force[0, 4] < 0
+    assert weight[0, 4] < weight[0, 7]
+    torch.testing.assert_close(force[0, 6:], force[1, 6:])
+    assert residual[0, 7] == amount[0, 7]
+    assert residual[0, 8] > amount[0, 8]
+    assert residual[0, 9] - amount[0, 9] < 0.02
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_guard_block_outside_grid():
+    from eden.extensions.retargeting.surface._cuda import deepest
+    from eden.extensions.retargeting.surface.field import ObjectField
+
+    grid = torch.zeros(4, 4, 4, 4, device="cuda")
+    grid[0].fill_(0.003)
+    grid[1].fill_(1.0)
+    other = grid.clone()
+    other[1].zero_()
+    other[2].fill_(1.0)
+    fields = ObjectField(torch.stack([grid, other]), torch.zeros(2, 3, device="cuda"), torch.ones(2, 3, device="cuda"))
+    points = torch.full((3, 2, 178, 3), 2.0, device="cuda")
+    points[1, 0, 177] = 0.5
+    clips = torch.tensor([1, 0, 1], device="cuda")
+    d, i, n = deepest(points, fields, clips=clips)
+    assert i[1, 0] == 177
+    assert d[1, 0].item() == pytest.approx(-0.003)
+    missing = torch.ones_like(i, dtype=torch.bool)
+    missing[1, 0] = False
+    assert d[missing].isneginf().all()
+    assert not i[missing].any()
+    expected = torch.eye(3, device="cuda")[clips]
+    torch.testing.assert_close(n, expected[:, None].expand_as(n))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_plane_support():
+    from eden.extensions.retargeting.surface._cuda import support
+
+    gen = torch.Generator(device="cuda").manual_seed(155)
+    guards = torch.randn(11, 178, 3, generator=gen, device="cuda")
+    # Noncontiguous views match rows extracted from FK rotations.
+    direction = torch.randn(9, 11, 3, 3, generator=gen, device="cuda")[:, :, 2, :]
+    z = direction[:, :, 2]
+    guards[0] = guards[0, 0].clone()
+    score = (guards @ direction.unsqueeze(-1)).squeeze(-1)
+    for (d, i), ref in [
+        (support(guards, direction), score),
+        (support(guards, direction, z, -0.2), score + z[..., None] + 0.2),
+    ]:
+        expected, idx = ref.min(-1)
+        torch.testing.assert_close(d, expected, atol=2e-6, rtol=1e-5)
+        torch.testing.assert_close(i, idx)
+        assert not i[:, 0].any()
+
+
+def test_grip_retention_yields_to_penetration():
+    from eden.extensions.retargeting.surface.constraints import grip_retention
+
+    # Rows represent different frames, with one extra head guard column.
+    depth = torch.tensor([[-torch.inf, -0.001], [0.0035, 0.0], [0.005, 0.0], [0.008, 0.0]])
+    confidence = torch.tensor([[0.0, 8.0, 10.0]]).expand(len(depth), -1)
+    w = grip_retention(depth, confidence)
+    assert w.shape == (4, 2, 1)
+    torch.testing.assert_close(w[:, 0], w[:1, 0].expand(4, 1))
+    assert w[0, 1] > w[1, 1] > w[2, 1] == w[3, 1] == w[0, 0]
+    assert torch.isfinite(w).all()

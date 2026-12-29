@@ -250,6 +250,7 @@ class SurfaceRetargeter:
         clearance=0.0,
         graph=None,
         extended=False,
+        grip=None,
     ):
         # One deepest sampled violation per link, recomputed at each iteration.
         c, R, jv, jw = geometry
@@ -270,12 +271,18 @@ class SurfaceRetargeter:
             d = guards @ R.mT
             x = c.unsqueeze(-2) + d
         if pose is None:
-            if fused:
-                support = (guards @ R[..., 2, :, None]).squeeze(-1)
-                depth = floor - (support + c[..., 2, None])
+            if project:
+                from eden.extensions.retargeting.surface._cuda import support as plane_support
+
+                distance, which = plane_support(guards, R[..., 2, :], c[..., 2], floor)
+                amount = -distance
             else:
-                depth = floor - x[..., 2]
-            amount, which = depth.max(-1)
+                if fused:
+                    support = (guards @ R[..., 2, :, None]).squeeze(-1)
+                    depth = floor - (support + c[..., 2, None])
+                else:
+                    depth = floor - x[..., 2]
+                amount, which = depth.max(-1)
             normal = self.rig.eye[2].expand_as(c)
         else:
             Ro = quat_to_R(pose[:, 3:])
@@ -306,7 +313,11 @@ class SurfaceRetargeter:
             # unit. Reject long extrapolations on large or concave surfaces.
             distance, axis = field.query((c - pose[:, None, :3]) @ Ro)
             plane = axis @ Ro.mT
-            if fused:
+            if project:
+                from eden.extensions.retargeting.surface._cuda import support as plane_support
+
+                support, index = plane_support(guards, mv(R.mT, plane))
+            elif fused:
                 direction = R.mT @ plane.unsqueeze(-1)
                 support, index = (guards @ direction).squeeze(-1).min(-1)
             else:
@@ -354,7 +365,13 @@ class SurfaceRetargeter:
             extra.add_(0.0018).masked_fill_(~graph.enabled, -torch.inf)
         # Keep normal damping for another 0.5 mm after separation. Switching it
         # off immediately let strong anchors repeatedly pull the link back inside.
-        _accumulate(H, g, J, -amount.clamp_min(0), (amount > -0.0005).to(c) * 150)
+        if grip is not None:
+            from eden.extensions.retargeting.surface.constraints import contact_rows
+
+            residual, weight = contact_rows(amount, grip)
+        else:
+            residual, weight = amount.clamp_min(0), (amount > -0.0005).to(c) * 150
+        _accumulate(H, g, J, -residual, weight)
         return depth[:, : len(self.links)]
 
     def _hold(self, H, g, geom, pose, start, track, weight):
@@ -368,7 +385,7 @@ class SurfaceRetargeter:
         w = confidence[..., None].expand_as(c) * weight
         _accumulate(H, g, J.flatten(1, 2), (c - r - pose[:, None, :3]).flatten(1), w.flatten(1))
 
-    def _graph(self, H, g, geometry, pose, start, graph, scale):
+    def _graph(self, H, g, geometry, pose, start, graph, scale, *, close_face=False):
         """Direct and row-normalized Laplacian errors for each object-centered star."""
         c, R, jv, jw = geometry
         i = graph.patches
@@ -388,6 +405,13 @@ class SurfaceRetargeter:
         strength = graph.strength.flatten(0, 1)[..., None]
         weight = torch.cat((graph.direct.flatten(0, 1) * strength * 48.0, strength * 24.0), 2)
         weight = weight * scale / (1 + residual.square().sum(-1) / 0.08**2).sqrt()
+        if close_face:
+            from eden.extensions.retargeting.surface.graph import face_gain
+
+            # Only strengthen the lower-face star when its demonstrated
+            # material points have drifted forward of their target patch.
+            front = R[:, graph.guards[0], :, 0]
+            weight[:, 0] *= face_gain(avg[:, 0, 0], front, strength[:, 0])
         _accumulate(H, g, J.flatten(1, 3), residual.flatten(1), weight[..., None].expand_as(residual).flatten(1))
 
     @torch.no_grad()
@@ -573,15 +597,11 @@ class SurfaceRetargeter:
         if _polish_only:
             iterations = 0
         stabilize = contact_stability > 0 and bool(free) and T > 1
+        polish_scale = 0.425 if constraints is not None else 0.22 if stabilize else 0.04
+        if _polish_only:
+            polish_scale = 1.1 if stabilize else 0.74
         gentle = (
-            TemporalFilter(
-                valid,
-                rig.dtype,
-                fps,
-                acceleration
-                * (0.74 if _polish_only else 0.425 if constraints is not None else 0.22 if stabilize else 0.04),
-                boost=boost,
-            )
+            TemporalFilter(valid, rig.dtype, fps, acceleration * polish_scale, boost=boost)
             if acceleration and polish
             else None
         )
@@ -749,11 +769,12 @@ def _updates(
     _defer_repair,
     _polish_only,
 ):
-    from eden.extensions.retargeting.surface.constraints import normalize
+    from eden.extensions.retargeting.surface.constraints import grip_retention, link_confidence, normalize
 
     rig = solver.rig
     contact_budget = constraints[0] if constraints else None
     locks = {}
+    grips = {}
 
     def advance(iteration):
         nonlocal temporal, failed, overflow
@@ -792,8 +813,11 @@ def _updates(
                 solver._interaction(H, g, geom, obj.anchors, pose, k)
             graph = graphs.get(name) if graphs else None
             if graph is not None:
-                solver._graph(H, g, geom, pose, k, graph, 0.04 if polishing else 0.5)
+                solver._graph(H, g, geom, pose, k, graph, 0.04 if polishing else 0.5, close_face=_polish_only)
             if obj.half_extents is not None or obj.field is not None:
+                if _polish_only and stabilize and k is not None and name not in grips:
+                    rows = len(solver.links) + (len(graph.guards[1]) if graph is not None else 0)
+                    grips[name] = link_confidence(obj.anchors, solver.k, rows)
                 depth = solver._collision(
                     H,
                     g,
@@ -805,6 +829,7 @@ def _updates(
                     clearance=clearance,
                     graph=graph,
                     extended=_polish_only or _defer_repair,
+                    grip=grips.get(name),
                 )
                 if stabilize and k is not None and polishing and obj.anchors.sample.numel():
                     if name not in locks:
@@ -820,7 +845,10 @@ def _updates(
                         if constraints is not None:
                             w = normalize(w, contact_budget) * (1.0 if steady_grip else 1.45)
                         locks[name] = y.flatten(0, 1), w.flatten(0, 1)
-                    solver._hold(H, g, geom, pose, k, locks[name], contact_stability * (0.1 if settling else 1.0))
+                    hold = 1.0
+                    if settling:
+                        hold = grip_retention(depth, grips[name]) if _polish_only else 0.1
+                    solver._hold(H, g, geom, pose, k, locks[name], contact_stability * hold)
             if k is not None:
                 demo = obj.poses.flatten(0, 1)
                 error = torch.cat((pose[:, :3] - demo[:, :3], quat_box_minus(pose[:, 3:], demo[:, 3:])), 1)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields
 
 import numpy as np
@@ -19,7 +20,7 @@ def _template_key(human):
     for k in ("joint_names", "faces", "rest_vertices", "rest_joint_pos", "rest_joint_rot", "skin_weights"):
         data = np.ascontiguousarray(getattr(human, k))
         key.update(repr((data.shape, data.dtype.str)).encode())
-        key.update(data.tobytes())
+        key.update(data)
     return key.digest()
 
 
@@ -104,7 +105,9 @@ class SurfacePipeline:
     @staticmethod
     def _schedule(items, mode, batch_size):
         groups = {}
-        for i, (h, objects) in enumerate(items):
+
+        def describe(item):
+            i, (h, objects) = item
             objects = tuple(objects)
             if not h.num_frames or len({obj.name for obj in objects}) != len(objects):
                 raise ValueError(f"Clip {i} needs frames and distinct object names.")
@@ -116,6 +119,16 @@ class SurfacePipeline:
                     raise ValueError(f"Clip {i} object {obj.name!r} needs {h.num_frames} xyz+wxyz frames.")
                 signature.append((obj.name, obj.fixed, ObjectField.mesh_key(obj.mesh)))
             template = _template_key(h)
+            return i, h, objects, template, signature
+
+        # Hash independent host buffers in parallel. Keep cache updates and
+        # calibration in submission order on the caller's CUDA stream.
+        if mode == "mixed" and hasattr(items, "__len__") and len(items) >= 12:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                records = list(pool.map(describe, enumerate(items)))
+        else:
+            records = map(describe, enumerate(items))
+        for i, h, objects, template, signature in records:
             if mode == "mixed":
                 # Same kinematic layout and grid dimensions, different material
                 # correspondences, object names, geometry and world trajectories.

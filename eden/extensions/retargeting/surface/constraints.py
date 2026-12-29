@@ -32,6 +32,40 @@ def normalize(confidence, budget, *, initial=False):
     return w * (cap / total.clamp_min(cap))
 
 
+def link_confidence(anchors, samples, links):
+    """Strongest demonstrated material contact per frame and carrier."""
+    weight = anchors.weight.flatten(0, 1)
+    idx = anchors.sample // samples
+    return weight.new_zeros(len(weight), links).scatter_reduce_(1, idx.expand(len(weight), -1), weight, "amax")
+
+
+def grip_retention(depth, confidence):
+    """Keep the fitted object-frame grip when clearance permits.
+
+    A free prop couples all contacts in a frame. Release the additional
+    stiffness across the whole grasp when any carrier is deeply trapped.
+    Head guard rows are collision-only and have no grip target.
+    """
+    peak = depth.amax(1, keepdim=True)
+    safe = ((0.005 - peak) / 0.003).clamp(0, 1)
+    demonstrated = (confidence[:, : depth.shape[1]] / 8).clamp(0, 1)
+    return (0.12 + 0.40 * safe * demonstrated)[..., None]
+
+
+def contact_rows(amount, confidence):
+    """Return normal displacement and weight for dense free-prop refinement.
+
+    Positive amounts violate the clearance margin. Only a demonstrated link
+    may close a gap. Taper the pull to zero for a release or a distant surface.
+    """
+    pull = (confidence / 8).clamp(0, 1) * ((amount + 0.022) / 0.0121).clamp(0, 1)
+    # Never extrapolate an unbounded distance outside the sampled grid.
+    residual = amount.clamp_min(-0.007) + (amount - 0.006).clamp(0, 0.016)
+    weight = torch.where(amount < -0.0005, 18.0 * pull, 150.0)
+    residual = torch.where(confidence > 0, residual, residual.clamp_min(0))
+    return residual, weight
+
+
 def deepest(local, field, *, clips=None):
     if local.is_cuda and local.dtype == torch.float32:
         from eden.extensions.retargeting.surface._cuda import deepest as fused
@@ -108,10 +142,7 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
     held = []
     for o in objects.values():
         if not o.fixed and o.field is not None:
-            active = q.new_zeros(len(q), len(links))
-            idx = o.anchors.sample // solver.k
-            active.scatter_reduce_(1, idx.expand(len(q), -1), o.anchors.weight.flatten(0, 1), "amax")
-            held.append(active > 0)
+            held.append(link_confidence(o.anchors, solver.k, len(links)) > 0)
     protected = []
 
     def measure(config, rows, subset=None):
@@ -191,7 +222,7 @@ def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.0
                 # well as the new displacement. Test the resulting motion and
                 # the nonlinear contact distances before accepting this step.
                 joints = q[:, rig.offset :]
-                change = change + 0.32 * (temporal.apply(joints).flatten(0, 1) - joints)
+                change = change + 0.55 * (temporal.apply(joints).flatten(0, 1) - joints)
         baseline = q
         pending = depth.amax(-1) > (tolerance if sparse and not extra else 0.004)
         for scale in (1.0, 0.5 if sparse else 0.4):

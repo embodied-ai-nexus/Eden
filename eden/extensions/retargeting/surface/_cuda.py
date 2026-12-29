@@ -31,6 +31,41 @@ def _dot3(matrix, x, y, z, stride: tl.constexpr):
 
 
 @triton.jit
+def _support(G, A, Z, FLOOR, D, I, LINKS: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    i = tl.arange(0, BLOCK)
+    p = G + ((row % LINKS) * K + i) * 3
+    dot = tl.load(p, i < K, 0.0) * tl.load(A + 3 * row)
+    dot += tl.load(p + 1, i < K, 0.0) * tl.load(A + 3 * row + 1)
+    dot += tl.load(p + 2, i < K, 0.0) * tl.load(A + 3 * row + 2)
+    if Z is not None:
+        dot = (dot + tl.load(Z + row)) - FLOOR
+    val, idx = tl.min(tl.where(i < K, dot, float("inf")), axis=0, return_indices=True)
+    tl.store(D + row, val)
+    tl.store(I + row, idx)
+
+
+def support(guards, direction, z=None, floor=0.0):
+    """Minimize each link's signed plane distance without tiling guards over time."""
+    links, k = guards.shape[:2]
+    value = direction.new_empty(direction.shape[:2])
+    which = torch.empty_like(value, dtype=torch.long)
+    with torch.cuda.device(direction.device):
+        _support[(value.numel(),)](
+            guards.contiguous(),
+            direction.contiguous(),
+            None if z is None else z.contiguous(),
+            floor,
+            value,
+            which,
+            links,
+            k,
+            triton.next_power_of_2(k),
+        )
+    return value, which
+
+
+@triton.jit
 def _deepest(
     P,
     G,
@@ -86,6 +121,15 @@ def _deepest(
     v = (b - tl.load(LO + 1)) / (tl.load(HI + 1) - tl.load(LO + 1))
     w = (c - tl.load(LO + 2)) / (tl.load(HI + 2) - tl.load(LO + 2))
     valid = (i < K) & (u >= 0.0) & (u <= 1.0) & (v >= 0.0) & (v <= 1.0) & (w >= 0.0) & (w <= 1.0)
+    # For distant links every guard is outside the field. Keep the
+    # all-miss tie at index zero and the same border gradient without
+    # interpolating hundreds of masked samples.
+    if tl.max(valid.to(tl.int32), axis=0) == 0:
+        tl.store(D + row, -float("inf"))
+        tl.store(I + row, 0)
+        for channel in tl.static_range(3):
+            tl.store(N + row * 3 + channel, tl.load(G + (channel + 1) * X * Y * Z))
+        return
     x = tl.minimum(tl.maximum(tl.where(valid, u, 0.0) * (X - 1), 0.0), X - 1.0001)
     y = tl.minimum(tl.maximum(tl.where(valid, v, 0.0) * (Y - 1), 0.0), Y - 1.0001)
     z = tl.minimum(tl.maximum(tl.where(valid, w, 0.0) * (Z - 1), 0.0), Z - 1.0001)
