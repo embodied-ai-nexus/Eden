@@ -105,7 +105,7 @@ Every option group is a field whose name ends in `_options`, except `language_in
 | `sensors_options` | `SensorsOptions` | sensors, by name | [Sensors and rendering](sensors-and-rendering.md) |
 | `metric_options` | `MetricManagerOptions` | `MetricManager` (shared computations, success) | [Metrics and recorders](metrics-and-recorders.md) |
 | `recorder_options` | `RecorderManagerOptions` | `RecorderManager` (episode recording) | [Metrics and recorders](metrics-and-recorders.md) |
-| `renderer_options` | Genesis `RendererOptions` | the Genesis scene's renderer | [Sensors and rendering](sensors-and-rendering.md) |
+| `renderer_options` | `LuxRendererOptions` | the Lux renderer (look, lights, samples) | [Sensors and rendering](sensors-and-rendering.md) |
 | `language_instructions` | `list[str]` | not the environment: carried on the config for language-conditioned policies | [Remote policies](remote-policies.md) |
 | `reward_options` | `RewardManagerOptions` | `RewardManager` | [Rewards and terminations](rewards-and-terminations.md) |
 | `termination_options` | `TerminationManagerOptions` | `TerminationManager` | [Rewards and terminations](rewards-and-terminations.md) |

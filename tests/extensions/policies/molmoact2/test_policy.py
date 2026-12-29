@@ -33,12 +33,11 @@ def _env(
     scene_entities: dict | None = None,
     **action_kwargs,
 ):
-    """Eden's Droid rig with two tiny rasterizer cameras and MolmoAct2's observation and action terms (or the given
+    """Eden's Droid rig with two tiny cameras and MolmoAct2's observation and action terms (or the given
     ones), stepping every ``sim_dt`` (DROID's 15 Hz by default), plus any ``scene_entities``; cached per
     configuration.
     """
     import eden as en
-    from genesis.options.sensors import RasterizerCameraOptions
 
     from eden.options import EnvOptions
     from eden.options.camera import CameraOptions, CamerasOptions
@@ -63,7 +62,6 @@ def _env(
     if key not in _ENVS:
         camera = CameraOptions(
             cam_resolution=(16, 12),
-            sensor_options=RasterizerCameraOptions(),
             cam_pos=(1.0, 0.0, 1.0),
             cam_lookat=(0.0, 0.0, 0.3),
         )

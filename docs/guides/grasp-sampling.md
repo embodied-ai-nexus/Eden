@@ -122,7 +122,7 @@ Shared options (`GraspSamplerOptions`, `eden/options/extensions/grasp_sampling.p
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `camera_name` | `"camera"` | Camera whose point cloud is read (for `object_cloud="camera"` and the collision filter). It must use the legacy camera backend — no `sensor_options` — which renders point clouds and segmentation. |
+| `camera_name` | `"camera"` | Camera whose point cloud and segmentation are read (for `object_cloud="camera"` and the collision filter). |
 | `object_cloud` | `"camera"` | `"camera"` or `"surface"`; see below. |
 | `surface_points` | `2048` | Points sampled over the surface when `object_cloud="surface"`. |
 | `grasp_threshold` | `0.8` (GraspGenX: `0.7`) | Confidence a grasp needs to be returned. GraspGenX's confidences run lower than GraspGen's. |

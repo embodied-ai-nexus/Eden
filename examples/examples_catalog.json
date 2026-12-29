@@ -1647,9 +1647,7 @@
     ],
     "hardware": "gpu",
     "run": "uv run python examples/recipes/rendering/camera_green_screen.py -v",
-    "optional_deps": [
-      "madrona"
-    ]
+    "optional_deps": []
   },
   {
     "key": "recipes/rendering/follow_entity",

@@ -29,7 +29,6 @@ import eden as en  # must be imported before genesis
 import genesis as gs
 import numpy as np
 import torch
-from genesis.options.renderers import BatchRenderer
 from rsl_rl.runners import OnPolicyRunner
 from tqdm import tqdm
 
@@ -50,18 +49,6 @@ def _log_root(task: str) -> str:
     return f"logs/{task.lower().replace('-', '_')}"
 
 
-def _require_gpu_for_vision_task(config, args) -> None:
-    """A vision task (e.g. ``manipulation_lift_box_rgb``) renders its camera observations through the gs-madrona
-    BatchRenderer, which is CUDA-only — reject --cpu up front rather than crashing minutes
-    later inside scene.build() on a CPU backend.
-    """
-    if args.cpu and isinstance(config.renderer_options, BatchRenderer):
-        raise SystemExit(
-            f"--cpu is unsupported for task '{args.task}': its camera observations render via "
-            "the gs-madrona BatchRenderer (CUDA)."
-        )
-
-
 def main(args: argparse.Namespace):
     # Compute nodes have no network, so online wandb init times out and kills
     # training. Default to offline (syncable later); override via WANDB_MODE.
@@ -74,7 +61,6 @@ def main(args: argparse.Namespace):
     )
 
     config = TASK_REGISTRY.build(args.task)
-    _require_gpu_for_vision_task(config, args)
     config.env_options.num_envs = args.num_envs
 
     agent_config = config.runner_options
@@ -98,7 +84,6 @@ def inference(args: argparse.Namespace):
         )
 
     config = TASK_REGISTRY.build(args.task)
-    _require_gpu_for_vision_task(config, args)
     config.env_options.num_envs = 1
 
     # Curricula reset to their easy initial level at inference: the goal-range
@@ -114,21 +99,7 @@ def inference(args: argparse.Namespace):
     # the deterministic policy on clean observations (see RLEnvBase eval_mode).
 
     if args.record:
-        # A vision task (e.g. `manipulation_lift_box_rgb`) feeds its wrist cam through the gs-madrona
-        # BatchRenderer, which requires every *batched* camera to share one
-        # resolution — so a separate high-res `rec` camera can't just join it
-        # (crashes scene.build with "too many values to unpack"). Switching the whole
-        # scene to the Rasterizer isn't an option either: it breaks the wrist-cam obs
-        # term (needs the BatchRenderer's torch output, not the Rasterizer's numpy).
-        # Instead mark the rec camera `debug=True`: Genesis renders debug cameras with
-        # the plain Rasterizer regardless of the batch renderer, and excludes them
-        # from the batch uniform-resolution check (batch_renderer.py: "non-debug
-        # cameras"). So we get a full-res third-person video while the wrist cam keeps
-        # driving the policy from the BatchRenderer. No-op for non-vision tasks.
-        rec_cam = _REC_CAMERA
-        if isinstance(config.renderer_options, BatchRenderer):
-            rec_cam = rec_cam.model_copy(update={"debug": True})
-        config.cameras_options.rec = rec_cam
+        config.cameras_options.rec = _REC_CAMERA
 
     agent_config = config.runner_options
     if args.cpu:

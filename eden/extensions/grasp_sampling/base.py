@@ -291,11 +291,6 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
                 f"Fix: pass camera_name= one of those, or add a CameraOptions under that key in cameras_options."
             )
         camera = self.env.cameras[self.camera_name]
-        if not camera.supports_pointcloud:
-            raise ValueError(
-                f"Camera '{self.camera_name}' uses the sensor backend, which renders no point cloud or segmentation. "
-                f"Fix: remove sensor_options from its CameraOptions so it uses the legacy backend."
-            )
         if self.env.num_envs > 1:
             views = tensor_to_array(camera.render_segm())
             num_views = views.shape[0] if views.ndim == 3 else 1
@@ -303,8 +298,8 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
                 raise ValueError(
                     f"Camera '{self.camera_name}' renders {num_views} view(s) for {self.env.num_envs} envs: a shared view "
                     f"holds every env's copy of the target under one segmentation id, so their points would mix into "
-                    f"one cloud. Fix: render each env — EnvOptions(env_separate_rigid=True), or the batch renderer — or "
-                    f"configure object_cloud='surface' (with filter_collisions=False), which reads no camera."
+                    f"one cloud. Fix: render every env, or configure object_cloud='surface' (with "
+                    f"filter_collisions=False), which reads no camera."
                 )
         return camera
 

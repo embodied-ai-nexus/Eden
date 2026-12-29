@@ -223,7 +223,6 @@ A huge thank you to everyone whose early feedback and contributions have helped 
 Eden builds on these open-source projects:
 
 - [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): high-performance cross-platform simulation backend.
-  - [gs-madrona](https://github.com/Genesis-Embodied-AI/gs-madrona): high-throughput batch renderer.
 - [Lux](https://github.com/embodied-ai-nexus/Lux): GPU/CPU ray-traced renderer, viewer, path tracer, and Gaussian splat engine.
 - [quadrants](https://github.com/Genesis-Embodied-AI/quadrants): Python compiler that generates parallel kernels for Nvidia/Vulkan/Metal GPUs and x86/ARM CPUs.
 - [IsaacLab](https://github.com/isaac-sim/IsaacLab) and [mjlab](https://github.com/mujocolab/mjlab): reference manager-based environment implementations.

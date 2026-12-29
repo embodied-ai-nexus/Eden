@@ -48,7 +48,7 @@ from eden.options.managers.terminations import (
     TerminationTermOptions,
 )
 from eden.options.managers.recorders import RecorderManagerOptions, RecorderTermOptions
-from eden.options.renderer import BatchRendererOptions, LuxLightOptions, LuxRendererOptions, RayTracerOptions
+from eden.options.renderer import LuxLightOptions, LuxRendererOptions
 from eden.options.sensors import SensorOptions, SensorsOptions
 from eden.options.splat import SplatOptions
 
@@ -99,8 +99,6 @@ __all__ = [
     "RecorderTermOptions",
     "MotionGroupOptions",
     "MotionManagerOptions",
-    "BatchRendererOptions",
     "LuxLightOptions",
     "LuxRendererOptions",
-    "RayTracerOptions",
 ]

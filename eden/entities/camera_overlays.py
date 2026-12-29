@@ -21,8 +21,7 @@ Writing one: subclass :class:`CameraOverlay`, declare its parameters as class at
 ``@CAMERA_OVERLAY_REGISTRY.register()``, and implement :meth:`CameraOverlay.paint`. Set ``_needs_segmentation = True``
 to receive the frame's segmentation, which the sim pass renders with the RGB at no extra render. Set
 ``_needs_pointcloud = True`` to receive the frame's world-frame point cloud; the camera renders it once per frame for
-all its overlays, which costs a second render of the view (its depth). A camera that can render neither (the sensor
-backend) refuses such an overlay at env construction.
+all its overlays, which costs a second render of the view (its depth).
 Resolve whatever the overlay reads (a metric term, an entity) in :meth:`CameraOverlay.build`, which runs after the
 managers are built. Frames rendered before then (the observation manager renders once while it loads, to size its
 terms) are not painted.
@@ -145,12 +144,6 @@ def build_camera_overlay(camera: Camera, options: CameraOverlayOptions, index: i
         overlay_class = CAMERA_OVERLAY_REGISTRY.get(options.name)
     except KeyError as e:
         raise ValueError(f"{where}: {e.args[0]}") from None
-    if (overlay_class._needs_pointcloud or overlay_class._needs_segmentation) and not camera.supports_pointcloud:
-        needs = "point cloud" if overlay_class._needs_pointcloud else "segmentation"
-        raise ValueError(
-            f"{where}: {overlay_class.__name__} paints by the frame's {needs}, which a sensor-backend camera "
-            "cannot render. Remove sensor_options from this CameraOptions to use the legacy camera backend."
-        )
     return overlay_class(camera, options)
 
 
@@ -242,19 +235,11 @@ def _srgb_encode(linear: torch.Tensor) -> torch.Tensor:
     return torch.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear.clamp(min=0.0031308) ** (1 / 2.4) - 0.055)
 
 
-#: How each renderer :class:`PlanePaintOverlay` runs on turns a surface's colour into its pixels, as measured: the
-#: rasterizer's pixel is the colour times the light, as given; the batch renderer (Madrona) multiplies in linear light
-#: and encodes its pixels as sRGB, so the mark's tint applies to the decoded pixel (a floor coloured in the ink matches
-#: the tinted grey floor to a third of a level, lit or shadowed, in both its modes). Lux depends on the look:
-#: :func:`_lux_pixel_encoding`. A renderer not listed is refused.
-_PIXEL_ENCODING = {"rasterizer": "linear", "batch_renderer": "srgb"}
-
-
 def _lux_pixel_encoding(options) -> str | None:
     """How a Lux look turns a surface's colour into pixels, as measured against a floor coloured in the ink (largest
     error in levels): "linear" for the "unlit" look (0), the "rasterizer" look (6) and the "lights" look with Genesis'
-    materials (5); "srgb" for the "lights" look with ``materials="linear"`` (1), which reads the colours as sRGB the way
-    Madrona does. ``None`` for the "demo" and "pathtracer" looks, whose tone mapping follows neither.
+    materials (5); "srgb" for the "lights" look with ``materials="linear"`` (1). ``None`` for the "demo" and
+    "pathtracer" looks, whose tone mapping follows neither.
     """
     if options.look in ("demo", "pathtracer"):
         return None
@@ -448,19 +433,14 @@ class PlanePaintOverlay(CameraOverlay):
                 "orthonormal; the plane test and the cell lookup measure metres along them. Return unit, "
                 f"perpendicular axes from {type(metric).__name__}.painted_plane()."
             )
-        renderer = self._camera.renderer_kind
-        if renderer == "lux":
-            encoding = _lux_pixel_encoding(self._camera._cam.group.options)
-            source = f"Lux with look={self._camera._cam.group.options.look!r}"
-        else:
-            encoding = _PIXEL_ENCODING.get(renderer)
-            source = f"the {renderer.replace('_', ' ')}"
+        options = self._camera._cam.group.options
+        encoding = _lux_pixel_encoding(options)
         if encoding is None:
             raise ValueError(
-                f"PlanePaintOverlay on camera {self._camera.display_name}, whose frames come from {source}. The "
-                "overlay shades marks by how the renderer turns a surface's colour into pixels, which is measured for "
-                "the rasterizer, the batch renderer, and Lux's 'unlit', 'rasterizer' and 'lights' looks only. Record "
-                "this camera with one of those (a Lux camera takes its own look through CameraOptions.lux_options)."
+                f"PlanePaintOverlay on camera {self._camera.display_name}, whose frames come from Lux with "
+                f"look={options.look!r}. The overlay shades marks by how the renderer turns a surface's colour into "
+                "pixels, which is measured for Lux's 'unlit', 'rasterizer' and 'lights' looks only. Record this camera "
+                "with one of those (a camera takes its own look through CameraOptions.lux_options)."
             )
         self._srgb = encoding == "srgb"
         surface = _plain_surface_rgb(self._env, plane.entity_name, subject=f"{subject} on entity")
@@ -553,12 +533,9 @@ class BackgroundComposite(CameraOverlay):
     (:meth:`replaced_pixels`). Subclasses say where the background comes from (:meth:`background`).
 
     With ``shadow_strength`` the background is darkened where the sim pass shows shadows on ``entities``
-    (:mod:`eden.utils.background_shadows`). The rasterizer renders the view a second time without shadows to measure
-    them, which needs ``EnvOptions.rasterizer_shadows`` on and a GPU-backed OpenGL context. Lux renders it again with the
-    lights' shadows off (``lux.Renderer.shadows``), in every look that casts shadows. The batch renderer bakes
-    shadows in, so it has them estimated, which is exact for flat, untextured entities under directional lights: an
-    image-textured entity is refused, and at least one ``BatchRendererOptions.lights`` entry needs ``castshadow=True``.
-    Shading holds about ``20 * N * H * W`` bytes of temporaries per frame (about 1 GB at 1024 envs of 224x224).
+    (:mod:`eden.utils.background_shadows`). Lux renders the view again with the lights' shadows off
+    (``lux.Renderer.shadows``), in every look that casts shadows. Shading holds about ``20 * N * H * W`` bytes of
+    temporaries per frame (about 1 GB at 1024 envs of 224x224).
 
     Parameters
     ----------
@@ -654,74 +631,15 @@ class BackgroundComposite(CameraOverlay):
     def _check_sim_pass_casts_shadows(self) -> None:
         """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
         camera = self._camera
-        name = f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
-        if camera.renderer_kind == "raytracer":
-            raise ValueError(
-                f"{name} its RGB comes from the ray tracer. Background shadows need the rasterizer or the batch "
-                "renderer."
+        if not camera._cam.casts_shadows:
+            name = (
+                f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
             )
-        if camera.renderer_kind == "lux":
-            if not camera._cam.casts_shadows:
-                raise ValueError(
-                    f"{name} its Lux look casts no shadows. Use LuxRendererOptions(look='rasterizer') with "
-                    "EnvOptions.rasterizer_shadows=True, look='lights' with a light of shadow=True, look='demo', or "
-                    "look='pathtracer'."
-                )
-            return
-        if camera.renderer_kind == "batch_renderer":
-            if not camera.batch_renderer_casts_shadows:
-                raise ValueError(
-                    f"{name} no batch-renderer light casts shadows. Set castshadow=True on at least one entry of "
-                    "BatchRendererOptions.lights."
-                )
-            self._check_background_untextured(name)
-            return
-        visualizer = self._env.scene.visualizer
-        if not visualizer.context.shadow:
-            raise ValueError(f"{name} the rasterizer renders no shadows. Set EnvOptions.rasterizer_shadows=True.")
-        if visualizer.is_software:
-            # Genesis' pyrender drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
-            # whatever `context.shadow` says, so both passes would match and nothing would be shaded.
             raise ValueError(
-                f"{name} the rasterizer is running on a software OpenGL renderer, which draws no shadows. Run on a "
-                "GPU-backed OpenGL context (e.g. PYOPENGL_PLATFORM=egl with a GPU), or set shadow_strength=0."
+                f"{name} its Lux look casts no shadows. Use LuxRendererOptions(look='rasterizer') with "
+                "EnvOptions.rasterizer_shadows=True, look='lights' with a light of shadow=True, look='demo', or "
+                "look='pathtracer'."
             )
-
-    def _check_background_untextured(
-        self,
-        name: str,
-        *,
-        renderer: str = "The batch renderer",
-        fix: str = "the rasterizer, which measures shadows exactly on any texture",
-    ) -> None:
-        """Fail fast if a background entity is image-textured when the batch renderer has to estimate shadows.
-
-        The batch renderer bakes shadows in, so :func:`~eden.utils.background_shadows.background_shadow_factor`
-        takes each surface's brightest pixels as its unshadowed level. A texture's darker texels would then read as
-        shadow and be printed onto the background: Genesis' default ``Plane`` checkerboard darkens every other tile
-        by a third. The test is the batch renderer's own (an ``ImageTexture`` with image data on a vgeom's surface),
-        so it rejects exactly what Madrona draws textured.
-
-        Parameters
-        ----------
-        name : str
-            Opening of the error message, naming the camera and its strength.
-        renderer : str
-            The renderer that cannot render an unshadowed pass, as the message names it.
-        fix : str
-            What to render with instead, as the message names it.
-        """
-        for entity_name in self.entities:
-            for vgeom in getattr(self._env.entities[entity_name].entity, "vgeoms", ()):
-                textures = vgeom.surface.get_rgba(batch=True).textures
-                if any(isinstance(t, gs.textures.ImageTexture) and t.image_array is not None for t in textures):
-                    raise ValueError(
-                        f"{name} background entity '{entity_name}' is image-textured (Genesis' Plane is, by "
-                        f"default: a checkerboard). {renderer} can't render an unshadowed pass, so the "
-                        "shadows are estimated from each surface's brightest pixels, and a texture's darker texels "
-                        "would be printed onto the background as shadow. Give the entity a plain colour, e.g. "
-                        f"PlaneOptions(color=(0.5, 0.5, 0.5)), or render with {fix}."
-                    )
 
 
 @CAMERA_OVERLAY_REGISTRY.register()

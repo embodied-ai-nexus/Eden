@@ -119,7 +119,6 @@ def _centre(image):
 
 def test_images_have_one_row_per_env_on_the_env_device(env):
     cam = env.cameras["down"]
-    assert cam.renderer_kind == "lux"
     W, H = RES
     expected = {
         "rgb": (cam.render_rgb(), (N, H, W, 3), torch.uint8),

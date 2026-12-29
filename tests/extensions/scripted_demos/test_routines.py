@@ -13,7 +13,6 @@ import eden  # noqa: F401 - isolate the DDP rank before importing Torch
 import math
 
 import numpy as np
-import genesis as gs
 import pytest
 import torch
 
@@ -41,9 +40,6 @@ def env():
     # _run does not re-start a routine the env auto-resets; the task's 10 s RL episode would reset the
     # scene under the longer routines here (a pick, a lift and a 6 s guarded descent end past 10 s).
     config.env_options.episode_length_s = 60.0
-    # Genesis' rasterizer renders one view for both envs, the case a camera-reading demonstrator refuses; Lux, the
-    # default, would render each env's own.
-    config.renderer_options = gs.renderers.Rasterizer()
     return build_env(config, reset=True)
 
 
@@ -348,8 +344,11 @@ def test_a_camera_the_scene_lacks_is_refused_naming_its_cameras(env):
         RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("wrist",))
 
 
-def test_a_camera_rendering_one_view_for_every_env_is_refused_with_the_fix(env):
-    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs.*env_separate_rigid: true"):
+def test_a_camera_rendering_one_view_for_every_env_is_refused(env, monkeypatch):
+    cam = env.cameras["agentview"]
+    real_segm = cam.render_segm
+    monkeypatch.setattr(cam, "render_segm", lambda: real_segm()[:1])
+    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs"):
         RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("agentview",))
 
 

@@ -89,8 +89,7 @@ All three modes log `Commands/parkour_command/terrain_level` (the row each finis
 The `feet_edge` penalty applies only above its `min_terrain_level`, and `uniform` and `sgs` place envs on those rows
 from the first episode, so the reward differs between the modes as well as the sampling.
 
-The student renders depth with the gs-madrona batch renderer, which is not an Eden extra: install `gs-madrona`
-(Linux x86-64 only) before training it. The teacher needs nothing beyond the core install.
+Both the teacher and student need nothing beyond the core install: the student renders batched depth directly with Lux.
 
 `examples/projects/locomotion/extreme_parkour/` has a viewer playback script and a full description of the
 observation slot table and the network architecture.

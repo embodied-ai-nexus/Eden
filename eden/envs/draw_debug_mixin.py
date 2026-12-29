@@ -140,8 +140,8 @@ class DrawDebugMixin:
         Parameters
         ----------
         camera : Camera | gs.vis.camera.Camera
-            The camera whose frustum will be visualized (either a legacy Eden :class:`~eden.entities.camera.Camera`
-            without ``sensor_options`` or a raw Genesis ``gs.vis.camera.Camera``).
+            The camera whose frustum will be visualized (an Eden :class:`~eden.entities.camera.Camera`
+            or a raw Genesis ``gs.vis.camera.Camera``).
         color : array_like, shape (4,), optional
             The color of the frustum in RGBA format. Defaults to ``(1.0, 1.0, 1.0, 0.3)``.
 
@@ -150,14 +150,7 @@ class DrawDebugMixin:
         marker : genesis.engine.render_context.StaticMeshBatch
             The created debug object.
         """
-        if hasattr(camera, "_cam") or hasattr(camera, "_sensor"):
-            if getattr(camera, "_cam", None) is None:
-                name = getattr(camera, "display_name", repr(camera))
-                raise ValueError(
-                    f"draw_debug_frustum requires a legacy `scene.add_camera()` camera; sensor-backed camera {name} "
-                    "has no Genesis `Camera` object (`create_camera_frustum` reads `res`, `intrinsics` and "
-                    "`transform`). Build the camera without `sensor_options` to draw its frustum."
-                )
+        if hasattr(camera, "_cam"):
             camera = camera._cam
         return self.scene.draw_debug_frustum(camera, color)
 

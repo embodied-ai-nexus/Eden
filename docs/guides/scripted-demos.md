@@ -380,10 +380,7 @@ carry the full reasoning.
   (`grasp="rim"`). A thin wall barely stops the fingers, so the PolaRiS demonstrators use `holding_closure=0.97`.
 - `Goal(container=True)` drops the object anywhere inside a container, avoiding what already lies in it (`avoid=`)
   and staying within reach (`max_reach=`); `clutter=` names entities a pinch keeps its fingers off.
-- The batched tasks render with the batch renderer, which privileged datagen does not use. On a GPU it cannot
-  launch on, swap in the rasterizer before building:
-  `config.renderer_options = genesis.options.renderers.RendererOptions()`. The PolaRiS demonstrators are
-  privileged only: their camera-only mode has not been run.
+- The PolaRiS demonstrators are privileged only: their camera-only mode has not been run.
 
 ## See also
 

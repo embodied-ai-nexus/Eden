@@ -1,7 +1,8 @@
 """Camera and multi-camera configuration options."""
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from types import MappingProxyType
+from typing import Literal
 
 from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import UnitVec4FType, Vec2IType, Vec3FType
@@ -73,8 +74,8 @@ class CameraOptions(ConfigurableOptions):
     ----------
     model: Literal["pinhole", "thinlens", "fisheye"]
         Camera model. ``"pinhole"`` (default) is a perspective camera; ``"fisheye"`` renders a wide-angle
-        equidistant or calibrated Kannala-Brandt fisheye camera (rasterizer, or equidistant on batch renderer);
-        ``"thinlens"`` is deprecated in Genesis in favor of ``model="pinhole"`` with ``lens=gs.options.ThinLens(...)``.
+        equidistant or calibrated Kannala-Brandt fisheye camera; ``"thinlens"`` is deprecated in favor of
+        ``model="pinhole"`` with ``lens=gs.options.ThinLens(...)``.
     cam_pos: array-like[float, float, float]
         Camera position.
     cam_lookat: array-like[float, float, float]
@@ -95,9 +96,9 @@ class CameraOptions(ConfigurableOptions):
     cam_fov: float
         Vertical field of view, in degrees.
     cam_near: float | None
-        Near clipping plane in meters. ``None`` leaves Genesis's default (rasterizer/batch renderer only).
+        Near clipping plane in meters. ``None`` uses the default (0.1 m).
     cam_far: float | None
-        Far clipping plane in meters. ``None`` leaves Genesis's default (rasterizer/batch renderer only).
+        Far clipping plane in meters. ``None`` uses the default (20.0 m).
     debug: bool
         Whether to enable debug mode.
     follow_entity_name: str
@@ -117,21 +118,22 @@ class CameraOptions(ConfigurableOptions):
         on ``render_rgb``; an overlay leaves the pixels a composite before it replaced. An overlay that reads the point
         cloud costs a second render of the view per frame. See :mod:`eden.entities.camera_overlays`.
     lux_options: LuxRendererOptions | None
-        This camera's own Lux look, in a scene whose ``renderer_options`` is ``LuxRendererOptions``; ``None`` takes the
-        scene's. A recording camera can render the "demo" look while the observation cameras stay fast: cameras of
-        different looks render in different ``lux.Renderer`` s. Refused under any other renderer.
-    sensor_options: Any | None
-        Genesis sensor options (e.g. RasterizerCameraOptions, BatchRendererCameraOptions).
-        When provided, the camera uses scene.add_sensor() instead of scene.add_camera().
-        The sensor backend only supports RGB rendering; depth/segmentation/normal/pointcloud
-        are not available. Fields pos/lookat/fov/res/up are auto-populated from
-        cam_pos/cam_lookat/cam_fov/cam_resolution/cam_up during build if not explicitly set.
+        This camera's own Lux look; ``None`` takes the scene's ``renderer_options``. A recording camera can render the
+        ``"demo"`` or ``"pathtracer"`` look while the observation cameras stay fast: cameras of different looks render
+        in different ``lux.Renderer`` s.
     """
 
+    _retired_fields = MappingProxyType(
+        {
+            "sensor_options": "all Eden cameras render with Lux now; drop sensor_options and use lux_options for "
+            "per-camera look or lights",
+        }
+    )
+
     model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
-    #: Optional Genesis camera lens (``gs.options.ThinLens`` for pinhole depth of field on the ray tracer, or
-    #: ``gs.options.FisheyeLens`` for a calibrated Kannala-Brandt fisheye camera on the rasterizer). Passing a
-    #: ``FisheyeLens`` without setting ``model`` selects ``model="fisheye"``; its field of view comes from the lens.
+    #: Optional camera lens (``gs.options.ThinLens`` for pinhole depth of field, or ``gs.options.FisheyeLens`` for a
+    #: calibrated Kannala-Brandt fisheye camera). Passing a ``FisheyeLens`` without setting ``model`` selects
+    #: ``model="fisheye"``; its field of view comes from the lens.
     lens: ThinLens | FisheyeLens | None = None
     cam_pos: Vec3FType = (1.5, 0.0, 1)
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
@@ -154,18 +156,6 @@ class CameraOptions(ConfigurableOptions):
     overlays: list[CameraOverlayOptions] = []
 
     lux_options: LuxRendererOptions | None = None
-
-    sensor_options: Any | None = None
-
-    @model_validator(mode="after")
-    def _validate_lux_options(self):
-        """A Lux look renders a Lux camera: a camera with ``sensor_options`` is Genesis' sensor, not Lux's."""
-        if self.lux_options is not None and self.sensor_options is not None:
-            raise ValueError(
-                "CameraOptions sets both lux_options and sensor_options; a camera with sensor_options renders through "
-                f"that Genesis sensor ({type(self.sensor_options).__name__}), never Lux. Drop one of the two."
-            )
-        return self
 
     @model_validator(mode="after")
     def _validate_clipping_planes(self):

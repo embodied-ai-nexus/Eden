@@ -1,97 +1,12 @@
-"""Renderer configuration options (Lux, ray tracer, madrona batch renderer)."""
+"""Renderer configuration options (Lux)."""
 
-import functools
 import math
-from typing import Any, Literal
+from typing import Literal
 
-import genesis as gs
-from genesis.options.renderers import BatchRenderer, RayTracer, RendererOptions
-from genesis.options.surfaces import Surface
 from genesis.typing import Vec3FType
 from pydantic import Field, model_validator
 
 from eden.options.options import ConfigurableOptions
-
-
-@functools.cache
-def _env_texture() -> gs.textures.ImageTexture:
-    """The ray tracer's default environment map, decoded on first use and shared by every instance.
-
-    ``indoor_bright.png`` is an 11584x5792 panorama, so constructing the ``ImageTexture`` decodes
-    ~770 MB of peak RSS and holds 192 MB of pixels. A plain class-body default would pay that on
-    ``import eden`` -- in every test, CLI call and training run, whether or not anything renders
-    with the ray tracer -- and pydantic would deep-copy the pixels again per instance.
-    """
-    return gs.textures.ImageTexture(image_path="textures/indoor_bright.png")
-
-
-def _default_env_surface() -> Surface:
-    """A fresh default environment surface wrapping the shared (lazily decoded) texture."""
-    return gs.surfaces.Emission(emissive_texture=_env_texture())
-
-
-class RayTracerOptions(RayTracer):
-    """Options for the ray-tracing renderer.
-
-    Parameters
-    ----------
-    env_surface : Surface, optional
-        Environment surface.
-    env_radius : float, optional
-        Environment radius.
-    env_pos : array-like[float, float, float], optional
-        Environment position.
-    env_euler : array-like[float, float, float], optional
-        The euler angles of the environment, in degrees.
-    lights : list of dict, optional
-        List of lights. Each light is a dictionary with keys: ['pos', 'color', 'intensity', 'radius'].
-        - 'pos': array-like[float, float, float]
-        - 'color': array-like[float, float, float]
-        - 'intensity': float
-        - 'radius': float
-    """
-
-    state_limit: int = 2**25
-    tracing_depth: int = 32
-    rr_depth: int = 0
-    rr_threshold: float = 0.95
-
-    env_surface: Surface = Field(default_factory=_default_env_surface)
-    env_radius: float = 15.0
-    env_pos: Vec3FType = (0.0, 0.0, 0.0)
-    env_euler: Vec3FType = (0, 0, 180)
-    lights: list[dict[str, Any]] = Field(
-        default_factory=lambda: [
-            {
-                "pos": (0.0, 0.0, 10.0),
-                "radius": 2.0,
-                "color": (15.0, 15.0, 15.0),
-                "intensity": 10.0,
-            },
-        ]
-    )
-
-
-class BatchRendererOptions(BatchRenderer):
-    """Options for the gs-madrona batch renderer, with declarative scene lights.
-
-    Madrona renders **ambient-only until lights are added** (cameras come out
-    near-black), and it bakes the light count at ``scene.build()`` time — so
-    lights must be registered via ``gs.Scene.add_light`` *before* the build.
-    The raw genesis ``gs.renderers.BatchRenderer`` has no ``lights`` field, so
-    this eden subclass carries them declaratively (mirroring
-    :attr:`RayTracerOptions.lights`); :class:`eden.envs.base.EnvBase` applies
-    them right after scene creation.
-
-    Parameters
-    ----------
-    lights : list of dict, optional
-        One kwargs dict per ``gs.Scene.add_light`` call, e.g.
-        ``{"pos": (0.5, 0.5, 2.0), "dir": (0, 0, -1), "intensity": 3.0,
-        "directional": True, "castshadow": False}``.
-    """
-
-    lights: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class LuxLightOptions(ConfigurableOptions):
@@ -113,7 +28,7 @@ class LuxLightOptions(ConfigurableOptions):
     intensity : float
         Scales the colour.
     constant, quadratic : float
-        The attenuation's terms. gs-madrona's spots have constant 1 and quadratic ``attenuation``.
+        The attenuation's terms.
     cutoff : float
         A spot's cone half-angle in degrees, in (0, 90].
     inner : float | None
@@ -157,13 +72,12 @@ def _as_tuple(value):
     return tuple(value) if isinstance(value, list) else value
 
 
-class LuxRendererOptions(ConfigurableOptions, RendererOptions):
-    """Render every camera of the scene with Lux, a batched ray tracer that reads the rigid solver's link poses.
+class LuxRendererOptions(ConfigurableOptions):
+    """Render every camera and viewer of the scene with Lux, a batched ray tracer reading the solver's poses directly.
 
     One ``lux.Renderer`` draws every camera of one resolution (and look) in every environment in one kernel launch,
-    so a camera returns one image per environment, as Genesis' batch renderer does. Genesis builds only its
-    rasterizer context, which Lux reads for deformable meshes and debug markers; with ``show_viewer`` the
-    interactive window is ``lux.Viewer`` instead of Genesis' viewer.
+    so every camera returns one image per environment. Genesis keeps an internal rasterizer context, which Lux reads
+    for deformable meshes and debug markers; with ``show_viewer=True`` the interactive window is ``lux.Viewer``.
 
     Parameters
     ----------
@@ -175,15 +89,14 @@ class LuxRendererOptions(ConfigurableOptions, RendererOptions):
         - ``"rasterizer"``: Genesis' rasterizer shading for the scene (``lux.shaders.Rasterizer``): pyrender's
           metallic-roughness BRDF under ``VisOptions``' lights and ambient light, the sky metals mirror, and shadow
           rays when ``EnvOptions.rasterizer_shadows``. The default.
-        - ``"lights"``: the lights of ``lights`` with ``ambient``, ``diffuse`` and ``materials``. With
-          ``materials="linear"``, ``ambient=(0.05,) * 3`` and ``diffuse=1`` it is gs-madrona's lighting model.
-        - ``"demo"``: demo-quality images in the role of the Nyx path tracer: physically based shading of
-          Genesis' material factors, an environment map (``env_map``, or a procedural sky), a sun with shadows
-          plus ``lights``, ambient occlusion and a tone mapper; ``samples`` renders averaged per frame and the
-          OptiX denoiser with ``denoise`` (CUDA only).
+        - ``"lights"``: the lights of ``lights`` with ``ambient``, ``diffuse`` and ``materials``.
+        - ``"demo"``: demo-quality physically based shading of Genesis' material factors, an environment map
+          (``env_map``, or a procedural sky), a sun with shadows plus ``lights``, ambient occlusion and a tone mapper;
+          ``samples`` renders averaged per frame and an AI denoiser with ``denoise`` (OptiX on CUDA, OIDN on
+          Metal/CPU).
         - ``"pathtracer"``: multi-bounce Monte Carlo path tracing (``lux.shaders.PathTracer.from_scene``) with
           automatic glass/metal/emissive surface conversion, environment map, a sun plus ``lights``, Uncharted2
-          tone mapping, ``samples`` renders averaged per frame and optional ``denoise`` (CUDA only).
+          tone mapping, ``samples`` renders averaged per frame and optional ``denoise``.
     lights : list[LuxLightOptions]
         Lights of the ``"lights"`` look, and extra lights of the ``"demo"`` and ``"pathtracer"`` looks.
     ambient : array-like[float, float, float]
@@ -191,12 +104,10 @@ class LuxRendererOptions(ConfigurableOptions, RendererOptions):
     diffuse : float
         Factor of the base colour under a light, for the ``"lights"`` look.
     materials : {"genesis", "linear", "nyx"}
-        How surface colours are read: ``"genesis"`` as sRGB (Genesis' rasterizer), ``"linear"`` as linear
-        (gs-madrona), ``"nyx"`` as gs_nyx_plugin exports them. ``"demo"`` and ``"pathtracer"`` always read them
-        as ``"nyx"``.
+        How surface colours are read: ``"genesis"`` as sRGB, ``"linear"`` as linear, ``"nyx"`` as PBR material
+        factors. ``"demo"`` and ``"pathtracer"`` always read them as ``"nyx"``.
     transparency : bool
-        Blend surfaces whose alpha is below 1 over what lies behind them. ``False`` draws every surface opaque, as
-        gs-madrona does.
+        Blend surfaces whose alpha is below 1 over what lies behind them. ``False`` draws every surface opaque.
     particles : {"auto", "surface", "particles"}
         How particle-based entities (SPH, MPM, PBD liquids) are rendered: ``"auto"`` follows Genesis (reconstructed
         surface mesh when marked as a surface, sphere particles otherwise), ``"surface"`` forces surface

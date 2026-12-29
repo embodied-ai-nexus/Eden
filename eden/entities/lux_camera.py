@@ -1,23 +1,20 @@
 """The Lux backend of Eden's cameras: every camera of a scene rendered by ``lux.Renderer``.
 
-An env whose ``renderer_options`` is :class:`~eden.options.renderer.LuxRendererOptions` owns one :class:`LuxCameraRig`.
-Each :class:`~eden.entities.camera.Camera` of the env that has no ``sensor_options`` gets a :class:`LuxCameraHandle`
-in place of the Genesis camera that ``scene.add_camera()`` would make. The handle answers the calls ``Camera`` makes of
-a Genesis camera (``render``, ``render_pointcloud``, the pose getters and setters, ``attach``, ``follow_entity``), so
-the rest of ``Camera`` (overlays, recording, observation terms) runs unchanged.
+Every env owns one :class:`LuxCameraRig` and each :class:`~eden.entities.camera.Camera` gets a
+:class:`LuxCameraHandle` that manages its ``lux.Camera`` pose, attachment, entity following, and rendering.
 
-The rig groups its cameras by resolution and rendered environments, and makes one ``lux.Renderer`` per group, so one
-kernel launch draws every camera of a group in every environment. A renderer compiles only the images asked of it:
-it is made at the first render of its group with the images that render asked for, and made again with the union
-when a later render asks for an image it lacks (a few times at most, at the first step of a run). A group renders
-again only when its images went stale: the rigid solver's geometry changed (a step, a setter such as ``set_qpos``, a
-reset), a camera of the group moved, or a camera follows an entity. Otherwise a second read in the same step returns
-the images of the first.
+The rig groups its cameras by resolution, look, depth convention, and debug-marker flag, and makes one
+``lux.Renderer`` per group, so one kernel launch draws every camera of a group in every environment. A renderer
+compiles only the images asked of it: it is made at the first render of its group with the images that render asked
+for, and made again with the union when a later render asks for an image it lacks (a few times at most, at the first
+step of a run). A group renders again only when its images went stale: the rigid solver's geometry changed (a step, a
+setter such as ``set_qpos``, a reset), a camera of the group moved, or a camera follows an entity. Otherwise a second
+read in the same step returns the images of the first.
 
-Images have a leading environment dimension, as Genesis' batch renderer returns them: RGB ``(N, H, W, 3)`` uint8,
-depth ``(N, H, W)`` float32 (planar, the far plane where the ray hits nothing), segmentation ``(N, H, W)`` int32 (the
-indices of ``scene.segmentation_idx_dict``, 0 for nothing), normals ``(N, H, W, 3)`` uint8, all torch tensors on the
-env's device. They are views of the renderer's buffers that the next render overwrites; clone one to keep it.
+Images have a leading environment dimension: RGB ``(N, H, W, 3)`` uint8, depth ``(N, H, W)`` float32 (planar for
+pinhole/thin-lens, radial for fisheye; the far plane where the ray hits nothing), segmentation ``(N, H, W)`` int32
+(the indices of ``scene.segmentation_idx_dict``, 0 for nothing), normals ``(N, H, W, 3)`` uint8, all torch tensors on
+the env's device.
 """
 
 from __future__ import annotations
@@ -584,17 +581,12 @@ class LuxCameraRig:
 
 
 class LuxCameraHandle:
-    """What :class:`~eden.entities.camera.Camera` holds in place of a Genesis camera when the scene renders with Lux.
+    """Backend handle owned by :class:`~eden.entities.camera.Camera`.
 
-    It answers the Genesis camera calls that ``Camera`` makes. Poses are torch tensors on the env's device with one
-    row per rendered environment (every environment of the scene): ``(N, 3)`` positions, ``(N, 4)`` wxyz quaternions,
-    ``(N, 4, 4)`` camera-to-world transforms in Genesis' camera frame (x right, y up, looking along -z).
+    Poses are torch tensors on the env's device with one row per rendered environment (every environment of the
+    scene): ``(N, 3)`` positions, ``(N, 4)`` wxyz quaternions, ``(N, 4, 4)`` camera-to-world transforms in Genesis'
+    camera frame (x right, y up, looking along -z).
     """
-
-    _raytracer = None
-    _batch_renderer = None
-    _is_batched = True
-    env_idx = None
 
     def __init__(self, rig: LuxCameraRig, group: _Group, camera: Camera):
         self.rig = rig
@@ -918,6 +910,33 @@ class LuxCameraHandle:
     def rendered_envs(self) -> list[int]:
         """The scene environment each image row shows."""
         return list(range(self._env.num_envs)) if self.group.envs is None else list(self.group.envs)
+
+    # -- Genesis debug-frustum compatibility (gs.utils.mesh.create_camera_frustum)
+
+    @property
+    def model(self) -> str:
+        """Camera projection model (``"fisheye"`` or ``"pinhole"`` / ``"thinlens"``)."""
+        return "fisheye" if self.lux_camera.is_fisheye else self.camera.model
+
+    @property
+    def intrinsics(self) -> np.ndarray:
+        """3x3 camera intrinsic matrix."""
+        if self.lux_camera.is_fisheye:
+            return np.asarray(self.lux_camera.fisheye_lens().intrinsics, dtype=np.float64)
+        fx, fy, cx, cy = self.lux_camera.focal
+        return np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    @property
+    def distortion(self) -> tuple[float, float, float, float]:
+        """Kannala-Brandt distortion coefficients for fisheye cameras, zeros otherwise."""
+        if self.lux_camera.is_fisheye:
+            return tuple(float(c) for c in self.lux_camera.fisheye_lens().distortion)
+        return (0.0, 0.0, 0.0, 0.0)
+
+    @property
+    def transform(self) -> np.ndarray:
+        """Env-0 camera-to-world 4x4 transform matrix."""
+        return tensor_to_array(self.get_transform()[0], dtype=np.float64)
 
 
 def _colorize_segmentation(seg: torch.Tensor) -> torch.Tensor:

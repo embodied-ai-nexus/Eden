@@ -1,10 +1,10 @@
 # Splat and Renderer Options
 
-Options for photorealistic Gaussian-splat scenes and renderers. `SplatOptions` attaches one or more `.ply` or `.spz`
-Gaussian splats (`PCDOptions`) to any `EdenConfig` (`EnvBase`, `RLEnvBase`, or `MimicRLEnvBase`) and renders them
-natively inside Lux. `LuxRendererOptions`, `RayTracerOptions`, and `BatchRendererOptions` configure the scene's
-renderer. The [sensors and rendering guide](../../guides/sensors-and-rendering.md) explains when to use each renderer,
-and the [scenes guide](../../guides/scenes-and-terrains.md) covers real-to-sim splat scenes.
+Options for photorealistic Gaussian-splat scenes and the Lux renderer. `SplatOptions` attaches one or more `.ply` or
+`.spz` Gaussian splats (`PCDOptions`) to any `EdenConfig` (`EnvBase`, `RLEnvBase`, or `MimicRLEnvBase`) and renders
+them natively inside Lux. `LuxRendererOptions` and `LuxLightOptions` configure the scene's renderer and lighting. The
+[sensors and rendering guide](../../guides/sensors-and-rendering.md) explains Lux's looks and options, and the
+[scenes guide](../../guides/scenes-and-terrains.md) covers real-to-sim splat scenes.
 
 ```python
 from eden.options.renderer import LuxRendererOptions

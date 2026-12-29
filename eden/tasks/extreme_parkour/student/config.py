@@ -47,7 +47,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from genesis.options.renderers import RendererOptions
 from genesis.utils.geom import R_to_quat, euler_to_R
 
 import eden as en
@@ -161,7 +160,7 @@ class ExtremeParkourStudentConfig(ExtremeParkourTeacherConfig):
     # declared lights (depth ignores shading). Typed like the base field (not narrowed): a camera-free build of this
     # task legitimately passes renderer_options=None, and a narrowed required field would reject that at construction
     # and on load.
-    renderer_options: RendererOptions | None = LuxRendererOptions()
+    renderer_options: LuxRendererOptions | None = LuxRendererOptions()
 
     cameras_options: CamerasOptions = CamerasOptions(
         depth=CameraOptions(

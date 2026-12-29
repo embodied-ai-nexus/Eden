@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import genesis as gs
 import pytest
 import torch
 
@@ -258,12 +257,14 @@ def test_a_bad_shared_option_fails_at_configure():
         ScriptedSampler.configure(grasp_threshold=1.5)
 
 
-def test_a_camera_shared_by_several_envs_is_refused():
-    """Genesis' rasterizer renders one view for both envs; Lux, the default, would render each env's own."""
+def test_a_camera_shared_by_several_envs_is_refused(monkeypatch):
+    """A camera that returns fewer views than envs is refused; surface clouds still sample each env's own copy."""
     config = grasp_scene_config(num_envs=2)
-    config.renderer_options = gs.renderers.Rasterizer()
     env = build_env(config)
-    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs.*env_separate_rigid=True"):
+    cam = env.cameras["camera"]
+    real_segm = cam.render_segm
+    monkeypatch.setattr(cam, "render_segm", lambda: real_segm()[:1])
+    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs"):
         make_sampler(env)
     # A surface cloud reads no camera, so it samples each env's own copy.
     sampler = make_sampler(env, object_cloud="surface", surface_points=200)

@@ -4,7 +4,7 @@
 tier: recipe
 capabilities: [render.green_screen, sensor.camera]
 hardware: gpu
-optional_deps: [madrona]
+optional_deps: []
 run: uv run python examples/recipes/rendering/camera_green_screen.py -v
 ---
 """
@@ -12,7 +12,6 @@ run: uv run python examples/recipes/rendering/camera_green_screen.py -v
 from argparse import ArgumentParser
 
 import genesis as gs
-from genesis.options.renderers import BatchRenderer
 
 import eden as en
 from eden.entities.camera_overlays import BackgroundImageComposite
@@ -23,6 +22,8 @@ from eden.options import (
     EntityOptions,
     EnvOptions,
     EventManagerOptions,
+    LuxLightOptions,
+    LuxRendererOptions,
     PlaneOptions,
     SceneOptions,
 )
@@ -37,7 +38,6 @@ def main():
     parser.add_argument("-v", "--vis", action="store_true", help="Open the interactive viewer")
     args = parser.parse_args()
 
-    # The gs-madrona BatchRenderer this recipe demonstrates is CUDA-only, so there is no CPU path.
     en.init(backend=gs.gpu, debug=True)
 
     env = EnvBase(
@@ -78,7 +78,20 @@ def main():
                 },
             ),
         ),
-        renderer_options=BatchRenderer(),
+        renderer_options=LuxRendererOptions(
+            look="lights",
+            lights=[
+                LuxLightOptions(kind="directional", dir=(1.0, 1.0, -2.0), intensity=0.5, shadow=True),
+                LuxLightOptions(
+                    kind="spot",
+                    pos=(4.0, -4.0, 4.0),
+                    dir=(-1.0, 1.0, -1.0),
+                    cutoff=45.0,
+                    intensity=0.5,
+                    shadow=True,
+                ),
+            ],
+        ),
         cameras_options=CamerasOptions(
             camera=CameraOptions(
                 cam_pos=(1.0, 0.5, 1.5),
@@ -93,23 +106,6 @@ def main():
             )
         ),
         show_viewer=args.vis,
-    )
-
-    env.scene.add_light(
-        pos=(0.0, 0.0, 1.5),
-        dir=(1.0, 1.0, -2.0),
-        directional=True,
-        castshadow=True,
-        cutoff=45.0,
-        intensity=0.5,
-    )
-    env.scene.add_light(
-        pos=(4.0, -4.0, 4.0),
-        dir=(-1.0, 1.0, -1.0),
-        directional=False,
-        castshadow=True,
-        cutoff=45.0,
-        intensity=0.5,
     )
 
     env.build()

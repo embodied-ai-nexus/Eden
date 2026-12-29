@@ -31,7 +31,7 @@ import genesis as gs
 import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
-from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
+from genesis.options.renderers import Rasterizer
 from genesis.repr_base import RBC
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
 from genesis.engine.solvers.base_solver import _or_errno
@@ -60,7 +60,6 @@ from eden.envs.graded_graph import (
 )
 from eden.options import (
     ActionManagerOptions,
-    BatchRendererOptions,
     LuxRendererOptions,
     CameraOptions,
     CamerasOptions,
@@ -270,8 +269,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         Cameras options.
     sensors_options: SensorsOptions
         Sensors options.
-    renderer_options: RendererOptions
-        Renderer options.
+    renderer_options: LuxRendererOptions | None
+        Lux renderer options (defaults to ``LuxRendererOptions()``).
     show_viewer: bool
         Whether to show the viewer.
     eval_mode: bool
@@ -395,16 +394,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         """Config fields :attr:`config` reads off the live env, in the config's own field order."""
         return tuple(name for name in cls._CONFIG_CLASS.model_fields if name not in cls._NON_RUNTIME_CONFIG_FIELDS)
 
-    @staticmethod
-    def _resolve_default_renderer(renderer_options: RendererOptions | None) -> RendererOptions:
-        """The renderer of a config that names none: ``None`` or Genesis' bare ``RendererOptions()`` (the config
-        default) is Lux, on every backend Genesis runs on. A config that names a renderer,
-        ``gs.renderers.Rasterizer()`` included, gets that renderer.
-        """
-        if renderer_options is not None and type(renderer_options) is not RendererOptions:
-            return renderer_options
-        return LuxRendererOptions()
-
     def __init__(
         self,
         env_options: EnvOptions | None = None,
@@ -416,7 +405,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         recorder_options: RecorderManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,
@@ -437,10 +426,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_options = recorder_options or RecorderManagerOptions()
         self.cameras_options = cameras_options or CamerasOptions()
         self.sensors_options = sensors_options or SensorsOptions()
-        # The config's renderer_options, as given (a saved config keeps "the default"), and the renderer it resolves to,
-        # which builds the scene.
-        self.renderer_options = renderer_options if renderer_options is not None else RendererOptions()
-        self.resolved_renderer_options = self._resolve_default_renderer(self.renderer_options)
+        if renderer_options is not None and not isinstance(renderer_options, LuxRendererOptions):
+            raise TypeError(
+                f"{type(self).__name__}.renderer_options must be a `LuxRendererOptions` (or None), "
+                f"got `{type(renderer_options).__name__}`. All Eden cameras and viewers render with Lux; "
+                "configure shading via `LuxRendererOptions(look=...)`."
+            )
+        self.renderer_options: LuxRendererOptions = (
+            renderer_options if renderer_options is not None else LuxRendererOptions()
+        )
         if splat_options is not None and not isinstance(splat_options, SplatOptions):
             raise TypeError(
                 f"{type(self).__name__}.splat_options must be a `SplatOptions` (or None), "
@@ -456,23 +450,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "EdenRLConfig) if graded steps were intended."
             )
 
-        if isinstance(self.resolved_renderer_options, BatchRenderer):
-            en.logger.info(f"You are using {type(self.resolved_renderer_options).__name__} as the renderer options.")
-            en.logger.info("Consider adding lights to the scene by `env.scene.add_light()`.")
-
         self.headless = not show_viewer
-        # A Lux scene renders every camera with lux.Renderer (eden.entities.lux_camera) and shows lux.Viewer in place
-        # of Genesis' viewer; Genesis keeps its rasterizer context, which Lux reads for deformable meshes and markers.
-        self.lux_rig: LuxCameraRig | None = None
+        # Every Eden scene renders cameras with lux.Renderer (eden.entities.lux_camera) and opens lux.Viewer when
+        # show_viewer=True. Genesis keeps its internal rasterizer context, which Lux reads for deformable meshes,
+        # VisOptions lights, and debug markers.
+        self.lux_rig: LuxCameraRig = LuxCameraRig(self, self.renderer_options)
         self.lux_viewer = None
-        if isinstance(self.resolved_renderer_options, LuxRendererOptions):
-            self.lux_rig = LuxCameraRig(self, self.resolved_renderer_options)
-        elif self.splat_options is not None and self.splat_options.pcds:
-            raise ValueError(
-                f"splat_options declares Gaussian splats {sorted(self.splat_options.pcds)}, which are rendered "
-                f"natively by Lux, but renderer_options resolved to {type(self.resolved_renderer_options).__name__}. "
-                "Use the default renderer (LuxRendererOptions) or drop splat_options."
-            )
         # `eval_mode` only flips training/randomization off; the env count is
         # always `num_envs` so an explicit override can't be silently shadowed.
         self.training = not eval_mode
@@ -564,8 +547,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             profiling_options=gs.options.ProfilingOptions(
                 show_FPS=self.env_options.show_FPS,
             ),
-            renderer=Rasterizer() if self.lux_rig is not None else self.resolved_renderer_options,
-            show_viewer=show_viewer and self.lux_rig is None,
+            renderer=Rasterizer(),
+            show_viewer=False,
         )
 
         # Allow extra fields on EnvOptions to override auto-constructed defaults
@@ -590,14 +573,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._errored_episodes: torch.Tensor | None = None
         self._errno_systems: list[Any] | None = None
         self._has_kept_misconfigurations = False
-
-        # gs-madrona bakes the light count at scene.build(), so BatchRenderer
-        # lights must be registered up front. Only the eden BatchRendererOptions
-        # subclass carries a ``lights`` field — the raw genesis BatchRenderer has
-        # none, and lights declared elsewhere would silently never render.
-        if isinstance(self.resolved_renderer_options, BatchRendererOptions):
-            for light in self.resolved_renderer_options.lights:
-                self.scene.add_light(**light)
 
         entity_data: dict[str, EntityOptionsLike] = {}
         composite_attachments: dict[str, tuple[str, str]] = {}
@@ -1033,8 +1008,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for entity in self.entities.values():
             entity.post_build()
 
-        if self.lux_rig is not None:
-            self.lux_rig.build()
+        self.lux_rig.build()
         # After the entities: a following camera measures its offset from its entity in post_build(), which must see
         # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
@@ -1053,7 +1027,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # NOTE: save the post setup state for reset
         self.reset_state = self.scene.get_state()
 
-        if self.lux_rig is not None and not self.headless:
+        if not self.headless:
             self.lux_viewer = self.lux_rig.open_viewer(self.scene.options.viewer)
 
     @assert_built
@@ -1254,11 +1228,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
     @property
     def viewer(self):
-        """The open interactive viewer: ``lux.Viewer`` when the scene renders with Lux, Genesis' viewer under the
-        rasterizer, ``None`` without one (``show_viewer=False``). Both expose ``camera_pose``, ``set_camera_pose()``,
-        ``is_alive()``, and ``add_plugin()``.
-        """
-        return self.lux_viewer if self.lux_viewer is not None else self.scene.viewer
+        """The open interactive ``lux.Viewer``, or ``None`` when ``show_viewer=False``."""
+        return self.lux_viewer
 
     @property
     def coupler(self) -> LegacyCoupler | SAPCoupler | IPCCoupler:
@@ -2004,8 +1975,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
         Cameras options.
     sensors_options: SensorsOptions
         Sensors options.
-    renderer_options: RendererOptions
-        Renderer options.
+    renderer_options: LuxRendererOptions | None
+        Lux renderer options (defaults to ``LuxRendererOptions()``).
     show_viewer: bool
         Whether to show the viewer.
     eval_mode: bool
@@ -2127,7 +2098,7 @@ class RLEnvBase(EnvBase[TRLConfig]):
         recorder_options: RecorderManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,
@@ -2485,7 +2456,7 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         motion_options: MotionManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,

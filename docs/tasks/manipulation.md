@@ -92,15 +92,13 @@ shared `camera` group.
 eden train --task manipulation_lift_box_rgb
 ```
 
-It renders with the gs-madrona batch renderer, which is not an Eden extra: install `gs-madrona` (Linux x86-64 only)
-first.
+It renders batched wrist RGB frames directly with Lux (`eden-lux`, part of the core install).
 
-!!! warning "Two Madrona traps this config avoids"
-    Either one leaves the actor effectively blind, with no error. Madrona renders **ambient light only until lights
-    are added**, and it fixes the light count when the scene is built, so the lights are declared on
-    `BatchRendererOptions` and applied before `scene.build()`. And `BoxOptions` defaults to a grey surface, which is
-    invisible on a grey table, so the cube is coloured red and the table darkened. Reuse both in any vision task on
-    the batch renderer.
+!!! warning "Two vision-task traps this config avoids"
+    Either one leaves the actor effectively blind, with no error. Under `LuxRendererOptions(look="lights", ...)` a scene
+    is **ambient light only until lights are added**, so the two workspace directional lights are declared on
+    `renderer_options`. And `BoxOptions` defaults to a grey surface, which is invisible on a grey table, so the cube is
+    coloured red and the table darkened. Reuse both in any vision task.
 
 ## Lift YCB from RGB
 

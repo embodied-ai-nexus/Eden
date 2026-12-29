@@ -42,13 +42,12 @@ cameras_options = CamerasOptions(
 | `model`, `lens`, `cam_aperture` | `"pinhole"`, `None`, `2.0` | Camera model (`"pinhole"`, `"fisheye"`, or deprecated `"thinlens"`), optional Genesis lens (`gs.options.ThinLens` or calibrated Kannala-Brandt `gs.options.FisheyeLens`), and aperture (for `"thinlens"`). Passing `lens=FisheyeLens(...)` selects `"fisheye"` and derives the field of view from the lens. |
 | `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. `cam_pos` / `cam_lookat` are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves. |
 | `attach_entity_name`, `attach_link_name`, `attach_offset`, `attach_quat` | `""`, `""`, `None`, `None` | Mount the camera on a link. All four go together; the quaternion is wxyz. |
-| `debug` | `False` | A debug camera rasterizes even in a scene that uses the batch renderer. |
+| `debug` | `False` | Draw scene debug markers (lines, arrows, spheres, frames) in this camera's frames. |
 | `overlays` | `[]` | What is painted onto every RGB frame (see [Camera overlays](#camera-overlays)). |
-| `sensor_options` | `None` | Build the camera as a Genesis camera *sensor* instead (see [Camera backends](#camera-backends)). |
+| `lux_options` | `None` | Per-camera `LuxRendererOptions` (look, lights, samples); `None` inherits the scene's `renderer_options`. |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
-and lists the scene's entities. A Lux or rasterizer camera follows; Genesis' built-in camera sensors move only by
-attaching to a link, so a camera with their `sensor_options` raises at build when `follow_entity_name` is set.
+and lists the scene's entities.
 
 ### Reading images
 
@@ -64,9 +63,8 @@ On a built env, a camera renders on demand:
 | `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | The raw multi-output pass, `(rgb, depth, segmentation, normal)`. No overlays. |
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
-A camera that renders several environments at once (the batch renderer, the sensor backend, or a scene with
-`EnvOptions.env_separate_rigid=True`) returns one image per environment, with a leading batch dimension. A plain
-rasterizer camera returns the image of the one environment it is bound to.
+Every Eden camera renders every environment in one batched Lux launch and returns torch tensors on the env's device
+with a leading environment dimension `(N, ...)`.
 
 The pose can be read and moved after the build: `get_pos()`, `get_quat()`, `get_lookat()`, `get_up()`,
 `get_transform()`, `set_pose(transform=None, pos=None, lookat=None, up=None)`, `set_pos(pos)`, `set_quat(quat)`,
@@ -76,9 +74,9 @@ each with an optional `envs_idx=`.
 
 Five observation terms read a camera by name: `rgb_image`, `depth_image`, `segmentation_image`, `normal_image` and
 `pointcloud_image` (which zeroes the pixels that hit nothing, so infinite depth never reaches the policy).
-`rgb_image` returns the renderer's native output, `(N, H, W, C)` `uint8`, unless you ask for a CNN-ready tensor:
-`normalize=True` converts to float in `[0, 1]`, `channels_first=True` permutes to `(N, C, H, W)`, and either one drops
-an alpha channel (the batch renderer returns RGBA). The vision lift task feeds the wrist camera to its CNN this way:
+`rgb_image` returns Lux's native output, `(N, H, W, 3)` `uint8`, unless you ask for a CNN-ready tensor:
+`normalize=True` converts to float in `[0, 1]`, `channels_first=True` permutes to `(N, C, H, W)`. The vision lift
+task feeds the wrist camera to its CNN this way:
 
 ```python
 from eden import observations
@@ -95,8 +93,9 @@ camera_group = ObservationGroupOptions(wrist_rgb=wrist_rgb, enable_corruption=Fa
 A group that holds a single image term keeps its `(N, C, H, W)` shape, which is how rsl_rl's CNN actor-critic
 recognizes an image group. See [Observations](observations.md) for groups, noise and history.
 
-Rendering one image per environment per step is the expensive part of a vision task: use the batch renderer when
-you train from pixels with many environments.
+Rendering one image per environment per step is the expensive part of a vision task: use a lightweight look
+(`"unlit"`, `"lights"`, or `"rasterizer"`) and enable `rt_cores="auto"` (the default) when training from pixels with
+many environments.
 
 ### Segmentation
 
@@ -105,56 +104,22 @@ for. `env.segmentation_idx_dict` maps an id to the scene element (an `entity_idx
 `env.entity_segmentation_ids` maps the other way, `entity_idx -> [ids]`. Use the latter to mask an entity out of a
 segmentation image: at link or geom level an entity owns several ids.
 
-### Camera backends
+## Renderer (Lux)
 
-A camera is built one of two ways:
+All Eden cameras and interactive viewers render with [Lux](https://github.com/embodied-ai-nexus/Lux)
+(`LuxRendererOptions`, the default `renderer_options`), on CUDA, Metal and Genesis' CPU backend alike.
 
-- **The default backend** (`sensor_options=None`) calls Genesis' `scene.add_camera()`. It renders RGB, depth,
-  segmentation, normals and point clouds, through the scene's renderer.
-- **The sensor backend** (`sensor_options=<Genesis camera sensor options>`) calls `scene.add_sensor()`. Use it for a
-  camera with its own lights (`RasterizerCameraOptions(lights=...)`, as the LIBERO port does) or other Genesis camera
-  sensors (`BatchRendererCameraOptions`). It renders **RGB only**: `render_depth()`, `render_segm()`, `render_normal()`,
-  `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis' `CameraData`, whose
-  `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel. The sensor's `pos`,
-  `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the sensor options.
-  `cam_near` / `cam_far` are passed on too; setting a different plane on both raises rather than letting one win.
+Lux ray traces Genesis scenes (rigid, kinematic/Mochi, deformable, and particle/fluid entities) on the GPU or CPU,
+every environment of every camera in one launch, and writes the images straight into torch tensors.
+`LuxRendererOptions.look` picks the shading:
 
-An overlay that reads segmentation or a point cloud cannot run on the sensor backend and is refused when the env
-is constructed.
-
-## Renderers
-
-`renderer_options` picks the renderer the scene's cameras use. A config that names none (the default, Genesis' bare
-`RendererOptions()`) renders with Lux, on CUDA, Metal and Genesis' CPU backend alike, and opens `lux.Viewer` when
-`show_viewer=True` (including ImGui overlays, interactive plugins, debug views, and Gaussian splats). Name
-`gs.renderers.Rasterizer()` only if you explicitly want Genesis' legacy OpenGL rasterizer.
-
-| Renderer | Options | Install | Use it for |
-|---|---|---|---|
-| Lux | `LuxRendererOptions` (`eden.options`); the default | `eden-lux` (a core dependency); CUDA, Metal or the CPU backend; RT cores need CUDA (OptiX), the denoiser uses OptiX on CUDA and OIDN on Metal/CPU | Training from pixels (every environment in one batched render), debugging, demo-quality recordings, Gaussian splats, and the interactive viewer (`eden show`, `eden arrange`, plugins). |
-| Rasterizer | `gs.renderers.Rasterizer()` | included | Genesis' legacy OpenGL rasterizer and viewer (opt-in fallback). |
-| Batch renderer (Madrona) | `BatchRendererOptions` (`eden.options`) | `gs-madrona`, Linux x86-64 only | Training from pixels: one batched render of every environment. |
-| Ray tracer | `RayTracerOptions` (`eden.options`) | Genesis' ray tracer | Offline, high-quality stills. |
-
-### Rasterizer
-
-The rasterizer draws shadows when `EnvOptions.rasterizer_shadows` is on (the default); Eden applies the switch to
-rasterizer camera sensors too. `EnvOptions.background_color` (default `(0.04, 0.08, 0.12)`) is the empty-space
-colour. Shadows need a GPU-backed OpenGL context: a software renderer (llvmpipe) draws none.
-
-### Lux
-
-[Lux](https://github.com/embodied-ai-nexus/Lux) ray traces Genesis scenes (rigid, kinematic/Mochi, deformable, and
-particle/fluid entities) on the GPU or CPU, every environment of every camera in one launch, and writes the images
-straight into torch tensors. `LuxRendererOptions.look` picks the shading:
-
-| `look` | Shading | Matches |
+| `look` | Shading | Use it for |
 |---|---|---|
-| `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `EnvOptions.rasterizer_shadows` | Genesis' rasterizer |
-| `"lights"` | the `lights` list (`LuxLightOptions`), with `ambient`, `diffuse` and `materials` | gs-madrona's ray tracer, with `materials="linear"` |
-| `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Studio PBR demo look |
-| `"pathtracer"` | multi-bounce Monte Carlo path tracing (`lux.shaders.PathTracer.from_scene`) with automatic glass/metal/emissive surface conversion, environment map, a sun, Uncharted2 tone mapping; `samples` renders averaged, `denoise` | multi-bounce path tracer |
-| `"unlit"` | the base colour | |
+| `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `EnvOptions.rasterizer_shadows` | General-purpose shading matching Genesis' default `VisOptions` lights and `EnvOptions.background_color`. |
+| `"lights"` | the `lights` list (`LuxLightOptions`), with `ambient`, `diffuse` and `materials` | Fast batched RL training with custom declarative lights (e.g. `materials="linear"`, `transparency=False`). |
+| `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Studio PBR demo recordings and Gaussian-splat IBL compositing (`env_map="splats"`). |
+| `"pathtracer"` | multi-bounce Monte Carlo path tracing (`lux.shaders.PathTracer.from_scene`) with automatic glass/metal/emissive surface conversion, environment map, a sun, Uncharted2 tone mapping; `samples` renders averaged, `denoise` | Photorealistic multi-bounce path tracing (glass, metals, reflections, emissive surfaces). |
+| `"unlit"` | the base colour | Fastest training look when shading is unnecessary. |
 
 ```python
 from eden.options import LuxLightOptions, LuxRendererOptions
@@ -168,66 +133,26 @@ renderer_options = LuxRendererOptions(
 )
 ```
 
-Every Eden camera without `sensor_options` renders through Lux: RGB, depth (planar for pinhole/thin-lens, radial for
-fisheye; `cam_far` where nothing is hit), segmentation, normals and point clouds, with the same poses, attachments and
-`follow_entity` as on the rasterizer. Pinhole cameras (including arbitrary `cam_intrinsic` with `fx != fy` and
-off-center principal points), thin-lens cameras (`lens=ThinLens(...)` or legacy `model="thinlens"`), and fisheye cameras
-(`model="fisheye"` or `lens=FisheyeLens(...)`) are supported. Cameras with the same resolution, depth convention, and
-look share one `lux.Renderer`, which renders once per change of the scene however many of its outputs are read. Each
-camera renders every environment, as under the batch renderer, so a recording writes one video per environment; the
-rasterizer renders `rendered_envs_idx[0]` alone unless `EnvOptions.env_separate_rigid` is set.
+Every Eden camera supports RGB, depth (planar for pinhole/thin-lens, radial for fisheye; `cam_far` where nothing is
+hit), segmentation, normals and point clouds, with free poses, link attachments, and `follow_entity_name`. Pinhole
+cameras (including arbitrary `cam_intrinsic` with `fx != fy` and off-center principal points), thin-lens cameras
+(`lens=ThinLens(...)` or legacy `model="thinlens"`), and fisheye cameras (`model="fisheye"` or `lens=FisheyeLens(...)`)
+are supported. Cameras with the same resolution, depth convention, debug-marker flag, and look share one
+`lux.Renderer`, which renders once per change of the scene however many of its outputs are read. Each camera renders
+every environment, so a recording writes one video per environment.
 
 Particle-based entities (SPH, MPM, PBD liquids) render automatically via `LuxRendererOptions.particles` (`"auto"`,
 `"surface"` for reconstructed continuum meshes, or `"particles"` for fast GPU sphere clouds) and `surface_backend`
 (`"gpu"` or `"cpu"`).
 
-A camera can take its own look through `CameraOptions.lux_options`. A recording camera can then render `"demo"` or
-`"pathtracer"` frames while the observation cameras stay on the fast look; `eden inference --rec --rec_look demo`
-(or `--rec_look pathtracer`) sets it on the `rec` camera. A `"demo"` or `"pathtracer"` frame costs `samples` renders.
+A camera can take its own look or lights through `CameraOptions.lux_options`. A recording camera can then render
+`"demo"` or `"pathtracer"` frames while observation cameras stay on a fast look, or one camera (such as LIBERO's
+`agentview`) can carry its own light rig; `eden inference --rec --rec_look demo` (or `--rec_look pathtracer`) sets it
+on the `rec` camera. A `"demo"` or `"pathtracer"` frame costs `samples` renders.
 
-`rt_cores` runs the traversal on the GPU's RT cores through OptiX. Its programs are compiled once per Lux checkout
-by `python tools/optix_ptx.py` in the Lux repository (it needs `nvcc`). The default, `"auto"`, uses them when they
-are built and the backend is CUDA, and otherwise falls back to Lux's own traversal; `True` raises instead of falling
-back. On `manipulation_lift_box_rgb`'s 128x72 wrist camera at 4096 environments they halve the render, 8.9 ms to
-4.1 ms on an L40S.
-
-The rendered images match the reference renderers closely but not to the pixel. On `manipulation_lift_box_rgb`'s
-scene at 256x144, the `"rasterizer"` look agrees with Genesis' rasterizer at 33 dB PSNR and SSIM 0.96 to 0.97, with
-identical segmentation and a median depth difference of 6 mm. Re-tune a policy's image augmentation, or train
-again, before trusting a policy trained on one renderer to run on another.
-
-### Batch renderer
-
-`BatchRendererOptions` subclasses Genesis' `gs.renderers.BatchRenderer` and adds a declarative `lights` list.
-
-!!! warning "Madrona renders ambient-only until you add lights"
-    Without lights the cameras come out near-black, and Madrona bakes the light count when the scene is built, so
-    every light has to exist before `env.build()`. Declare them on `BatchRendererOptions.lights` (one
-    `scene.add_light(**kwargs)` dict each) and Eden adds them right after it creates the scene. Genesis' plain
-    `gs.renderers.BatchRenderer` has no such field.
-
-From `eden/tasks/manipulation/lift_box_rgb/config.py`:
-
-```python
-from eden.options import BatchRendererOptions
-
-renderer_options = BatchRendererOptions(
-    lights=[
-        {"pos": (0.3, -0.6, 1.5), "dir": (0.0, 0.4, -1.0), "directional": True, "castshadow": False, "intensity": 3.0},
-        {"pos": (0.3, 0.6, 1.5), "dir": (0.0, -0.4, -1.0), "directional": True, "castshadow": False, "intensity": 3.0},
-    ]
-)
-```
-
-`use_rasterizer=True` (Genesis' field) makes Madrona rasterize instead of ray trace; the extreme-parkour student
-uses it for its batched depth camera. The first run of a scene compiles Madrona's render kernels, which takes a while
-(the extreme-parkour README reports 10–15 minutes for its scene).
-
-### Ray tracer
-
-`RayTracerOptions` subclasses Genesis' `gs.renderers.RayTracer` with an indoor environment map (decoded on first
-use) and one overhead light. Several Eden features refuse it at build: the Mochi solver, `PlanePaintOverlay`, and a
-background composite with a non-zero `shadow_strength`.
+`rt_cores` runs the traversal on NVIDIA RT cores through OptiX. The default, `"auto"`, uses OptiX when available on
+CUDA and falls back to Lux's own traversal otherwise; `True` raises instead of falling back, `False` never tries.
+`denoise=True` runs the OptiX denoiser on CUDA and Intel OIDN on Metal/CPU.
 
 ### Surfaces
 
@@ -282,9 +207,6 @@ Lux depth-composites the splat directly against the simulated meshes in every ca
 - `SplatOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it for splats that move
   every frame.
 
-Setting a non-empty `splat_options` with a non-Lux renderer (such as Genesis' rasterizer) raises `ValueError` at env
-construction.
-
 ## Camera overlays
 
 Some task state is visible in the real world but has no geometry in the scene: ink on a whiteboard, strokes of a
@@ -322,8 +244,8 @@ Rules:
   `CameraOverlayOptions` is constructed, naming the overlay and its parameters.
 - **A point-cloud overlay costs a second render.** `PlanePaintOverlay` needs each pixel's world point, so the camera
   renders the view's depth once more per frame (once for all its overlays).
-- **`PlanePaintOverlay` needs a plain-coloured surface** on the rasterizer or the batch renderer; an image-textured
-  surface and the ray tracer are refused at build.
+- **`PlanePaintOverlay` needs a plain-coloured surface** under Lux's `"unlit"`, `"rasterizer"`, or `"lights"` look;
+  an image-textured surface and tone-mapped looks (`"demo"`, `"pathtracer"`) are refused at build.
 - **Frames rendered before the managers exist are not painted**, for instance the one the observation manager
   renders while it loads to size its terms.
 
@@ -333,19 +255,11 @@ By default a composited background receives no shadows: the objects seem to floa
 darken the background wherever the sim pass shows a shadow on the composite's `entities`; it needs at least one
 entity, since the shadows are read from them.
 
-- **Rasterizer:** the camera renders the view a second time with shadows off and compares each pixel with itself, so
-  any surface works. `EnvOptions.rasterizer_shadows` must stay on, and the OpenGL context must be GPU-backed.
-- **Lux:** the camera's renderer renders the view again with its lights' shadows off, once per step for all the
-  cameras it draws, so any surface works, in every look that casts shadows. The "demo" look's sky lights the shadowed
-  floor too, so its shadows are lighter than the other looks'.
-- **Batch renderer:** shadows cannot be switched off per render, so the unshadowed brightness of each background
-  entity is estimated from its brightest pixels in view. This is exact for a flat, untextured surface under
-  directional lights. An image-textured background entity is refused, and Genesis' plane is one by default (a
-  checkerboard), so give it a plain colour, `PlaneOptions(color=(0.5, 0.5, 0.5))`. At least one light needs
-  `castshadow=True`. A point light's falloff is read as shadow, and a view where almost all of the entity is in
-  shadow loses the shadow.
-
-Shading holds about `20 * N * H * W` bytes of temporaries per frame (about 1 GB at 1024 envs of 224x224).
+Lux renders the view again with its lights' shadows off, once per step for all the cameras it draws, so any surface
+works in every look that casts shadows (`"rasterizer"` with `EnvOptions.rasterizer_shadows=True`, `"lights"` with a
+light of `shadow=True`, `"demo"`, or `"pathtracer"`). The `"demo"` look's sky lights the shadowed floor too, so its
+shadows are lighter than the other looks'. Shading holds about `20 * N * H * W` bytes of temporaries per frame
+(about 1 GB at 1024 envs of 224x224).
 
 ### Writing an overlay
 
@@ -447,9 +361,8 @@ The ray-casting sensors return a `(points, distances)` named tuple. `return_poin
 (`points` is then `None`), which is cheaper; see `examples/recipes/sensors/sensors_lidar_go2.py`. A non-colliding
 background mesh is invisible to ray casts unless its material sets `use_visual_raycasting=True` before the build.
 
-Camera *sensors* (`RasterizerCameraOptions`, `BatchRendererCameraOptions`) go on
-`CameraOptions.sensor_options`, not in `SensorsOptions`, so they get the camera API. Eden's own audio sensors
-(motor noise, contact sounds, a piano, microphones) are described in [Engine add-ons](engine-addons.md).
+Eden's own audio sensors (motor noise, contact sounds, a piano, microphones) are described in
+[Engine add-ons](engine-addons.md).
 
 ### Sensors as observations
 
@@ -479,12 +392,11 @@ sensors advance their per-step state outside this loop, so they keep time either
 
 ## The viewer and browser recordings
 
-`show_viewer=True` (on `EnvBase` or `from_config`) opens Lux's interactive viewer (`lux.Viewer`) when the scene renders
-with Lux, and Genesis' legacy viewer when `gs.renderers.Rasterizer()` is requested explicitly. Lux's viewer renders
+`show_viewer=True` (on `EnvBase` or `from_config`) opens Lux's interactive viewer (`lux.Viewer`). Lux's viewer renders
 the task's look with FXAA, Gaussian splats, debug markers, and runtime debug-view switching (`S` switches to a
 headlight look, `]` and `[` cycle environments, `O` toggles orthographic projection), refreshes on every
 `scene.step()`, solver setter, and `scene.visualizer.update()`, and holds stepping to `ViewerOptions.realtime_factor`
-times real time. `env.viewer` is the open viewer (`scene.viewer` is `None` under Lux); it exposes `camera_pose`,
+times real time. `env.viewer` is the open viewer (`scene.viewer` is `None`); it exposes `camera_pose`,
 `set_camera_pose()`, `is_alive()`, `screen_ray()`, `pick()`, and `add_plugin()` for Lux `ViewerPlugin`s (including
 `eden show`, `eden arrange`, `SliderGUI`, `MeshPointSelectorPlugin`, `lux.viewer.ControlPanelPlugin`, and
 `lux.viewer.MouseInteractionPlugin`). These `EnvOptions` fields change what the viewer draws: `show_link_frame`,

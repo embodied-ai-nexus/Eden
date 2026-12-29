@@ -2,8 +2,7 @@
 
 The overlays and the metric here are test doubles registered below: ``FloorTintTestOverlay`` paints the floor
 magenta by the frame's point cloud, ``TintAllTestOverlay`` paints whole images and needs no point cloud, and
-``FloorSquareTestMetric`` keeps a square of marks on the floor for :class:`PlanePaintOverlay` to paint. The splat
-renderer is a stand-in, the one Genesis-side boundary here. Magenta and
+``FloorSquareTestMetric`` keeps a square of marks on the floor for :class:`PlanePaintOverlay` to paint. Magenta and
 pure green cannot come from the scene, so a painted pixel cannot be mistaken for a rendered one; nor can a mark, which
 :class:`PlanePaintOverlay` shades by the grey floor's own pixel, keeping only its green (:data:`INK_TINT`). The whiteboard
 tasks' tests exercise :class:`PlanePaintOverlay` on a real metric (``tests/tasks/whiteboard/test_custom_terms.py``).
@@ -11,18 +10,12 @@ tasks' tests exercise :class:`PlanePaintOverlay` on a real metric (``tests/tasks
 
 from __future__ import annotations
 
-import importlib.util
-import json
-import pathlib
-import subprocess
-import sys
-
 import av
+import genesis as gs
 import numpy as np
 import pytest
 import torch
-import genesis as gs
-from genesis.options.sensors import RasterizerCameraOptions
+from genesis.utils.misc import tensor_to_array
 from PIL import Image
 
 from eden import metrics, observations
@@ -36,7 +29,6 @@ from eden.entities.camera_overlays import (
 from eden.envs.base import EnvBase
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY
 from eden.managers.metric_manager import MetricTerm as MetricClassTerm
-from eden.entities.camera import Camera
 from eden.options import (
     BoxOptions,
     EntityOptions,
@@ -65,11 +57,9 @@ SQUARE = 0.3
 FLOOR = (0.8, 0.8, 0.8)
 INK = (0.0, 0.4, 0.0)
 INK_TINT = np.array((0.0, 0.5, 0.0))
-#: A grey ink, half the floor's: every channel is tinted, so the batch renderer's sRGB step shows in all three.
+#: A grey ink, half the floor's: every channel is tinted, so the linear/sRGB step shows in all three.
 MID_INK = (0.4, 0.4, 0.4)
 MID_TINT = np.array((0.5, 0.5, 0.5))
-# tests/support/batch_renderer_ink.py builds its scene from this module (_config, _shadowing_cube, LOOK, SQUARE, INK,
-# INK_TINT, MID_INK, MID_TINT): keep those names, or update it too.
 #: Ink brighter than the floor: its tint lifts the floor's pixel past 255 where the floor is well lit.
 BRIGHT_INK = (1.0, 1.0, 1.0)
 
@@ -101,9 +91,7 @@ class FloorTintTestOverlay(CameraOverlay):
 
 @CAMERA_OVERLAY_REGISTRY.register()
 class TintAllTestOverlay(CameraOverlay):
-    """Paints the images of the envs in ``envs`` pure green: an overlay that needs no point cloud, so a sensor camera
-    may carry it.
-    """
+    """Paints the images of the envs in ``envs`` pure green: an overlay that needs no point cloud."""
 
     envs: list[int] = [0, 1]
 
@@ -172,18 +160,18 @@ class FloorSquareTestMetric(MetricClassTerm):
 
 def _inked(frame) -> np.ndarray:
     """Where a frame shows a mark: the floor's pixel with its red and blue taken out (:data:`INK_TINT`)."""
-    frame = np.asarray(frame)
+    frame = tensor_to_array(frame)
     return (frame[..., 0] == 0) & (frame[..., 2] == 0) & (frame[..., 1] > 0)
 
 
 def _green_fraction(frame) -> float:
     """Share of pixels exactly pure green."""
-    return float((np.asarray(frame) == GREEN).all(axis=-1).mean())
+    return float((tensor_to_array(frame) == GREEN).all(axis=-1).mean())
 
 
 def _magenta_fraction(frame) -> float:
     """Share of pixels within codec tolerance of magenta."""
-    return float((np.abs(np.asarray(frame).astype(int) - MAGENTA.numpy().astype(int)).max(axis=-1) < 60).mean())
+    return float((np.abs(tensor_to_array(frame).astype(int) - MAGENTA.numpy().astype(int)).max(axis=-1) < 60).mean())
 
 
 def _config(
@@ -195,21 +183,17 @@ def _config(
     **cameras: CameraOptions,
 ) -> EdenConfig:
     """Floor (``floor_color``, or Genesis' checkerboard texture for ``None``) and a cube at ``cube_pos``; the
-    ``square`` metric configured with ``metric``; one ``CameraOptions`` per camera name. Rendered by Genesis'
-    rasterizer, whose frames these tests measure; a Lux test sets ``renderer_options`` on the result.
+    ``square`` metric configured with ``metric``; one ``CameraOptions`` per camera name.
     """
     floor = PlaneOptions() if floor_color is None else PlaneOptions(color=(*floor_color, 1.0))
     return EdenConfig(
-        env_options=EnvOptions(
-            num_envs=num_envs, sim_dt=0.005, rasterizer_shadows=shadows, env_separate_rigid=num_envs > 1
-        ),
+        env_options=EnvOptions(num_envs=num_envs, sim_dt=0.005, rasterizer_shadows=shadows),
         scene_options=SceneOptions(floor=floor, cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=cube_pos)),
         metric_options=MetricManagerOptions(
             lifted=MetricTerm.configure(func=metrics.object_lifted, params={"entity_name": "cube", "min_height": 0.3}),
             square=FloorSquareTestMetric.configure(**(metric or {})),
         ),
         cameras_options=CamerasOptions(**cameras),
-        renderer_options=gs.renderers.Rasterizer(),
     )
 
 
@@ -233,13 +217,11 @@ def env(tmp_path_factory):
     """One env over a floor, each camera the same view.
 
     ``plain`` has no overlay, ``tinted`` paints the floor magenta, ``square`` paints the metric's floor square
-    (``bright`` in ink brighter than the floor), and
-    ``sensor`` is a rasterizer sensor that paints whole images green. ``composited`` and ``splat`` replace the floor
-    and the sky with magenta (an image, a stand-in splat) and paint whole images green on top.
+    (``bright`` in ink brighter than the floor), ``all_green`` paints whole images green, and ``composited`` replaces
+    the floor and the sky with magenta and paints whole images green on top.
     """
     background = tmp_path_factory.mktemp("overlays") / "background.png"
     Image.new("RGB", (32, 24), MAGENTA_RGB).save(background)
-    paint_all = {"overlays": [TintAllTestOverlay.configure()]}
     config = _config(
         plain=CameraOptions(**LOOK, debug=True),
         tinted=CameraOptions(**LOOK, debug=True, overlays=[FloorTintTestOverlay.configure()]),
@@ -247,7 +229,7 @@ def env(tmp_path_factory):
         bright=CameraOptions(
             **LOOK, debug=True, overlays=[PlanePaintOverlay.configure(metric_name="square", color=BRIGHT_INK)]
         ),
-        sensor=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions(), **paint_all),
+        all_green=CameraOptions(**LOOK, overlays=[TintAllTestOverlay.configure()]),
         composited=CameraOptions(
             **LOOK,
             debug=True,
@@ -270,16 +252,14 @@ def env(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def batched():
-    """Two envs rendered separately (``env_separate_rigid``); the overlays paint env 1 only."""
+    """Two envs; the overlays paint env 1 only."""
     env = _build_or_skip(
         _config(
             num_envs=2,
             metric={"inked_envs": [1]},
             cam=CameraOptions(**LOOK, debug=True, overlays=[FloorTintTestOverlay.configure(envs=[1])]),
             square=_paint_square(),
-            sensor=CameraOptions(
-                **LOOK, sensor_options=RasterizerCameraOptions(), overlays=[TintAllTestOverlay.configure(envs=[1])]
-            ),
+            all_green=CameraOptions(**LOOK, overlays=[TintAllTestOverlay.configure(envs=[1])]),
         )
     )
     yield env
@@ -294,9 +274,10 @@ def test_an_overlay_paints_the_rgb_frame_and_render_stays_the_raw_pass(env):
     assert _magenta_fraction(plain) == 0.0, "test premise: the scene has no magenta"
     assert _magenta_fraction(tinted) > 0.2
     assert (type(tinted), tinted.shape, tinted.dtype) == (type(plain), plain.shape, plain.dtype)
+    plain_np, tinted_np = tensor_to_array(plain), tensor_to_array(tinted)
     # Off the floor the frame is the renderer's, untouched.
-    off_floor = np.abs(tinted.astype(int) - MAGENTA.numpy().astype(int)).max(axis=-1) >= 60
-    assert np.array_equal(tinted[off_floor], plain[off_floor])
+    off_floor = np.abs(tinted_np.astype(int) - MAGENTA.numpy().astype(int)).max(axis=-1) >= 60
+    assert np.array_equal(tinted_np[off_floor], plain_np[off_floor])
     assert _magenta_fraction(raw) == 0.0
 
 
@@ -308,7 +289,7 @@ def test_the_recording_holds_the_painted_frame(env, tmp_path):
 
     with av.open(str(out)) as container:
         (frame,) = [f.to_ndarray(format="rgb24") for f in container.decode(container.streams.video[0])]
-    assert np.abs(frame.astype(int) - painted.astype(int)).mean() < 10.0
+    assert np.abs(frame.astype(int) - tensor_to_array(painted[0]).astype(int)).mean() < 10.0
     assert _magenta_fraction(frame) > 0.2
 
 
@@ -316,9 +297,9 @@ def test_the_surface_marks_land_where_the_camera_sees_them(env):
     """Every pixel whose floor point is well inside the square is the floor's pixel shaded into the marks' colour; one
     well outside is untouched.
     """
-    plain = env.cameras["plain"].render_rgb()
-    painted = env.cameras["square"].render_rgb()
-    points, valid = env.cameras["square"].render_pointcloud(world_frame=True)
+    plain = tensor_to_array(env.cameras["plain"].render_rgb())
+    painted = tensor_to_array(env.cameras["square"].render_rgb())
+    points, valid = (tensor_to_array(x) for x in env.cameras["square"].render_pointcloud(world_frame=True))
     on_floor = valid & (np.abs(points[..., 2]) < 2e-3)
     reach = np.abs(points[..., :2]).max(axis=-1)
 
@@ -332,14 +313,13 @@ def test_a_mark_keeps_the_shadow_the_scene_casts_on_its_surface():
     """A mark is a change of colour on the floor, so it takes the light the floor took: where the cube's shadow falls
     across the square, the marks darken exactly as the floor does, rather than covering the shadow in flat colour.
     """
-    # The rasterizer lights the scene with Genesis' default light (an Eden config does not set it).
     cube = _shadowing_cube(gs.options.VisOptions().lights[0].dir)
     config = _config(shadows=True, cube_pos=cube, plain=CameraOptions(**LOOK, debug=True), square=_paint_square())
     env = _build_or_skip(config)
     try:
-        plain = env.cameras["plain"].render_rgb()
-        painted = env.cameras["square"].render_rgb()
-        points, valid = env.cameras["square"].render_pointcloud(world_frame=True)
+        plain = tensor_to_array(env.cameras["plain"].render_rgb())
+        painted = tensor_to_array(env.cameras["square"].render_rgb())
+        points, valid = (tensor_to_array(x) for x in env.cameras["square"].render_pointcloud(world_frame=True))
         inside = valid & (np.abs(points[..., 2]) < 2e-3) & (np.abs(points[..., :2]).max(axis=-1) < SQUARE - 0.03)
         floor_green = plain[inside][:, 1].astype(float)
         assert floor_green.min() < 0.6 * floor_green.max(), "test premise: the cube shadows part of the square"
@@ -353,41 +333,12 @@ def test_ink_brighter_than_its_surface_is_clipped_at_full_brightness(env):
     the frame keeps 255 rather than wrapping round. A frame of near-white floor stands in for that light.
     """
     raw, _, _, _ = env.cameras["bright"].render()
-    painted = env.cameras["bright"]._paint_overlays(np.full_like(raw, 250))
-    points, valid = env.cameras["bright"].render_pointcloud(world_frame=True)
+    painted = tensor_to_array(env.cameras["bright"]._paint_overlays(torch.full_like(raw, 250)))
+    points, valid = (tensor_to_array(x) for x in env.cameras["bright"].render_pointcloud(world_frame=True))
     inside = valid & (np.abs(points[..., 2]) < 2e-3) & (np.abs(points[..., :2]).max(axis=-1) < SQUARE - 0.03)
     assert inside.sum() > 20, "test premise: the camera sees the square"
     assert 250 * max(BRIGHT_INK) / FLOOR[0] > 255, "test premise: the tint lifts the frame past 255"
     assert (painted[inside] == 255).all()
-
-
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="the batch renderer needs CUDA")
-# Not an Eden dependency, and not built for every platform. Only its absence skips: an
-# installed gs_madrona that fails to import fails the test, as it would fail a batch-rendered env.
-@pytest.mark.skipif(importlib.util.find_spec("gs_madrona") is None, reason="the batch renderer needs gs-madrona")
-def test_on_the_batch_renderer_a_mark_is_shaded_in_linear_light():
-    """Madrona multiplies a surface's colour by the light in linear light and encodes its pixels as sRGB, so a mark's
-    tint applies to the decoded pixel: the painted square is the floor's pixels decoded, tinted and re-encoded, across
-    the cube's shadow (a floor actually coloured in the ink renders the same, to within a level, lit or shadowed).
-
-    In a process of its own (``tests/support/batch_renderer_ink.py``): this one holds Genesis on gs.cpu, where the
-    batch renderer does not run. So it runs only on a CUDA machine with gs-madrona installed.
-    """
-    repo = pathlib.Path(__file__).resolve().parents[2]
-    result = subprocess.run(
-        [sys.executable, "-m", "tests.support.batch_renderer_ink"],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        timeout=900,
-    )
-    line = next((line for line in result.stdout.splitlines() if line.startswith("RESULT ")), None)
-    assert line is not None, f"batch_renderer_ink printed no RESULT line; stderr tail:\n{result.stderr[-3000:]}"
-    measured = json.loads(line.removeprefix("RESULT "))
-    assert measured["renderer"] == "batch_renderer" and measured["inside"] > 20, measured
-    darkest, brightest = measured["floor_green"]
-    assert darkest < 0.6 * brightest, f"test premise: the cube shadows part of the square ({measured})"
-    assert measured["max_error"] <= 1.0 and measured["max_error_mid"] <= 1.0, measured
 
 
 _LUX_LIGHT = LuxLightOptions(dir=(-1.0, -1.0, -1.0))
@@ -406,8 +357,8 @@ _LUX_LIGHT = LuxLightOptions(dir=(-1.0, -1.0, -1.0))
     ],
 )
 def test_on_lux_a_mark_renders_as_the_surface_coloured_in_the_ink(renderer_options):
-    """Lux renders on the CPU, so the mark is held against the real thing: the same view of a floor coloured in the
-    ink, lit and in the cube's shadow. A grey ink tints every channel, so either encoding's error shows in all three.
+    """The mark is held against the real thing: the same view of a floor coloured in the ink, lit and in the cube's
+    shadow. A grey ink tints every channel, so either encoding's error shows in all three.
     """
     cube = _shadowing_cube(_LUX_LIGHT.dir)
 
@@ -416,9 +367,11 @@ def test_on_lux_a_mark_renders_as_the_surface_coloured_in_the_ink(renderer_optio
         config.renderer_options = renderer_options
         env = build_env(config)
         try:
-            frames = {name: env.cameras[name].render_rgb()[0].numpy().copy() for name in cameras}
+            frames = {name: tensor_to_array(env.cameras[name].render_rgb()[0]).copy() for name in cameras}
             if "square" in cameras:
-                points, valid = (x[0].numpy() for x in env.cameras["square"].render_pointcloud(world_frame=True))
+                points, valid = (
+                    tensor_to_array(x[0]) for x in env.cameras["square"].render_pointcloud(world_frame=True)
+                )
                 frames["inside"] = (
                     valid & (np.abs(points[..., 2]) < 2e-3) & (np.abs(points[..., :2]).max(axis=-1) < SQUARE - 0.03)
                 )
@@ -446,40 +399,28 @@ def test_on_lux_the_demo_look_is_refused_naming_the_look(look):
         build_env(config)
 
 
-def test_a_renderer_whose_colour_response_is_not_measured_is_refused(monkeypatch):
-    """The ray tracer's colour response is not measured, so shading by it could be silently wrong: refused at build.
-    The renderer is the boundary (no ray tracer here), so the camera reports one.
-    """
-    monkeypatch.setattr(Camera, "renderer_kind", property(lambda self: "raytracer"))
-    with pytest.raises(
-        ValueError,
-        match=r"camera 'cam', whose frames come from the raytracer\..*rasterizer.*batch renderer.*(?i:lux)",
-    ):
-        build_env(_config(cam=_paint_square()))
-
-
 def test_painting_a_torch_or_rgba_frame_keeps_its_type_and_alpha(env):
-    """The batch renderer hands back torch frames, some RGBA: painted as the rasterizer's, returned in kind."""
+    """Torch, numpy, and RGBA frames all paint identically and keep their array type and alpha channel."""
     cam = env.cameras["tinted"]
     raw, _, _, _ = cam.render()
-    as_numpy = cam._paint_overlays(raw)
+    raw_np = tensor_to_array(raw)
+    as_numpy = cam._paint_overlays(raw_np)
 
-    as_torch = cam._paint_overlays(torch.as_tensor(np.ascontiguousarray(raw)))
+    as_torch = cam._paint_overlays(raw)
     assert isinstance(as_torch, torch.Tensor) and as_torch.dtype == torch.uint8
-    assert np.array_equal(as_torch.cpu().numpy(), as_numpy)
+    assert np.array_equal(tensor_to_array(as_torch), as_numpy)
 
-    rgba = cam._paint_overlays(np.concatenate([raw, np.full_like(raw[..., :1], 7)], axis=-1))
+    rgba = cam._paint_overlays(np.concatenate([raw_np, np.full_like(raw_np[..., :1], 7)], axis=-1))
     assert np.array_equal(rgba[..., :3], as_numpy) and (rgba[..., 3] == 7).all()
 
 
-def test_a_sensor_camera_paints_an_overlay_that_needs_no_point_cloud(env):
-    frames = env.cameras["sensor"].render_rgb()
-    assert _green_fraction(frames.cpu().numpy()[0]) == 1.0
+def test_a_camera_paints_an_overlay_that_needs_no_point_cloud(env):
+    frames = env.cameras["all_green"].render_rgb()
+    assert _green_fraction(frames[0]) == 1.0
 
 
-def test_a_sensor_camera_paints_each_env_s_image_for_that_env(batched):
-    """The sensor backend renders every env of the scene, one image each."""
-    frames = batched.cameras["sensor"].render_rgb().cpu().numpy()
+def test_a_batched_camera_paints_each_env_s_image_for_that_env(batched):
+    frames = batched.cameras["all_green"].render_rgb()
     assert frames.shape[0] == 2
     assert _green_fraction(frames[0]) == 0.0 and _green_fraction(frames[1]) == 1.0
 
@@ -488,7 +429,7 @@ def test_the_overlays_leave_what_a_background_composite_replaced(env):
     """The floor and sky are a magenta image there, no longer the sim surfaces the overlays locate marks on:
     only the cube, still the sim's, is painted.
     """
-    frame = env.cameras["composited"].render_rgb()
+    frame = env.cameras["composited"].render_rgb()[0]
     assert _magenta_fraction(frame) > 0.5, "the composite stays where it replaced the floor and sky"
     assert _green_fraction(frame) * frame.shape[0] * frame.shape[1] >= 10, "the cube, still the sim's, is painted"
     assert _magenta_fraction(frame) + _green_fraction(frame) > 0.99
@@ -510,13 +451,11 @@ def test_marks_that_come_with_their_colours_are_shaded_as_one_colour_is():
     )
     env = _build_or_skip(config)
     try:
-        plain = env.cameras["plain"].render_rgb()
-        painted = env.cameras["square"].render_rgb()
-        points, valid = env.cameras["square"].render_pointcloud(world_frame=True)
+        plain = tensor_to_array(env.cameras["plain"].render_rgb())
+        painted = tensor_to_array(env.cameras["square"].render_rgb())
+        points, valid = (tensor_to_array(x) for x in env.cameras["square"].render_pointcloud(world_frame=True))
         inside = valid & (np.abs(points[..., 2]) < 2e-3) & (np.abs(points[..., :2]).max(axis=-1) < SQUARE - 0.03)
         assert inside.sum() > 20, "test premise: the camera sees the square"
-        # Within one level: the tint the cells carry differs from INK_TINT in the last bits of a float32, which flips
-        # a tie (the floor reads 201, and 201 * 0.5 rounds to either side)
         expected = np.round(plain[inside] * INK_TINT)
         assert np.abs(painted[inside].astype(np.int16) - expected).max() <= 1
     finally:
@@ -540,18 +479,11 @@ def test_the_marks_are_read_for_the_painted_envs_only(batched):
     assert metric.asked[-1] == [0, 1]
 
 
-def test_the_batch_renderer_shows_every_env_and_a_count_it_cannot_explain_is_refused(batched, monkeypatch):
-    """The batch renderer renders each env of the scene, whatever ``rendered_envs_idx`` says; the rasterizer renders
-    ``rendered_envs_idx``. A frame whose image count matches neither cannot be painted, and is refused.
-    """
+def test_a_frame_count_mismatch_with_rendered_envs_is_refused(batched):
     cam = batched.cameras["cam"]
-    context = batched.scene.visualizer._context
-    monkeypatch.setattr(context, "rendered_envs_idx", np.array([1]))
-    with pytest.raises(RuntimeError, match=r"rendered 2 image\(s\).*rendered_envs_idx.*\(1\)"):
-        cam._frame_envs_idx(2, batched=True)
-
-    monkeypatch.setattr(cam._cam, "_batch_renderer", object())
     assert cam._frame_envs_idx(2, batched=True) == [0, 1]
+    with pytest.raises(RuntimeError, match=r"rendered 3 image\(s\).*Lux renderer draws \(2\)"):
+        cam._frame_envs_idx(3, batched=True)
 
 
 def test_overlays_survive_a_saved_config():
@@ -637,14 +569,6 @@ def test_a_camera_an_observation_reads_paints_once_the_env_is_built():
         assert _inked(env.cameras["cam"].render_rgb()).mean() > 0.01
     finally:
         env.destroy()
-
-
-def test_a_point_cloud_overlay_on_a_sensor_camera_fails_at_env_construction():
-    sensor = CameraOptions(
-        cam_resolution=RES, sensor_options=RasterizerCameraOptions(), overlays=[FloorTintTestOverlay.configure()]
-    )
-    with pytest.raises(ValueError, match="FloorTintTestOverlay paints by the frame's point cloud.*sensor_options"):
-        EnvBase.from_config(_config(cam=sensor))
 
 
 @pytest.mark.parametrize(

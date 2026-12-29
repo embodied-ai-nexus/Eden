@@ -13,7 +13,7 @@ def _configure_doctor(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--renderer",
-        choices=["lux", "rasterizer", "raytracer", "batch"],
+        choices=["lux"],
         default=None,
         help="Validate packages and device requirements for this renderer.",
     )

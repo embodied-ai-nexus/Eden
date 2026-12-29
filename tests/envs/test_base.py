@@ -66,7 +66,6 @@ from eden.options.materials import (
 )
 from eden.options.options import ConfigurableOptions
 from eden.options.sensors import SensorOptions, SensorsOptions
-from eden.options.splat import SplatOptions
 from eden.terms import ObsTerm
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from tests.envs.conftest import TRACE, clear_trace, trace_base_config, trace_config
@@ -795,26 +794,16 @@ def test_no_from_config_override_in_the_tree_swallows_unknown_keywords():
     assert not bad, f"these from_config overrides take **kwargs or miss show_viewer/eval_mode: {bad}"
 
 
-def test_env_refuses_foreign_splat_options_or_non_lux_renderer_with_splats(tmp_path):
+def test_env_refuses_foreign_splat_options_or_non_lux_renderer():
     """Checked in ``__init__``, so direct construction is covered as well as ``from_config``."""
-    from eden.options.splat import PCDOptions
-
     config = EdenConfig(env_options=_TINY)
     config.splat_options = object()  # type: ignore[assignment]
     with pytest.raises(TypeError, match="SplatOptions"):
         EnvBase.from_config(config)
     with pytest.raises(TypeError, match="SplatOptions"):
         EnvBase(env_options=_TINY, splat_options=object())  # type: ignore[arg-type]
-
-    ply = tmp_path / "dummy.ply"
-    ply.write_bytes(b"ply\n")
-    splat_cfg = EdenConfig(
-        env_options=_TINY,
-        renderer_options=gs.renderers.Rasterizer(),
-        splat_options=SplatOptions(bg=PCDOptions(path=str(ply))),
-    )
-    with pytest.raises(ValueError, match="rendered natively by Lux"):
-        EnvBase.from_config(splat_cfg)
+    with pytest.raises(TypeError, match="LuxRendererOptions"):
+        EnvBase(env_options=_TINY, renderer_options=gs.renderers.Rasterizer())  # type: ignore[arg-type]
 
 
 def test_attaching_to_a_missing_entity_fails_at_construction():

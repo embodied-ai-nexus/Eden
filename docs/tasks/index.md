@@ -126,7 +126,6 @@ assembly and hand-object tracking; calligraphy and painting have [their own page
 | `manipulation_reach_droid` | Franka Panda + Robotiq 2F-85 | Move the grasp point to a sampled 3D target |
 | `manipulation_lift_box` | Franka Panda + Robotiq 2F-85 (`--manipulator`: UR5e, UR10e) | Reach, grasp and lift a box to a 3D goal |
 | `manipulation_lift_box_rgb` | Franka Panda + Robotiq 2F-85 | The same, finding the box in a wrist RGB camera |
-| `manipulation_lift_box_rgb_madrona` | Franka Panda + Robotiq 2F-85 | `manipulation_lift_box_rgb` rendered by gs-madrona, the baseline Lux replaces |
 | `manipulation_lift_ycb_rgb` | Franka Panda + Robotiq 2F-85 | Lift a different YCB object in each env, from a wrist RGB camera |
 | `manipulation_dex_lift` | Franka + XHand (left) | Grasp and lift a cube with a 12-DOF dexterous hand |
 | `reorient` | Wuji Hand 1 | Rotate a cube in the hand to a stream of target orientations |

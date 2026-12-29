@@ -154,11 +154,9 @@ def policy_env(
     cam_resolution: tuple[int, int] = (16, 16),
 ):
     """A built scene with ``robot`` (``widowx``/``droid``/``libero``/``aloha``) and the policy's action
-    terms (plus, when given, its observation groups and a ``cam_resolution`` rasterizer camera for every
+    terms (plus, when given, its observation groups and a ``cam_resolution`` camera for every
     ``camera_name`` they read); cached per everything it is built from, keyed on ``model_dump()``.
     """
-    from genesis.options.sensors import RasterizerCameraOptions
-
     from eden.options import EnvOptions
     from eden.options.camera import CameraOptions, CamerasOptions
     from eden.options.managers.actions import ActionManagerOptions
@@ -186,9 +184,7 @@ def policy_env(
                 # Function terms (rgb_image) carry their camera in ``params``; class terms have none.
                 camera = (getattr(getattr(group, name), "params", None) or {}).get("camera_name")
                 if camera is not None:
-                    cameras[camera] = CameraOptions(
-                        cam_resolution=cam_resolution, sensor_options=RasterizerCameraOptions()
-                    )
+                    cameras[camera] = CameraOptions(cam_resolution=cam_resolution)
         env = build_env(
             EdenConfig(
                 env_options=EnvOptions(num_envs=num_envs, sim_dt=dt, decimation=1),

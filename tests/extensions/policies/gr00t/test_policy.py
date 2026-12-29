@@ -114,11 +114,10 @@ _ENVS: dict = {}
 
 
 def _build_env(robot, cameras: dict, observation_options: dict, action_options: dict, *, entities=None, **env_options):
-    """A built scene with ``robot`` (plus ``entities``), tiny rasterizer ``cameras`` (name -> CameraOptions kwargs)
+    """A built scene with ``robot`` (plus ``entities``), tiny ``cameras`` (name -> CameraOptions kwargs)
     and the given terms.
     """
     import eden as en
-    from genesis.options.sensors import RasterizerCameraOptions
 
     from eden.options import EnvOptions
     from eden.options.camera import CameraOptions, CamerasOptions
@@ -127,7 +126,7 @@ def _build_env(robot, cameras: dict, observation_options: dict, action_options: 
     from eden.utils.configs import EdenConfig
     from tests.support.envs import build_env
 
-    camera = dict(cam_resolution=(16, 12), sensor_options=RasterizerCameraOptions())
+    camera = dict(cam_resolution=(16, 12))
     config = EdenConfig(
         env_options=EnvOptions(num_envs=1, **env_options),
         scene_options=en.scenes.Empty(robot=robot, **(entities or {})),

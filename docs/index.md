@@ -377,8 +377,7 @@ and the [API reference](api/index.md).
 
 Eden builds on these open-source projects:
 
-- [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): the simulation backend, with
-  [gs-madrona](https://github.com/Genesis-Embodied-AI/gs-madrona) (batch renderer).
+- [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): high-performance cross-platform simulation backend.
 - [Lux](https://github.com/embodied-ai-nexus/Lux): GPU/CPU ray-traced renderer, viewer, path tracer, and Gaussian
   splat engine.
 - [quadrants](https://github.com/Genesis-Embodied-AI/quadrants): the compiler that generates parallel kernels for

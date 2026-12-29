@@ -83,9 +83,6 @@ class OptionalDep:
 
 OPTIONAL_DEPS = {
     "libuipc": OptionalDep("uipc", "pip install pyuipc"),
-    # gs_madrona is a genesis-world dependency on Linux x86-64 (no wheels elsewhere), so a
-    # normal Eden install already has it; missing means an unsupported platform.
-    "madrona": OptionalDep("gs_madrona", "pip install gs-madrona (Linux x86-64 only)"),
     # eden-grasp-gen ships the `grasp_gen` module (there is no `graspgen` module to probe).
     "graspgen": OptionalDep("grasp_gen", f"{install_hint('graspgen')}, then `grasp_gen download`"),
     # eden-graspgenx ships the `graspgenx` module.

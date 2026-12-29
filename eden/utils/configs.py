@@ -30,7 +30,6 @@ from typing import Any, Union, get_args, get_origin
 import numpy as np
 import torch
 import yaml
-from genesis.options.renderers import RendererOptions
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import eden as en
@@ -42,6 +41,7 @@ from eden.options import (
     CurriculumManagerOptions,
     EnvOptions,
     EventManagerOptions,
+    LuxRendererOptions,
     MetricManagerOptions,
     MotionManagerOptions,
     ObservationManagerOptions,
@@ -239,10 +239,9 @@ class EdenConfig(ConfigurableOptions):
         Metric manager options.
     recorder_options: RecorderManagerOptions
         Recorder manager options.
-    renderer_options: RendererOptions
-        The renderer of the scene's cameras and viewer. The default, Genesis' bare ``RendererOptions()``, renders
-        with Lux (``LuxRendererOptions()``, look "rasterizer") on every backend; name ``gs.renderers.Rasterizer()``
-        only to opt into Genesis' legacy rasterizer.
+    renderer_options: LuxRendererOptions | None
+        The Lux renderer options for the scene's cameras and viewer. Defaults to ``LuxRendererOptions()``
+        (``look="rasterizer"``) on every backend.
     splat_options: SplatOptions | None
         Optional Gaussian-splat scene options (``.ply`` / ``.spz``), rendered natively by Lux on every camera.
     language_instructions: list[str]
@@ -258,7 +257,7 @@ class EdenConfig(ConfigurableOptions):
     sensors_options: SensorsOptions | None = SensorsOptions()
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
-    renderer_options: RendererOptions | None = RendererOptions()
+    renderer_options: LuxRendererOptions | None = LuxRendererOptions()
     splat_options: SplatOptions | None = None
 
     language_instructions: list[str] = []

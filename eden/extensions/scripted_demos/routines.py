@@ -678,8 +678,7 @@ class RoutineDemonstrator:
             if self.num_envs > 1 and segmentation.shape[0] != self.num_envs:
                 raise ValueError(
                     f"Camera '{name}' renders {segmentation.shape[0]} view(s) for {self.num_envs} envs, so locate() would "
-                    f"give every env what env 0 sees. Render each env: --override 'env_options: "
-                    f"{{env_separate_rigid: true}}' (or use the batch renderer)."
+                    "give every env what env 0 sees. Render one view per env."
                 )
         self._cache.clear()
 

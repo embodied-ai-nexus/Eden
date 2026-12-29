@@ -674,18 +674,8 @@ def _tcp_port(value: str) -> int:
 
 def _set_rec_look(config, look: str, parser) -> None:
     """Give the config's ``rec`` camera its own Lux look ``look`` (``--rec_look``)."""
-    from genesis.options.renderers import RendererOptions
-
     from eden.options import LuxRendererOptions
 
-    # None and a bare RendererOptions() are the default, which renders with Lux.
-    renderer = config.renderer_options
-    if renderer is not None and type(renderer) is not RendererOptions and not isinstance(renderer, LuxRendererOptions):
-        parser.error(
-            f"--rec_look {look} picks a Lux look, but the task renders with "
-            f"{type(renderer).__name__}. Drop --rec_look, or render the task with Lux "
-            "(--override 'renderer_options: ...' with a LuxRendererOptions)."
-        )
     options = (
         LuxRendererOptions(look=look, samples=16) if look in ("demo", "pathtracer") else LuxRendererOptions(look=look)
     )
