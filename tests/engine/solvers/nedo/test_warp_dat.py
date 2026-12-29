@@ -307,6 +307,8 @@ def test_garment_contact_planes_after_refit(runtime, components):
         for planes in (diagnostic, cached):
             torch.testing.assert_close(planes.collision_points, expected)
             torch.testing.assert_close(planes.collision_displacement, shift.expand_as(expected))
+            # The diagonal ray misses the upper open triangle even from its back side.
+            torch.testing.assert_close(planes.collision_normals, vertices.new_tensor([0, 0, 1]).expand_as(expected))
         vertices = moved
 
 

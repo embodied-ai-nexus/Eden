@@ -202,6 +202,8 @@ def begin(size: qd.template(), status: IntArray, limit: qd.i32):
             status[1] = 0
             status[2] = limit
             status[3] = 0
+            if status.shape[0] > 7:
+                status[7] = 0  # Count joint detections for this step, independent of host reads.
 
 
 @qd.kernel

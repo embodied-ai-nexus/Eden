@@ -271,7 +271,10 @@ def body_query_planes(
                         )
                         if length > 1.0e-7:
                             sign = cached_sign
-                            if sign_valid == 0:
+                            if not is_closed:
+                                # A ray may escape through a cutout. Use the local face winding instead.
+                                sign = -1.0 if rel.dot((pb - pa).cross(pc - pa)) < 0.0 else 1.0
+                            elif sign_valid == 0:
                                 sign = _parity_sign(pt, root, nodes, faces, nxt, lo, hi)
                             normals[idx, comp] = sign * (rel / length)
                             cache_pos[idx, comp] = pt

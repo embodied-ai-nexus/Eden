@@ -574,7 +574,7 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
         raise ValueError("save_stride and check_stride must be positive.")
     saved = np.unique(np.append(np.arange(0, count, stride, dtype=int), count))
     if overrides.get("warp_contacts", example.plan["solver"].get("warp_contacts")):
-        cfg = example.plan["solver"]
+        cfg = example.plan["solver"] | overrides
         if (
             not count
             or gs.backend != gs.cuda
@@ -590,8 +590,6 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
             or cfg.get("iterations", 0) <= 0
             or overrides.keys()
             - {"warp_contacts", "collision_backend", "reuse_contacts", "network_backend", "precision"}
-            or overrides.get("collision_backend", "counting") != "counting"
-            or not overrides.get("reuse_contacts", True)
             or overrides.get("network_backend", "triton") != "triton"
             or overrides.get("precision", "auto") not in ("auto", "fp16")
             or cfg.get("vt_buffer_size") is not None

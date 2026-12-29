@@ -35,10 +35,7 @@ class DeformableBodyGraph(RecordedGraph):
         owner.body_surf.copy_(self.x_prev[owner.nv :])
         owner._sync_full_positions(control.body_next)
         if measure:
-            owner._compute_metrics(
-                control.body_current, control.body_next, self.last_status[DETECTIONS] - self.detections
-            )
-        self.detections = self.last_status[DETECTIONS]
+            owner._compute_metrics(control.body_current, control.body_next, self.last_status[DETECTIONS])
         return self.cloth_prev, owner.positions, {}
 
     def __init__(self, owner: "DeformableBody", state, control):
@@ -235,8 +232,8 @@ class DeformableBodyGraph(RecordedGraph):
                 self.body_history.last_update.reshape(-1, 3),
                 self.body_history.log_scale.reshape(-1, 3),
                 self.status,
-                self.condition,
-                self.no_refresh,
+                self.refresh_flag,
+                owner.config.refresh_interval or 0,
                 int(nv),
                 float(owner.max_log_scale),
             ],

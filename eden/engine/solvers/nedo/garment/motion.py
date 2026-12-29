@@ -33,6 +33,10 @@ def _build(model_data, start_positions, body_faces, garment, plan, options, cont
     cfg = replace(
         cfg,
         iterations=options.iterations,
+        collision_backend=options.collision_backend,
+        reuse_contacts=options.reuse_contacts,
+        dat=options.dat,
+        cuda_graph=options.cuda_graph,
         dat_gamma=options.dat_conservative_bound_relaxation,
         edge_eps=options.edge_parallel_epsilon,
         filter_rings=options.topological_contact_filter_threshold,

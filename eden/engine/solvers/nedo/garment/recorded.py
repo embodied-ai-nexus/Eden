@@ -11,7 +11,7 @@ from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
 from eden.engine.solvers.nedo.garment.contact import GarmentDAT
 from eden.engine.solvers.nedo.garment.state import ContactPairs, ContactSnapshot
 
-# The coupled graph appends a detection count to the common status buffer.
+# The coupled graph appends a detection count and the age of the current contact snapshot to the common status buffer.
 ITER, REFRESH, LIMIT, UPDATED, VT_COUNT, EE_COUNT, OVERFLOW, DETECTIONS = range(8)
 
 
@@ -42,7 +42,7 @@ class RecordedGraph:
         self.snapshot = ContactSnapshot(snapshot.reference.clone(), self.pairs)
         self.snapshot_source = None
 
-        self.status = torch.zeros(DETECTIONS + int(self.joint), dtype=torch.int32, device=device)
+        self.status = torch.zeros(DETECTIONS + 2 * int(self.joint), dtype=torch.int32, device=device)
         self.pair_counts = self.status[VT_COUNT : EE_COUNT + 1]
         self.condition = torch.ones(1, dtype=torch.int32, device=device)
         self.no_refresh = torch.zeros_like(self.condition)
@@ -183,7 +183,6 @@ class RecordedGraph:
         self.status.zero_()
         self.load(*args)
         self.finish_flag.fill_(1)
-        self.detections = 0
 
     def advance(self, control, measure):
         self.load_controls(control)

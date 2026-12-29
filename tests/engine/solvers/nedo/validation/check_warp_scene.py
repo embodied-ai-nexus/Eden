@@ -65,6 +65,18 @@ def check_scene(config, weights, assets=None):
     finally:
         scene.destroy()
 
+    if example.plan.get("deformable_body"):
+        # Override conflicting YAML settings and force a fresh snapshot every iteration.
+        example.plan["solver"].update(collision_backend="grid", reuse_contacts=False)
+        example.plan["deformable_body"] = dict(vars(body_config(example.plan)), refresh_interval=1)
+        scene, _, motion = example.build(weights, warp_contacts=True, collision_backend="counting", reuse_contacts=True)
+        try:
+            motion.garment_graph.measure = True
+            example.advance(scene, motion, 1)
+            assert motion.garment_graph.owner.metrics["joint_detections"] >= scene.nedo_solver.options.iterations
+        finally:
+            scene.destroy()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -320,8 +320,8 @@ def joint(
     blu: V,
     bls: V,
     status: IntArray,
-    condition: IntArray,
     refresh: IntArray,
+    interval: qd.i32,
     n: qd.i32,
     limit: qd.f32,
 ):
@@ -337,10 +337,12 @@ def joint(
         if i == 0:
             cls[0] = qd.min(cs[0], limit)
             bls[0] = qd.min(bs[0], limit)
-            step = status[0] + 1
-            status[0] = step
-            status[1] = refresh[0]
-            condition[0] = qd.cast(step < status[2] and refresh[0] == 0, qd.i32)
+            status[0] = status[0] + 1
+            if interval > 0:
+                age = status[8] + 1
+                status[8] = age
+                if age >= interval:
+                    refresh[0] = 1
 
 
 LongRows = qd.types.ndarray(dtype=qd.i64, ndim=2)
@@ -526,6 +528,8 @@ def snapshot(
                 status[3] = 1
                 if status.shape[0] > 7:
                     status[7] += 1
+                if status.shape[0] > 8:
+                    status[8] = 0
             _bucket_prefix(hist, cur, ends)
 
 
