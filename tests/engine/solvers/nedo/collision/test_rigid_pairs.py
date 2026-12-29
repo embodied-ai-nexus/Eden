@@ -549,43 +549,69 @@ def test_detection_and_force_are_repeatable_and_batch_independent():
             np.testing.assert_array_equal(first[f"{key} {b}"], alone[f"{key} 0"], err_msg=f"{key} env {b}")
 
 
+def _capsule_pair(half1, half2, radius=0.1, *, margin=0.0025, gap=0.01) -> Model:
+    return Model(
+        {
+            "shape_type": np.full(2, NEWTON_CAPSULE),
+            "shape_body": np.arange(2),
+            "shape_transform": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (2, 1)),
+            "shape_scale": np.array([[radius, half1, 0.0], [radius, half2, 0.0]]),
+            "shape_margin": np.full(2, margin),
+            "shape_gap": np.full(2, gap),
+            "shape_ke": np.full(2, 3e4),
+            "shape_kd": np.full(2, 10.0),
+            "shape_mu": np.full(2, 0.5),
+            "body_com": np.zeros((2, 3)),
+            "contact_pairs": np.array([[0, 1]]),
+        }
+    )
+
+
+@pytest.mark.parametrize("z", [0.0, 0.3])
+def test_shallow_capsule_crossing_has_an_interior_contact(z):
+    # The axes are 1.9 mm apart at the crossing. The radii sum to 2 mm, but the
+    # separation at both ends of the overlap exceeds 2 mm.
+    model = _capsule_pair(1.0, 1.0, radius=0.001, margin=0.0, gap=0.0)
+    angle = 0.0009
+    pose = np.array(
+        [[0, 0, 0, 1, 0, 0, 0], [0.0019, 0, z, np.cos(angle / 2), np.sin(angle / 2), 0, 0]], dtype=np.float32
+    )
+    model.detect(pose)
+    np.testing.assert_allclose(model.records()["point0"], [[0.0, 0.0, z]], atol=1e-6)
+    force, _ = model.evaluate(pose, pose, 1.0 / 300.0)
+    np.testing.assert_allclose(force[:, 0, 0], [-3.0, 3.0], atol=1e-4)
+
+
+def test_skew_capsule_contact_clamps_to_the_segment_endpoint():
+    # The closest approach of the infinite lines is beyond capsule 1's top end.
+    model = _capsule_pair(0.5, 0.3)
+    c = np.sqrt(0.5)
+    model.detect(np.array([[0, 0, 0, 1, 0, 0, 0], [0.1, 0.1, 0.6, c, c, 0, 0]]))
+    contact = model.records()
+    np.testing.assert_allclose(contact["point0"], [[0, 0, 0.5]], atol=1e-6)
+    np.testing.assert_allclose(contact["normal"], [[c, 0, c]], atol=1e-6)
+
+
 def test_parallel_and_degenerate_capsule_capsule_contacts():
     """Parallel unequal-length capsules detect penetration, staggered parallel capsules get the lateral normal on
     slot 1, and zero-length capsules (half=0) produce valid finite contacts without NaN.
     """
-
-    def _pair_model(half1: float, half2: float, r1: float = 0.1, r2: float = 0.1) -> Model:
-        arrays = {
-            "shape_type": np.array([NEWTON_CAPSULE, NEWTON_CAPSULE], dtype=np.int32),
-            "shape_body": np.array([0, 1], dtype=np.int32),
-            "shape_transform": np.tile([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], (2, 1)).astype(np.float32),
-            "shape_scale": np.array([[r1, half1, 0.0], [r2, half2, 0.0]], dtype=np.float32),
-            "shape_margin": np.array([0.0025, 0.0025], dtype=np.float32),
-            "shape_gap": np.array([0.01, 0.01], dtype=np.float32),
-            "shape_ke": np.array([1.0e4, 1.0e4], dtype=np.float32),
-            "shape_kd": np.array([10.0, 10.0], dtype=np.float32),
-            "shape_mu": np.array([0.5, 0.5], dtype=np.float32),
-            "body_com": np.zeros((2, 3), dtype=np.float32),
-            "contact_pairs": np.array([[0, 1]], dtype=np.int32),
-        }
-        return Model(arrays)
-
     # 1. Unequal-length penetrating parallel capsules
-    m1 = _pair_model(1.0, 0.1)
+    m1 = _capsule_pair(1.0, 0.1)
     m1.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.1, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r1 = m1.records()
     assert len(r1["normal"]) >= 1
     np.testing.assert_allclose(r1["normal"], np.broadcast_to([1.0, 0.0, 0.0], r1["normal"].shape), atol=1e-5)
 
     # 2. Staggered parallel capsules: both endpoints on the overlapping z in [0, 0.1] have lateral normal (1, 0, 0)
-    m2 = _pair_model(0.5, 0.55)
+    m2 = _capsule_pair(0.5, 0.55)
     m2.detect(np.array([[0.0, 0.0, 0.5, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, -0.45, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r2 = m2.records()
     assert len(r2["normal"]) == 2
     np.testing.assert_allclose(r2["normal"], np.broadcast_to([1.0, 0.0, 0.0], r2["normal"].shape), atol=1e-5)
 
     # The same side contact survives float32 rounding of unequal half-lengths and a common rotation.
-    parallel = _pair_model(0.3, 0.12)
+    parallel = _capsule_pair(0.3, 0.12)
     for angle in (0.0, 0.2):
         quat = [np.cos(angle / 2), np.sin(angle / 2), 0.0, 0.0]
         offset = [0.15, -0.32 * np.sin(angle), 0.32 * np.cos(angle)]
@@ -595,13 +621,13 @@ def test_parallel_and_degenerate_capsule_capsule_contacts():
         np.testing.assert_allclose(np.sort(records["point0"][:, 2]), [0.2, 0.3], atol=1e-6)
 
     # Short perpendicular segments still have just one closest pair, at their midpoints.
-    short = _pair_model(1.0e-4, 1.0e-4, r1=5.0e-5, r2=5.0e-5)
+    short = _capsule_pair(1.0e-4, 1.0e-4, radius=5.0e-5)
     c = np.sqrt(0.5)
     short.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [9.0e-5, 0.0, 0.0, c, c, 0.0, 0.0]]))
     np.testing.assert_allclose(short.records()["normal"], [[1.0, 0.0, 0.0]], atol=1e-5)
 
     # 3. Zero-length capsule (half2 == 0): no 0/0 NaN
-    m3 = _pair_model(0.5, 0.0)
+    m3 = _capsule_pair(0.5, 0.0)
     m3.detect(np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], [0.15, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
     r3 = m3.records()
     assert len(r3["normal"]) == 1

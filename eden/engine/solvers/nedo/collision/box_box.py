@@ -22,6 +22,7 @@ given by its half extents.
 """
 
 import quadrants as qd
+from genesis.engine.solvers.rigid.collider.utils import func_det3
 from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.rigid_geom import (
@@ -282,7 +283,7 @@ def func_gjk_closest_triangle(simplex_w, i0, i1, i2):
 
 @qd.func
 def func_gjk_determinant(a, b, c, d):
-    return func_dot(b - a, func_cross(c - a, d - a))
+    return func_det3(b - a, c - a, d - a)
 
 
 @qd.func

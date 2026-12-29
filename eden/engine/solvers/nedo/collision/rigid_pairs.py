@@ -48,6 +48,7 @@ import dataclasses
 import genesis as gs
 import numpy as np
 import quadrants as qd
+from genesis.engine.solvers.rigid.collider.utils import func_closest_points_on_segments, func_det3
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field
 
 from eden.engine.solvers.nedo.collision.box_box import (
@@ -327,66 +328,41 @@ def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_u
 
     Returns the two distances (``MAXVAL`` for no contact), the two midpoints and the normal from capsule 1 to 2.
     """
-    dist0 = qd.f32(1.0e10)
     dist1 = qd.f32(1.0e10)
-    pos0 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    pos1_out = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    normal0 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    normal1 = qd.Vector([0.0, 0.0, 0.0], dt=qd.f32)
-    axis1 = axis1_unit * half1
-    axis2 = axis2_unit * half2
-    dif = pos1 - pos2
-    ma = func_dot(axis1, axis1)
-    mb = -func_dot(axis1, axis2)
-    mc = func_dot(axis2, axis2)
-    u = -func_dot(axis1, dif)
-    v = func_dot(axis2, dif)
-    det = ma * mc - mb * mb
-    # det / (ma * mc) is sin² of the angle between the axes. The subtraction above can leave
-    # a few float32 ulps even for parallel axes. Use a relative tolerance independent of length.
-    if det > qd.f32(1.0e-6) * (ma * mc):
-        inv_det = qd.f32(1.0) / det
-        x1 = (mc * u - mb * v) * inv_det
-        x2 = (ma * v - mb * u) * inv_det
-        if x1 > qd.f32(1.0):
-            x1 = qd.f32(1.0)
-            x2 = (v - mb) / mc
-        elif x1 < qd.f32(-1.0):
-            x1 = qd.f32(-1.0)
-            x2 = (v + mb) / mc
-        if x2 > qd.f32(1.0):
-            x2 = qd.f32(1.0)
-            x1 = qd.math.clamp((u - mb) / ma, qd.f32(-1.0), qd.f32(1.0))
-        elif x2 < qd.f32(-1.0):
-            x2 = qd.f32(-1.0)
-            x1 = qd.math.clamp((u + mb) / ma, qd.f32(-1.0), qd.f32(1.0))
-        vec1 = pos1 + axis1 * x1
-        vec2 = pos2 + axis2 * x2
-        dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
-    elif ma <= qd.f32(1.0e-15) and mc <= qd.f32(1.0e-15):
-        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1, radius1, pos2, radius2)
-    elif ma <= qd.f32(1.0e-15):
-        x2 = qd.math.clamp(v / mc, qd.f32(-1.0), qd.f32(1.0))
-        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1, radius1, pos2 + axis2 * x2, radius2)
-    elif mc <= qd.f32(1.0e-15):
-        x1 = qd.math.clamp(u / ma, qd.f32(-1.0), qd.f32(1.0))
-        dist0, pos0, normal0 = func_collide_sphere_sphere(pos1 + axis1 * x1, radius1, pos2, radius2)
+    pos1_out = qd.Vector.zero(qd.f32, 3)
+    normal1 = qd.Vector.zero(qd.f32, 3)
+    cross = func_cross(axis1_unit, axis2_unit)
+    sin_sq = func_dot(cross, cross)
+    vec1, vec2 = pos1, pos2
+    delta = pos2 - pos1
+    if half1 == 0.0 or half2 == 0.0:
+        # Use Genesis' segment query for a capsule reduced to a sphere.
+        a = axis1_unit * half1
+        b = axis2_unit * half2
+        p, q = func_closest_points_on_segments(pos1 - a, pos1 + a, pos2 - b, pos2 + b, qd.f32(1.0e-6))
+        vec1, vec2 = qd.cast(p, qd.f32), qd.cast(q, qd.f32)
+    elif sin_sq > qd.f32(1.0e-12):
+        # A shallow crossing can have separated endpoints. The squared cross product
+        # avoids cancellation in the Gram determinant. Clamp in distances along unit axes.
+        s = qd.math.clamp(func_det3(cross, delta, axis2_unit) / sin_sq, -half1, half1)
+        t = qd.math.clamp(func_dot(axis1_unit * s - delta, axis2_unit), -half2, half2)
+        s = qd.math.clamp(func_dot(delta + axis2_unit * t, axis1_unit), -half1, half1)
+        vec1 = pos1 + axis1_unit * s
+        vec2 = pos2 + axis2_unit * t
     else:
-        # Parallel non-degenerate capsules: project capsule 2's endpoints onto capsule 1's segment to cover the
-        # overlapping sub-interval (which reduces to [-1, 1] for equal-length aligned capsules).
-        s_plus = (u - mb) / ma
-        s_minus = (u + mb) / ma
-        lo = qd.math.clamp(qd.min(s_plus, s_minus), qd.f32(-1.0), qd.f32(1.0))
-        hi = qd.math.clamp(qd.max(s_plus, s_minus), qd.f32(-1.0), qd.f32(1.0))
-        vec1 = pos1 + axis1 * hi
-        x2 = qd.math.clamp((v - mb * hi) / mc, qd.f32(-1.0), qd.f32(1.0))
-        vec2 = pos2 + axis2 * x2
-        dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
-        if hi - lo > qd.f32(1.0e-6):
-            vec1 = pos1 + axis1 * lo
-            x2 = qd.math.clamp((v - mb * lo) / mc, qd.f32(-1.0), qd.f32(1.0))
-            vec2 = pos2 + axis2 * x2
-            dist1, pos1_out, normal1 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
+        # NeDO keeps both ends of a parallel overlap, in descending axis-1 order.
+        center = func_dot(delta, axis1_unit)
+        hi = qd.math.clamp(center + half2, -half1, half1)
+        lo = qd.math.clamp(center - half2, -half1, half1)
+        vec1 = pos1 + axis1_unit * hi
+        t = qd.math.clamp(func_dot(axis1_unit * hi - delta, axis2_unit), -half2, half2)
+        vec2 = pos2 + axis2_unit * t
+        if hi - lo > qd.f32(1.0e-6) * half1:
+            t = qd.math.clamp(func_dot(axis1_unit * lo - delta, axis2_unit), -half2, half2)
+            dist1, pos1_out, normal1 = func_collide_sphere_sphere(
+                pos1 + axis1_unit * lo, radius1, pos2 + axis2_unit * t, radius2
+            )
+    dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
     return dist0, dist1, pos0, pos1_out, normal0, normal1
 
 
