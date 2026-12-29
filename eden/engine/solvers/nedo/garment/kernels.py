@@ -57,6 +57,41 @@ def predict(
 
 
 @qd.kernel
+def propose(
+    size: qd.template(),
+    x: V,
+    candidate: V,
+    update: V,
+    out: V,
+    neighbors: Long,
+    row_ptr: Long,
+    rest: V,
+    mass: F,
+    status: IntArray,
+):
+    """Damp separating motion along highly stretched edges before the last DAT projection."""
+    for i in range(size):
+        p = candidate[i] + update[i]
+        if status[0] + 1 == status[2]:
+            correction = qd.Vector.zero(qd.f32, 3)
+            count = 0
+            for k in range(qd.cast(row_ptr[i], qd.i32), qd.cast(row_ptr[i + 1], qd.i32)):
+                j = qd.cast(neighbors[k], qd.i32)
+                d = x[j] - x[i]
+                length2 = d.dot(d)
+                limit2 = 4.0 * (rest[j] - rest[i]).norm_sqr()
+                if length2 > limit2:
+                    delta = (candidate[j] + update[j] - x[j]) - (p - x[i])
+                    extension = delta.dot(d)
+                    if extension > 0.0:
+                        weight = extension / length2
+                        correction += weight * mass[j] / (mass[i] + mass[j]) * d
+                        count += 1
+            p += correction / qd.max(count, 1)
+        out[i] = p
+
+
+@qd.kernel
 def finish(
     size: qd.template(), x: V, old: V, vel: V, prev: V, status: IntArray, flag: IntArray, dt: qd.f32, limit: qd.i32
 ):

@@ -14,7 +14,7 @@ from eden.engine.solvers.nedo.collision.animated import (
     _RefitLevels,
     body_components,
 )
-from eden.engine.solvers.nedo.collision.colliders import func_ray_hits_triangle, func_triangle_closest_point
+from eden.engine.solvers.nedo.collision.colliders import func_triangle_closest_point
 from eden.engine.solvers.nedo.garment.compat import launch_qd
 
 V = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=1)
@@ -24,6 +24,33 @@ Int2D = qd.types.ndarray(dtype=qd.i32, ndim=2)
 F = qd.types.ndarray(dtype=qd.f32, ndim=1)
 F2D = qd.types.ndarray(dtype=qd.f32, ndim=2)
 V2D = qd.types.ndarray(dtype=qd.types.vector(3, qd.f32), ndim=2)
+
+
+@qd.func
+def _edge_side(a, b):
+    # Opposite windings must give opposite answers even on a shared edge.
+    # Products of two float32 coordinates are exact in float64.
+    area = qd.f64(a[1]) * qd.f64(b[2]) - qd.f64(a[2]) * qd.f64(b[1])
+    return area > 0.0 or (area == 0.0 and (a[1] < b[1] or (a[1] == b[1] and a[2] < b[2])))
+
+
+@qd.func
+def _shear(v):
+    # Map NeDO's (1, 1, 1) ray to +X, preserving the parameter along the ray.
+    return qd.Vector([v[0], v[1] - v[0], v[2] - v[0]])
+
+
+@qd.func
+def _crosses_diagonal(a, b, c):
+    # Half-open projected triangles count a shared edge only once. An
+    # inclusive raycast can double-count it and invert the cached sign.
+    a, b, c = _shear(a), _shear(b), _shear(c)
+    side = _edge_side(a, b)
+    hit = False
+    if side == _edge_side(b, c) and side == _edge_side(c, a):
+        normal = (b - a).cross(c - a)
+        hit = normal[0] * normal.dot(a) > 0.0
+    return hit
 
 
 @qd.func
@@ -37,8 +64,7 @@ def _parity_sign(
     hi: qd.template(),
 ) -> qd.f32:
     """Single-ray odd-even parity inside/outside test (+1 outside, -1 inside)."""
-    direction = qd.Vector([0.57735027, 0.57735027, 0.57735027], dt=qd.f32)
-    inv_dir = qd.Vector([1.7320508, 1.7320508, 1.7320508], dt=qd.f32)
+    inv_dir = qd.Vector([1.0, 1.0, 1.0], dt=qd.f32)
     hits = 0
     end = nodes[root, 0]
     i = root
@@ -47,7 +73,7 @@ def _parity_sign(
         if _ray_hits_aabb(p, inv_dir, lo[i], hi[i]) != 0:
             first, count = nodes[i, 1], nodes[i, 2]
             for f in range(first, first + count):
-                if func_ray_hits_triangle(p, direction, body[faces[f, 0]], body[faces[f, 1]], body[faces[f, 2]]):
+                if _crosses_diagonal(body[faces[f, 0]] - p, body[faces[f, 1]] - p, body[faces[f, 2]] - p):
                     hits += 1
             nxt = i + 1
         i = nxt
@@ -195,15 +221,12 @@ def body_query_planes(
                         best_pt = cl
                         best_bary = bw
 
-                # Near-child-first explicit stack traversal.
-                stack = qd.Vector.zero(qd.i32, 32)
-                sp = 0
-                if _aabb_dist_sq(pt, rlo, rhi) <= best_sq:
-                    stack[0] = root
-                    sp = 1
-                while sp > 0:
-                    sp -= 1
-                    node = stack[sp]
+                # The previous face already gives a tight upper bound. Skip
+                # whole subtrees via the preorder end index, as for parity.
+                node = root
+                end = nodes[root, 0]
+                while node < end:
+                    skip = nodes[node, 0]
                     if _aabb_dist_sq(pt, lo[node], hi[node]) <= best_sq:
                         first, count = nodes[node, 1], nodes[node, 2]
                         if count > 0:
@@ -216,25 +239,8 @@ def body_query_planes(
                                     winner = f
                                     best_pt = cl
                                     best_bary = bw
-                        else:
-                            left = node + 1
-                            right = nodes[left, 0]
-                            dl = _aabb_dist_sq(pt, lo[left], hi[left])
-                            dr = _aabb_dist_sq(pt, lo[right], hi[right])
-                            if dl <= dr:
-                                if dr <= best_sq and sp < 31:
-                                    stack[sp] = right
-                                    sp += 1
-                                if dl <= best_sq and sp < 31:
-                                    stack[sp] = left
-                                    sp += 1
-                            else:
-                                if dl <= best_sq and sp < 31:
-                                    stack[sp] = left
-                                    sp += 1
-                                if dr <= best_sq and sp < 31:
-                                    stack[sp] = right
-                                    sp += 1
+                        skip = node + 1
+                    node = skip
 
                 if winner < 0:
                     if pf != -2:

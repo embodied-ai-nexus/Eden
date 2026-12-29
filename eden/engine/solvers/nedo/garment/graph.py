@@ -189,7 +189,21 @@ class IterationGraph(RecordedGraph):
             history=state.history,
             pinned=solver.model.pinned,
         )
-        torch.add(current, update[0], out=self.proposed)
+        launch_qd(
+            garment.propose,
+            len(current),
+            [
+                state.positions,
+                current,
+                update[0],
+                self.proposed,
+                solver.graph.neighbors,
+                solver.graph.row_ptr,
+                solver.model.rest,
+                solver.model.vertex_mass,
+                self.status,
+            ],
+        )
         self._project(self.proposed, current, self.projected)
         arrays = [
             tensor.reshape(-1, 3)

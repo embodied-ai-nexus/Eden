@@ -911,7 +911,7 @@ def _friction_energy(rel, normal, fload: qd.f32, eps: qd.f32) -> qd.f32:
 
 @qd.kernel
 def physical_values(
-    size: qd.template(),
+    size: qd.i32,  # Active contact counts vary at each measurement.
     x: V,
     inertial: V,
     current: V,

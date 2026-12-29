@@ -310,6 +310,25 @@ def test_garment_contact_planes_after_refit(runtime, components):
         vertices = moved
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
+def test_body_parity_shared_edge(runtime):
+    """Diagonal rays exit the box through a vertex or a shared face diagonal."""
+    import trimesh
+
+    from eden.engine.solvers.nedo.garment.body import GarmentBodyQuery
+
+    box = trimesh.creation.box(extents=(2, 2, 2))
+    vertices = torch.tensor(box.vertices, dtype=torch.float32, device="cuda")
+    faces = torch.tensor(box.faces, device="cuda")
+    query = GarmentBodyQuery(faces)
+    x = vertices.new_tensor([[0, 0, 0], [0.5, -0.5, -0.5], [0.75, -0.25, -0.25], [-2, 0, 0]])
+    planes = query.allocate_planes(len(x), x.device)
+    query.query_into(x, vertices, vertices, planes)
+    gap = ((x[:, None] - planes.collision_points) * planes.collision_normals).sum(-1)
+    torch.testing.assert_close(gap[:, 0], x.new_tensor([-1, -0.5, -0.25, 1]))
+
+
 @pytest.mark.parametrize("runtime", [gs.cpu], indirect=True)
 def test_grid_filter_setup(runtime):
     from eden.engine.solvers.nedo.garment.kernels import build_bloom, verify_adjacency

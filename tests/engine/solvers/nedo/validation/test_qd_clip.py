@@ -7,7 +7,7 @@ import torch
 
 from eden.engine.solvers.nedo.collision.qd_clip import clip
 from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
-from eden.engine.solvers.nedo.garment.kernels import finish, predict, project
+from eden.engine.solvers.nedo.garment.kernels import finish, predict, project, propose
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -106,3 +106,24 @@ def test_predictor_relaxes_only_initial_guess(stretch):
         expected[0, 0] += 0.75
         expected[1, 0] -= 0.25
     torch.testing.assert_close(target, expected)
+
+
+def test_final_proposal_damps_only_separating_motion():
+    rest = torch.tensor([[0.0, 0, 0], [1.0, 0, 0]])
+    x = 4 * rest
+    update = torch.tensor([[0.0, 0, 0], [1.0, 1, 0]])
+    out = torch.empty_like(x)
+    status = torch.tensor([0, 0, 2], dtype=torch.int32)
+    args = (2, x, x, update, out, torch.tensor([1, 0]), torch.arange(3), rest, torch.tensor([1.0, 3.0]), status)
+    propose(*args)
+    torch.testing.assert_close(out, x + update)
+    status[0] = 1
+    propose(*args)
+    torch.testing.assert_close(out, torch.tensor([[0.75, 0, 0], [4.75, 1, 0]]))
+    update.neg_()
+    propose(*args)
+    torch.testing.assert_close(out, x + update)
+    x.copy_(rest)
+    update.neg_()
+    propose(*args)
+    torch.testing.assert_close(out, x + update)
