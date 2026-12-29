@@ -8,7 +8,7 @@ import torch
 
 from eden.managers.terms.observations.sensors import SensorRead
 from eden.options import BoxOptions, EnvOptions, SceneOptions
-from eden.options.sensors import SensorOptions, SensorsOptions
+from eden.options.sensors import LidarOptions, SensorOptions, SensorsOptions, UltrasonicOptions
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
 
@@ -122,3 +122,40 @@ def test_unknown_sensor_name_fails_at_build(scene):
     env, _, _ = scene
     with pytest.raises(ValueError, match="Not all query patterns are matched"):
         _term(env, sensor_names=["nope"])
+
+
+def test_sensor_read_handles_lux_range_sensor_dataclasses():
+    """``SensorRead`` flattens dataclass fields, skips ``None`` fields, and promotes 1D readings."""
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=2),
+            scene_options=SceneOptions(
+                robot=BoxOptions(size=(0.2, 0.2, 0.2), fixed=True, default_root_pos=(0.0, 0.0, 1.0)),
+                wall=BoxOptions(size=(0.2, 4.0, 2.0), fixed=True, default_root_pos=(2.0, 0.0, 1.0)),
+            ),
+            sensors_options=SensorsOptions(
+                lidar=SensorOptions(
+                    sensor=LidarOptions(
+                        fov=(20.0, 10.0), n_points=(4, 2), pos_offset=(0.2, 0.0, 0.0), return_points=False
+                    ),
+                    attach_entity_name="robot",
+                ),
+                sonar=SensorOptions(
+                    sensor=UltrasonicOptions.hcsr04(pos_offset=(0.2, 0.0, 0.0), range_sigma=0.0),
+                    attach_entity_name="robot",
+                ),
+            ),
+        )
+    )
+    try:
+        # Raw lidar (points=None, intensity=None, segmentation=None -> ranges (8) + valid (8) = 16)
+        lidar_raw = _term(env, sensor_names=["lidar"]).compute()
+        assert lidar_raw.shape == (2, 16)
+        # Post-processed lidar + single-transducer 1D ultrasonic distance
+        ranges_only = _term(env, sensor_names=["lidar"], post_process_func=lambda s: s.ranges).compute()
+        assert ranges_only.shape == (2, 8)
+        sonar_dist = _term(env, sensor_names=["sonar"], post_process_func=lambda s: s.distance).compute()
+        assert sonar_dist.shape == (2, 1)
+        torch.testing.assert_close(sonar_dist.cpu(), torch.full((2, 1), 1.7), atol=2e-2, rtol=0)
+    finally:
+        env.destroy()

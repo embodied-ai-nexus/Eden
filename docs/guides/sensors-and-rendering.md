@@ -310,13 +310,14 @@ than a `cameras_options` entry so that training runs never pay for it.
 
 ## Sensors
 
-A sensor is a named [`SensorOptions`](../api/options/sensors.md) entry of `SensorsOptions`, wrapping any Genesis
-sensor options. From `examples/recipes/sensors/sensors_imu_contact_go1.py`:
+A sensor is a named [`SensorOptions`](../api/options/sensors.md) entry of `SensorsOptions`, wrapping either a Lux GPU
+range sensor (`LidarOptions`, `RadarOptions`, `UltrasonicOptions`) or any Genesis sensor options (`gs.sensors.*`).
+From `examples/recipes/sensors/sensors_imu_contact_go1.py` and `sensors_lidar_go2.py`:
 
 ```python
 import genesis as gs
 
-from eden.options.sensors import SensorOptions, SensorsOptions
+from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, SensorsOptions, UltrasonicOptions
 
 sensors_options = SensorsOptions(
     imu=SensorOptions(
@@ -328,23 +329,53 @@ sensors_options = SensorsOptions(
         attach_entity_name="robot",
         attach_link_name="FL_foot",
     ),
+    lidar=SensorOptions(
+        sensor=LidarOptions.livox_mid360(pos_offset=(0.3, 0.0, 0.1), return_points=False),
+        attach_entity_name="robot",
+    ),
+    radar=SensorOptions(
+        sensor=RadarOptions(pos_offset=(0.3, 0.0, 0.1)),
+        attach_entity_name="robot",
+    ),
+    sonar=SensorOptions(
+        sensor=UltrasonicOptions.hcsr04(pos_offset=(0.25, 0.0, 0.1)),
+        attach_entity_name="robot",
+    ),
 )
 ```
 
-After the build, `env.sensors["imu"].read()` returns the measured value (with noise, delay and jitter applied) and
-`read_ground_truth()` the exact one. `get_pos()` / `get_quat()` give the sensor's world pose (wxyz), and
+After the build, `env.sensors[name].read()` returns the measured value (with noise, delay and jitter applied) and
+`read_ground_truth()` the noiseless one. `get_pos()` / `get_quat()` give the sensor's world pose (wxyz), and
 `set_pos_offset()` / `set_quat_offset()` move an attached sensor relative to its link.
 
 | `SensorOptions` field | Meaning |
 |---|---|
-| `sensor` | The Genesis sensor options (`gs.sensors.*`, or an Eden engine sensor). |
-| `attach_entity_name`, `attach_link_name` | The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them at build into the anchor it hands `scene.add_sensor(anchor, options)`: the entity (its base link) or the named link. |
-| `track_link_names` | For sensors with a `track_link_idx` field: links to track, each `"entity"` (all its links) or `"entity/link"`. Eden writes them into `track_link_idx` as `gs.indices` selectors, which genesis-world prefers to raw link indices. |
+| `sensor` | A Lux range sensor (`LidarOptions`, `RadarOptions`, `UltrasonicOptions`) or Genesis sensor options (`gs.sensors.*`, or an Eden engine sensor). |
+| `attach_entity_name`, `attach_link_name` | The entity and link the sensor rides on. Empty for a static sensor. Eden resolves them at build into the anchor link (entity's base link when `attach_link_name` is empty). |
+| `track_link_names` | For Genesis sensors with a `track_link_idx` field: links to track, each `"entity"` (all its links) or `"entity/link"`. Eden writes them into `track_link_idx` as `gs.indices` selectors. |
 | `filter_link_names` | For contact sensors (`Contact`, `ContactForce`, and the taxels): counterpart links to ignore, same grammar. Refused on a sensor without `filter_link_idx`. |
 
-### Sensor types
+### Lux GPU range sensors
 
-Every Genesis sensor options class works. The ones Eden's tasks and recipes use, and the rest that Genesis ships:
+Prefer Eden's Lux-backed range sensors for LiDAR, radar, and ultrasonic sensing (and `CameraOptions` + `render_depth()`
+for depth cameras): they trace visual meshes (plus deformables and Gaussian splats) in one batched GPU launch with
+optional OptiX RT-core acceleration (`rt_cores="auto"`), evaluate lazily only when `.read()` is called (zero cost on
+unread physics substeps), and run **4–17× faster** than Genesis' collision raycaster at RL batch sizes.
+
+| Options class (`eden.options.sensors`) | Presets / modes | `read()` returns |
+|---|---|---|
+| `LidarOptions` | `ouster_os1_64`, `ouster_os0_128`, `velodyne_vlp16`, `hesai_xt32`, `livox_mid360`, `planar_2d`, `grid`, or custom spherical | `lux.LidarScan(ranges, points, intensity, valid, segmentation)` |
+| `RadarOptions` | 77 GHz FMCW (`fov`, `n_rays`, Doppler velocity, RCS, 4th-power SNR gating) | `lux.RadarScan(ranges, azimuth, elevation, doppler_vel, rcs_db, snr_db, points, valid)` |
+| `UltrasonicOptions` | `hcsr04`, `bosch_uss`; single transducer (`pos_offset`/`euler_offset`) or multi-transducer bumper array (`pos_offsets`/`euler_offsets`) | `lux.UltrasonicReading(distance, valid, hit_point, incidence_cos)` |
+
+Lux range sensor reads return persistent GPU views refilled on each `read()` call (clone tensors to retain past scans;
+`read_ground_truth()` returns cloned noiseless tensors). For `LidarOptions`, `return_points=False` and
+`return_intensity=False` skip point/normal buffers for maximum RL throughput; see
+`examples/recipes/sensors/sensors_lidar_go2.py`.
+
+### Genesis sensors
+
+Every Genesis sensor options class also works (contact, IMU, joint torque, tactile, and collision raycasters):
 
 | Sensor (`gs.sensors.*`) | Measures |
 |---|---|
@@ -352,14 +383,9 @@ Every Genesis sensor options class works. The ones Eden's tasks and recipes use,
 | `Contact` | Whether a link is in contact. |
 | `ContactForce` | Contact force on a link. |
 | `JointTorque` | Joint torques of an entity. |
-| `Lidar` (alias of `Raycaster`) with `GridPattern` / `SphericalPattern` | Ray distances and, optionally, hit points. |
-| `DepthCamera` with `DepthCameraPattern` | A ray-cast depth image. |
 | `KinematicTaxel`, `ElastomerTaxel`, `ProximityTaxel`, `ContactProbe`, `ContactDepthProbe` | Tactile readings at probe points on a link. |
 | `SurfaceDistanceProbe`, `TemperatureGrid` | Distance to surfaces; a temperature grid. |
-
-The ray-casting sensors return a `(points, distances)` named tuple. `return_points=False` measures distances only
-(`points` is then `None`), which is cheaper; see `examples/recipes/sensors/sensors_lidar_go2.py`. A non-colliding
-background mesh is invisible to ray casts unless its material sets `use_visual_raycasting=True` before the build.
+| `Lidar`, `DepthCamera` | Genesis collision-mesh raycasters (prefer `LidarOptions` / `CameraOptions` for speed). |
 
 Eden's own audio sensors (motor noise, contact sounds, a piano, microphones) are described in
 [Engine add-ons](engine-addons.md).
@@ -368,8 +394,8 @@ Eden's own audio sensors (motor noise, contact sounds, a piano, microphones) are
 
 `SensorRead` concatenates sensor readings into one observation: `sensor_names` (sensor names, regular expressions or
 glob patterns; `None`, the default, for every sensor), `read_ground_truth` (default `False`) and an optional
-`post_process_func` applied to each reading. A reading with more than two dimensions is flattened per environment,
-and a named tuple contributes each of its tensors.
+`post_process_func` applied to each reading. NamedTuple and dataclass readings (such as `LidarScan`, `RadarScan`,
+`UltrasonicReading`) contribute each of their non-`None` tensors, flattened to `(num_envs, -1)` and cast to float.
 
 ```python
 from eden import observations

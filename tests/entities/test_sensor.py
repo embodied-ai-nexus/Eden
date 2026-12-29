@@ -10,8 +10,8 @@ import torch
 from genesis.utils.geom import transform_by_quat
 
 from eden.entities.sensor import Sensor
-from eden.options import BoxOptions, EnvOptions, SceneOptions, SphereOptions
-from eden.options.sensors import SensorOptions, SensorsOptions
+from eden.options import BoxOptions, EnvOptions, PlaneOptions, SceneOptions, SphereOptions
+from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, SensorsOptions, UltrasonicOptions
 from eden.utils.configs import EdenConfig
 from eden.utils.geom import quat_mul
 from tests.support.envs import build_env
@@ -214,3 +214,169 @@ def test_sensor_class_defaults_match_the_options_defaults_that_shadow_them():
         if getattr(Sensor, name, "<missing>") != field.get_default(call_default_factory=True):
             drifted.append(name)
     assert not drifted, f"Sensor defaults drifted from SensorOptions: {drifted}"
+
+
+@pytest.fixture(scope="module")
+def lux_env():
+    """Two envs with a fixed robot at (0, 0, 1), front wall at x=1.9, left wall at y=2.9, and floor at z=0."""
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2, sim_dt=0.01),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            robot=BoxOptions(size=(0.2, 0.2, 0.2), fixed=True, default_root_pos=(0.0, 0.0, 1.0)),
+            front_wall=BoxOptions(size=(0.2, 4.0, 2.0), fixed=True, default_root_pos=(2.0, 0.0, 1.0)),
+            left_wall=BoxOptions(size=(4.0, 0.2, 2.0), fixed=True, default_root_pos=(0.0, 3.0, 1.0)),
+        ),
+        sensors_options=SensorsOptions(
+            lidar_fwd=SensorOptions(
+                sensor=LidarOptions(
+                    fov=(0.0, 0.0),
+                    n_points=(1, 1),
+                    pos_offset=(0.2, 0.0, 0.0),
+                    return_points=False,
+                    return_intensity=False,
+                ),
+                attach_entity_name="robot",
+            ),
+            lidar_left=SensorOptions(
+                sensor=LidarOptions(
+                    fov=(0.0, 0.0),
+                    n_points=(1, 1),
+                    pos_offset=(0.0, 0.2, 0.0),
+                    euler_offset=(0.0, 0.0, 90.0),
+                    return_points=True,
+                    return_intensity=True,
+                ),
+                attach_entity_name="robot",
+            ),
+            lidar_grid=SensorOptions(
+                sensor=LidarOptions.grid(
+                    size=(0.4, 0.4),
+                    resolution=0.2,
+                    pos_offset=(0.0, 0.0, -0.2),
+                    return_points=False,
+                ),
+                attach_entity_name="robot",
+            ),
+            lidar_noisy=SensorOptions(
+                sensor=LidarOptions(
+                    fov=(20.0, 10.0),
+                    n_points=(8, 4),
+                    pos_offset=(0.2, 0.0, 0.0),
+                    range_sigma=0.2,
+                    return_points=False,
+                ),
+                attach_entity_name="robot",
+            ),
+            lidar_static=SensorOptions(
+                sensor=LidarOptions(
+                    fov=(0.0, 0.0),
+                    n_points=(1, 1),
+                    pos_offset=(0.2, 0.0, 1.0),
+                    return_points=False,
+                ),
+            ),
+            radar=SensorOptions(
+                sensor=RadarOptions(
+                    fov=(30.0, 10.0),
+                    n_rays=(8, 4),
+                    pos_offset=(0.2, 0.0, 0.0),
+                    range_sigma=0.0,
+                    velocity_sigma=0.0,
+                    azimuth_sigma_deg=0.0,
+                    elevation_sigma_deg=0.0,
+                ),
+                attach_entity_name="robot",
+            ),
+            sonar_single=SensorOptions(
+                sensor=UltrasonicOptions.hcsr04(pos_offset=(0.2, 0.0, 0.0), range_sigma=0.0),
+                attach_entity_name="robot",
+            ),
+            sonar_array=SensorOptions(
+                sensor=UltrasonicOptions.hcsr04(
+                    pos_offsets=[(0.2, 0.0, 0.0), (0.0, 0.2, 0.0)],
+                    euler_offsets=[(0.0, 0.0, 0.0), (0.0, 0.0, 90.0)],
+                    range_sigma=0.0,
+                ),
+                attach_entity_name="robot",
+            ),
+        ),
+    )
+    built = build_env(config)
+    built.step()
+    yield built
+    built.destroy()
+
+
+def test_lux_lidar_hits_match_robotics_mount_frame_and_grid(lux_env):
+    """Forward ray hits front wall (1.7 m), +90 deg yaw hits left wall (2.7 m), grid hits floor (0.8 m)."""
+    fwd = lux_env.sensors["lidar_fwd"].read()
+    assert lux_env.sensors["lidar_fwd"].is_lux is True
+    assert fwd.points is None and fwd.intensity is None
+    assert fwd.ranges.shape == (2, 1, 1)
+    torch.testing.assert_close(fwd.ranges.cpu(), torch.full((2, 1, 1), 1.7), atol=1e-2, rtol=0)
+
+    left = lux_env.sensors["lidar_left"].read()
+    assert left.points is not None and left.points.shape == (2, 1, 1, 3)
+    assert left.intensity is not None and left.intensity.shape == (2, 1, 1)
+    torch.testing.assert_close(left.ranges.cpu(), torch.full((2, 1, 1), 2.7), atol=1e-2, rtol=0)
+
+    grid = lux_env.sensors["lidar_grid"].read()
+    assert grid.ranges.shape == (2, 3, 3)
+    torch.testing.assert_close(grid.ranges.cpu(), torch.full((2, 3, 3), 0.8), atol=1e-2, rtol=0)
+
+    # Static LiDAR at (0.2, 0.0, 1.0) faces +x and hits the same front wall at 1.7 m.
+    static_scan = lux_env.sensors["lidar_static"].read(envs_idx=torch.tensor([1], device=lux_env.device))
+    assert static_scan.ranges.shape == (1, 1, 1)
+    torch.testing.assert_close(static_scan.ranges.cpu(), torch.full((1, 1, 1), 1.7), atol=1e-2, rtol=0)
+
+
+def test_lux_lidar_ground_truth_and_offsets(lux_env):
+    noisy_sensor = lux_env.sensors["lidar_noisy"]
+    truth = noisy_sensor.read_ground_truth()
+    noisy = noisy_sensor.read()
+    assert not torch.allclose(noisy.ranges, truth.ranges)
+
+    # Static sensor refuses dynamic offsets; attached sensor moves and updates measured hit distance.
+    with pytest.raises(RuntimeError, match="static"):
+        lux_env.sensors["lidar_static"].set_pos_offset(torch.zeros(3))
+    with pytest.raises(RuntimeError, match="static"):
+        lux_env.sensors["lidar_static"].set_quat_offset(torch.tensor(IDENTITY))
+
+    fwd = lux_env.sensors["lidar_fwd"]
+    torch.testing.assert_close(fwd.get_pos().cpu(), torch.tensor([[0.2, 0.0, 1.0]] * 2), atol=1e-4, rtol=0)
+    torch.testing.assert_close(
+        lux_env.sensors["lidar_left"].get_quat().cpu(), torch.tensor([YAW90] * 2, dtype=gs.tc_float), atol=1e-4, rtol=0
+    )
+    try:
+        fwd.set_pos_offset(torch.tensor([0.7, 0.0, 0.0], device=lux_env.device))
+        torch.testing.assert_close(fwd.get_pos().cpu(), torch.tensor([[0.7, 0.0, 1.0]] * 2), atol=1e-4, rtol=0)
+        torch.testing.assert_close(fwd.read().ranges.cpu(), torch.full((2, 1, 1), 1.2), atol=1e-2, rtol=0)
+    finally:
+        fwd.set_pos_offset(torch.tensor([0.2, 0.0, 0.0], device=lux_env.device))
+
+
+def test_lux_radar_and_ultrasonic_readings(lux_env):
+    radar = lux_env.sensors["radar"]
+    scan1 = radar.read()
+    assert scan1.ranges.shape == (2, 4, 8)
+    assert scan1.valid.all()
+    assert (scan1.ranges > 1.5).all() and (scan1.ranges < 2.2).all()
+    lux_env.step()
+    scan2 = radar.read()
+    torch.testing.assert_close(scan2.doppler_vel.cpu(), torch.zeros_like(scan2.doppler_vel.cpu()), atol=1e-3, rtol=0)
+    radar.reset()
+
+    single = lux_env.sensors["sonar_single"].read()
+    assert single.distance.shape == (2,)
+    assert single.valid.all()
+    torch.testing.assert_close(single.distance.cpu(), torch.full((2,), 1.7), atol=2e-2, rtol=0)
+
+    array_sensor = lux_env.sensors["sonar_array"]
+    assert array_sensor.get_pos().shape == (2, 2, 3)
+    assert array_sensor.get_quat().shape == (2, 2, 4)
+    arr = array_sensor.read()
+    assert arr.distance.shape == (2, 2)
+    assert arr.valid.all()
+    torch.testing.assert_close(arr.distance[:, 0].cpu(), torch.full((2,), 1.7), atol=2e-2, rtol=0)
+    torch.testing.assert_close(arr.distance[:, 1].cpu(), torch.full((2,), 2.7), atol=2e-2, rtol=0)

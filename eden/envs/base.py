@@ -1014,6 +1014,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for camera in self.cameras.values():
             camera.post_build()
 
+        for sensor in self.sensors.values():
+            sensor.post_build()
+
         self._load_managers()
         self._validate_manager_order()
 
@@ -1633,6 +1636,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             self._dispatch_post_reset()
         self.recorder_manager._on_reset_finished(envs_idx=envs_idx)
         self.clear_debug_objects()
+
+        if isinstance(envs_idx, slice) and envs_idx == slice(None):
+            for sensor in self.sensors.values():
+                sensor.reset()
 
         self.obs_buf = self.observation_manager.compute(update_history=True)
 
