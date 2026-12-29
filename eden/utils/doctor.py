@@ -1,7 +1,7 @@
 """Read-only environment and task preflight diagnostics (``eden doctor``).
 
 Checks Python interpreter, imported paths, source vs installed distribution versions, Genesis API
-compatibility, optional renderer stacks (e.g. Nyx), CUDA device visibility, and cached task assets
+compatibility, optional renderer stacks (e.g. Madrona), CUDA device visibility, and cached task assets
 without initializing Genesis, building a scene, or downloading from the network.
 """
 
@@ -29,7 +29,7 @@ from eden.utils.distribution import (
 from eden.utils.misc import get_assets_dir, get_eden_run_provenance
 
 #: Built-in renderer names accepted by ``eden doctor --renderer``.
-SUPPORTED_RENDERERS = ("lux", "rasterizer", "raytracer", "batch", "nyx")
+SUPPORTED_RENDERERS = ("lux", "rasterizer", "raytracer", "batch")
 
 #: Renderer -> (optional extra name or None, requires_cuda).
 _RENDERER_SPECS: dict[str, tuple[str | None, bool]] = {
@@ -37,7 +37,6 @@ _RENDERER_SPECS: dict[str, tuple[str | None, bool]] = {
     "rasterizer": (None, False),
     "raytracer": (None, False),
     "batch": ("madrona", True),
-    "nyx": ("nyx", True),
 }
 
 

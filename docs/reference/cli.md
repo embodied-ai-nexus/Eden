@@ -103,18 +103,18 @@ files as read-only. Use a checkout to contribute changes to Eden.
 
 ```bash
 eden doctor --cpu --json
-eden doctor --task reacher --renderer nyx --offline --json
+eden doctor --task reacher --renderer lux --offline --json
 ```
 
 Runs read-only preflight checks without initializing Genesis, building a scene, or downloading from the network.
 Detects source-vs-distribution `eden-world` version mismatches, Genesis API/pin mismatches, renderer extra mismatches
-(e.g. `nyx`, `madrona`), CUDA visibility, and uncached task assets (explicitly marking unknown transitive dependencies
+(e.g. `madrona`), CUDA visibility, and uncached task assets (explicitly marking unknown transitive dependencies
 when an offline root file is missing). Exits 0 on pass, 1 when blocked, 2 on invalid input.
 
 | Flag | Meaning |
 |---|---|
 | `--task TASK` | Check cached assets for this registered task without building it. |
-| `--renderer {lux,rasterizer,raytracer,batch,nyx}` | Validate packages and GPU requirements for this renderer. |
+| `--renderer {lux,rasterizer,raytracer,batch}` | Validate packages and GPU requirements for this renderer. |
 | `--extra NAME` | Validate installed versions for this optional extra (repeatable). |
 | `--offline` | Treat uncached task assets as a hard blocker (never downloads). |
 | `--cpu` | Indicate a CPU-only run (do not fail when CUDA is unavailable, unless the renderer requires GPU). |

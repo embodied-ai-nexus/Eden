@@ -392,9 +392,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Build camera using the sensor API (scene.add_sensor())."""
         # Shallow, not deep: every write below assigns a whole field, so nothing nested is ever
         # mutated in place and the caller's options stay untouched either way. A deep copy would
-        # additionally have to *copy* whatever a backend's options carry, and a renderer's own
-        # opaque handles cannot be — `NyxCameraOptions.env_maps` / `light_fields` hold native
-        # `gs_nyx` assets, which `copy.deepcopy` rejects outright ("cannot pickle ...").
+        # additionally have to *copy* whatever a backend's options carry, and external camera
+        # sensor options may hold non-picklable native handles that `copy.deepcopy` rejects.
         sensor_opts = self._sensor_options.model_copy()
 
         # Propagate lens (e.g. FisheyeLens) before auto-populating fov, since a calibrated fisheye lens determines
@@ -528,16 +527,16 @@ class Camera(ConfigurableMixin[CameraOptions]):
         self._sensor = self._env.scene.add_sensor(anchor, sensor_opts)
 
         # A following sensor is moved by Eden before each step's first read (_follow_sensor), through the sensor's
-        # public update_camera_pose(), which the Nyx camera sensor has and Genesis' own camera sensors do not.
+        # public update_camera_pose() if the backend provides one (Genesis' built-in camera sensors do not).
         if self.follow_entity_name != "":
             sensor_type = type(self._sensor).__name__
             if not callable(getattr(self._sensor, "update_camera_pose", None)):
                 raise ValueError(
                     f"Camera {self.display_name} sets follow_entity_name='{self.follow_entity_name}' on a "
                     f"{sensor_type}, which has no update_camera_pose() to move it each step; a Genesis camera sensor "
-                    "moves only by attaching to a link. The Nyx camera sensor (NyxCameraOptions) follows.\n"
-                    "Fix: remove sensor_options from this CameraOptions to use the legacy camera backend, which "
-                    "follows; or use NyxCameraOptions; or attach the camera with attach_entity_name, attach_link_name, "
+                    "moves only by attaching to a link.\n"
+                    "Fix: remove sensor_options from this CameraOptions to use the Lux/scene camera backend, which "
+                    "follows; or attach the camera with attach_entity_name, attach_link_name, "
                     "attach_offset and attach_quat; or drop follow_entity_name for a camera fixed at cam_pos."
                 )
             if self._env.num_envs > 1:
@@ -616,8 +615,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Move each following sensor camera of the env to its entity, once per simulation step, keeping its offset
         and orientation, as Genesis moves a following legacy camera when it renders.
 
-        Every follower moves on the step's first read, not only this camera: the Nyx sensor renders all of its cameras
-        in one pass, so a follower moved after that pass would render the step twice. A read straight from
+        Every follower moves on the step's first read, not only this camera: a multi-camera sensor array renders all of
+        its cameras in one pass, so a follower moved after that pass would render the step twice. A read straight from
         :attr:`sensor` skips this and sees the pose of the last read through :meth:`read` or :meth:`render_rgb`.
         """
         step = self._env.scene.sim.cur_step_global
@@ -1076,12 +1075,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def pick_pixel(self, camera_index, x, y):
         """Cast a ray through pixel ``(x, y)`` and return what it hits.
 
-        Sensor backend only (e.g. Nyx). Delegates to the underlying sensor's
+        Sensor backend only. Delegates to the underlying sensor's
         ``pick_pixel`` and returns its result — the hit entity / link / world
         position — or ``None`` for background (sky).
         """
         if not self._uses_sensor_backend:
-            raise NotImplementedError("pick_pixel() is only available with the sensor backend (e.g. Nyx).")
+            raise NotImplementedError("pick_pixel() is only available with the sensor backend.")
         return self._sensor.pick_pixel(camera_index, x, y)
 
     def render(

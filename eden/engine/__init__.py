@@ -7,8 +7,8 @@ Eden-side wrappers of Genesis objects (``eden.entities``) and their options (``e
 The package is a plain home, not a framework. There is no registry and nothing to install:
 
 - **Sensors** (:mod:`eden.engine.sensors`) need no Genesis change at all. ``Sensor.__init_subclass__`` registers
-  any subclass into ``SensorManager.SENSOR_TYPES_MAP`` whichever package defines it — the same seam Genesis' own
-  out-of-tree ``gs_nyx_plugin`` uses — and Eden's ``SensorOptions.sensor`` accepts any Genesis sensor options.
+  any subclass into ``SensorManager.SENSOR_TYPES_MAP`` whichever package defines it — and Eden's
+  ``SensorOptions.sensor`` accepts any Genesis sensor options.
   Importing the sensor's module is the whole installation, and a saved config re-imports it by itself through the
   ``_option_module_`` path the config loader already follows. ``import eden`` never imports this package.
 - **Solvers** (:mod:`eden.engine.solvers`) are hosted one scene at a time. Genesis builds its solvers from a

@@ -919,22 +919,6 @@
     "optional_deps": []
   },
   {
-    "key": "recipes/mochi/articulated_finray_grasp_nyx",
-    "path": "examples/recipes/mochi/articulated_finray_grasp_nyx.py",
-    "tier": "recipe",
-    "purpose": "A Franka with soft FinRay fingers lifting a YCB object, path traced by Nyx from two camera shots.",
-    "capabilities": [
-      "solver.mochi",
-      "render.nyx",
-      "robot.franka"
-    ],
-    "hardware": "gpu-fp64",
-    "run": "uv run python examples/recipes/mochi/articulated_finray_grasp_nyx.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
     "key": "recipes/mochi/bolt_nut_self_screw",
     "path": "examples/recipes/mochi/bolt_nut_self_screw.py",
     "tier": "recipe",
@@ -1023,21 +1007,6 @@
     "optional_deps": []
   },
   {
-    "key": "recipes/mochi/contacts_rj45_plug_nyx",
-    "path": "examples/recipes/mochi/contacts_rj45_plug_nyx.py",
-    "tier": "recipe",
-    "purpose": "The RJ45 insertion of ``contacts_rj45_plug.py``, path traced by Nyx from a close or a wide shot.",
-    "capabilities": [
-      "solver.mochi",
-      "render.nyx"
-    ],
-    "hardware": "gpu-fp64",
-    "run": "uv run python examples/recipes/mochi/contacts_rj45_plug_nyx.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
     "key": "recipes/mochi/finray_gripper",
     "path": "examples/recipes/mochi/finray_gripper.py",
     "tier": "recipe",
@@ -1072,21 +1041,6 @@
     "hardware": "gpu-fp64",
     "run": "uv run python examples/recipes/mochi/newton_cradle.py -v",
     "optional_deps": []
-  },
-  {
-    "key": "recipes/mochi/newton_cradle_nyx",
-    "path": "examples/recipes/mochi/newton_cradle_nyx.py",
-    "tier": "recipe",
-    "purpose": "The Newton's cradle of ``newton_cradle.py``, path traced by Nyx: polished steel balls in a studio light.",
-    "capabilities": [
-      "solver.mochi",
-      "render.nyx"
-    ],
-    "hardware": "gpu-fp64",
-    "run": "uv run python examples/recipes/mochi/newton_cradle_nyx.py",
-    "optional_deps": [
-      "nyx"
-    ]
   },
   {
     "key": "recipes/mochi/rigid_bodies",
@@ -1710,21 +1664,6 @@
     "optional_deps": []
   },
   {
-    "key": "recipes/rendering/minimal_nyx",
-    "path": "examples/recipes/rendering/minimal_nyx.py",
-    "tier": "recipe",
-    "purpose": "Minimal Nyx camera sensor example (using primitives, no Eden RL stack).",
-    "capabilities": [
-      "render.nyx",
-      "sensor.camera"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/minimal_nyx.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
     "key": "recipes/rendering/moving_camera",
     "path": "examples/recipes/rendering/moving_camera.py",
     "tier": "recipe",
@@ -1736,64 +1675,6 @@
     "hardware": "gpu",
     "run": "uv run python examples/recipes/rendering/moving_camera.py",
     "optional_deps": []
-  },
-  {
-    "key": "recipes/rendering/nyx_light_types",
-    "path": "examples/recipes/rendering/nyx_light_types.py",
-    "tier": "recipe",
-    "purpose": "Point / directional / spot lights on primitive balls, shaded by Nyx.",
-    "capabilities": [
-      "render.nyx"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/nyx_light_types.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
-    "key": "recipes/rendering/nyx_materials",
-    "path": "examples/recipes/rendering/nyx_materials.py",
-    "tier": "recipe",
-    "purpose": "Row of spheres, each a different Eden surface option, shaded by Nyx.",
-    "capabilities": [
-      "render.nyx"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/nyx_materials.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
-    "key": "recipes/rendering/nyx_multi_camera_multi_env",
-    "path": "examples/recipes/rendering/nyx_multi_camera_multi_env.py",
-    "tier": "recipe",
-    "purpose": "Two Nyx cameras over four parallel envs, one batched read, tiled into a grid PNG.",
-    "capabilities": [
-      "render.nyx",
-      "sensor.camera"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/nyx_multi_camera_multi_env.py",
-    "optional_deps": [
-      "nyx"
-    ]
-  },
-  {
-    "key": "recipes/rendering/nyx_object_picking",
-    "path": "examples/recipes/rendering/nyx_object_picking.py",
-    "tier": "recipe",
-    "purpose": "Ray-pick primitive spheres through a Nyx camera and recover per-object world hits.",
-    "capabilities": [
-      "render.nyx",
-      "sensor.camera"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/nyx_object_picking.py",
-    "optional_deps": [
-      "nyx"
-    ]
   },
   {
     "key": "recipes/rendering/pickup",
@@ -2073,21 +1954,6 @@
     "hardware": "gpu",
     "run": "uv run python examples/recipes/scenes/lbm_eval.py",
     "optional_deps": []
-  },
-  {
-    "key": "recipes/sensors/camera_as_sensor_with_nyx",
-    "path": "examples/recipes/sensors/camera_as_sensor_with_nyx.py",
-    "tier": "recipe",
-    "purpose": "Camera-as-sensor example with Nyx + Rasterizer side-by-side.",
-    "capabilities": [
-      "sensor.camera",
-      "render.nyx"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/sensors/camera_as_sensor_with_nyx.py",
-    "optional_deps": [
-      "nyx"
-    ]
   },
   {
     "key": "recipes/sensors/engine_addon_contact_audio",

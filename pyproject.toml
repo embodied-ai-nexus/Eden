@@ -41,7 +41,7 @@ classifiers = [
 ]
 dependencies = [
   # Lux renders every camera (eden.entities.lux_camera) and the viewer. 0.1 is the API Eden is written against; it
-  # reads Genesis' solver and render context, so a Lux minor and a Genesis minor go together like gs-nyx-plugin's.
+  # reads Genesis' solver and render context, so a Lux minor and a Genesis minor go together.
   "eden-lux>=0.1.0,<0.2",
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
   # .github/workflows/release.yml refuses to publish one. 1.7.0 is genesis-world commit 1b0fa634 (tag v1.7.0), the
@@ -176,24 +176,6 @@ metaquest = [
   # constrain it back to the last compatible 2.x line.
   "params_proto<3",
   "pyzmq>=25.1.1"
-]
-# The Nyx renderer bridge (gs-nyx-plugin) reads the rigid solver's private state, so the plugin
-# and Genesis are a matched pair: each plugin release caps the Genesis minor it was built
-# against. Capped below 0.3 because that coupling has already broken across minors. gs-nyx 0.2.1
-# ships macOS arm64 wheels for macOS 26 only, and the extra has not been tried on macOS, hence
-# the platform gate.
-#
-# The plugin floor is 0.2.1, the first release that admits genesis-world 1.7 (`~=1.7.0`): it
-# matches Genesis 1.7's camera-sensor API and pins `gs-nyx==0.2.1`. The Mochi recipes' bridge
-# (`examples/recipes/mochi/_nyx.py`) patches the plugin's internals by name.
-#
-# The renderer floor is the release the plugin pins. Every earlier renderer is admitted only by
-# plugin releases capped below genesis-world 1.7, and 0.1.4 and 0.1.5 also light surfaces from an
-# environment map with more energy than the map holds (a matte 0.25-albedo sphere renders
-# brighter than the sky).
-nyx = [
-  "gs-nyx-plugin>=0.2.1,<0.3; platform_system != 'Darwin'",
-  "gs-nyx>=0.2.1,<0.3; platform_system != 'Darwin'"
 ]
 # ONNX Runtime for the frozen ONNX policies (sonic, omnixtreme, ...). The CPU
 # (`onnxruntime`) and GPU (`onnxruntime-gpu`) wheels are mutually exclusive — pick
@@ -385,8 +367,6 @@ allowed-unresolved-imports = [
   "dynamixel_sdk.**",
   "grasp_gen.**",
   "graspgenx.**",
-  "gs_nyx.**",
-  "gs_nyx_plugin.**",
   "hmr4d.**",
   "imgui_bundle.**",
   "inputs.**",

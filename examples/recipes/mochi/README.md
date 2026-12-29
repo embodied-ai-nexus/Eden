@@ -22,9 +22,7 @@ for _ in range(steps):
 
 Every script takes `-v`/`--vis` for the viewer, `-c`/`--cpu` for the CPU backend, `-s`/`--steps`,
 and `-r`/`--record` with `-o`/`--output-dir` for an mp4. Under `eden examples smoke` the step horizon
-shortens to a handful of steps. The one exception is `articulated_finray_grasp_nyx.py`, whose whole
-output is the render: it always records, and offers neither viewer nor CPU backend because Nyx is
-CUDA-only.
+shortens to a handful of steps.
 
 ## Catalogue
 
@@ -37,7 +35,6 @@ CUDA-only.
 | `loop_closure.py` | `loop_closure.py` | A four-bar linkage closed by a connect equality, next to two welded boxes |
 | `bolt_nut_self_screw.py` | `bolt_nut_self_screw.py` | A nut screwing itself down a fixed bolt through non-convex thread contact |
 | `newton_cradle.py` | `newton_cradle.py` | Newton's five-ball cradle; BDF2 + substeps vs backward Euler |
-| — | `newton_cradle_nyx.py` | The same cradle path traced by Nyx: polished steel balls under studio light (needs the `nyx` extra) |
 | `cloth.py` | `cloth.py` | A sheet draped over a box, and a ball caught by a sheet whose corners sway |
 | `cloth_p1q6.py` | `cloth_p1q6.py` | Contact-quadrature A/B: how far a box edge shows through a coarse drape |
 | `soft_duck.py` | `soft_duck.py` | The mochi duck (1899 nodes) dropped on the ground (benchmark scene) |
@@ -48,32 +45,17 @@ CUDA-only.
 | `cloth_teleop.py` | `cloth_teleop.py` | Keyboard (or `--spacemouse`) teleoperation of a Franka grabbing cloths draped over cubes |
 | `finray_gripper.py` | `finray_gripper.py` | A Schunk WSG-50 with deformable FinRay fingers closing on a box |
 | `articulated_finray_grasp.py` | `articulated_finray_grasp.py` | The same gripper on a Franka, picking a box off the ground |
-| — | `articulated_finray_grasp_nyx.py` | The same rig lifting a YCB object (`--object apple`/`orange`/`can`), path traced by Nyx; `--shot closeup` watches the pads fold around it (needs the `nyx` extra) |
 
 The three benchmark-scene meshes (duck, t-shirt, helix) are fetched on first use from `objects/mochi` of the
-[`Kashu7100/eden_assets`](https://huggingface.co/datasets/Kashu7100/eden_assets) dataset; the three FinRay
+[`Kashu7100/eden_assets`](https://huggingface.co/datasets/Kashu7100/eden_assets) dataset; the two FinRay
 examples need the [LBM eval models](https://huggingface.co/datasets/toyota-research-institute/lbm_eval_models)
 and skip with a message when they are absent (`--asset-dir`, or `$LBM_EVAL_MODELS`).
 
-`articulated_finray_grasp_nyx.py` is the same rig and the same solve as the script above it, closing
-on a YCB object instead of a cube and path traced instead of rasterized. Each object carries its own
-grasp height and closing stroke, since a FinRay pad meets a wide object sooner than a narrow one, and
-the pads run an order of magnitude softer than the printed TPU so the ribs visibly fold. Nyx bridges
-Genesis one solver at a time and knows nothing about the Mochi solver, so a Mochi scene otherwise
-exports at its rest pose and renders a still frame with no error at all; `_nyx.py` is the shim that
-hands the plugin the Mochi solver where it reaches for a rigid or FEM one, and belongs upstream in
-`nyx-for-genesis` once the plugin learns the solver itself. The shim also has to say that a Mochi
-deformable is exportable on its own account: the plugin admits one only when its morph is a file mesh or a
-primitive, which covers a solid or a shell but not a rod (`Rod` is a polyline and inherits
-`Morph` alone), and an unexported entity is dropped silently, then surfaces as a `TypeError` on a `None`
-UUID deep in the renderer's reference table, naming nothing.
-
-Five recipes have no counterpart in the fork:
+Four recipes have no counterpart in the fork:
 
 | Eden script | What it shows |
 | --- | --- |
 | `contacts_rj45_plug.py` | An RJ45 plug driven into a socket past a sprung latch, trailing a self-colliding deformable cable (port of Newton's `contacts_rj45_plug`) |
-| `contacts_rj45_plug_nyx.py` | The same run path traced by Nyx; `--shot latch` rides with the plug and watches the tab deflect and click (needs the `nyx` extra) |
 | `wuji_hand_soft_glove.py` | A Wuji Hand 2.2 right hand with 10 nested tetrahedral soft pads and blended outer skins executing SuperDex's `cylinder_power_glove` grasp-and-lift (built-in Eden CAD pad mode by default, or full SuperDex continuous glove via `--superdex-dir`) |
 | `rss_demo_routines.py` | Scripted replay of RoboSimStudio's three demo routines (`mochi_wipe_the_bar`, `mochi_fold_the_towel`, `mochi_route_the_cable`) through each task's own policy action space |
 | `teleop/meta_cloth_folding.py` | Two i2rt YAM arms folding the benchmark t-shirt, driven from Meta Quest controllers (clutch-relative IK, head-tracked stereo back to the headset) |
@@ -185,7 +167,7 @@ enough to settle a draped cloth into a different fold (`cloth_p1q6.py`'s box-edg
   `EnvOptions.batch_dofs_info` (which configures the rigid solver).
 - **A close camera needs `cam_near`.** Genesis' default near plane is sized for a robot, not for a 25 mm
   connector: any camera closer than ~0.1 m renders an empty frame, with no error. `CameraOptions` takes
-  `cam_near` / `cam_far` (rasterizer and batch renderer); `contacts_rj45_plug_nyx.py` sets 2 mm.
+  `cam_near` / `cam_far` (Lux, rasterizer, and batch renderer).
 - **A rod collides through its centerline.** Rod contact samples sit on the polyline with no
   cross-section offset (the rod radius is only what *other* point-cloud bodies feel, through its node
   spheres), so a cable laid on the ground rests with its tube half buried. The threshold of a contact pair

@@ -120,7 +120,10 @@ def test_eden_audit_success_and_failure_envelopes_keep_stdout_pure_json(monkeypa
 
 
 def test_eden_examples_list_result_json(monkeypatch, capsys):
-    assert _run_main(monkeypatch, "examples", "list", "--search", "nyx", "--hardware", "cpu", "--result-json") is None
+    assert (
+        _run_main(monkeypatch, "examples", "list", "--search", "green_screen", "--hardware", "cpu", "--result-json")
+        is None
+    )
     payload = json.loads(capsys.readouterr().out)
     assert payload["command"] == "examples list"
     assert payload["status"] == "ok"

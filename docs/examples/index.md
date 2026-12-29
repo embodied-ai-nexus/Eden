@@ -84,7 +84,7 @@ an example, use `eden smoke --task <name>`.
 ### Optional dependencies
 
 Some examples need a package that is not part of Eden's core install. The metadata names them, and
-`eden examples list --json` shows them as `optional_deps`; the most common are `onnx` (most published policies), `nyx`, `viser`, `gello`,
+`eden examples list --json` shows them as `optional_deps`; the most common are `onnx` (most published policies), `viser`, `gello`,
 `metaquest`, `pico`, `wuji`, `sb3`, `skrl`, `graspgen` and `graspgenx`, which are Eden extras
 ([Installation](../getting-started/installation.md#optional-extras)), and `libuipc`,
 `spacemouse` and `metamotivo`, which are installed separately. `eden examples smoke` prints the install command for
@@ -145,9 +145,9 @@ Recipes are grouped by the capability they show. `eden examples list --tier reci
 | Directory | Recipes | Shows |
 |---|---|---|
 | `recipes/physics/` | `rigid_*`, `mpm_*`, `sph_*`, `pbd_*`, `fem_*`, `coupler_*`, `ipc_*`, `sap_*` | The Genesis solvers and their coupling, ported from the Genesis physics catalogue ([below](#physics-recipes)) |
-| `recipes/mochi/` | `rigid_bodies`, `soft_bodies`, `rods`, `cloth*`, `*_arm`, `finray_*`, `contacts_rj45_plug`, `newton_cradle`, `loop_closure`, `bolt_nut_self_screw`, `teleop/meta_cloth_folding`, ... | The Mochi implicit solver: rigid, soft, cloth and rod bodies in one system, some path traced with Nyx. See `examples/recipes/mochi/README.md`. |
-| `recipes/sensors/` | `sensors_lidar_go2`, `sensors_imu_contact_go1`, `camera_as_sensor_with_nyx`, `entity_surface_points`, `engine_addon_contact_audio`, `engine_addon_piano`, `engine_addon_spatial_audio` | LiDAR, depth, IMU, contact and camera sensors, surface points, and audio sensors installed as engine add-ons |
-| `recipes/rendering/` | `minimal_nyx`, `nyx_light_types`, `nyx_materials`, `nyx_multi_camera_multi_env`, `nyx_object_picking`, `camera_green_screen`, `follow_entity`, `moving_camera`, `render_wrist`, `pickup`, `speed_test`, `viser_visualization`, `viser_recording` | The Nyx path tracer, green-screen batch rendering, moving and following cameras, Viser in the browser, render throughput |
+| `recipes/mochi/` | `rigid_bodies`, `soft_bodies`, `rods`, `cloth*`, `*_arm`, `finray_*`, `contacts_rj45_plug`, `newton_cradle`, `loop_closure`, `bolt_nut_self_screw`, `teleop/meta_cloth_folding`, ... | The Mochi implicit solver: rigid, soft, cloth and rod bodies in one system. See `examples/recipes/mochi/README.md`. |
+| `recipes/sensors/` | `sensors_lidar_go2`, `sensors_imu_contact_go1`, `entity_surface_points`, `engine_addon_contact_audio`, `engine_addon_piano`, `engine_addon_spatial_audio` | LiDAR, depth, IMU, contact and camera sensors, surface points, and audio sensors installed as engine add-ons |
+| `recipes/rendering/` | `camera_green_screen`, `follow_entity`, `moving_camera`, `render_wrist`, `pickup`, `speed_test`, `viser_visualization`, `viser_recording` | Green-screen batch rendering, moving and following cameras, Viser in the browser, render throughput |
 | `recipes/teleop/` | `keyboard/`, `gui/`, `ps4/`, `spacemouse/`, `gello/`, `metaquest/`, `pico/`, `wuji/` | Teleoperation, one directory per input device |
 | `recipes/deployment/` | `real_g1_states`, `real_oli_states`, `real_franka_states`, `real_oli_teleoperation_slider`, `real_franka_teleoperation_keyboard`, `real_xhand`, `real_wuji_hand2` | Reading, comparing and commanding real hardware |
 | `recipes/retargeting/` | `dex_retargeter/`, `omniretarget/`, `otretarget/`, `soma_retargeter/` | Human and hand motion to robots |

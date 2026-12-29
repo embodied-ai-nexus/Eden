@@ -109,7 +109,6 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Writing and running examples | `examples/AGENTS.md` |
 | Preflight diagnostics (`eden doctor`) and uniform `--result-json` CLI envelopes | `eden/utils/doctor.py`, `eden/utils/cli/result.py` |
 | Checking a robot, object, or composite rig for physics problems (`eden audit [--assembled]`: mass, armature fill, limits, welds, covers, self-contact, settle, hold) | `docs/reference/cli.md` ("eden audit"), `eden/utils/asset_audit.py` |
-| Headless 2-frame Nyx moving-image smoke probe (subprocess stage capture, blank/static frame detection) | `eden/utils/nyx_smoke.py`, `examples/recipes/rendering/minimal_nyx.py` |
 | Named-entity stage contact-pair diagnostics and counterfactual replay (`StageDiagnosticRecorder`, `replay_visual`, `reexecute_stage`) | `eden/utils/stage_replay.py` |
 | Auditable episode provenance linked from `run.json` (`EpisodeProvenanceTracker`, `evaluate_unassisted_claim`, `write_episode_record`) | `eden/utils/episode_provenance.py`, `eden/utils/run_manifest.py` |
 | Robot workflows as agent skills: staged iteration, RL task authoring, scripted manipulation, MuJoCo sim-to-sim gate, hardware bring-up, asset audit | `.agents/skills/eden-{iterate,rl-task,manipulation,sim2sim,hardware-bringup,asset-audit}/SKILL.md` (plain Markdown; any agent can read them) |

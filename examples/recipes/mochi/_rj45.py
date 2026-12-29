@@ -1,7 +1,6 @@
-"""The RJ45 connector scene shared by the two ``contacts_rj45_plug`` recipes (not a runnable example).
+"""The RJ45 connector scene helper for ``contacts_rj45_plug.py`` (not a runnable example).
 
-Geometry, poses, contact tuning and the insertion drive live here; the recipes differ only in how they
-are rendered — a rasterized camera, or a Nyx path tracer. The assets are converted from Newton's
+Geometry, poses, contact tuning and the insertion drive live here. The assets are converted from Newton's
 ``rj45_plug.usd`` by ``convert_rj45_asset.py`` and hosted as ``objects/rj45`` of the ``Kashu7100/eden_assets``
 Hub dataset (see its README).
 """

@@ -106,9 +106,6 @@ OPTIONAL_DEPS = {
         "spnav", "apt install libspnav-dev spacenavd, then the spnav build in eden/utils/devices/spacemouse.py"
     ),
     "viser": OptionalDep("viser", "pip install viser"),
-    # The `nyx` extra installs both the renderer (gs-nyx) and its Genesis bridge (gs-nyx-plugin),
-    # a matched pair with the Genesis pin; see the `nyx` extra in pyproject.toml.
-    "nyx": OptionalDep("gs_nyx_plugin", install_hint("nyx")),
     "onnx": OptionalDep("onnxruntime", f"CPU: {install_hint('onnx')}; GPU: {install_hint('onnx-gpu')}"),
     "sb3": OptionalDep("stable_baselines3", install_hint("sb3")),
     "skrl": OptionalDep("skrl", install_hint("skrl")),
@@ -134,7 +131,6 @@ EXCLUDE = frozenset(
         "examples/recipes/physics/_tunnel_models.py",
         "examples/recipes/mochi/_mochi_common.py",
         "examples/recipes/mochi/_finray.py",
-        "examples/recipes/mochi/_nyx.py",
         "examples/recipes/mochi/_rj45.py",
         "examples/recipes/mochi/convert_rj45_asset.py",
         "examples/recipes/retargeting/dex_retargeter/hand_presets.py",

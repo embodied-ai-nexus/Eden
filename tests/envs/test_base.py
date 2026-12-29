@@ -704,8 +704,8 @@ def _splat_env(module_path: str, env_name: str, *construction_deps: str):
     return getattr(module, env_name)
 
 
-#: Every config leaf's env class, with the ``*_options`` its config leaves ``None`` by default and the
-#: third-party modules its ``__init__`` reaches (skipped without them: the ``nyx`` extra is optional).
+#: Every config leaf's env class, with the ``*_options`` its config leaves ``None`` by default and any
+#: third-party modules its ``__init__`` reaches.
 _ENV_LEAVES = [
     ("eden.envs.base", "EnvBase", {}, ()),
     ("eden.envs.base", "RLEnvBase", {}, ()),

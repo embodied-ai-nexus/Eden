@@ -13,7 +13,9 @@ import eden.__main__ as m
 from eden.utils import example_smoke, examples_catalog
 from eden.utils.examples_catalog import ExampleCatalog, render_catalog_json
 
-_MINIMAL_NYX_SRC = Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "minimal_nyx.py"
+_GREEN_SCREEN_SRC = (
+    Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "camera_green_screen.py"
+)
 
 
 def _run_examples(monkeypatch, *argv: str) -> int | None:
@@ -27,11 +29,11 @@ def _run_examples(monkeypatch, *argv: str) -> int | None:
 
 
 @pytest.fixture
-def single_nyx_catalog(tmp_path, monkeypatch):
-    """Isolated checkout containing only ``examples/recipes/rendering/minimal_nyx.py``."""
-    dest = tmp_path / "examples" / "recipes" / "rendering" / "minimal_nyx.py"
+def single_render_catalog(tmp_path, monkeypatch):
+    """Isolated checkout containing only ``examples/recipes/rendering/camera_green_screen.py``."""
+    dest = tmp_path / "examples" / "recipes" / "rendering" / "camera_green_screen.py"
     dest.parent.mkdir(parents=True)
-    shutil.copy2(_MINIMAL_NYX_SRC, dest)
+    shutil.copy2(_GREEN_SCREEN_SRC, dest)
     monkeypatch.setattr(examples_catalog, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(examples_catalog, "EXAMPLES", tmp_path / "examples")
     monkeypatch.setattr(examples_catalog, "CATALOG", ExampleCatalog())
@@ -43,11 +45,23 @@ def single_nyx_catalog(tmp_path, monkeypatch):
     ("extra_args", "expected_count"),
     [
         (["--hardware", "cpu"], 0),
-        (["--search", "nyx", "--hardware", "cpu"], 0),
-        (["--search", "nyx", "--tier", "policy"], 0),
-        (["--search", "nyx", "--capability", "sensor.lidar"], 0),
-        (["--search", "nyx", "--hardware", "gpu", "--tier", "recipe", "--capability", "render.nyx"], 1),
-        (["--search", "nyx"], 1),
+        (["--search", "green_screen", "--hardware", "cpu"], 0),
+        (["--search", "green_screen", "--tier", "policy"], 0),
+        (["--search", "green_screen", "--capability", "sensor.lidar"], 0),
+        (
+            [
+                "--search",
+                "green_screen",
+                "--hardware",
+                "gpu",
+                "--tier",
+                "recipe",
+                "--capability",
+                "render.green_screen",
+            ],
+            1,
+        ),
+        (["--search", "green_screen"], 1),
         (["--capability", "render"], 1),
     ],
     ids=[
@@ -61,30 +75,33 @@ def single_nyx_catalog(tmp_path, monkeypatch):
     ],
 )
 def test_search_intersects_all_filters_on_isolated_catalog(
-    single_nyx_catalog, monkeypatch, capsys, extra_args, expected_count
+    single_render_catalog, monkeypatch, capsys, extra_args, expected_count
 ):
     """``--search`` must combine with ``--tier``, ``--capability``, and ``--hardware`` instead of bypassing them."""
     assert _run_examples(monkeypatch, "list", "--json", *extra_args) is None
     records = json.loads(capsys.readouterr().out)
     assert len(records) == expected_count
     if expected_count:
-        assert records[0]["key"] == "recipes/rendering/minimal_nyx"
+        assert records[0]["key"] == "recipes/rendering/camera_green_screen"
         assert records[0]["local_available"] is True
 
 
 @pytest.mark.parametrize(
     ("extra_args", "predicate"),
     [
-        (["--search", "nyx", "--hardware", "cpu"], lambda r: r["hardware"] == "cpu"),
-        (["--search", "nyx", "--tier", "recipe"], lambda r: r["tier"] == "recipe"),
-        (["--search", "nyx", "--capability", "render.nyx"], lambda r: "render.nyx" in r["capabilities"]),
+        (["--search", "camera", "--hardware", "cpu"], lambda r: r["hardware"] == "cpu"),
+        (["--search", "camera", "--tier", "recipe"], lambda r: r["tier"] == "recipe"),
         (
-            ["--search", "nyx", "--capability", "sensor"],
+            ["--search", "camera", "--capability", "render.green_screen"],
+            lambda r: "render.green_screen" in r["capabilities"],
+        ),
+        (
+            ["--search", "camera", "--capability", "sensor"],
             lambda r: any(c.startswith("sensor.") for c in r["capabilities"]),
         ),
         (
-            ["--search", "nyx", "--hardware", "gpu", "--tier", "recipe", "--capability", "render.nyx"],
-            lambda r: r["hardware"] == "gpu" and r["tier"] == "recipe" and "render.nyx" in r["capabilities"],
+            ["--search", "camera", "--hardware", "gpu", "--tier", "recipe", "--capability", "render.green_screen"],
+            lambda r: r["hardware"] == "gpu" and r["tier"] == "recipe" and "render.green_screen" in r["capabilities"],
         ),
     ],
 )
@@ -94,11 +111,11 @@ def test_full_catalog_every_row_satisfies_every_supplied_filter(monkeypatch, cap
     records = json.loads(capsys.readouterr().out)
     for row in records:
         haystack = " ".join([row["key"], row["purpose"], *row["capabilities"]]).lower()
-        assert "nyx" in haystack
+        assert "camera" in haystack
         assert predicate(row)
 
 
-def test_empty_search_query_exits_two(single_nyx_catalog, monkeypatch, capsys):
+def test_empty_search_query_exits_two(single_render_catalog, monkeypatch, capsys):
     assert _run_examples(monkeypatch, "list", "--search", "   ", "--json") == 2
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -126,7 +143,7 @@ def test_absent_examples_and_absent_bundle_reports_catalog_unavailable(tmp_path,
     assert "Examples catalog unavailable" in captured.err
 
 
-def test_actual_zero_matches_differs_from_unavailable_catalog(single_nyx_catalog, monkeypatch, capsys):
+def test_actual_zero_matches_differs_from_unavailable_catalog(single_render_catalog, monkeypatch, capsys):
     """A valid catalog whose filters match zero examples returns ``[]`` and exits 0."""
     assert _run_examples(monkeypatch, "list", "--json", "--hardware", "cpu") is None
     captured = capsys.readouterr()
@@ -138,7 +155,7 @@ def test_bundled_catalog_lists_examples_and_marks_locally_unrunnable(tmp_path, m
     """In a wheel install or sparse checkout without ``examples/``, the bundled catalog serves discovery while
     reporting ``local_available: false`` and refusing ``eden examples smoke`` with a clear checkout hint.
     """
-    live_specs = [examples_catalog.CATALOG.get("recipes/rendering/minimal_nyx")]
+    live_specs = [examples_catalog.CATALOG.get("recipes/rendering/camera_green_screen")]
     bundle = tmp_path / "examples_catalog.json"
     bundle.write_text(render_catalog_json(live_specs), encoding="utf-8")
 
@@ -148,16 +165,16 @@ def test_bundled_catalog_lists_examples_and_marks_locally_unrunnable(tmp_path, m
     monkeypatch.setattr(examples_catalog, "CATALOG", ExampleCatalog())
     monkeypatch.setattr(example_smoke, "REPO_ROOT", tmp_path)
 
-    assert _run_examples(monkeypatch, "list", "--json", "--search", "nyx") is None
+    assert _run_examples(monkeypatch, "list", "--json", "--search", "green_screen") is None
     captured = capsys.readouterr()
     records = json.loads(captured.out)
     assert len(records) == 1
-    assert records[0]["key"] == "recipes/rendering/minimal_nyx"
+    assert records[0]["key"] == "recipes/rendering/camera_green_screen"
     assert records[0]["local_available"] is False
     assert "bundled examples catalog" in captured.err
 
     # Available in the bundled catalog, but not locally runnable because the file is absent on disk.
-    assert _run_examples(monkeypatch, "smoke", "recipes/rendering/minimal_nyx") == 2
+    assert _run_examples(monkeypatch, "smoke", "recipes/rendering/camera_green_screen") == 2
     smoke_out = capsys.readouterr().out
     assert "example file not present locally" in smoke_out
     assert "sparse-checkout" in smoke_out

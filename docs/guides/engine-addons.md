@@ -31,8 +31,7 @@ Whether a component fits is decided by whether Genesis already has a seam where 
 | A constraint-solver flavor | `RigidSolver` hardcodes its constraint solver | a Genesis fork pin |
 | A coupler | `Simulator.__init__` picks it from a closed `isinstance` chain | a Genesis fork pin |
 
-Genesis has no entry-point or plugin discovery; the open registries above are its whole extension surface, and they
-are what Genesis' own out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.
+Genesis has no entry-point or plugin discovery; the open registries above are its whole extension surface.
 
 **What stays out** is a component that must change a solver that other scenes use, or run beside one. A
 constraint-solver flavor or a coupler replaces a Genesis attribute for every scene in the process. For those, pin a

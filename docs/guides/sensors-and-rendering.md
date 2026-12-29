@@ -47,10 +47,8 @@ cameras_options = CamerasOptions(
 | `sensor_options` | `None` | Build the camera as a Genesis camera *sensor* instead (see [Camera backends](#camera-backends)). |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
-and lists the scene's entities. A Lux or rasterizer camera follows, and so does a Nyx camera sensor, which Eden moves
-before each step's first `render_rgb()` or `read()`; a Nyx camera takes one pose for every env, so it follows only with
-`num_envs=1`. Genesis' own camera sensors move only by attaching to a link, so a camera with their `sensor_options`
-raises at build when `follow_entity_name` is set.
+and lists the scene's entities. A Lux or rasterizer camera follows; Genesis' built-in camera sensors move only by
+attaching to a link, so a camera with their `sensor_options` raises at build when `follow_entity_name` is set.
 
 ### Reading images
 
@@ -113,9 +111,9 @@ A camera is built one of two ways:
 
 - **The default backend** (`sensor_options=None`) calls Genesis' `scene.add_camera()`. It renders RGB, depth,
   segmentation, normals and point clouds, through the scene's renderer.
-- **The sensor backend** (`sensor_options=<Genesis camera sensor options>`) calls `scene.add_sensor()`. Use it for
-  Nyx (`NyxCameraOptions`) or for a camera with its own lights (`RasterizerCameraOptions(lights=...)`, as the LIBERO
-  port does). It renders **RGB only**: `render_depth()`, `render_segm()`, `render_normal()`,
+- **The sensor backend** (`sensor_options=<Genesis camera sensor options>`) calls `scene.add_sensor()`. Use it for a
+  camera with its own lights (`RasterizerCameraOptions(lights=...)`, as the LIBERO port does) or other Genesis camera
+  sensors (`BatchRendererCameraOptions`). It renders **RGB only**: `render_depth()`, `render_segm()`, `render_normal()`,
   `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis' `CameraData`, whose
   `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel. The sensor's `pos`,
   `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the sensor options.
@@ -137,7 +135,6 @@ is constructed.
 | Rasterizer | `gs.renderers.Rasterizer()` | included | Genesis' legacy OpenGL rasterizer and viewer (opt-in fallback). |
 | Batch renderer (Madrona) | `BatchRendererOptions` (`eden.options`) | `gs-madrona`, Linux x86-64 only | Training from pixels: one batched render of every environment. |
 | Ray tracer | `RayTracerOptions` (`eden.options`) | Genesis' ray tracer | Offline, high-quality stills. |
-| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `pip install 'eden-world[nyx]'` / `uv sync --inexact --extra nyx`; no macOS build; CUDA only | Photoreal path-traced camera sensors. |
 
 ### Rasterizer
 
@@ -155,7 +152,7 @@ straight into torch tensors. `LuxRendererOptions.look` picks the shading:
 |---|---|---|
 | `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `EnvOptions.rasterizer_shadows` | Genesis' rasterizer |
 | `"lights"` | the `lights` list (`LuxLightOptions`), with `ambient`, `diffuse` and `materials` | gs-madrona's ray tracer, with `materials="linear"` |
-| `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Nyx's default camera profile |
+| `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Studio PBR demo look |
 | `"pathtracer"` | multi-bounce Monte Carlo path tracing (`lux.shaders.PathTracer.from_scene`) with automatic glass/metal/emissive surface conversion, environment map, a sun, Uncharted2 tone mapping; `samples` renders averaged, `denoise` | multi-bounce path tracer |
 | `"unlit"` | the base colour | |
 
@@ -225,43 +222,6 @@ renderer_options = BatchRendererOptions(
 `use_rasterizer=True` (Genesis' field) makes Madrona rasterize instead of ray trace; the extreme-parkour student
 uses it for its batched depth camera. The first run of a scene compiles Madrona's render kernels, which takes a while
 (the extreme-parkour README reports 10–15 minutes for its scene).
-
-### Nyx
-
-Nyx is a CUDA path tracer that plugs into Genesis as a camera sensor (`gs_nyx_plugin`). Import its options inside your
-script, after `eden.init()`; importing them registers the plugin with Genesis. A Nyx scene needs at least one light or
-environment map. From `examples/recipes/rendering/nyx_multi_camera_multi_env.py`, two Nyx cameras over four
-environments:
-
-```python
-import eden as en
-import genesis as gs
-
-from eden.options.camera import CameraOptions, CamerasOptions
-
-en.init(backend=gs.gpu)
-from gs_nyx_plugin.nyx_camera_options import NyxCameraOptions  # registers the plugin with Genesis
-
-lights = [
-    {"type": "point", "pos": (2.5, -2.5, 4.0), "color": (1.0, 0.97, 0.92), "intensity": 80.0},
-    {"type": "directional", "dir": (0.2, 0.3, -1.0), "color": (1.0, 1.0, 1.0), "intensity": 2.0},
-]
-cameras_options = CamerasOptions(
-    wide=CameraOptions(
-        cam_pos=(0.5, -2.5, 4.0),
-        cam_lookat=(0.0, 0.0, 0.3),
-        cam_fov=42.0,
-        sensor_options=NyxCameraOptions(spp=32, denoise=True, lights=lights),
-    ),
-)
-# after env.build() and a step:
-rgb = env.cameras["wide"].read().rgb   # (num_envs, H, W, 3)
-```
-
-The lights of every Nyx camera are merged scene-wide. More recipes live in `examples/recipes/rendering/`
-(`minimal_nyx.py`, `nyx_light_types.py`, `nyx_materials.py`, `nyx_object_picking.py`). The Nyx plugin knows only
-Genesis' own solvers: a Mochi scene rendered through Nyx needs the bridge in `examples/recipes/mochi/_nyx.py`, or it
-renders a still frame of the rest pose without any error.
 
 ### Ray tracer
 
@@ -487,7 +447,7 @@ The ray-casting sensors return a `(points, distances)` named tuple. `return_poin
 (`points` is then `None`), which is cheaper; see `examples/recipes/sensors/sensors_lidar_go2.py`. A non-colliding
 background mesh is invisible to ray casts unless its material sets `use_visual_raycasting=True` before the build.
 
-Camera *sensors* (`RasterizerCameraOptions`, `BatchRendererCameraOptions`, `NyxCameraOptions`) go on
+Camera *sensors* (`RasterizerCameraOptions`, `BatchRendererCameraOptions`) go on
 `CameraOptions.sensor_options`, not in `SensorsOptions`, so they get the camera API. Eden's own audio sensors
 (motor noise, contact sounds, a piano, microphones) are described in [Engine add-ons](engine-addons.md).
 

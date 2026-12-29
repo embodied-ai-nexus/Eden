@@ -42,7 +42,7 @@ run the same policy on a real robot.
 Eden needs Python 3.12+ and runs on Linux, macOS (Apple silicon) and Windows. Linux with an NVIDIA GPU is the
 primary platform (AMD GPUs via ROCm are covered in the
 [installation guide](https://embodied-ai-nexus.github.io/Eden/getting-started/installation/)); macOS and Windows are
-best-effort, and a few extras need more: Nyx path tracing has no macOS build, and the Wuji Glove SDK is Linux-only.
+best-effort, and a few extras need more: `onnx-gpu` has no macOS wheels, and the Wuji Glove SDK is Linux-only.
 
 ```bash
 pip install eden-world            # or, in a uv project: uv add eden-world
@@ -50,7 +50,7 @@ pip install "eden-world[vis]"     # with an optional extra
 ```
 
 The distribution is `eden-world`, but you still `import eden` and run `eden`. `pip install eden` installs an
-unrelated project. The individual extras (`vis`, `nyx`, `gello`, `pico`, `wuji`, …) are listed in
+unrelated project. The individual extras (`vis`, `onnx`, `gello`, `pico`, `wuji`, …) are listed in
 the [installation guide](https://embodied-ai-nexus.github.io/Eden/getting-started/installation/).
 
 ### Development install
@@ -224,7 +224,7 @@ Eden builds on these open-source projects:
 
 - [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): high-performance cross-platform simulation backend.
   - [gs-madrona](https://github.com/Genesis-Embodied-AI/gs-madrona): high-throughput batch renderer.
-  - [genesis-nyx](https://github.com/Genesis-Embodied-AI/genesis-nyx): high-quality path tracer.
+- [Lux](https://github.com/embodied-ai-nexus/Lux): GPU/CPU ray-traced renderer, viewer, path tracer, and Gaussian splat engine.
 - [quadrants](https://github.com/Genesis-Embodied-AI/quadrants): Python compiler that generates parallel kernels for Nvidia/Vulkan/Metal GPUs and x86/ARM CPUs.
 - [IsaacLab](https://github.com/isaac-sim/IsaacLab) and [mjlab](https://github.com/mujocolab/mjlab): reference manager-based environment implementations.
 - [ManiSkill](https://github.com/haosulab/ManiSkill): reference holistic environment for embodied agents.

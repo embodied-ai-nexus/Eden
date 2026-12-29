@@ -180,7 +180,7 @@ Usage:
 camera) · `robot` (go1, go2, g1, franka, xhand, ur5e, wx250s, aloha, …) · `teleop` (keyboard,
 gello, spacemouse, ps4, metaquest, pico, wuji_glove, gui) · `dataset` (amass, arctic, dex_ycb, lafan1, omomo,
 phuma, seed, hhi_assist, bridge, droid) · `pose` (gvhmr) · `retarget` (hand, human, soma) · `term` (reward,
-observation, termination, command, event, curriculum, taskmod, profiling) · `render` (nyx,
+observation, termination, command, event, curriculum, taskmod, profiling) · `render` (lux,
 viser, green_screen, splat, camera) · `planning` (genesis, graspgen, graspgenx) · `task` (locomotion,
 manipulation, mimic, reaching, sysid, dexterous) · `scene` (libero, placement,
 heterogeneous) · `deploy` (real_robot) · `collision` (mask, contype) · `terrain` (procedural) · `rl`
@@ -193,7 +193,7 @@ Add a leaf freely; add a **namespace** only by updating this list and `CAP_NAMES
 ### Optional-dep set
 
 `libuipc` · `madrona` · `graspgen` · `graspgenx` · `metaquest` · `pico` · `gello` ·
-`wuji` · `spacemouse` · `viser` · `nyx` · `onnx` · `metamotivo` · `sb3` · `skrl`.
+`wuji` · `spacemouse` · `viser` · `onnx` · `metamotivo` · `sb3` · `skrl`.
 
 The set is `OPTIONAL_DEPS` in `eden/utils/examples_catalog.py`, which binds each tag to the
 module the smoke gate imports to prove it is installed **and** to a one-line install hint the

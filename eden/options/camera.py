@@ -121,7 +121,7 @@ class CameraOptions(ConfigurableOptions):
         scene's. A recording camera can render the "demo" look while the observation cameras stay fast: cameras of
         different looks render in different ``lux.Renderer`` s. Refused under any other renderer.
     sensor_options: Any | None
-        Genesis sensor options (e.g. RasterizerCameraOptions, NyxCameraOptions).
+        Genesis sensor options (e.g. RasterizerCameraOptions, BatchRendererCameraOptions).
         When provided, the camera uses scene.add_sensor() instead of scene.add_camera().
         The sensor backend only supports RGB rendering; depth/segmentation/normal/pointcloud
         are not available. Fields pos/lookat/fov/res/up are auto-populated from

@@ -354,9 +354,8 @@ set. `env.mochi_solver` returns it, and raises if no entity of the scene takes a
   unset `dt` and `gravity` are filled from the scene's `SimOptions`.
 - **No `requires_grad`.** `EnvOptions` refuses `requires_grad=True` with `mochi_options` set, and the env refuses it
   when the first Mochi entity is added.
-- **Rasterizer or Nyx only.** The solver refuses a scene whose renderer is the ray tracer or the batch renderer. Use
-  the rasterizer, or render through a Nyx camera (`examples/recipes/mochi/_nyx.py` is the bridge). See
-  [Sensors and rendering](sensors-and-rendering.md).
+- **Lux or Rasterizer only.** The solver refuses a scene whose renderer is the ray tracer or the batch renderer. Use
+  Lux (default) or the rasterizer. See [Sensors and rendering](sensors-and-rendering.md).
 - **Options refused at validation.** A `MochiRigidMaterialOptions` entity rejects `default_dofs_force_limits` and the
   constraint-solver (sol params) fields, since the solver clamps no drive force and has no constraint solver.
   (`default_dofs_frictionloss` is supported on revolute, prismatic, and spherical joints via elasto-plastic dry joint

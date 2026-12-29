@@ -10,9 +10,8 @@ the install works.
   Python 3.14 yet.
 - **Linux x86_64 with an NVIDIA GPU** is the primary platform, and the one GPU-parallel training is built for.
 - **macOS on Apple silicon and Windows AMD64** are supported on a best-effort basis: the dependency resolution is
-  required to stay installable on both, but a few extras need more than they have. Nyx path tracing has no macOS
-  build, `onnx-gpu` has no macOS wheels, Gaussian-splat rendering needs CUDA, and the Wuji Glove SDK is
-  Linux-only.
+  required to stay installable on both, but a few extras need more than they have. `onnx-gpu` has no macOS wheels,
+  and the Wuji Glove SDK is Linux-only.
 - **Linux x86_64 with an AMD Instinct GPU (ROCm)** works with an extra install step; see
   [AMD GPUs (ROCm)](#amd-gpus-rocm).
 
@@ -110,8 +109,7 @@ cache. Everything else is an extra. Each row gives the packages it adds, read fr
 
 | Extra | Adds | Use it for |
 |---|---|---|
-| `vis` | viser, imgui-bundle | Viser visualization, `eden arrange` |
-| `nyx` | gs-nyx, gs-nyx-plugin | The Nyx path tracer sensor backend (`NyxCameraOptions`); not on macOS |
+| `vis` | viser, imgui-bundle | Viser visualization, Lux ImGui panels (`eden view`, `eden arrange`) |
 | `onnx` | onnx, onnxruntime | Running the published ONNX policies on the CPU runtime |
 | `onnx-gpu` | onnx, onnxruntime-gpu | The same on the CUDA runtime; not on macOS |
 | `rl-games` | rl-games | Training tasks whose `runner_options` select rl_games |

@@ -60,8 +60,12 @@ def test_mesh_point_selector_click_drag_deselect_and_csv_export(tmp_path: Path):
         assert len(plugin.selected_points) == 1
         selected = next(iter(plugin.selected_points.values()))
         assert selected.link.idx == env.entities["box"]._entity.links[0].idx
-        np.testing.assert_allclose(selected.local_position[1] / 0.05, round(selected.local_position[1] / 0.05), atol=1e-6)
-        np.testing.assert_allclose(selected.local_position[2] / 0.05, round(selected.local_position[2] / 0.05), atol=1e-6)
+        np.testing.assert_allclose(
+            selected.local_position[1] / 0.05, round(selected.local_position[1] / 0.05), atol=1e-6
+        )
+        np.testing.assert_allclose(
+            selected.local_position[2] / 0.05, round(selected.local_position[2] / 0.05), atol=1e-6
+        )
 
         # Step updates debug markers cleanly, then closing writes the CSV once.
         plugin.update_on_sim_step()

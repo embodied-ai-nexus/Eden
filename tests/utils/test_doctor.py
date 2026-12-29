@@ -35,18 +35,18 @@ def test_source_overlay_version_mismatch_is_detected(monkeypatch):
     assert actions
 
 
-def test_incompatible_nyx_stack_identifies_old_renderer_and_missing_plugin(monkeypatch):
+def test_incompatible_extra_identifies_old_and_missing_packages(monkeypatch):
     monkeypatch.setattr(doctor.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(doctor, "installed_version", lambda name: "0.1.4" if name == "gs-nyx" else None)
+    monkeypatch.setattr(doctor, "installed_version", lambda name: "1.0.0" if name == "onnx" else None)
 
-    check, actions = doctor._evaluate_extra("nyx")
+    check, actions = doctor._evaluate_extra("onnx")
     assert check["status"] == "fail"
     assert check["reason_code"] == "renderer_dep_incompatible"
     by_pkg = {p["package"]: p for p in check["details"]["packages"]}
-    assert by_pkg["gs-nyx"]["status"] == "incompatible"
-    assert by_pkg["gs-nyx"]["installed_version"] == "0.1.4"
-    assert by_pkg["gs-nyx-plugin"]["status"] == "missing"
-    assert actions and "nyx" in actions[0].summary
+    assert by_pkg["onnx"]["status"] == "incompatible"
+    assert by_pkg["onnx"]["installed_version"] == "1.0.0"
+    assert by_pkg["onnxruntime"]["status"] == "missing"
+    assert actions and "onnx" in actions[0].summary
 
 
 def test_inaccessible_gpu_reports_cuda_unavailable(monkeypatch):
@@ -128,11 +128,11 @@ def test_evaluate_extra_handles_wheel_metadata_extra_marker(monkeypatch):
     monkeypatch.setattr(
         doctor,
         "get_extra_requirements",
-        lambda extra: ['gs-nyx==0.2.0; platform_system == "Linux" and extra == "nyx"'],
+        lambda extra: ['onnx>=1.16.0; platform_system == "Linux" and extra == "onnx"'],
     )
-    monkeypatch.setattr(doctor, "installed_version", lambda name: "0.2.0" if name == "gs-nyx" else None)
+    monkeypatch.setattr(doctor, "installed_version", lambda name: "1.16.1" if name == "onnx" else None)
 
-    check, actions = doctor._evaluate_extra("nyx")
+    check, actions = doctor._evaluate_extra("onnx")
     assert check["status"] == "pass"
     assert check["reason_code"] == "ok"
     assert actions == []
