@@ -597,7 +597,7 @@ def test_cape_tracks_only_its_own_wearer():
     from eden.envs.base import EnvBase
     from eden.options import EnvOptions, SceneOptions
     from eden.options.entities import BoxOptions
-    from examples.recipes.nedo.robot_cape import add_cape
+    from examples.recipes.nedo.robot_garment import add_cape
 
     env = EnvBase(
         env_options=EnvOptions(num_envs=2, sim_dt=1 / 300, decimation=1),
@@ -621,3 +621,16 @@ def test_cape_tracks_only_its_own_wearer():
         torch.testing.assert_close(second, expected)
     finally:
         env.destroy()
+
+
+def test_shirt_has_open_neck_hem_and_armholes():
+    import trimesh
+
+    from examples.recipes.nedo.robot_garment import shirt_mesh
+
+    shirt = shirt_mesh()
+    mesh = trimesh.Trimesh(shirt.positions, shirt.faces, process=False)
+    assert mesh.body_count == 1
+    assert mesh.is_winding_consistent
+    assert len(mesh.outline().entities) == 4
+    assert shirt.active.all()
