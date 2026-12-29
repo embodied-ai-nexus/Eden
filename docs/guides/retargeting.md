@@ -10,6 +10,7 @@ keypoints in Python (live teleoperation included), see [Dex retargeting](dex-ret
 ## Pick a backend
 
 ```bash
+eden retarget surface --source omomo|grab --src <clip> --objects <root> --body-model-path <dir> --out <clip.npz>
 eden retarget omniretarget --src <OMOMO .pt dir> --task-name <clip> --out <dir>
 eden retarget otretarget   --source omomo|seed --src <clip(s)> --body-model-path <path> --out <dir>
 eden retarget soma         --src <SMPL .npz or dir> --body-model-path <path> --out <dir>
@@ -20,6 +21,7 @@ eden retarget flashdex kinematic --dataset <dir> --robot xhand
 
 | subcommand | backend | input | output | target |
 |---|---|---|---|---|
+| `surface` | Experimental batched surface solver | canonical OMOMO or raw GRAB | `.npz` with entity and object trajectories | G1 or Oli, with or without Wuji hands |
 | `omniretarget` | `OmniRetargeter`: interaction-mesh (Laplacian) IK | one OMOMO (Holosoma) sequence, body only | `<clip>.npy`, `(T, 7 + 29)` qpos | G1, 29 DOF |
 | `otretarget` | `OTRetargeter`: surface interactions carried by optimal transport, robot and objects solved together | canonical OMOMO SMPL-X sequences with objects, or SOMA-rig `.bvh` | `<rig>_<clip>.npz` (`RetargetResult`) | G1 or LimX Oli, with or without Wuji hands |
 | `soma` | `SomaRetargeter`: the `eden-soma-retargeter` library | AMASS-style SMPL / SMPL-H / SMPL-X `.npz` | `.npz` with `qpos`, `dof_names`, `fps` | G1 or LimX Oli |
@@ -42,6 +44,7 @@ Every subcommand's `--help` works without its backend; a missing backend fails w
 |---|---|
 | `omniretarget` | `all` (it needs `cvxpy`, which only that extra brings) |
 | `otretarget` | `ot-retargeter` |
+| `surface` | `ot-retargeter` for geometry and source loading, plus Triton for CUDA |
 | `soma` | `soma-retargeter` (checkout only, see below) |
 | `dex` | `dex-retargeter` |
 | `flashdex` | `flashdexretarget` |
@@ -376,3 +379,236 @@ See [Manipulation tasks](../tasks/manipulation.md) and `eden/tasks/flashdexretar
 - [Motion datasets](motion-datasets.md): loaders for the human and robot motion these commands read and write.
 - `examples/recipes/retargeting/`: worked scripts, including object-interaction and rendering variants the CLI omits.
 - API: [retargeting](../api/extensions/retargeting.md).
+
+## Experimental batched surface solver
+
+Use `eden retarget surface` for a single offline clip. Both examples write the same entity and
+object keys as `RetargetResult.save`. Use 30 Hz start and stop indices, including for the raw
+120 Hz GRAB release. The stop index is exclusive. A long capture in which the table moves
+must be split into segments with stationary support.
+
+```bash
+eden retarget surface --source omomo --src "$OMOMO/sequences_canonical/sub3_largebox_003" \
+    --objects "$OMOMO/objects" --body-model-path "$SMPLX" --rig g1_wuji --out box.npz
+eden retarget surface --source grab --src "$GRAB/grab/s1/mug_lift.npz" --start 12 --stop 162 \
+    --objects "$GRAB" --body-model-path "$SMPLX" --rig oli_wuji --out mug.npz
+```
+
+For sustained throughput, build a dedicated one-environment scene and reuse the calibration
+and object grids. The number of robot environments is independent of the number of clips.
+Use a bucket of `HumanSurfaceMotion` instances with the same rest template, topology, rig,
+frame rate and object meshes. Register everything in one metric z-up frame. Pad the object
+trajectories to the longest clip by repeating the last valid 7-vector (xyz, wxyz).
+
+```python
+from eden.extensions.retargeting.otretarget import PRESETS
+from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+from eden.extensions.retargeting.surface import ObjectField, SurfaceMap
+
+preset = PRESETS["g1_wuji"]
+kin = RigKinematics(env, list(preset.entities))  # resets the calibration scene to neutral
+mapping = SurfaceMap(kin, preset, clips[0], samples=24, device="cuda")
+field = ObjectField.bake(closed_mesh, mapping.rig, resolution=80, margin=0.038)
+tracks = {"prop": (mapping.rig.tensor(poses), field, False)}
+result = mapping.retarget(clips, tracks, acceleration=64.0, clearance=0.002, contact_stability=20.0)
+if result.failed.any():
+    raise ArithmeticError("Check result.failed for numerical failures")
+for i, clip in enumerate(clips):
+    q = result.qpos[i, :clip.num_frames]
+    per_entity = {name: q[:, cols] for name, cols in mapping.rig.entity_slices.items()}
+    prop = result.object_poses["prop"][i, :clip.num_frames]
+```
+
+Each track tuple holds poses, a signed distance grid and a fixed flag. Fixed tracks such as tables
+provide collision geometry. The high-level solver fits persistent contacts to movable props and
+can adapt the lift to the rig's size. Pass `adapt_lift=False` to retain the original pose prior.
+Use `mapping.solver.retarget_motion` with explicit `ObjectTrack` and `Anchors` for prescribed
+grasps or labelled contact intervals. The grid must enclose a solid. The CLI closes open scans
+with a 4 mm shell. Check thin geometry and increase the grid resolution when needed.
+
+To transfer close body–object interactions, pass `interactions="graph"` to
+`mapping.retarget` or add `--interactions graph` to `eden retarget surface`.
+The default is `v2`. The graph uses aligned SMPL-X rest meshes and G1 or Oli
+link conventions (+x forward, +z up). It tracks the lower face, forehead, ears
+and chest relative to each movable object. The jaw area on a faceplate is a
+virtual target. A separate set of visual surface samples checks clearance.
+These are soft constraints and cannot guarantee collision-free motion.
+
+Two successive samples within 44 mm activate a region until separation exceeds
+90 mm. A 450 ms window allows a gradual approach and release. Active sequences
+use stronger acceleration smoothing and a more flexible translation prior.
+This can change the absolute object path. Inspect hand slip and object drift
+as well as proximity. Fixed objects, standalone hands and clips with no detected
+interaction keep the original fitting objective. No action or prop names are needed.
+
+### Constrained refinement (v4)
+
+Use `interactions="v4"` in Python or `--interactions v4` on the CLI to run the
+semantic graph with contact normalization and a final joint correction. This is
+opt-in. Use `"graph"` for the v3 baseline. Both use the same calibration. With
+no movable prop the grip budget and final contact repair are inactive.
+
+Each Wuji digit has a separate weight budget, shared across links and samples.
+A distal link gets 1.2 times the other links’ weight during grip polishing.
+V4 caps the total per digit at four during initial grasp fitting and 3.25 during
+polishing, then applies a grip multiplier of 1.45 (1.5 with `steady_grip=True`).
+The longer grip filter runs automatically. Set `contact_stability=0` for slides.
+V4 considers up to 64 self-collision pairs in the coupled stage.
+
+The final pass holds the root and objects fixed. The following two paragraphs
+describe the full-rate schedule, available with `keyframe_stride=1`. It checks moving props using
+the existing guard points plus 320 more visual samples per link. For clips with
+a sampled depth over 2 mm it tries up to four damped joint corrections. Each
+clip chooses its own full or reduced step. A correction must reduce summed squared
+excess depth, preserve the maximum or improve it, and add at most 0.25 mm of
+excess to any frame.
+
+If the peak still exceeds 4 mm, a second pass tries six local joint updates.
+It filters the combined correction in time when temporal filtering is enabled.
+The solver fades the update around frames that would regress.
+After filtering, the clip must reduce summed squared excess, keep or improve
+the peak and introduce no new frames above 5 mm. Individual frames can worsen
+within those bounds. The 2 mm review threshold is separate from the soft
+`clearance` margin. The last pass does not certify static support, self-collision
+or dynamics. Recheck these after any accepted correction.
+
+`result.checked_depth_m` contains sampled moving-object penetration per frame
+in metres and `result.repaired` marks clips with any accepted correction.
+Both are `None` without the final pass. A successful numerical solve can still
+have residual penetration. The CLI writes `info/checked_depth_m` and
+`stats/repaired` for single clips.
+
+### V4 phase 2 and offline throughput
+
+The full-rate repair records links with an active source anchor and sampled distance
+at or below 3 mm before the first correction. It penalizes tangential motion
+at the current closest point. A trial that leaves any protected link more
+than 5 mm from the same prop is rejected. This preserves a link-level contact.
+It does not guarantee a particular finger pad stays fixed on the surface.
+
+`ObjectField.bake` uses nearest-triangle distance for magnitude and a winding
+number test for sign. Near the classification boundary it repeats the sign
+test with the full mesh. Rebuild any custom grids baked by earlier versions.
+The CLI caches grids under the Eden cache directory in `surface/fields`.
+It keys them by geometry, grid settings, precision and algorithm revision.
+Use `--no-field-cache` to avoid writing or reading these files. The CLI and
+`ObjectField.from_mesh` use a 4 mm shell for open scans by default.
+Signed distance and fused CUDA kernels are shared across interaction modes.
+
+Use a dedicated calibration scene per rig and reuse a pipeline for each
+bounded group of loaded captures. This example accepts two GRAB reader
+outputs and one OMOMO reader output. The OMOMO reader returns one prop.
+Wrap it in a list. For human-only captures pass an empty list.
+
+```python
+from eden.extensions.retargeting.surface import SurfacePipeline
+from eden.utils.misc import get_cache_dir
+
+pipeline = SurfacePipeline(kin, preset, device="cuda", cache_dir=get_cache_dir("surface", "fields"))
+jobs = [(grab_a, objects_a), (grab_b, objects_b), (omomo, [prop])]
+results = pipeline.retarget_many(jobs, batch_mode="packed", batch_size=4)
+for (motion, _), result in zip(jobs, results):
+    assert result.qpos.shape[:2] == (1, motion.num_frames)
+    if result.failed.any():
+        raise ArithmeticError("Inspect the failed frame mask before exporting")
+```
+
+The pipeline defaults to v4. It groups by template, frame rate, ordered
+object names, geometry and fixed flags. It sorts each group by length and
+returns unpadded results in input order. The in-memory caches keep up to
+four calibrated templates and sixteen fields by default. `clear()` releases
+those references. Without a cache directory only memory caching is used.
+
+- `batch_mode="stable"` is the v4 default. The solver parallelizes all frames
+  of each clip at its native length. It processes clips individually to
+  avoid differences when neighbors or padding change.
+- `batch_mode="packed"` also parallelizes compatible clips. Use it to maximize
+  throughput when memory permits. Near-tied samples may change the solution
+  as batch shape changes. Keep the same group composition for comparisons.
+  V2 and graph mode retain their original packed default on `SurfaceMap`.
+- V4 uses CUDA graph replay for repeated float32 solver updates on CUDA.
+  The full-rate path captures steps inside the solve. Phase 3 also reuses
+  captured steps across compatible calls.
+  Use `cuda_graphs=False` or `--no-cuda-graphs` for eager execution.
+  Graph replay and the semantic interaction graph are independent options.
+
+For performance measurements, synchronize CUDA before and after timing.
+Report loading, calibration and field baking separately from warm solves.
+The length grouping follows [Frax's offline retargeter](https://github.com/StanfordASL/frax/blob/main/frax/ik/retargeter.py).
+Eden keeps its own surface objective, contact optimization and PyTorch kernels.
+
+### V4 phase 3
+
+For smoothed v4 motion the default knot spacing is `max(1, round(fps / 7.5))`,
+or four frames at 30 Hz. Use `keyframe_stride=1` in Python or
+`--keyframe-stride 1` with `eden retarget surface --interactions v4` to
+return to phase 2. This is useful for brief contacts, fast releases and
+very short sequences. Setting acceleration to zero defaults to full rate.
+V2 and graph mode keep their existing schedules.
+
+1. Detect source contacts, semantic relations, finger bends and stance on
+   the original timeline. Reduce each link’s active hand samples to their
+   weighted pair of robot and object centroids. This retains translation
+   and approximates orientation within a link.
+2. Include the first and last valid frame and distribute knots across each
+   clip. Solve 14 initialization steps and 20 contact steps on the knots.
+   Override these with `iterations` and `refinement`. The temporal penalty uses
+   the reduced rate. Lift the fitted channels with a natural cubic spline.
+   Align quaternion signs, normalize rotations and project joint limits.
+3. Keep every input pose of each fixed obstacle. Recheck the coupled motion
+   for twelve steps at the original frame rate, including self-collision when
+   enabled. The polishing stage multiplies the object margin and grip penalty by 1.5. Both remain soft targets.
+4. Gather frames with sampled penetration above 2 mm. Solve three joint
+   corrections, freezing saturated joints on the second solve in each step.
+   The correction penalizes tangential slip and separation beyond 3 mm
+   for protected links. It allows up to 12 mm separation during the final
+   check. Retain the best of the three trials by sampled depth per frame.
+   Smooth that displacement with a shorter filter, fade it near regressions and
+   check against the nonlinear fields again. Acceptance requires lower
+   summed squared excess over 2 mm, no increase in peak depth and no new
+   sampled frames above 5 mm. A failed knot flags its whole valid clip.
+
+CUDA float32 uses fused guard and Jacobian projection kernels. Builds with
+PyTorch's NVRTC kernel launcher also use shared memory for forward kinematics
+on rigs under 256 links and for damped positive definite systems up to 96
+variables. Other sizes use the tensor implementation. The replay cache
+retains up to twelve stage programs per host thread and device. Before
+capturing a new shape, it releases unused allocator blocks if reservations
+exceed 60% of device memory. If pressure persists, it keeps only the three
+most recent stages before adding the new one. Memory usage can exceed that threshold.
+Reduce batch size for large clips. The cache copies
+calibration, mesh fields and per-clip values into program-owned tensors,
+then copies out the mutable results. New sizes may trigger capture. Use
+stable mode for clip-by-clip comparisons and packed mode for throughput.
+Keep the batch composition fixed when comparing packed results.
+
+For body-only clips omit the tracks and select a body preset. For a standalone hand use
+`wuji_hand_preset("right")` or its left counterpart with `with_mount=False`. Align its
+rest frame, register the motion and the object in wrist coordinates for a fixed wrist, and
+pass `floor=None`. The high-level humanoid conventions target G1 and Oli with Wuji hands.
+
+The first fit estimates body and hand posture. The second adds object contact, thumb opposition
+and self-collision. For Wuji fingers with matching SMPL-X joints, a soft bend target follows the
+angle between adjacent phalanges. The thumb uses surface correspondence and opposition.
+During polishing, the solver fits a local object-frame center for each near-contact patch.
+For sustained holds, pass `steady_grip=True` or add `--steady-grip`. This increases
+the requested grip weight by 50% (20 to 30 by default). Three confidence-weighted passes, each
+with a 1.25 s radius, smooth the grip target within each uninterrupted contact.
+The effective support extends up to 3.75 s in each direction. This can suppress
+short intentional shifts and increase joint steps or penetration. Check these metrics
+before using the option for moving grasps. The default uses a single 0.75 s radius pass.
+A release or padding ends the interval. For deliberate sliding use `contact_stability=0`
+or `--contact-stability 0`. The default clearance of 0.002 m is a soft margin. At a thin
+edge the solver can use a supporting plane through the closest surface to the patch center
+to keep a penetrating tip from getting pushed out through the opposite face.
+
+The acceleration projection is frame-rate scaled. It filters joints, base and free objects,
+then filters only corrections in the last grip steps to avoid smoothing back into the prop. Quaternion signs are aligned
+before filtering. The projection acts independently on each valid prefix and uses dense time
+matrices, so memory grows quadratically with clip length. It needs future frames. Do not concatenate
+independently solved windows and assume continuity across boundaries.
+
+Check `valid`, `failed`, `pair_overflow`, joint-rate peaks and held-out contact errors.
+At most 24 active capsule pairs are resolved per frame and iteration. Collisions are sampled soft
+penalties. Position limits are enforced, velocity and acceleration limits are not. Assess balance,
+support and grasp stability separately before physical execution.

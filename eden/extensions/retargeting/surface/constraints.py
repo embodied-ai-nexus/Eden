@@ -1,0 +1,245 @@
+"""Contact budgets and safeguarded joint refinement for Surface v4."""
+
+from __future__ import annotations
+
+import torch
+
+from eden.extensions.retargeting.surface.rig import mv
+from eden.utils.geom import quat_to_R, skew
+
+
+def region_budget(names, rig):
+    """Group links by anatomical digit. A welded cover shares its owner's budget."""
+    groups = []
+    priorities = []
+    for name in names:
+        part = name[2:] if name.startswith(("l_", "r_")) else ""
+        digit = next((d for d in ("thumb", "index", "middle", "ring", "pinky") if part.startswith(d)), None)
+        palm = part.startswith(("palm", "wrist"))
+        groups.append((name[:2], digit or "palm") if digit or palm else None)
+        priorities.append((1.2 if "tip" in part or "distal" in part else 1.0) if digit else 1.0)
+    unique = list(dict.fromkeys(g for g in groups if g is not None))
+    membership = rig.tensor([[float(g == u) for u in unique] for g in groups])
+    return membership, rig.tensor(priorities)
+
+
+def normalize(confidence, budget, *, initial=False):
+    """Retain weak contact confidence and cap each digit's total influence."""
+    membership, priority = budget
+    cap = 4.0 if initial else 3.25
+    w = confidence if initial else confidence * priority
+    total = (w @ membership) @ membership.mT
+    return w * (cap / total.clamp_min(cap))
+
+
+def deepest(local, field):
+    if local.is_cuda and local.dtype == torch.float32:
+        from eden.extensions.retargeting.surface._cuda import deepest as fused
+
+        return fused(local, field)
+    d, n = field.query(local)
+    v, i = d.min(-1)
+    return -v, i, n.gather(-2, i[..., None, None].expand(*i.shape, 1, 3)).squeeze(-2)
+
+
+def accept(old, new, valid, tolerance):
+    """A feasible trajectory stays feasible. Otherwise reduce its violation
+    without creating a new deep intersection or worsening the peak.
+    """
+    prior = (old - tolerance).clamp_min(0).masked_fill(~valid, 0.0)
+    trial = (new - tolerance).clamp_min(0).masked_fill(~valid, 0.0)
+    safe = (trial <= prior + 0.00025).all(-1) & (trial.amax(-1) <= prior.amax(-1))
+    return safe & (trial.square().sum(-1) < prior.square().sum(-1))
+
+
+def recover(solver, q, objects, poses, valid, temporal, guards, *, tolerance=0.002, sparse=False):
+    """Projected active-set repair with frozen root and prop trajectories.
+
+    Evaluate proposals on the moving props’ nonlinear distance fields. Select a single scale
+    per clip so adjacent frames cannot switch independently between repairs.
+    """
+    from eden.extensions.retargeting.surface.solver import _solve
+
+    rig = solver.rig
+    links = solver.links
+    B, T = valid.shape
+    tracks = [
+        (o.field, poses[k][:, None, :3], quat_to_R(poses[k][:, 3:]))
+        for k, o in objects.items()
+        if not o.fixed and o.field is not None
+    ]
+
+    if not tracks:
+        raise ValueError("Constrained repair requires a movable object with a distance field.")
+
+    # Use the originally demonstrated contacts to protect the fitted grip.
+    # Only active links already close to the object get a retention constraint.
+    held = []
+    for o in objects.values():
+        if not o.fixed and o.field is not None:
+            active = q.new_zeros(len(q), len(links))
+            idx = o.anchors.sample // solver.k
+            active.scatter_reduce_(1, idx.expand(len(q), -1), o.anchors.weight.flatten(0, 1), "amax")
+            held.append(active > 0)
+    protected = []
+
+    def measure(config, rows, subset=None):
+        p, R = rig.fk(config, fused=sparse)
+        rot = R.index_select(1, links)
+        c = p.index_select(1, links) + mv(rot, solver.center)
+        fused = c.is_cuda and c.dtype == torch.float32
+        if not fused:
+            offsets = guards @ rot.mT
+            points = c[:, :, None] + offsets
+        depth = config.new_zeros(len(config), len(links))
+        if rows:
+            jv, jw = rig.jacobian(config, p, R, links, c)
+            jac = []
+            residual = []
+        lost = torch.zeros(len(config), dtype=torch.bool, device=q.device)
+        for k, (field, origin, Q) in enumerate(tracks):
+            if subset is not None:
+                origin, Q = origin[subset], Q[subset]
+            if fused:
+                from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
+
+                amount, index, n = reduce_guards(guards, field, (c, rot, origin, Q))
+            else:
+                local = (points - origin[:, :, None]) @ Q[:, None]
+                amount, index, n = deepest(local, field)
+            depth = torch.maximum(depth, amount)
+            if k == len(protected):
+                protected.append(held[k] & (amount >= -0.003))
+            contact = protected[k] if subset is None else protected[k][subset]
+            lost |= (contact & (amount < (-0.012 if sparse else -0.005))).any(-1)
+            if rows:
+                if fused:
+                    offset = mv(rot, guards[torch.arange(len(guards), device=c.device), index])
+                else:
+                    offset = offsets.gather(-2, index[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
+                normal = n @ Q.mT
+                point_jac = (jv - skew(offset) @ jw)[..., 6 if rig.floating else 0 :]
+                J = (normal.unsqueeze(-2) @ point_jac).squeeze(-2)
+                # Penalize sliding at active material points without opposing
+                # outward correction along the contact normal.
+                tangent = point_jac - normal[..., None] * J.unsqueeze(-2)
+                jac.append((tangent * (0.32 * contact.to(q))[..., None, None]).flatten(1, 2))
+                residual.append(torch.zeros_like(normal).flatten(1))
+                # Include near-active inequalities to avoid transferring penetration
+                # to the opposite side of a finger.
+                keep = contact & (amount < -0.003) if sparse else False
+                scale = ((amount - 0.001) * 400 + 1).clamp(1, 5) if sparse else torch.ones_like(amount)
+                jac.append(J * (scale * ((amount > -0.001) | keep))[..., None])
+                error = (amount + 0.0005).clamp(0, 0.012)
+                if sparse:
+                    error = torch.where(keep, (amount + 0.003).clamp_min(-0.006), error)
+                residual.append(error * scale)
+        d = depth.amax(-1)
+        if subset is None:
+            d = d.reshape(B, T)
+        if not rows:
+            return d.masked_fill(lost.view(B, T), torch.inf)
+        return d, torch.cat(jac, 1), torch.cat(residual, 1)
+
+    def correction(J, error, active, damping, limit):
+        H = J.mT @ J
+        H.diagonal(dim1=-2, dim2=-1).add_(damping)
+
+        delta, info = _solve(H, mv(J.mT, error), sparse)
+        good = active.flatten() & (info == 0) & delta.isfinite().all(-1)
+        delta = torch.where(good[:, None], delta, 0.0)
+        delta = delta / (delta.abs().amax(-1, keepdim=True) / limit).clamp_min(1.0)
+        return delta
+
+    def blend(q, change, depth, repaired):
+        if temporal is not None:
+            change = temporal.apply(change).flatten(0, 1)
+        baseline = q
+        pending = depth.amax(-1) > (tolerance if sparse else 0.004)
+        for scale in (1.0, 0.5 if sparse else 0.4):
+            joints = (baseline[:, rig.offset :] + scale * change).clamp(rig.lower, rig.upper)
+            trial = torch.cat((baseline[:, : rig.offset], joints), -1)
+            after = measure(trial, False).masked_fill(~valid, 0.0)
+            # Fade around regressions, then check the actual blended configuration.
+            ceiling = depth.clamp_min(tolerance) + 0.001 if sparse else depth + 0.00025
+            bad = (after > ceiling) | ((depth <= 0.005) & (after > 0.005))
+            bad |= after > depth.amax(-1, keepdim=True)
+            window = torch.nn.functional.max_pool1d(bad[:, None].to(q), 5, stride=1, padding=2)
+            fade = torch.nn.functional.avg_pool1d(1 - window, 5, stride=1, padding=2, count_include_pad=False)
+            joints = (baseline[:, rig.offset :] + scale * fade.reshape(-1, 1) * change).clamp(rig.lower, rig.upper)
+            trial = torch.cat((baseline[:, : rig.offset], joints), -1)
+            after = measure(trial, False).masked_fill(~valid, 0.0)
+            take = pending & (after.amax(-1) <= depth.amax(-1))
+            take &= ((depth > 0.005) | (after <= 0.005)).all(-1)
+            take &= (after - tolerance).relu().square().sum(-1) < (depth - tolerance).relu().square().sum(-1)
+            q = torch.where(take.repeat_interleave(T)[:, None], trial, q)
+            depth = torch.where(take[:, None], after, depth)
+            pending &= ~take
+            repaired |= take
+            if not pending.any():
+                break
+        return q, depth, repaired
+
+    repaired = torch.zeros(B, dtype=torch.bool, device=q.device)
+    if sparse:
+        # Gather only penetrating frames. Re-solve after freezing saturated
+        # joints that would block propagation of the correction up the chain.
+        depth = measure(q, False).masked_fill(~valid, 0.0)
+        idx = (depth.flatten() > tolerance).nonzero().flatten()
+        if not len(idx):
+            return q, depth, repaired
+        trial = q.index_select(0, idx)
+        best = trial.clone()
+        lowest = depth.flatten()[idx]
+        for i in range(4):
+            error, J, rhs = measure(trial, True, idx)
+            # A nearest-surface switch may undo an earlier improvement.
+            best = torch.where((error < lowest)[:, None], trial, best)
+            lowest = torch.minimum(lowest, error)
+            if i == 3:
+                break
+            delta = correction(J, rhs, error > tolerance * 0.6, 0.0015, 0.064)
+            joints = trial[:, rig.offset :]
+            block = ((joints <= rig.lower + 0.001) & (delta < 0)) | ((joints >= rig.upper - 0.001) & (delta > 0))
+            delta = correction(J.masked_fill(block[:, None, :], 0.0), rhs, error > tolerance * 0.6, 0.0015, 0.064)
+            trial[:, rig.offset :] = (trial[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
+        change = torch.zeros_like(q[:, rig.offset :])
+        change[idx] = best[:, rig.offset :] - q[idx, rig.offset :]
+        return blend(q, change, depth, repaired)
+    for _ in range(4):
+        old, J, error = measure(q, True)
+        if not ((old > tolerance) & valid).any():
+            break
+        delta = correction(J, error, valid, 0.001, 0.045)
+        if temporal is not None:
+            delta = temporal.apply(delta).flatten(0, 1)
+        before = q
+        accepted = torch.zeros_like(repaired)
+        for scale in (1.0, 0.3):
+            joints = (before[:, rig.offset :] + scale * delta).clamp(rig.lower, rig.upper)
+            trial = torch.cat((before[:, : rig.offset], joints), -1)
+            after = measure(trial, False)
+            take = accept(old, after, valid, tolerance) & ~accepted
+            q = torch.where(take[:, None, None].expand(B, T, 1).reshape(-1, 1), trial, q)
+            accepted |= take
+            if (accepted | ~((old > tolerance) & valid).any(-1)).all():
+                break
+        repaired |= accepted
+        if not accepted.any():
+            break
+    depth = measure(q, False).masked_fill(~valid, 0.0)
+    if (depth > 0.004).any():
+        # Optimize difficult frames independently, then filter the *total*
+        # displacement and verify it again on the nonlinear fields.
+        proposal = q
+        for _ in range(6):
+            old, J, error = measure(proposal, True)
+            active = valid & (old > tolerance)
+            delta = correction(J, error, active, 0.0005, 0.028)
+            joints = (proposal[:, rig.offset :] + delta).clamp(rig.lower, rig.upper)
+            trial = torch.cat((proposal[:, : rig.offset], joints), -1)
+            better = active.flatten() & (measure(trial, False) < old).flatten()
+            proposal = torch.where(better[:, None], trial, proposal)
+        change = proposal[:, rig.offset :] - q[:, rig.offset :]
+        return blend(q, change, depth, repaired)
+    return q, depth, repaired

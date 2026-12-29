@@ -1,0 +1,738 @@
+"""Integration tests with real Genesis scenes and independent FK."""
+
+import numpy as np
+import pytest
+import torch
+
+import eden as en
+from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+from eden.extensions.retargeting.surface.rig import SurfaceRig
+from eden.options import EnvOptions, SceneOptions
+from eden.options.robots.composite import G1Wuji
+from eden.utils.configs import EdenConfig
+from tests.support.envs import build_env
+
+
+@pytest.fixture(scope="module", params=["g1", "wuji", "both"])
+def kin(request):
+    robot = {"g1": en.robots.G1Dofs29, "wuji": lambda: en.robots.WujiHand2_2_R(is_fixed_base=True), "both": G1Wuji}[
+        request.param
+    ]()
+    env = build_env(EdenConfig(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(robot=robot)))
+    return RigKinematics(env, ["robot", "left_hand", "right_hand"] if request.param == "both" else ["robot"])
+
+
+def poses(kin, n=5):
+    rng = np.random.default_rng(1)
+    joint = rng.uniform(
+        np.maximum(kin.joint_lower, -0.6), np.minimum(kin.joint_upper, 0.6), size=(n, len(kin.joint_lower))
+    )
+    if kin.floating:
+        quat = rng.normal(size=(n, 4))
+        return np.column_stack((rng.normal(size=(n, 3)), quat / np.linalg.norm(quat, axis=1, keepdims=True), joint))
+    return joint
+
+
+def test_fk_and_jacobian(kin):
+    q = poses(kin)
+    reference = []
+    for pose in q:
+        kin.set_configuration(pose)
+        p, R = kin.link_poses()
+        reference.append((p, R, kin.link_jacobians(p, R)))
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    x = rig.tensor(q)
+    with pytest.raises(ValueError, match="Expected q"):
+        rig.fk(x[:, : rig.offset + 1], fused=True)
+    p, R = rig.fk(x)
+    jv, jw = rig.jacobian(x, p, R, rig.index(np.arange(len(rig.names))), p)
+    for actual, expected in zip((p, R, torch.cat((jv, jw), 2)), zip(*reference)):
+        np.testing.assert_allclose(actual.cpu(), np.stack(expected), atol=1e-5)
+
+
+def _problem(kin):
+    from eden.extensions.retargeting.surface.solver import SurfaceRetargeter, Targets
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    rng = np.random.default_rng(6)
+    links = rig.index(np.arange(len(rig.names)))
+    local = rig.tensor(rng.normal(size=(len(links), 8, 3)) * 0.02)
+    normals = torch.nn.functional.normalize(local, dim=-1)
+    solver = SurfaceRetargeter(rig, links, local, normals)
+    q = rig.tensor(poses(kin, 6))
+    p, R = rig.fk(q)
+    shape = (2, 3, *local.shape)
+    target = Targets((p.unsqueeze(-2) + local @ R.mT).reshape(shape), (normals @ R.mT).reshape(shape))
+    return rig, solver, q.reshape(2, 3, -1), target
+
+
+def test_moments_equal_all_rows(kin):
+    _rig, solver, q, target = _problem(kin)
+    H, g, c, R, v, w = solver._system(q.flip(1).flatten(0, 1), *solver._moments(target))
+    from eden.utils.geom import skew
+
+    d = solver.dx @ R.mT
+    n = solver.normals @ R.mT
+    J = torch.cat((v.unsqueeze(2) - skew(d) @ w.unsqueeze(2), -0.03 * skew(n) @ w.unsqueeze(2)), 2).flatten(1, 3)
+    r = torch.cat(
+        (c.unsqueeze(2) + d - target.points.flatten(0, 1), 0.03 * (n - target.normals.flatten(0, 1))), 2
+    ).flatten(1)
+    torch.testing.assert_close(H, J.mT @ J / solver.k, atol=1e-9, rtol=1e-9)
+    torch.testing.assert_close(g, (J.mT @ r.unsqueeze(-1)).squeeze(-1) / solver.k, atol=1e-9, rtol=1e-9)
+
+
+def test_batch_fixed_and_free(kin):
+    from eden.extensions.retargeting.surface.solver import Anchors, ObjectTrack, Targets
+
+    rig, solver, q, target = _problem(kin)
+    start = q.clone()
+    start[..., rig.offset :] += 0.08
+    sample = rig.index([0, 3, 7])
+    a = target.points[:, :, 0, sample].clone()
+    pose = rig.tensor([0, 0, 0, 1, 0, 0, 0]).expand(2, 3, 7).clone()
+    pose[..., 0] += 0.02
+    weight = torch.full_like(a[..., 0], 2.0)
+    grasp = Anchors(sample, a, weight)
+    held = ObjectTrack(pose, grasp, False)
+    fixed = ObjectTrack(pose, Anchors(sample, a - pose[:, :, :1, None], weight * 0), True)
+    valid = torch.tensor([[True, True, True], [True, True, False]], device=q.device)
+    result = solver.retarget_motion(target, start, objects={"free": held, "fixed": fixed}, valid=valid, smooth=0)
+    assert not result.failed.any()
+    assert result.object_poses["free"][valid][:, 0].abs().mean() < 0.015
+    assert torch.equal(result.object_poses["fixed"], pose)
+    assert (result.qpos[..., rig.offset :] <= rig.upper).all()
+    assert (result.qpos[..., rig.offset :] >= rig.lower).all()
+    assert result.position_rmse_m[valid].mean() < 0.004
+    alone = solver.retarget_motion(Targets(target.points[1:, :2], target.normals[1:, :2]), start[1:, :2])
+    together = solver.retarget_motion(target, start, valid=valid)
+    torch.testing.assert_close(alone.qpos, together.qpos[1:, :2], atol=1e-7, rtol=1e-6)
+    with pytest.raises(ValueError, match="valid"):
+        solver.retarget_motion(target, start, valid=~valid)
+
+
+def test_mesh_and_landmark_terms(kin):
+    import trimesh
+
+    from eden.extensions.retargeting.surface import Anchors, ObjectField, mesh_track
+
+    rig, solver, q, target = _problem(kin)
+    field = ObjectField.bake(trimesh.creation.box((0.08,) * 3), rig, resolution=28)
+    d, normal = field.query(rig.tensor([[0.037, 0, 0], [0, 0.043, 0], [0.20, 0, 0]]))
+    torch.testing.assert_close(d[:2], rig.tensor([-0.003, 0.003]), atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(normal[:2], rig.eye[:2], atol=1e-6, rtol=1e-6)
+    assert d[2].isinf()
+    x = target.points[:, :, 0, 0]
+    pose = rig.tensor([0, 0, 0, 1, 0, 0, 0]).expand(2, 3, 7).clone()
+    pose[:, :, :3] = x + rig.tensor([0.04, 0, 0])
+    track = mesh_track(target.points, pose, field, fixed=False)
+    assert track.anchors.sample[0] == 0
+    assert (track.anchors.weight[..., 0] > 0.49).all()
+    landmarks = Anchors(rig.index([0]), x.unsqueeze(-2), torch.ones_like(x[..., :1]))
+    out = solver.retarget_motion(target, q, landmarks=landmarks, objects={"prop": track}, iterations=3)
+    assert not out.failed.any() and torch.isfinite(out.object_poses["prop"]).all()
+
+
+def test_template_transfer_and_padded_batch():
+    from dataclasses import replace
+
+    from eden.extensions.retargeting.otretarget import RigPreset
+    from eden.extensions.retargeting.surface import SurfaceMap, box_track
+    from tests.extensions.retargeting.otretarget.conftest import identity_options, robot_demonstration, squat
+
+    env = build_env(
+        EdenConfig(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(robot=en.robots.G1Dofs29()))
+    )
+    kin = RigKinematics(env, ["robot"])
+    q = squat(kin, n_frames=5)
+    demo = robot_demonstration(kin, q)
+    opts = identity_options(kin)
+    preset = RigPreset(("robot",), {}, tuple(opts["correspondences"]), opts["style_links"])
+    mapping = SurfaceMap(kin, preset, demo)
+    shifted = demo.translated(np.array([0.25, 0.0, 0.0]))
+    short = replace(
+        shifted, vertices=shifted.vertices[:2], joint_pos=shifted.joint_pos[:2], joint_rot=shifted.joint_rot[:2]
+    )
+    goal, raw, initial, valid = mapping.encode_batch([demo, short])
+    assert valid.sum(1).tolist() == [5, 2]
+    with pytest.raises(ValueError, match="Recalibrate"):
+        mapping.encode(replace(demo, rest_vertices=demo.rest_vertices * 1.2))
+    r = mapping.rig
+    obj = r.tensor([2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).expand(2, 5, 7)
+    track = box_track(raw, obj, r.tensor([0.025] * 3))
+    assert not track.anchors.sample.numel()
+    out = mapping.solver.retarget_motion(goal, initial, valid=valid, objects={"box": track}, floor=0.0)
+    assert out.position_rmse_m[valid].max() < 0.001
+    torch.testing.assert_close(out.qpos[1, :2, 0] - out.qpos[0, :2, 0], r.tensor([0.25, 0.25]), atol=2e-4, rtol=0)
+
+    import trimesh
+
+    from eden.extensions.retargeting.otretarget.retargeter import InteractionObject
+    from eden.extensions.retargeting.surface import SurfacePipeline
+
+    opts = {"iterations": 2, "refinement": 2, "floor": None, "self_collision": False, "interactions": "v4"}
+    stable = mapping.retarget([short, demo], **opts)
+    alone = mapping.retarget([short], **opts)
+    assert stable.valid.sum(1).tolist() == [2, 5]
+    torch.testing.assert_close(stable.qpos[:1, :2], alone.qpos, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="batch_mode"):
+        mapping.retarget([short], batch_mode="other")
+    for bad in (-1, 0, 1.4, True):
+        with pytest.raises(ValueError, match="keyframe_stride"):
+            mapping.retarget([short], keyframe_stride=bad, **opts)
+    from eden.extensions.retargeting.surface import ObjectField
+
+    field = ObjectField.bake(trimesh.creation.box((0.1,) * 3), r, resolution=10)
+    # A full-rate fixed obstacle must keep its exact input. The movable
+    # prop exercises dense verification after expansion, including padding.
+    fixed = obj.clone()
+    fixed[..., 1] = r.tensor([0.0, 0.03, 0.07, 0.09, 0.12])
+    mixed = mapping.retarget(
+        [demo, short],
+        {"free": (obj, field, False), "fixed": (fixed, field, True)},
+        batch_mode="packed",
+        keyframe_stride=3,
+        **opts,
+    )
+    invalid = obj.clone()
+    invalid[0, 1, 3:] = 0.0
+    with pytest.raises(ValueError, match="unit pose"):
+        mapping.retarget([demo], {"free": (invalid[:1], field, False)}, keyframe_stride=3, **opts)
+    assert not mixed.failed.any()
+    assert mixed.valid.sum(1).tolist() == [5, 2]
+    torch.testing.assert_close(mixed.object_poses["fixed"], fixed, atol=0, rtol=0)
+    assert not mixed.checked_depth_m[~mixed.valid].any()
+    torch.testing.assert_close(mixed.qpos[..., 3:7].norm(dim=-1), torch.ones_like(fixed[..., 0]))
+    assert (mixed.qpos[..., 7:] <= r.upper).all() and (mixed.qpos[..., 7:] >= r.lower).all()
+    pipe = SurfacePipeline(kin, preset, max_fields=1, samples=16)
+    box = trimesh.creation.box((0.1,) * 3)
+
+    def track(n):
+        return InteractionObject("table", box, obj[0, :n].cpu().numpy(), fixed=True)
+
+    jobs = [(short, [track(2)]), (demo, []), (demo, [track(5)])]
+    out = pipe.retarget_many(jobs, batch_size=2, batch_mode="packed", **opts)
+    assert [v.qpos.shape[1] for v in out] == [2, 5, 5]
+    assert "table" not in out[1].object_poses
+    assert out[0].object_poses["table"].shape == (1, 2, 7)
+    assert all(r.valid.all() and not r.failed.any() for r in out)
+    assert len(pipe._fields) == len(pipe._maps) == 1
+    assert pipe.retarget_many([]) == []
+    with pytest.raises(ValueError, match="xyz"):
+        pipe.retarget_many([(demo, [track(2)])])
+    pipe.clear()
+    assert not pipe._fields and not pipe._maps
+
+
+def test_canonical_surface_mappings(kin):
+    """A synthetic skinned ellipsoid per anatomical part exercises the actual preset names."""
+    import trimesh
+
+    from eden.extensions.retargeting.otretarget import PRESETS, HumanSurfaceMotion
+    from eden.extensions.retargeting.otretarget.human import SMPLX_JOINT_NAMES
+    from eden.extensions.retargeting.surface import SurfaceMap, wuji_hand_preset
+
+    preset = PRESETS["g1_wuji" if len(kin.entities) > 1 else "g1"] if kin.floating else wuji_hand_preset("right")
+    names = list(SMPLX_JOINT_NAMES)
+    j = len(names)
+    sphere = trimesh.creation.icosphere(subdivisions=1)
+    local = sphere.vertices * np.array([0.017, 0.013, 0.025])
+    centers = np.zeros((j, 3))
+    ref = np.zeros(kin.n_q)
+    if kin.floating:
+        ref[3] = 1
+    for name, val in preset.tpose.items():
+        ref[kin.n_base_q + kin.var_names.index(name) - kin.n_base_v] = val
+    kin.set_configuration(ref)
+    p, _ = kin.link_poses()
+    for group, links in preset.correspondences:
+        centers[[names.index(n) for n in group]] = p[kin.link_index(links[0])]
+    for link, joint in preset.style_links.items():
+        centers[names.index(joint)] = p[kin.link_index(link)]
+    V = (centers[:, None] + local).reshape(-1, 3)
+    F = np.concatenate([sphere.faces + len(local) * i for i in range(j)])
+    R = np.tile(np.eye(3), (j, 1, 1))
+    human = HumanSurfaceMotion(
+        V[None], F, np.eye(j).repeat(len(local), axis=0), names, centers[None], R[None], V, centers, R, 30.0
+    )
+    m = SurfaceMap(kin, preset, human, samples=6)
+    goal, _, seed = m.encode(human)
+    pos, rot = m.rig.fk(m.rig.tensor(ref[None]))
+    links = m.solver.links
+    expected = pos[:, links, None] + m.solver.local @ rot[:, links].mT
+    torch.testing.assert_close(goal.points[0], expected, rtol=0, atol=1e-5)
+    assert goal.points.shape[2] > 10
+    result = m.solver.retarget_motion(goal, seed, iterations=2)
+    assert not result.failed.any()
+    # Full pipeline, including a one-frame clip and the standalone fixed wrist.
+    fitted = m.retarget([human], floor=None, iterations=2, refinement=2)
+    assert not fitted.failed.any() and fitted.qpos.isfinite().all()
+    assert (fitted.qpos[..., m.rig.offset :] >= m.rig.lower).all()
+    assert (fitted.qpos[..., m.rig.offset :] <= m.rig.upper).all()
+    if "r_index_finger_pip" in m.rig.joints:
+        from dataclasses import replace
+
+        # A geometrically defined curl should transfer even with identical
+        # rest skin and a short budget, for a single hand and the composite.
+        positions = np.stack([centers, centers])
+        ids = [human.joint_index("right_index" + str(i)) for i in (1, 2, 3)]
+        positions[:, ids[1]] = positions[:, ids[0]] + [0.030, 0, 0]
+        positions[:, ids[2]] = positions[:, ids[1]] + [[0.020, 0, 0], [0, 0.020, 0]]
+        moving = replace(human, joint_pos=positions, vertices=np.stack([V, V]), joint_rot=np.stack([R, R]))
+        flex = m.retarget([moving], floor=None, iterations=3, refinement=2, acceleration=0.0, self_collision=False)
+        col = m.rig.offset + m.rig.joints.index("r_index_finger_pip")
+        assert flex.qpos[0, 1, col] - flex.qpos[0, 0, col] > 0.5
+    # Device encoder and the NumPy reference should agree even for a one-frame bucket.
+    ref_goal, _ref_raw, ref_seed = m._encode_device(human)
+    torch.testing.assert_close(ref_goal.points, goal.points, atol=1e-5, rtol=0)
+    torch.testing.assert_close(ref_goal.normals, goal.normals, atol=1e-4, rtol=0)
+    torch.testing.assert_close(ref_seed, seed, atol=1e-5, rtol=0)
+
+
+def test_temporal_projection_mask_and_sign():
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+    valid = torch.arange(11)[None, :] < torch.tensor([11, 7, 1])[:, None]
+    smoother = TemporalFilter(valid, torch.float64, 30, 12.0)
+    x = torch.zeros((3, 11, 8), dtype=torch.float64)
+    x[..., 3] = 1.0
+    x[:, ::2, 3] = -1.0
+    x[:, ::2, -1] = 1.0
+    x[1, 7:, -1] = 1e4
+    y = smoother.pose(x).view_as(x)
+    torch.testing.assert_close(y[..., 3].abs(), torch.ones_like(y[..., 3]))
+    assert (y[:, 1:, 3] * y[:, :-1, 3] > 0).all()
+    assert y[0, :, -1].diff(n=2).norm() < 0.05 * x[0, :, -1].diff(n=2).norm()
+    one = TemporalFilter(valid[1:2, :7], torch.float64, 30, 12.0)
+    torch.testing.assert_close(y[1, :7, -1], one.apply(x[1:2, :7])[0, :, -1])
+    torch.testing.assert_close(y[2, 0], x[2, 0])
+    with pytest.raises(ValueError):
+        TemporalFilter(valid, torch.float32, 0.0, 1.0)
+
+
+def test_contact_hysteresis_and_release():
+    from eden.extensions.retargeting.surface.temporal import stick_intervals
+
+    y = torch.arange(9, dtype=torch.float32).view(1, -1, 1, 1) * 0.002
+    enter = torch.tensor([False, True, False, False, False, True, False, False, True]).view(1, -1, 1)
+    stay = torch.ones_like(enter)
+    stay[:, 3] = False
+    valid = torch.arange(9)[None, :] < 8
+    out, on = stick_intervals(y, enter, stay, max_slide=0.01, valid=valid)
+    assert on.flatten().tolist() == [False, True, True, False, False, True, True, True, False]
+    torch.testing.assert_close(out[:, 2], y[:, 1])
+    torch.testing.assert_close(out[:, 7], y[:, 5])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA parity")
+def test_fused_distance_and_witness():
+    from eden.extensions.retargeting.surface import ObjectField
+    from eden.extensions.retargeting.surface._cuda import deepest
+
+    gen = torch.Generator(device="cuda").manual_seed(12)
+    x = torch.rand((5, 7, 178, 3), device="cuda", dtype=torch.float32, generator=gen)
+    field = ObjectField(
+        torch.rand((4, 11, 13, 15), device=x.device, dtype=x.dtype, generator=gen), x.new_zeros(3), x.new_ones(3)
+    )
+    x[0] = 2.0
+    dist, grad = field.query(x)
+    amount, idx, normal = deepest(x, field)
+    d, i = dist.min(-1)
+    torch.testing.assert_close(amount, -d, atol=3e-6, rtol=1e-5)
+    assert torch.equal(idx, i)
+    g = grad.gather(-2, i[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
+    torch.testing.assert_close(normal[1:], g[1:], atol=3e-6, rtol=1e-5)
+
+
+def test_fitted_contacts_reset_on_release_and_padding():
+    from eden.extensions.retargeting.surface.temporal import contact_centers
+
+    values = torch.tensor([[1, 3, 51, 12, 16, 80], [4, 6, 8, 10, 101, 100]], dtype=torch.float64)
+    points = values[..., None, None].expand(-1, -1, 2, 3)
+    depth = torch.zeros_like(points[..., 0])
+    depth[0, 2, 0] = -torch.inf
+    depth[0, :, 1] = -0.030
+    valid = torch.arange(6)[None, :] < torch.tensor([[5], [4]])
+    y, w = contact_centers(points, depth, valid, 30.0)
+    torch.testing.assert_close(y[0, :, 0, 0], values.new_tensor([2, 2, 51, 14, 14, 80]))
+    torch.testing.assert_close(y[1, :4], torch.full_like(y[1, :4], 7))
+    assert not w[~valid].any() and not w[0, :, 1].any() and not w[0, 2, 0]
+    assert y.isfinite().all()
+    # The local window still follows long intentional slides.
+    y, _ = contact_centers(points, depth, valid, 1.0)
+    torch.testing.assert_close(y[1, :4, 0, 0], values.new_tensor([5, 6, 8, 9]))
+    y, _ = contact_centers(points, depth, valid, 1.0, steady_grip=True)
+    expected = values[1, :4]
+    for _ in range(3):
+        expected = torch.stack([expected[max(i - 1, 0) : i + 2].mean() for i in range(4)])
+    torch.testing.assert_close(y[1, :4, 0, 0], expected)
+
+
+def test_grip_tapers_noise_without_freezing_continuous_motion():
+    from eden.extensions.retargeting.surface.temporal import contact_centers
+
+    fps = 20
+    t = torch.arange(201, dtype=torch.float64)
+    points = torch.zeros((1, len(t), 1, 3), dtype=t.dtype)
+    points[0, :, 0, 0] = 0.02 * t / fps
+    points[0, 100, 0, 1] = 0.01
+    valid = torch.ones((1, len(t)), dtype=torch.bool)
+    y, w = contact_centers(points, torch.zeros_like(points[..., 0]), valid, fps, steady_grip=True)
+    torch.testing.assert_close(y[:, 75:126, :, 0], points[:, 75:126, :, 0])
+    assert w.eq(1).all()
+    # A 10 mm outlier previously caused a 0.32 mm target step at this fps.
+    assert 0 < y[..., 1].diff(dim=1).abs().max() < 0.00001
+    assert not y[:, :25, :, 1].any()
+
+
+def test_field_removes_degenerate_faces_but_rejects_open_surfaces():
+    import trimesh
+
+    from eden.extensions.retargeting.surface import ObjectField
+
+    box = trimesh.creation.box()
+    vertices = box.vertices.copy()
+    faces = box.faces.copy()
+    dirty = trimesh.Trimesh(vertices, np.vstack([faces, [0, 0, 1]]), process=False)
+    field = ObjectField.bake(dirty, torch, resolution=8)
+    assert field.grid[0, 4, 4, 4] < 0
+    assert len(dirty.faces) == len(faces) + 1
+    with pytest.raises(ValueError, match="closed"):
+        ObjectField.bake(trimesh.Trimesh(vertices, faces[:-1], process=False), torch, resolution=8)
+
+
+@pytest.mark.parametrize(("steady_grip", "constrained"), [(False, False), (True, False), (False, True)])
+def test_contact_polish_respects_clip_boundaries(kin, steady_grip, constrained):
+    import trimesh
+
+    from eden.extensions.retargeting.surface import ObjectField, mesh_track
+    from eden.extensions.retargeting.surface.constraints import region_budget
+    from eden.extensions.retargeting.surface.solver import Targets
+
+    rig, solver, q, target = _problem(kin)
+    field = ObjectField.bake(trimesh.creation.box((0.08,) * 3), rig, resolution=28)
+    pose = rig.tensor([0, 0, 0, 1, 0, 0, 0]).expand(2, 3, 7).clone()
+    pose[..., :3] = target.points[:, :, 0, 0] + rig.tensor([0.04, 0, 0])
+
+    def fit(x, y, n):
+        prop = mesh_track(y.points, pose[: len(x), : x.shape[1]], field, fixed=False)
+        return solver.retarget_motion(
+            y,
+            x,
+            objects={"p": prop},
+            iterations=2,
+            polish=5,
+            clearance=0.002,
+            contact_stability=14.0,
+            steady_grip=steady_grip,
+            constraints=(region_budget(rig.names, rig), solver.dx) if constrained else None,
+            acceleration=64.0,
+            valid=n,
+        )
+
+    valid = torch.tensor([[True, True, False], [True, True, True]], device=q.device)
+    batch = fit(q, target, valid)
+    solo = fit(q[:1, :2], Targets(target.points[:1, :2], target.normals[:1, :2]), valid[:1, :2])
+    assert not batch.failed.any()
+    if constrained:
+        assert batch.checked_depth_m.shape == valid.shape
+        assert not batch.checked_depth_m[~valid].any()
+        assert batch.repaired.shape == (2,)
+    torch.testing.assert_close(batch.qpos[:1, :2], solo.qpos, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(batch.object_poses["p"][:1, :2], solo.object_poses["p"], rtol=1e-5, atol=1e-6)
+    with pytest.raises(ValueError, match="clearance"):
+        solver.retarget_motion(target, q, clearance=-0.001)
+    with pytest.raises(ValueError, match="finger_pose"):
+        solver.retarget_motion(target, q, finger_pose=(rig.index([0, 0]), q[..., :2]))
+
+
+def test_graph_prop_gradient_and_inactive_clip(kin):
+    """Compare the robust graph gradient to autograd through a free prop."""
+    from types import SimpleNamespace
+
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R
+
+    rig, solver, q, target = _problem(kin)
+    _, _, *geom = solver._system(q.flatten(0, 1), *solver._moments(target))
+    c, R, _, _ = geom
+    i = rig.index([0])
+    offsets = solver.dx[:1, :2]
+    p = c[:, :1, None] + offsets @ R[:, :1].mT
+    pose = torch.zeros(6, 7, dtype=q.dtype)
+    pose[:, 3] = 1
+    pose[:, :3] = c[:, 0]
+    graph = SimpleNamespace(
+        patches=i,
+        offsets=offsets,
+        target=(offsets + 0.012).expand(2, 3, -1, -1, -1),
+        direct=rig.tensor([0.8, 0.2]).expand(2, 3, 1, 2),
+        context=rig.tensor([0.6, 0.4]).expand(2, 3, 1, 2),
+        strength=rig.tensor([1.0, 0.0])[:, None, None].expand(2, 3, 1),
+    )
+    g = q.new_zeros(6, rig.nv + 6)
+    H = q.new_zeros(6, rig.nv + 6, rig.nv + 6)
+    solver._graph(H, g, geom, pose, rig.nv, graph, 1.0)
+    assert not H[3:].any() and not g[3:].any()
+    delta = q.new_full((6, 6), 1e-7, requires_grad=True)
+    rot = quat_to_R(quat_from_axis_angle(delta[:, 3:]))
+    r = p - (pose[:, :3] + delta[:, :3])[:, None, None] - graph.target.flatten(0, 1) @ rot[:, None].mT
+    avg = (graph.context.flatten(0, 1)[..., None] * r).sum(2)
+
+    def rho(x):
+        return 0.08**2 * (1 + x.square().sum(-1) / 0.08**2).sqrt()
+
+    loss = (48 * (rho(r) * graph.direct.flatten(0, 1)).sum(2) + 24 * rho(avg))[:3].sum()
+    (expected,) = torch.autograd.grad(loss, delta)
+    torch.testing.assert_close(g[:, rig.nv :], expected, atol=2e-5, rtol=1e-5)
+
+
+def test_graph_contact_gate():
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface.graph import build
+
+    # A single close frame or a second observation in padding cannot activate a graph.
+    mapping = SimpleNamespace(
+        rig=SimpleNamespace(tensor=torch.as_tensor),
+        solver=SimpleNamespace(center=torch.zeros(1, 3)),
+        _atlas=(("lower_face",), torch.tensor([0]), np.array([[0]]), torch.zeros(1, 1, 3), None, None),
+    )
+
+    def clip(x):
+        v = np.zeros((len(x), 1, 3), dtype=np.float32)
+        v[:, 0, 0] = x
+        return SimpleNamespace(vertices=v, fps=30)
+
+    clips = [clip([0.3, 0.04, 0.04, 0.06, 0.3]), clip([0.3, 0.04, 0.3, 0.04])]
+    field = SimpleNamespace(
+        low=torch.full((3,), -1.0), high=torch.ones(3), query=lambda x: (x[..., 0], torch.zeros_like(x))
+    )
+    valid = torch.ones(2, 5, dtype=torch.bool)
+    valid[1, -1] = False
+    poses = torch.zeros(2, 5, 7)
+    poses[..., 3] = 1
+    graph = build(mapping, clips, poses, field, valid, 0.002)
+    assert graph.active.tolist() == [True, False]
+    assert not graph.strength[1].any()
+    assert graph.strength[0, 1:4].min() > 0
+    assert build(mapping, clips[1:], poses[1:], field, valid[1:], 0.002) is None
+
+
+def test_constraint_acceptance_respects_clip_bounds():
+    from eden.extensions.retargeting.surface.constraints import accept
+
+    old = torch.tensor([[6.0, 1.0, 0.0], [1.0, 2.0, 3.0], [7.0, 6.0, 0.0], [4.0, 0.0, 0.0]])
+    new = torch.tensor([[3.0, 1.0, 99.0], [1.0, 3.0, 0.0], [7.5, 2.0, 0.0], [4.0, 0.0, 0.0]])
+    valid = torch.tensor([[True, True, False]] * 4)
+    assert accept(old * 0.001, new * 0.001, valid, 0.002).tolist() == [True, False, False, False]
+
+
+def test_digit_capacity(kin):
+    from eden.extensions.retargeting.surface.constraints import normalize, region_budget
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    names = ["l_index_proximal", "l_index_middle", "l_index_tip", "r_index_tip", "torso_link"]
+    budget = region_budget(names, rig)
+    w = normalize(rig.tensor([[1.0, 1.0, 1.0, 0.1, 1.0]]), budget)
+    assert w[0, 2] > w[0, 0]
+    assert w[0, 4] == 1
+    torch.testing.assert_close(w[0, :3].sum(), rig.tensor(3.2))
+    torch.testing.assert_close(w[0, 3], rig.tensor(0.12))
+    dense = region_budget(["r_index_middle"] * 6, rig)
+    for initial, cap in ((True, 4.0), (False, 3.25)):
+        total = normalize(rig.tensor([[1.0] * 6]), dense, initial=initial).sum()
+        torch.testing.assert_close(total, rig.tensor(cap))
+
+
+@pytest.mark.parametrize(("local_only", "sparse"), [(False, False), (True, False), (False, True)])
+def test_v4_repair_decreases_penetration_and_keeps_free_root(kin, local_only, sparse, monkeypatch):
+    from eden.extensions.retargeting.surface import constraints
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+    if local_only:
+        # Exercise the fallback independently of the ordinary line search.
+        monkeypatch.setattr(constraints, "accept", lambda old, *_: torch.zeros_like(old[:, 0], dtype=torch.bool))
+
+    import trimesh
+
+    from eden.extensions.retargeting.surface import ObjectField, mesh_track
+    from eden.extensions.retargeting.surface.constraints import recover
+    from eden.extensions.retargeting.surface.solver import SurfaceRetargeter
+
+    rig, solver, q, _target = _problem(kin)
+    q = q[0, :1].clone()
+    q[:, rig.offset :] = (rig.lower + rig.upper) / 2
+    p, R = rig.fk(q)
+    c = p + (R @ solver.center[..., None]).squeeze(-1)
+    J, _ = rig.jacobian(q, p, R, solver.links, c)
+    # Place one face of a box 6 mm past a mobile point along its best axis.
+    axes = J[0, :, :, 6 if rig.floating else 0 :].norm(dim=-1)
+    link, axis = divmod(int(axes.argmax()), 3)
+    x = c[0, link]
+    pose = rig.tensor([0, 0, 0, 1, 0, 0, 0])
+    pose[:3] = x
+    pose[axis] -= 0.034
+    field = ObjectField.bake(trimesh.creation.box((0.08,) * 3), rig, resolution=32)
+    part = SurfaceRetargeter(
+        rig, rig.index([link]), solver.center[link][None, None], solver.normals[link : link + 1, :1]
+    )
+    valid = torch.tensor([[True, True, False], [True, False, False]], device=q.device)
+    poses = pose.repeat(6, 1)
+    poses[3, 0] += 1.0
+    prop = mesh_track(x.expand(2, 3, 1, 1, 3), poses.view(2, 3, 7), field, fixed=False)
+    q = q.repeat(6, 1)
+    out, depth, repaired = recover(
+        part,
+        q,
+        {"box": prop},
+        {"box": poses},
+        valid,
+        TemporalFilter(valid, q.dtype, 30, 0.4),
+        part.dx,
+        sparse=sparse,
+    )
+    assert repaired.tolist() == [True, False]
+    assert depth[0, :2].max() < 0.006
+    assert not depth[~valid].any()
+    torch.testing.assert_close(out[2:], q[2:])
+    torch.testing.assert_close(out[:, : rig.offset], q[:, : rig.offset])
+    assert (out[:, rig.offset :] >= rig.lower).all() and (out[:, rig.offset :] <= rig.upper).all()
+
+
+def test_winding_cache_and_internal_cavity(tmp_path, kin):
+    import trimesh
+
+    from eden.extensions.retargeting.surface import ObjectField
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    outer = trimesh.creation.box((1.0,) * 3)
+    inner = trimesh.creation.box((0.5,) * 3)
+    inner.invert()
+    shell = trimesh.util.concatenate((outer, inner))
+    opts = {"resolution": 23, "cache_dir": tmp_path}
+    field = ObjectField.from_mesh(shell, rig, **opts)
+    cached = ObjectField.from_mesh(shell.copy(), rig, **opts)
+    torch.testing.assert_close(field.grid, cached.grid)
+    x = rig.tensor([[0.0, 0.0, 0.0], [0.4, 0.0, 0.0], [0.53, 0.0, 0.0]])
+    d, _ = field.query(x)
+    assert d[0] > 0.2 and d[1] < -0.09 and d[2] > 0.02
+    assert len(list(tmp_path.glob("*.npz"))) == 1
+    shifted = shell.copy().apply_translation([1.0, 0.0, 0.0])
+    ObjectField.from_mesh(shifted, rig, **opts)
+    ObjectField.from_mesh(shell, rig, resolution=24, cache_dir=tmp_path)
+    assert len(list(tmp_path.glob("*.npz"))) == 3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA transformed guards and capsules")
+def test_gpu_guards_and_capsules():
+    from eden.extensions.retargeting.surface import ObjectField
+    from eden.extensions.retargeting.surface._cuda import capsule_gaps, deepest
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R, segment_closest_points
+
+    gen = torch.Generator(device="cuda").manual_seed(391)
+
+    def rnd(*shape):
+        return torch.rand(shape, device="cuda", dtype=torch.float32, generator=gen)
+
+    def rotations(*shape):
+        return quat_to_R(quat_from_axis_angle(rnd(*shape, 3)))
+
+    guards = rnd(11, 498, 3) * 0.2
+    centers = rnd(5, 11, 3) * 0.2 + 0.35
+    rot = rotations(5, 11)
+    origin = rnd(5, 3) * 0.03
+    Q = rotations(5)
+    field = ObjectField(rnd(4, 17, 21, 13), guards.new_full((3,), -1.5), guards.new_full((3,), 1.5))
+    local = (centers[:, :, None] + guards @ rot.mT - origin[:, None, None]) @ Q[:, None]
+    d, idx, normal = deepest(guards, field, (centers, rot, origin, Q))
+    ref, grad = field.query(local)
+    val, index = ref.min(-1)
+    torch.testing.assert_close(d, -val, atol=4e-6, rtol=1e-5)
+    assert torch.equal(idx, index)
+    expected = grad.gather(-2, index[..., None, None].expand(-1, -1, 1, 3)).squeeze(-2)
+    torch.testing.assert_close(normal, expected, atol=1e-5, rtol=1e-5)
+    a, b = rnd(7, 30, 3), rnd(7, 30, 3)
+    b[:, :4] = a[:, :4]
+    pairs = torch.combinations(torch.arange(30, device=a.device))
+    i, j = pairs.T
+    radii = rnd(30) * 0.05
+    x, y = segment_closest_points(a[:, i], b[:, i], a[:, j], b[:, j])
+    expected = (x - y).norm(dim=-1) - radii[i] - radii[j]
+    torch.testing.assert_close(capsule_gaps(a, b, pairs, radii), expected, atol=3e-6, rtol=1e-5)
+
+
+def test_trajectory_prefixes_and_rotations(kin):
+    from eden.extensions.retargeting.surface.trajectory import TrajectoryGrid
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    grid = TrajectoryGrid(rig, [12, 1, 6], 4)
+    assert grid.valid.sum(1).tolist() == [4, 1, 3]
+    x = rig.tensor(np.zeros((3, 12, 7)))
+    x[..., 3] = 1
+    x[:, 4:, 3] *= -1
+    x[..., 0] = rig.tensor(np.arange(12))
+    x[1, 1:, 0] = 1234
+    x[2, 6:, 0] = 1234
+    y = grid.expand(grid.take(x), True, None).view_as(x)
+    for row, n in enumerate((12, 1, 6)):
+        torch.testing.assert_close(y[row, :n, 0], x[row, :n, 0])
+        torch.testing.assert_close(y[row, n:, 0], x[row, n - 1, 0].expand(12 - n))
+    torch.testing.assert_close(y[..., 3], torch.ones_like(y[..., 3]))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_fused_trajectory_kernels():
+    from eden.extensions.retargeting.surface._cuda import normal_rows, spd
+    from eden.utils.geom import skew
+
+    gen = torch.Generator(device="cuda").manual_seed(671)
+
+    def rand(*shape):
+        return torch.randn(shape, device="cuda", generator=gen, dtype=torch.float32)
+
+    for n in (21, 75, 81, 96):
+        a = rand(17, n, n)
+        H = a @ a.mT + torch.eye(n, device="cuda", dtype=a.dtype) * 2
+        b = rand(17, n)
+        if hasattr(torch.cuda, "_compile_kernel"):
+            x, info = spd(H, b)
+            assert not info.any()
+            torch.testing.assert_close(x, torch.linalg.solve(H.double(), b.double()).float(), atol=8e-6, rtol=1e-4)
+            _, info = spd(H.zero_(), b)
+            assert (info > 0).all()
+        v, w = rand(3, 11, 3, n), rand(3, 11, 3, n)
+        r, axis = rand(3, 11, 3), rand(3, 11, 3)
+        J = normal_rows(v, w, r, axis, n + 6)
+        ref = (axis.unsqueeze(-2) @ (v - skew(r) @ w)).squeeze(-2)
+        torch.testing.assert_close(J[..., :n], ref, atol=4e-6, rtol=1e-5)
+        assert not J[..., n:].any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_fused_trajectory_fk(kin):
+    rig = SurfaceRig(kin, device="cuda")
+    q = rig.tensor(poses(kin, n=37))
+    torch.testing.assert_close(rig.fk(q, fused=True), rig.fk(q), atol=2e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("reserved", "kept", "releases"),
+    [([59], 11, 0), ([72, 43], 11, 1), ([72, 68], 3, 2)],
+)
+def test_replay_eviction_before_capture(monkeypatch, reserved, kept, releases):
+    from collections import OrderedDict
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface.replay import _make_room
+
+    # Only the allocator boundary is simulated. The actual CUDA integration
+    # tests exercise capture and replay on hosts with a device.
+    samples = iter(reserved)
+    events = []
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(total_memory=100))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: next(samples))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("release"))
+    programs = OrderedDict.fromkeys(range(12))
+    programs.move_to_end(0)
+    _make_room(programs, torch.device("cuda:0"))
+    assert list(programs) == [*range(13 - kept, 12), 0]
+    assert len(events) == releases

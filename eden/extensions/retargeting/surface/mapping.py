@@ -1,0 +1,640 @@
+"""Template calibration and transfer of skinned human surface motion to an Eden rig."""
+
+from __future__ import annotations
+
+import math
+import re
+
+import numpy as np
+import torch
+import trimesh
+
+from eden.extensions.retargeting.otretarget.human import HumanSurfaceMotion
+from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+from eden.extensions.retargeting.otretarget.presets import RigPreset
+from eden.extensions.retargeting.otretarget.probes import sample_human_probes, sample_rig_probes
+from eden.extensions.retargeting.otretarget.transport import normalize_cloud, transport_correspondence
+from eden.extensions.retargeting.surface.contact import SelfCollision
+from eden.extensions.retargeting.surface.rig import SurfaceRig
+from eden.extensions.retargeting.surface.solver import Anchors, BatchResult, ObjectTrack, SurfaceRetargeter, Targets
+from eden.utils.geom import R_to_quat, quat_to_R
+from eden.utils.mesh import get_link_mesh
+
+
+def _stack_results(results, width):
+    def pad(x, repeat=False):
+        shape = (1, width - x.shape[1], *x.shape[2:])
+        suffix = x[:, -1:].expand(shape) if repeat else x.new_zeros(shape)
+        return torch.cat((x, suffix), dim=1)
+
+    first = results[0]
+    return BatchResult(
+        qpos=torch.cat([pad(r.qpos, True) for r in results]),
+        object_poses={k: torch.cat([pad(r.object_poses[k], True) for r in results]) for k in first.object_poses},
+        valid=torch.cat([pad(r.valid) for r in results]),
+        position_rmse_m=torch.cat([pad(r.position_rmse_m) for r in results]),
+        normal_error_deg=torch.cat([pad(r.normal_error_deg) for r in results]),
+        failed=torch.cat([pad(r.failed) for r in results]),
+        pair_overflow=torch.cat([pad(r.pair_overflow) for r in results]),
+        checked_depth_m=None if first.checked_depth_m is None else torch.cat([pad(r.checked_depth_m) for r in results]),
+        repaired=None if first.repaired is None else torch.cat([r.repaired for r in results]),
+    )
+
+
+def _guard_points(kin, links, carrier, p, R, head_mesh):
+    """Extreme visual vertices in fixed support directions, including welded pads."""
+    directions = trimesh.creation.icosphere(subdivisions=1).vertices
+    source = {link.name: link for ent in kin.entities for link in ent.links}
+    guards = []
+    check = []
+    for li in links:
+        vertices = []
+        for child in np.flatnonzero(carrier == li):
+            link = source[kin.link_names[child]]
+            if link.vgeoms:
+                mesh = get_link_mesh(link, use_visual_mesh=True)
+                v = np.asarray(mesh.vertices)
+                if child == li and link.name in ("torso_link", "head_pitch_link"):
+                    head_mesh[link.name] = (v.astype(np.float32), np.asarray(mesh.faces, dtype=np.int32))
+                vertices.append((v @ R[child].T + p[child] - p[li]) @ R[li])
+        cloud = np.concatenate(vertices)
+        extreme = cloud[(cloud @ directions.T).argmax(0)]
+        interior = cloud[np.random.default_rng(int(li)).integers(len(cloud), size=112)]
+        guards.append(np.concatenate([extreme, interior]))
+        axes = np.indices((3, 3, 3)).reshape(3, -1).T - 1
+        rng = np.random.default_rng(933 + int(li))
+        check.append(np.concatenate((cloud[(cloud @ axes.T).argmax(0)], cloud[rng.integers(len(cloud), size=293)])))
+    return np.stack(guards), np.stack(check)
+
+
+def _assign(source, target, ns, nt, a, b):
+    """Small normalized rest-pose OT, solved once per group. Fall back on ill-conditioned kernels."""
+    x, y = normalize_cloud(source), normalize_cloud(target)
+    C = np.sum((x[:, None] - y) ** 2, axis=-1) + 0.5 * np.sum((ns[:, None] - nt) ** 2, axis=-1)
+    K = np.exp(-C / 0.1)
+    a, b = a / a.sum(), b / b.sum()
+    if K.min() > 1e-150:
+        v = np.ones_like(b)
+        for i in range(500):
+            u = a / (K @ v)
+            v = b / (K.T @ u)
+            if i % 10 == 9 and np.abs(u * (K @ v) - a).sum() < 1e-4:
+                return (u[:, None] * K).argmax(0)
+    return transport_correspondence(source, target, 0.1, ns, nt, 0.5, a, b)
+
+
+class SurfaceMap:
+    """Reusable map for one rest mesh, skeleton, target rig and aligned canonical pose.
+
+    Correspondences are fixed for a whole sequence. Normals are transported as changes
+    from rest, so even dissimilar source and target rest normals agree at rest.
+    """
+
+    def __init__(
+        self,
+        kin: RigKinematics,
+        preset: RigPreset,
+        human: HumanSurfaceMotion,
+        *,
+        samples=16,
+        device=None,
+        dtype=torch.float32,
+    ):
+        if tuple(kin.entity_names) != tuple(preset.entities) or samples < 3:
+            raise ValueError("Match the rig to preset.entities and use at least three samples per patch.")
+        rig = self.rig = SurfaceRig(kin, device=device, dtype=dtype)
+        self.preset = preset
+        self.template = {
+            key: np.array(getattr(human, key), copy=True)
+            for key in ("joint_names", "faces", "rest_vertices", "rest_joint_pos", "rest_joint_rot", "skin_weights")
+        }
+        names = rig.names
+        q = np.zeros(rig.nq)
+        if rig.floating:
+            q[3] = 1.0
+        for name, val in preset.tpose.items():
+            q[rig.offset + rig.joints.index(name)] = val
+        for pattern, (lo, hi) in preset.joint_limits.items():
+            indices = [i for i, n in enumerate(rig.joints) if re.fullmatch(pattern, n)]
+            if not indices:
+                raise ValueError(f"Preset joint limit {pattern!r} matches none of {rig.joints}")
+            rig.lower[indices] = rig.lower[indices].clamp_min(lo)
+            rig.upper[indices] = rig.upper[indices].clamp_max(hi)
+        if (rig.lower > rig.upper).any():
+            raise ValueError("Preset limits have empty intersection with rig joint limits.")
+        p, R = (x[0].cpu().numpy().astype(np.float64) for x in rig.fk(rig.tensor(q[None])))
+        named = {n for _, group in preset.correspondences for n in group}
+        carrier = np.arange(len(names))
+        root = kin.link_rigid_root
+        for i in range(len(names)):
+            j = i
+            while j != root[i] and names[j] not in named:
+                j = kin.link_parent[j]
+            carrier[i] = j
+        rp = sample_rig_probes(kin, {".*": 0.0}, samples, use_visual_mesh=True).moved_to(carrier, p, R)
+        hp = sample_human_probes(human, {".*": 0.0}, samples * 2)
+        points = hp.positions(human.rest_vertices)
+        normals = hp.normals(human.rest_vertices)
+        # Keep a fixed-width patch per carrier. Cover geoms share the same material budget.
+        links = np.array([i for i in np.unique(rp.carrier) if names[i] in named], dtype=int)
+        if not len(links) or named - set(names):
+            raise ValueError(f"Check rig links {sorted(named - set(names))} and surface geometry. Available {names}.")
+        rng = np.random.default_rng(0)
+        chosen = []
+        for i in links:
+            ids = np.flatnonzero(rp.carrier == i)
+            chosen.append(rng.choice(ids, samples, replace=False, p=rp.area[ids] / rp.area[ids].sum()))
+        chosen = np.stack(chosen)
+        local = rp.local[chosen]
+        world = local @ R[links].swapaxes(-1, -2) + p[links, None]
+        directions = rp.normals[chosen] @ R[links].swapaxes(-1, -2)
+        src = np.full(chosen.shape, -1)
+        for group, parts in preset.correspondences:
+            hidx = np.flatnonzero(np.isin(hp.part, [human.joint_index(n) for n in group]))
+            idx = np.flatnonzero(np.isin(np.array(names)[links], parts))
+            if not len(hidx) or not len(idx) or (src[idx] >= 0).any():
+                raise ValueError(f"Check coverage and uniqueness for {group} -> {parts}.")
+            area = np.repeat([rp.area[rp.carrier == links[i]].sum() / samples for i in idx], samples)
+            match = _assign(
+                points[hidx],
+                world[idx].reshape(-1, 3),
+                normals[hidx],
+                directions[idx].reshape(-1, 3),
+                hp.area[hidx],
+                area,
+            )
+            src[idx] = hidx[match].reshape(-1, samples)
+        self.corners, self.bary = hp.corners[src], hp.bary[src]
+        self.head_mesh = {}
+        guards, check = _guard_points(kin, links, carrier, p, R, self.head_mesh)
+        self.solver = SurfaceRetargeter(
+            rig, rig.index(links), rig.tensor(local), rig.tensor(rp.normals[chosen]), guards=rig.tensor(guards)
+        )
+        self.link_names = [names[i] for i in links]
+        from eden.extensions.retargeting.surface.constraints import region_budget
+
+        self.contact_budget = region_budget(self.link_names, rig)
+        self.check_offsets = rig.tensor(check) - self.solver.center[:, None]
+        self.rest_world = rig.tensor(world)
+        self.sole_height = rig.tensor((guards @ R[links].swapaxes(-1, -2) + p[links, None])[..., 2].min(1))
+        self.solver.self_collision = SelfCollision(
+            rig, kin, np.concatenate((local, guards[:, :42]), axis=1), links, (p, R), preset.self_collision_exclude
+        )
+        # A tracked ancestor supplies each patch's rest-frame correction. Traverse
+        # only this small static tree, never the batch or time axes.
+        style = [kin.link_index(n) for n in preset.style_links]
+
+        def nearest(i):
+            while i >= 0 and i not in style:
+                i = kin.link_parent[i]
+            return style.index(i) if i >= 0 else -1
+
+        self.anchor = np.array([nearest(i) for i in links])
+        self.parent = np.array([nearest(kin.link_parent[i]) for i in style])
+        self.joints = np.array([human.joint_index(n) for n in preset.style_links.values()])
+        if (
+            (self.anchor < 0).any()
+            or not np.array_equal(np.flatnonzero(self.parent < 0), [0])
+            or self.joints[0] != human.joint_index(preset.human_root)
+        ):
+            raise ValueError("The first style link must map the rig root to human_root and cover every patch.")
+        self.order = []
+        while len(self.order) < len(style):
+            layer = [i for i, par in enumerate(self.parent) if i not in self.order and (par < 0 or par in self.order)]
+            if not layer:
+                raise ValueError("Invalid style tree.")
+            self.order.extend(layer)
+        # A style link can be halfway down a bone. Rotate each anatomical
+        # segment about the shoulder/elbow, keeping the same rest targets.
+        pivots = []
+        for i, (name, joint) in enumerate(preset.style_links.items()):
+            side, _, part = joint.partition("_")
+            pivot = {"shoulder": f"{side}_shoulder_roll_link", "elbow": f"{side}_elbow_link"}.get(part)
+            pivots.append(kin.link_index(pivot) if pivot in names else style[i])
+        self.rest_p = p[pivots]
+        self.rest_R = R[style]
+        self.delta = (
+            world
+            - self.rest_p[self.anchor, None]
+            - (points[src] - human.rest_joint_pos[self.joints[self.anchor], None])
+        )
+        self.normal_delta = directions - normals[src]
+        self.path = rig.tensor(self._paths())
+        self.triangles = rig.index(self.corners)
+        self.barycentric = rig.tensor(self.bary)
+
+    @torch.no_grad()
+    def retarget(
+        self,
+        clips,
+        objects=None,
+        *,
+        floor=0.0,
+        acceleration=64.0,
+        iterations=None,
+        refinement=None,
+        self_collision=True,
+        adapt_lift=True,
+        clearance=0.002,
+        contact_stability=20.0,
+        steady_grip=False,
+        interactions="v2",
+        cuda_graphs=None,
+        batch_mode=None,
+        keyframe_stride=None,
+    ):
+        """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
+
+        Supply [B,T,7] object tensors padded like encode_batch, using metres and
+        wxyz. The first fit resolves joint branches without contact forces. The
+        second pass fits persistent contacts, warm-started from that motion.
+        Fixed tracks are collision geometry, such as a table. For a prescribed
+        grasp use an ObjectTrack with explicit anchors in the low-level solver.
+        With adapt_lift, scale the free prop prior to the robot's leg length
+        relative to the lowest demonstrated prop height in the valid prefix.
+        Clearance is in metres. Set contact_stability to zero for intentional
+        sliding contacts. It controls the local object-relative grip penalty.
+        For sustained grasps, steady_grip=True smooths the target over a longer
+        interval and raises the grip weight by 50%. Check rapid regrasp motion.
+        Opt into interactions="graph" for SMPL-X head and chest relations to
+        movable props. Unmapped rigs and clips without these contacts retain v2
+        in graph mode. With interactions="v4", movable props also enable digit
+        budgets, temporal grip smoothing and a separate joint-only repair.
+        Inspect checked_depth_m even when failed is false.
+
+        V4 defaults to stable batches (solve frames in parallel for each
+        clip independently) and CUDA replay on CUDA float32. Set
+        batch_mode="packed" to also parallelize over clips. In packed mode
+        changes in batch shape can affect near-tied contact witnesses.
+        Set cuda_graphs=False for eager execution on CUDA.
+        Smoothed v4 clips use roughly 7.5 knots per second (stride 4 at
+        30 Hz), then fit contacts at every frame. Set keyframe_stride=1 to
+        run the full-rate phase 2 schedule for fast events. Explicit iteration
+        counts override the initialization and contact-fit budgets.
+        """
+        from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
+        from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+        if batch_mode is None:
+            batch_mode = "stable" if interactions == "v4" else "packed"
+        if batch_mode not in ("stable", "packed"):
+            raise ValueError("Use batch_mode='stable' or 'packed'.")
+        if cuda_graphs is None:
+            cuda_graphs = interactions == "v4" and self.rig.dtype == torch.float32
+        if batch_mode == "stable" and len(clips) > 1:
+            if any(not h.num_frames or h.fps != clips[0].fps for h in clips):
+                raise ValueError("Supply nonempty clips with a common fps.")
+            width = max(h.num_frames for h in clips)
+            for name, (poses, _, _) in (objects or {}).items():
+                self.solver._check(poses, (len(clips), width, 7), name)
+            results = []
+            for i, h in enumerate(clips):
+                tracks = {
+                    k: (poses[i : i + 1, : h.num_frames].contiguous(), field, fixed)
+                    for k, (poses, field, fixed) in (objects or {}).items()
+                }
+                results.append(
+                    self.retarget(
+                        [h],
+                        tracks,
+                        floor=floor,
+                        acceleration=acceleration,
+                        iterations=iterations,
+                        refinement=refinement,
+                        self_collision=self_collision,
+                        adapt_lift=adapt_lift,
+                        clearance=clearance,
+                        contact_stability=contact_stability,
+                        steady_grip=steady_grip,
+                        interactions=interactions,
+                        cuda_graphs=cuda_graphs,
+                        batch_mode="packed",
+                        keyframe_stride=keyframe_stride,
+                    )
+                )
+            return _stack_results(results, width)
+        goal, raw, q, valid = self.encode_batch(clips)
+        fps = clips[0].fps
+        if interactions not in ("v2", "graph", "v4"):
+            raise ValueError("Expected interactions='v2', 'graph' or 'v4'.")
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError("Use a positive finite fps.")
+        if keyframe_stride is None:
+            keyframe_stride = max(1, round(fps / 7.5)) if interactions == "v4" and acceleration else 1
+        if type(keyframe_stride) is not int or keyframe_stride < 1:
+            raise ValueError("Use a positive integer keyframe_stride.")
+        if keyframe_stride > 1 and interactions != "v4":
+            raise ValueError("Use interactions='v4' to enable keyframe_stride > 1.")
+        if valid.shape[1] <= 2:
+            keyframe_stride = 1
+        if iterations is None:
+            iterations = 14 if keyframe_stride > 1 else 24
+        if refinement is None:
+            refinement = 20 if keyframe_stride > 1 else 26
+        graphs = {}
+        boost = None
+        if interactions in ("graph", "v4"):
+            from eden.extensions.retargeting.surface.graph import adapt, build
+
+            for name, (poses, field, fixed) in (objects or {}).items():
+                if fixed or field is None:
+                    continue
+                self.solver._check(poses, (*valid.shape, 7), name)
+                graph = build(self, clips, poses, field, valid, clearance)
+                if graph is not None:
+                    graphs[name] = graph
+            if graphs:
+                boost = torch.stack([g.active for g in graphs.values()]).any(0)
+        smoother = TemporalFilter(valid, q.dtype, fps, acceleration, boost=boost) if acceleration else None
+        # Start away from the straight-knee singularity on the two humanoid rigs.
+        for name, val in [("knee", 0.5), ("hip_pitch", -0.25), ("ankle_pitch", -0.25), ("shoulder_pitch", -0.35)]:
+            for side in ("left", "right"):
+                joint = f"{side}_{name}_joint"
+                if joint in self.rig.joints:
+                    q[..., self.rig.offset + self.rig.joints.index(joint)] = val
+        for side in ("left", "right"):
+            name = side + "_elbow_joint"
+            if name not in self.rig.joints or any(
+                side + "_" + part not in clips[0].joint_names for part in ("shoulder", "elbow", "wrist")
+            ):
+                continue
+            ids = [clips[0].joint_index(side + "_" + n) for n in ("shoulder", "elbow", "wrist")]
+            pts = [self.rig.tensor(h.joint_pos[:, ids]) for h in clips]
+            arm = torch.stack([torch.cat((x, x[-1:].expand(valid.shape[1] - len(x), -1, -1))) for x in pts])
+            bones = torch.nn.functional.normalize(arm.diff(dim=2), dim=-1)
+            angle = (bones[:, :, 0] * bones[:, :, 1]).sum(-1).clamp(-1.0, 1.0).acos()
+            q[..., self.rig.offset + self.rig.joints.index(name)] = self.preset.tpose.get(name, 0.0) - angle
+        # Wuji's proximal interphalangeal joints follow the angle between
+        # adjacent phalanges. Other DOFs still use the full surface fit.
+        bends = []
+        cols = []
+        for side in ("left", "right"):
+            for digit in ("index", "middle", "ring", "pinky"):
+                joint = side[0] + "_" + digit + ("_finger" if digit != "pinky" else "") + "_pip"
+                parts = [side + "_" + digit + str(i) for i in (1, 2, 3)]
+                if joint in self.rig.joints and all(n in clips[0].joint_names for n in parts):
+                    cols.append(self.rig.joints.index(joint))
+                    bends.append([clips[0].joint_index(n) for n in parts])
+        finger_pose = None
+        if cols:
+            hands = [self.rig.tensor(h.joint_pos[:, bends]) for h in clips]
+            joints = torch.stack([torch.cat((x, x[-1:].expand(valid.shape[1] - len(x), -1, -1, -1))) for x in hands])
+            axes = torch.nn.functional.normalize(joints.diff(dim=-2), dim=-1)
+            angle = (axes[..., 0, :] * axes[..., 1, :]).sum(-1).clamp(-1.0, 1.0).acos()
+            # Missing segments may be encoded as coincident joints. Do not infer
+            # a right angle from a zero-length phalanx.
+            angle = torch.where(axes.square().sum(-1).amin(-1) > 0.5, angle, 0.0)
+            if smoother is not None:
+                angle = smoother.apply(angle)
+            cols = self.rig.index(cols)
+            q[..., self.rig.offset + cols] = angle
+            finger_pose = (cols, angle)
+        support = None
+        if floor is not None:
+            feet = [i for i, n in enumerate(self.link_names) if n.endswith("_ankle_roll_link")]
+            if feet and self.rig.floating:
+                # Match the feet to the ground independently of the difference in leg lengths.
+                delta = raw[:, :, feet, ..., 2].amin((-1, -2)) - goal.points[:, :, feet, ..., 2].amin((-1, -2))
+                if smoother is not None:
+                    delta = smoother.apply(delta).squeeze(-1)
+                q[..., 2] += delta
+                goal.points[..., 2] += delta[..., None, None]
+            support = stance(self, goal, raw, valid, fps, floor, weight=40.0)
+        pairs = opposition(self, raw, valid)
+        tracks = {}
+        for name, (poses, field, fixed) in (objects or {}).items():
+            self.solver._check(poses, (*valid.shape, 7), name)
+            if field is None:
+                raise ValueError("SurfaceMap.retarget needs a distance field for each object.")
+            if fixed:
+                empty = Anchors(
+                    self.rig.index([]), raw.new_empty((*valid.shape, 0, 3)), raw.new_empty((*valid.shape, 0))
+                )
+                tracks[name] = ObjectTrack(poses, empty, field=field)
+            else:
+                obj = tracks[name] = grasp(
+                    self,
+                    raw,
+                    poses,
+                    field,
+                    valid,
+                    weight=10.0,
+                    reduce=keyframe_stride > 1,
+                    prior=18.0,
+                    budget=self.contact_budget if interactions == "v4" else None,
+                )
+                if adapt_lift and floor is not None and feet and self.rig.floating:
+                    scale = -self.rest_world[feet, :, 2].amin() / float(
+                        self.template["rest_joint_pos"][self.joints[0], 2] - self.template["rest_vertices"][:, 2].min()
+                    )
+                    lift = poses[..., 2] - poses[..., 2].masked_fill(~valid, torch.inf).amin(1, keepdim=True)
+                    obj.poses = poses.clone()
+                    obj.poses[..., 2] += lift * (scale - 1.0).clamp(-0.28, 0.08)
+                    # Reduce horizontal reach as the prop leaves its support.
+                    # The nearest support pose is preserved at lift-off and release.
+                    airborne = (lift / 0.25).clamp(0.0, 1.0)
+                    airborne = airborne.square() * (3.0 - 2.0 * airborne)
+                    reach = poses[..., :2] - q[..., :2]
+                    extension = ((reach.norm(dim=-1) - 0.50) / 0.20).clamp(0.0, 1.0)
+                    obj.poses[..., :2] += reach * (airborne * extension)[..., None] * (scale - 1.0).clamp(-0.2, 0.0)
+                if name in graphs:
+                    adapt(self, graphs[name], goal, obj, smoother, clips)
+        # Shift hand patches as a group toward the demonstration before enabling
+        # collisions. A shorter forearm otherwise puts the hand on the wrong face.
+        for side in ("l", "r"):
+            ids = [i for i, n in enumerate(self.link_names) if n.startswith(side + "_") and "mount" not in n]
+            if not ids or not tracks:
+                continue
+            palm = raw[:, :, ids].mean((-3, -2))
+            proximity = torch.zeros_like(palm[..., :1])
+            for obj in tracks.values():
+                if obj.fixed:
+                    continue
+                local = ((palm - obj.poses[..., :3]).unsqueeze(-2) @ quat_to_R(obj.poses[..., 3:])).squeeze(-2)
+                d = (local - local.clamp(obj.field.low, obj.field.high)).norm(dim=-1, keepdim=True)
+                proximity = torch.maximum(proximity, (1.0 - d / 0.23).clamp(0.0, 1.0))
+            height = torch.zeros_like(palm)
+            reach = torch.zeros_like(palm[..., :1])
+            for name, obj in tracks.items():
+                if not obj.fixed:
+                    change = obj.poses[..., :3] - objects[name][0][..., :3]
+                    distance = (palm - objects[name][0][..., :3]).norm(dim=-1, keepdim=True)
+                    height = torch.where(1 / (0.05 + distance) > reach, change, height)
+                    reach = torch.maximum(reach, 1 / (0.05 + distance))
+            shift = ((raw[:, :, ids] - goal.points[:, :, ids]).mean((-3, -2)) + height) * proximity
+            if smoother is not None:
+                shift = smoother.apply(shift)
+            goal.points[:, :, ids] += shift[..., None, None, :] * 0.95
+        config = {
+            "valid": valid,
+            "acceleration": acceleration,
+            "fps": fps,
+            "landmarks": support,
+            "resolve_limits": True,
+            "cuda_graphs": cuda_graphs,
+            "floor": floor,
+            "finger_pose": finger_pose,
+            "boost": boost,
+        }
+        fit = {"iterations": iterations, "damping": 0.044, "posture": 0.005, "base_weight": 1.5, "relaxation": 0.85}
+        refine = {
+            "constraints": (self.contact_budget, self.check_offsets)
+            if interactions == "v4" and any(not o.fixed for o in tracks.values())
+            else None,
+            "iterations": refinement,
+            "polish": 11,
+            "clearance": clearance,
+            "contact_stability": contact_stability,
+            "steady_grip": steady_grip,
+            "damping": 0.035,
+            "posture": 0.007,
+            "base_weight": 0.8,
+            "relaxation": 0.7,
+            "self_collision": self_collision,
+        }
+        if keyframe_stride > 1:
+            from eden.extensions.retargeting.surface.trajectory import TrajectoryGrid
+
+            grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride)
+            return grid.solve(self.solver, goal, q, tracks, graphs, pairs, config, fit, refine)
+        first = self.solver.retarget_motion(goal, q, **fit, **config)
+        result = self.solver.retarget_motion(
+            goal, first.qpos, objects=tracks, graphs=graphs, pairs=pairs, **refine, **config
+        )
+        result.failed |= first.failed
+        return result
+
+    def _paths(self):
+        # Each column contributes the bone offset rotated by its parent.
+        paths = np.zeros((len(self.parent), len(self.parent)))
+        for i in self.order[1:]:
+            paths[i] = paths[self.parent[i]]
+            paths[i, i] = 1
+        return paths
+
+    def _encode_device(self, human):
+        from eden.extensions.retargeting.surface.rig import mv
+
+        tx = self.rig.tensor
+        h = tx(human.joint_pos[:, self.joints])
+        D = tx(human.joint_rot[:, self.joints]) @ tx(human.rest_joint_rot[self.joints]).mT
+        parents = self.rig.index(np.maximum(self.parent, 0))
+        rest = tx(self.rest_p)
+        bones = mv(D.index_select(1, parents), rest - rest[parents])
+        p = (h[:, :1] if self.rig.floating else rest[0]) + self.path @ bones
+        tri = tx(human.vertices)[:, self.triangles]
+        raw = (tri * self.barycentric[..., None]).sum(-2)
+        n = torch.nn.functional.normalize(
+            torch.linalg.cross(tri[..., 1, :] - tri[..., 0, :], tri[..., 2, :] - tri[..., 0, :]), dim=-1
+        )
+        idx = self.rig.index(self.anchor)
+        rot = D.index_select(1, idx).mT
+        y = (p - h).index_select(1, idx).unsqueeze(2) + raw + tx(self.delta) @ rot
+        n = torch.nn.functional.normalize(n + tx(self.normal_delta) @ rot, dim=-1)
+        seed = h.new_zeros(len(h), self.rig.nq)
+        if self.rig.floating:
+            seed[:, :3] = p[:, 0]
+            seed[:, 3:7] = R_to_quat(D[:, 0] @ tx(self.rest_R[0]))
+        return Targets(y[None], n[None]), raw[None], seed[None]
+
+    def encode(self, human: HumanSurfaceMotion):
+        """Return (targets, raw matched source samples, root seed). Each has a clip axis of size one."""
+        for key, value in self.template.items():
+            if not np.array_equal(getattr(human, key), value):
+                raise ValueError(f"Source {key} changed. Recalibrate SurfaceMap for this template.")
+        if self.rig.device.type == "cuda":
+            return self._encode_device(human)
+        h = human.joint_pos[:, self.joints]
+        D = human.joint_rot[:, self.joints] @ human.rest_joint_rot[self.joints].swapaxes(-1, -2)
+        p = np.empty_like(h, dtype=np.float64)
+        p[:, 0] = h[:, 0] if self.rig.floating else self.rest_p[0]
+        for i in self.order[1:]:
+            parent = self.parent[i]
+            p[:, i] = p[:, parent] + D[:, parent] @ (self.rest_p[i] - self.rest_p[parent])
+        tri = human.vertices[:, self.corners].astype(np.float64)
+        raw = np.einsum("tlknc,lkn->tlkc", tri, self.bary)
+        n = np.cross(tri[..., 1, :] - tri[..., 0, :], tri[..., 2, :] - tri[..., 0, :])
+        n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-12)
+        rot = D[:, self.anchor].swapaxes(-1, -2)
+        y = p[:, self.anchor, None] + raw - h[:, self.anchor, None] + self.delta @ rot
+        n += self.normal_delta @ rot
+        n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-12)
+        seed = np.zeros((len(h), self.rig.nq))
+        if self.rig.floating:
+            seed[:, :3] = p[:, 0]
+            seed[:, 3:7] = R_to_quat(D[:, 0] @ self.rest_R[0])
+        tx = self.rig.tensor
+        return Targets(tx(y[None]), tx(n[None])), tx(raw[None]), tx(seed[None])
+
+    def encode_batch(self, clips):
+        """Pack human clips with a shared template and fps. Repeat the last sample for finite padding."""
+        if not clips or any(not c.num_frames or c.fps != clips[0].fps for c in clips):
+            raise ValueError("Supply nonempty clips with a common fps.")
+        lengths = [c.num_frames for c in clips]
+        width = max(lengths)
+        items = [self.encode(c) for c in clips]
+
+        def pack(tensors):
+            return torch.cat(
+                [
+                    x
+                    if x.shape[1] == width
+                    else torch.cat((x, x[:, -1:].expand(-1, width - x.shape[1], *x.shape[2:])), 1)
+                    for x in tensors
+                ],
+                0,
+            )
+
+        goal = Targets(pack(t.points for t, _, _ in items), pack(t.normals for t, _, _ in items))
+        valid = torch.arange(width, device=self.rig.device)[None, :] < self.rig.index(lengths)[:, None]
+        return goal, pack(r for _, r, _ in items), pack(q for _, _, q in items), valid
+
+
+def box_track(raw, poses, half_extents, *, fixed=True, threshold=0.008, weight=0.5):
+    """Infer nearest-face anchors from a demonstrated box and matched *source* positions.
+
+    Keep the same material sample through time. A rolling or sliding contact follows the
+    demonstrated local witness. For hand-labelled sticks, supply constant Anchors instead.
+    """
+    if threshold <= 0 or weight < 0 or (half_extents <= 0).any():
+        raise ValueError("Provide positive box dimensions and threshold, and nonnegative weight.")
+    local = (raw.flatten(2, 3) - poses[:, :, None, :3]) @ quat_to_R(poses[..., 3:])
+    delta = local.abs() - half_extents
+    outside = delta.clamp_min(0).norm(dim=-1)
+    inside, axis = delta.max(dim=-1, keepdim=True)
+    signed = outside + inside.squeeze(-1).clamp_max(0)
+    nearest = local.clamp(-half_extents, half_extents)
+    face = nearest.gather(-1, axis)
+    face = torch.where(face < 0, -1.0, 1.0).to(local) * half_extents[axis]
+    nearest = torch.where(inside < 0, nearest.scatter(-1, axis, face), nearest)
+    w = weight * (1 - signed.abs() / threshold).clamp_min(0).square()
+    keep = torch.nonzero((w > 0).any(dim=(0, 1))).flatten()
+    return ObjectTrack(
+        poses, Anchors(keep, nearest.index_select(2, keep), w.index_select(2, keep)), fixed, half_extents=half_extents
+    )
+
+
+def mesh_track(raw, poses, field, *, fixed=True, threshold=0.008, weight=0.5):
+    """Object-local anchors from the source surfaces and an ObjectField of the demonstrated mesh."""
+    if threshold <= 0 or weight < 0:
+        raise ValueError("Use a positive contact threshold and nonnegative weight.")
+    local = (raw.flatten(2, 3) - poses[:, :, None, :3]) @ quat_to_R(poses[..., 3:])
+    d, normal = field.query(local)
+    w = weight * (1 - d.abs() / threshold).clamp_min(0).square()
+    nearest = local - torch.where(d.isfinite(), d, 0.0)[..., None] * normal
+    keep = torch.nonzero((w > 0).any(dim=(0, 1))).flatten()
+    return ObjectTrack(poses, Anchors(keep, nearest.index_select(2, keep), w.index_select(2, keep)), fixed, field=field)
+
+
+def wuji_hand_preset(side: str, entity_name="robot"):
+    """A wrist-rooted Wuji hand for a registered SMPL-X or equivalently named hand surface."""
+    from eden.extensions.retargeting.otretarget.presets import G1_WUJI
+
+    if side not in ("left", "right"):
+        raise ValueError(f"Expected side 'left' or 'right', got {side!r}.")
+    prefix = side[0] + "_"
+    groups = tuple((h, r) for h, r in G1_WUJI.correspondences if all(n.startswith(prefix) for n in r))
+    root = side + "_wrist"
+    style = {prefix + "wrist": root}
+    style.update({l: j for l, j in G1_WUJI.style_links.items() if l.startswith(prefix)})
+    return RigPreset((entity_name,), {}, groups, style, root, joint_limits=G1_WUJI.joint_limits)

@@ -832,3 +832,131 @@ def _run_flashdex_kinematic(extra_args: list[str]) -> None:
     motion = run_kinematic_retargeting(options)
     if motion is not None:
         en.logger.info(f"Done: {motion}")
+
+
+def _run_surface(extra_args: list[str]) -> None:
+    """Retarget one OMOMO directory or GRAB file with the offline batched solver."""
+    p = argparse.ArgumentParser(
+        prog="eden retarget surface", description="Fit robot and object trajectories to a human surface clip."
+    )
+    p.add_argument("--source", choices=("omomo", "grab"), required=True)
+    p.add_argument(
+        "--src", type=Path, required=True, help="Canonical OMOMO sequence directory or raw GRAB capture .npz"
+    )
+    p.add_argument(
+        "--objects", type=Path, required=True, help="OMOMO objects directory or GRAB release root containing tools/"
+    )
+    p.add_argument("--body-model-path", type=Path, required=True, help="Directory containing SMPLX_<GENDER>.npz")
+    p.add_argument("--rig", choices=_OTR_RIGS, default="g1_wuji")
+    p.add_argument("--out", type=Path, required=True, help="Destination .npz file")
+    p.add_argument("--start", type=int, default=0, help="First 30 Hz frame")
+    p.add_argument("--stop", type=int, help="Exclusive end at 30 Hz")
+    p.add_argument(
+        "--interactions",
+        choices=("v2", "graph", "v4"),
+        default="v2",
+        help="Enable semantic head and chest interactions with graph, or add constrained refinement with v4",
+    )
+    p.add_argument("--cpu", action="store_true", help="Use CPU even if CUDA is available")
+    p.add_argument(
+        "--acceleration",
+        type=float,
+        default=64.0,
+        help="Temporal regularization at 30 Hz, 0 disables acceleration smoothing",
+    )
+    p.add_argument("--clearance", type=float, default=0.002, help="Object separation margin in metres")
+    p.add_argument(
+        "--field-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reuse object fields under the Eden cache directory",
+    )
+    p.add_argument(
+        "--cuda-graphs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Replay repeated solver steps on CUDA (default for v4)",
+    )
+    p.add_argument(
+        "--keyframe-stride",
+        type=int,
+        help="Surface v4 knot spacing in frames (default 4 at 30 Hz with smoothing, 1 for full rate)",
+    )
+    p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
+    p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
+    args = p.parse_args(extra_args)
+    if args.keyframe_stride is not None:
+        if args.keyframe_stride < 1:
+            p.error("--keyframe-stride must be at least 1")
+        if args.keyframe_stride > 1 and args.interactions != "v4":
+            p.error("--keyframe-stride above 1 requires --interactions v4")
+    if args.start < 0 or (args.stop is not None and args.stop <= args.start):
+        p.error("Provide a nonempty interval with a nonnegative start")
+    if args.out.suffix != ".npz":
+        p.error("--out must name a .npz file")
+    if args.source == "grab" and not args.src.is_file():
+        p.error("Expected a raw GRAB .npz file")
+    if args.source == "omomo" and not args.src.is_dir():
+        p.error("Expected a canonical OMOMO sequence directory")
+
+    import torch
+
+    from eden.extensions.retargeting.otretarget import PRESETS, RetargetResult
+    from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+    from eden.extensions.retargeting.otretarget.sources import load_grab_sequence, load_omomo_sequence
+    from eden.extensions.retargeting.surface import ObjectField, SurfaceMap
+    from eden.utils.misc import get_cache_dir
+
+    preset = PRESETS[args.rig]
+    env = _build_single_env(_otr_rig_options(args.rig), cpu=True, precision="64")
+    src, assets, model = map(str, (args.src, args.objects, args.body_model_path))
+    if args.source == "grab":
+        stop = None if args.stop is None else 4 * args.stop
+        human, objects = load_grab_sequence(src, assets, model, start=4 * args.start, stop=stop)
+    else:
+        human, prop = load_omomo_sequence(src, assets, model)
+        human = human.slice(args.start, args.stop)
+        prop.poses = prop.poses[args.start : args.stop]
+        objects = [prop]
+    device = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
+    kin = RigKinematics(env, list(preset.entities))
+    mapping = SurfaceMap(kin, preset, human, samples=24, device=device)
+    tracks = {}
+    for prop in objects:
+        field = ObjectField.from_mesh(
+            prop.mesh,
+            mapping.rig,
+            resolution=40 if prop.name == "table" else 80,
+            cache_dir=get_cache_dir("surface", "fields") if args.field_cache else None,
+        )
+        tracks[prop.name] = (mapping.rig.tensor(prop.poses[None]), field, prop.fixed)
+    fitted = mapping.retarget(
+        [human],
+        tracks,
+        acceleration=args.acceleration,
+        clearance=args.clearance,
+        contact_stability=args.contact_stability,
+        steady_grip=args.steady_grip,
+        interactions=args.interactions,
+        cuda_graphs=args.cuda_graphs,
+        keyframe_stride=args.keyframe_stride,
+    )
+    if fitted.failed.any():
+        raise RuntimeError(f"Surface solve failed on {int(fitted.failed.sum())} frames.")
+    q = fitted.qpos[0].cpu().numpy()
+    result = RetargetResult(
+        qpos=q,
+        entity_qpos=dict(zip(kin.entity_names, kin.entity_qpos(q))),
+        object_poses={k: v[0].cpu().numpy() for k, v in fitted.object_poses.items()},
+        fps=human.fps,
+        info={
+            "position_rmse_m": fitted.position_rmse_m[0].cpu().numpy(),
+            "normal_error_deg": fitted.normal_error_deg[0].cpu().numpy(),
+            "pair_overflow": fitted.pair_overflow[0].cpu().numpy(),
+        },
+    )
+    if fitted.checked_depth_m is not None:
+        result.info["checked_depth_m"] = fitted.checked_depth_m[0].cpu().numpy()
+        result.stats["repaired"] = float(fitted.repaired[0])
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    result.save(str(args.out))

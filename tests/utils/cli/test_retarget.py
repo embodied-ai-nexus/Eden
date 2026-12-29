@@ -16,6 +16,7 @@ from eden.utils.cli.retarget import (
     _run_omniretarget,
     _run_otretarget,
     _run_soma,
+    _run_surface,
     _with_io_retries,
 )
 from tests.support.soma_retargeter import NOT_INSTALLED, install_soma_stand_in
@@ -29,8 +30,8 @@ _HANDLERS = pytest.mark.parametrize(
 
 @pytest.mark.parametrize(
     "handler",
-    [_run_omniretarget, _run_soma, _run_dex, _run_flashdex_import, _run_flashdex_kinematic],
-    ids=["omniretarget", "soma", "dex", "flashdex-import", "flashdex-kinematic"],
+    [_run_omniretarget, _run_soma, _run_dex, _run_flashdex_import, _run_flashdex_kinematic, _run_surface],
+    ids=["omniretarget", "soma", "dex", "flashdex-import", "flashdex-kinematic", "surface"],
 )
 def test_help_reaches_argparse_without_the_backend_installed(handler):
     """An ImportError here would mean the backend import ran before argument parsing."""

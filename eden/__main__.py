@@ -51,6 +51,7 @@ from eden.utils.cli.retarget import (
     _run_omniretarget,
     _run_otretarget,
     _run_soma,
+    _run_surface,
 )
 from eden.utils.cli.skills import _configure_skills_list, _configure_skills_show, _run_skills_list, _run_skills_show
 from eden.utils.cli.tasks import (
@@ -273,6 +274,12 @@ COMMANDS: tuple[Command, ...] = (
                 "omniretarget",
                 "Robot-only OMOMO → G1 retargeting via OmniRetarget (pass --help after 'omniretarget' for options)",
                 handler=_run_omniretarget,
+                forwards_extra=True,
+            ),
+            Command(
+                "surface",
+                "Batched surface retargeting for OMOMO and GRAB with optional Wuji hands",
+                handler=_run_surface,
                 forwards_extra=True,
             ),
             Command(
