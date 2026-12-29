@@ -1247,6 +1247,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/nedo/robot_cape",
+    "path": "examples/recipes/nedo/robot_cape.py",
+    "tier": "recipe",
+    "purpose": "Drape a NeDO cape on a moving humanoid controlled by the Genesis rigid solver.",
+    "capabilities": [
+      "solver.nedo",
+      "robot.oli_wuji"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/nedo/robot_cape.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/nedo/standalone",
     "path": "examples/recipes/nedo/standalone.py",
     "tier": "recipe",
