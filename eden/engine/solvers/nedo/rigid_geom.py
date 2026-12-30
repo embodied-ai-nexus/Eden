@@ -9,7 +9,6 @@ import quadrants as qd
 from genesis.utils.geom import (
     qd_inv_quat,
     qd_quat_mul,
-    qd_quat_to_R,
     qd_quat_to_rotvec,
     qd_rotvec_to_quat,
     qd_transform_by_quat_fast,
@@ -93,12 +92,6 @@ def func_quat_normalize(q):
 
 
 @qd.func
-def func_quat_to_matrix(q):
-    """3x3 rotation matrix of wxyz quaternion ``q``."""
-    return qd.cast(qd_quat_to_R(q, qd.f32(0.0)), qd.f32)
-
-
-@qd.func
 def func_rotvec_to_quat(rotvec):
     """Unit wxyz quaternion for rotation vector ``rotvec``."""
     return qd.cast(qd_rotvec_to_quat(rotvec), qd.f32)
@@ -142,11 +135,23 @@ def func_joint_frame(pose, local):
     nearly coincident anchors before multiplying by the penalty amplifies that error.
     """
     q = func_tf_quat(pose)
-    axis = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
-    v = func_tf_pos(local)
-    two = qd.f32(2.0)
-    offset = v * (two * q[0] * q[0] - qd.f32(1.0)) + axis * (two * func_dot(axis, v)) + func_cross(axis, v) * q[0] * two
+    offset = func_joint_rotate(q, func_tf_pos(local))
     return func_tf_pose(func_tf_pos(pose) + offset, func_quat_mul(q, func_tf_quat(local)))
+
+
+@qd.func
+def func_joint_rotate(q, v):
+    """Use the same unit-quaternion rotation for joint anchors and the angular Jacobian."""
+    axis = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
+    two = qd.f32(2.0)
+    return v * (two * q[0] * q[0] - qd.f32(1.0)) + axis * (two * func_dot(axis, v)) + func_cross(axis, v) * q[0] * two
+
+
+@qd.func
+def func_quat_to_matrix(q):
+    """Warp forms the joint basis by rotating the three unit axes without renormalizing q."""
+    basis = qd.Matrix.identity(qd.f32, 3)
+    return qd.Matrix.cols([func_joint_rotate(q, basis[:, i]) for i in qd.static(range(3))])
 
 
 @qd.func
