@@ -59,8 +59,9 @@ object's footprint over the container's).
 - **Control.** `decimation=5`: **50 Hz**, a `DifferentialIKController` on `attachment` (`ee_controller`) and a
   binary gripper on the two driver joints (`gripper_controller`). The episode is 30 s.
 - **Cameras.** `external_camera` and `wrist_camera`, with intrinsics written for a 1280 × 720 image, rendered by Lux
-  together with the scene's Gaussian splat (`PCDOptions.hides=["plane"]`, `composite="background"`, soft shadows) and
-  physically based Splat-to-IBL lighting (`LuxRendererOptions(look="demo", env_map="splats", denoise=True)`).
+  together with the scene's Gaussian splat (`SplatOptions(hides=["plane"], composite="background", ...)` in
+  `scene_options`) and physically based Splat-to-IBL lighting
+  (`LuxRendererOptions(look="demo", env_map="splats", denoise=True)`).
 - **Splats and objects.** Each scene's splat (`<scene>/assets/.../splat.ply`) and its objects
   (`eden.options.objects.polaris`) download on first use from the `eden_polaris` dataset into `polaris/` under the
   asset directory.

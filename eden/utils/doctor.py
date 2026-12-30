@@ -448,6 +448,7 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
 
     config = TASK_REGISTRY.build(task)
     entities = config.scene_options.named_entities()
+    splats = config.scene_options.named_splats()
     inspected: list[dict[str, Any]] = []
     missing_entries: list[dict[str, Any]] = []
 
@@ -461,6 +462,18 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
             local_dir=opts.resolve_local_dir(),
         )
         entry = {"entity": entity_name, **info}
+        inspected.append(entry)
+        if info["status"] != "ok":
+            missing_entries.append(entry)
+
+    for splat_name, splat in sorted(splats.items()):
+        info = inspect_asset_cache(
+            splat.path,
+            registry=splat.registry,
+            dataset=splat.dataset,
+            local_dir=splat.resolve_local_dir(),
+        )
+        entry = {"entity": splat_name, **info}
         inspected.append(entry)
         if info["status"] != "ok":
             missing_entries.append(entry)

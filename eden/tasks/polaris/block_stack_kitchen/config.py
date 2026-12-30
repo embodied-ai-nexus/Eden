@@ -5,14 +5,12 @@ from __future__ import annotations
 from pydantic import Field
 
 from eden.options.managers.metrics import MetricManagerOptions
-from eden.options.splat import SplatOptions
 from eden.tasks.polaris.base_config import (
     DroidBaseConfig,
     DroidBatchBaseConfig,
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisGreenCube,
@@ -29,12 +27,12 @@ from eden.tasks.polaris.rubric import put_in, rubric, within
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisBlockStackKitchenConfig(DroidBaseConfig):
-    splat_options: SplatOptions = make_polaris_splat(
-        path="block_stack_kitchen/assets/g60_kitchen_table_zed/splat.ply",
-        pos=(-0.225, -0.24, 0.0),
-        quat=(0.0, 0.0, 0.0, 1.0),
-    )
     scene_options: DroidSceneOptions = DroidSceneOptions(
+        background=make_polaris_splat(
+            path="block_stack_kitchen/assets/g60_kitchen_table_zed/splat.ply",
+            pos=(-0.225, -0.24, 0.0),
+            quat=(0.0, 0.0, 0.0, 1.0),
+        ),
         green_cube=PolarisGreenCube(
             default_root_pos=(
                 0.3208774626255044,
@@ -110,7 +108,6 @@ class PolarisBlockStackKitchenBatchedConfig(DroidBatchBaseConfig):
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisBlockStackKitchenConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisBlockStackKitchenConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisBlockStackKitchenConfig, "language_instructions")
     )

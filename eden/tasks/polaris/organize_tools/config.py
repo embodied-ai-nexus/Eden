@@ -5,14 +5,12 @@ from __future__ import annotations
 from pydantic import Field
 
 from eden.options.managers.metrics import MetricManagerOptions
-from eden.options.splat import SplatOptions
 from eden.tasks.polaris.base_config import (
     DroidBaseConfig,
     DroidBatchBaseConfig,
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisContainer00,
@@ -26,12 +24,12 @@ from eden.tasks.polaris.rubric import put_in, rubric
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisOrganizeToolsConfig(DroidBaseConfig):
-    splat_options: SplatOptions = make_polaris_splat(
-        path="organize_tools/assets/princeton_env_2/splat.ply",
-        pos=(0.0, 0.0, 0.01),
-        quat=(1.0, 0.0, 0.0, 0.0),
-    )
     scene_options: DroidSceneOptions = DroidSceneOptions(
+        background=make_polaris_splat(
+            path="organize_tools/assets/princeton_env_2/splat.ply",
+            pos=(0.0, 0.0, 0.01),
+            quat=(1.0, 0.0, 0.0, 0.0),
+        ),
         container_00=PolarisContainer00(
             default_root_pos=(
                 0.869080252583182,
@@ -76,7 +74,6 @@ class PolarisOrganizeToolsBatchedConfig(DroidBatchBaseConfig):
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisOrganizeToolsConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisOrganizeToolsConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisOrganizeToolsConfig, "language_instructions")
     )

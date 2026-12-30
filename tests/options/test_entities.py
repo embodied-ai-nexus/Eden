@@ -281,12 +281,13 @@ def test_a_config_round_trips_after_remove_entity(tmp_path):
     assert loaded.scene_options.dict() == config.scene_options.dict()
 
 
-def test_a_splat_options_saved_before_857_gets_a_migration_message():
-    """``splat_options`` moved to the config root; in a scene it would otherwise be blamed as a bad entity."""
+def test_scene_options_accepts_splat_options():
+    """``SplatOptions`` is a first-class scene entry alongside entities."""
     from eden.options.splat import SplatOptions
 
-    with pytest.raises(ValueError, match="not a scene field"):
-        SceneOptions(splat_options=SplatOptions())
+    scene = SceneOptions(plane=PlaneOptions(), background=SplatOptions(path="room.ply", hides=["plane"]))
+    assert set(scene.named_entities()) == {"plane"}
+    assert set(scene.named_splats()) == {"background"}
 
 
 def test_a_collision_friction_gets_a_migration_message():

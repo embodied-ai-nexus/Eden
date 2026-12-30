@@ -18,7 +18,7 @@ from eden.options.materials import RigidMaterialOptions
 from eden.options.renderer import LuxRendererOptions
 from eden.options.robots import ManipulatorOptions
 from eden.options.robots.composite.droid import _droid_gripper
-from eden.options.splat import PCDOptions, SplatOptions
+from eden.options.splat import SplatOptions
 from eden.utils.configs import EdenConfig, EdenRLConfig
 
 
@@ -33,27 +33,24 @@ def make_polaris_splat(
     shadow_samples: int = 4,
     composite: str = "background",
 ) -> SplatOptions:
-    """Construct a Polaris-style ``SplatOptions`` with the eden_polaris PCD dataset.
+    """Construct a Polaris-style :class:`SplatOptions` for ``DroidSceneOptions`` using the ``eden_polaris`` dataset.
 
-    Per-task knobs (``path`` / ``scale`` / ``pos`` / ``quat``) are forwarded to the inner
-    :class:`PCDOptions`, with ``hides=["plane"]`` and ``composite="background"`` so the splat
-    stands in visually for the collision table plane while keeping tabletop meshes cleanly in front
-    even when the scanned splat table drifts slightly above ``z = 0``.
+    Sets ``hides=["plane"]`` and ``composite="background"`` so the splat stands in visually for the
+    collision table plane while keeping tabletop meshes cleanly in front even when the scanned splat
+    table drifts slightly above ``z = 0``.
     """
     return SplatOptions(
-        background=PCDOptions(
-            path=path,
-            dataset="eden_polaris",
-            assets_subdir="polaris",
-            scale=scale,
-            pos=pos,
-            quat=quat,
-            hides=["plane"],
-            shadow_strength=shadow_strength,
-            shadow_radius=shadow_radius,
-            shadow_samples=shadow_samples,
-            composite=composite,
-        ),
+        path=path,
+        dataset="eden_polaris",
+        assets_subdir="polaris",
+        scale=scale,
+        pos=pos,
+        quat=quat,
+        hides=["plane"],
+        shadow_strength=shadow_strength,
+        shadow_radius=shadow_radius,
+        shadow_samples=shadow_samples,
+        composite=composite,
     )
 
 
@@ -107,7 +104,7 @@ class DroidSceneOptions(SceneOptions):
     robot: PolarisDroid = Field(default_factory=PolarisDroid)
 
 
-# EdenConfig (non-RL) routes `env_class_for_config` to EnvBase, which renders `splat_options`
+# EdenConfig (non-RL) routes `env_class_for_config` to EnvBase, which renders scene splats
 # natively through Lux: these are single-env teleop/inference scenes with no RL managers.
 class DroidBaseConfig(EdenConfig):
     env_options: EnvOptions = EnvOptions(
@@ -205,23 +202,14 @@ def droid_field(cls: type, field: str):
     return copy.deepcopy(cls.model_fields[field].default)
 
 
-def polaris_splat(base_cls: type) -> SplatOptions:
-    """Copy a single-env Polaris task's :class:`SplatOptions` for its batched RL counterpart.
-
-    Reuses the single-env task's ``SplatOptions`` verbatim (PCDs, pose, scale, hides, composite,
-    shadows, and splat settings already resolved), so a batched task never re-specifies them.
-    """
-    return copy.deepcopy(base_cls.model_fields["splat_options"].default)
-
-
 class DroidBatchBaseConfig(EdenRLConfig):
     """Batched RL-surfaced counterpart of :class:`DroidBaseConfig`, rendered natively by Lux.
 
     ``EdenRLConfig`` (-> ``RLEnvBase``) carries the full RL surface; it reuses ``DroidBaseConfig``'s
     robot, cameras, and action space with Lux's default batched renderer and native Gaussian-splat
-    support. Subclasses set ``scene_options`` and ``splat_options`` (and ``language_instructions``),
-    typically copied from the matching single-env task via :func:`droid_field` /
-    :func:`polaris_splat`.
+    support. Subclasses set ``scene_options`` (including the background splat) and
+    ``language_instructions``, typically copied from the matching single-env task via
+    :func:`droid_field`.
 
     The reward/termination/etc. managers are intentionally empty for now: the batched setup is
     RL-*training* scaffolding, and the reward/termination terms are coming. Until then these tasks

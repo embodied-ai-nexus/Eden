@@ -107,10 +107,10 @@ specific leaf first, because the configs form an inheritance chain:
 | `EdenRLConfig` | `RLEnvBase` |
 | `EdenConfig` | `EnvBase` |
 
-A config of none of these types raises `TypeError`. Gaussian-splat scenes are configured via `splat_options` directly
-on any of these three configs and rendered natively by Lux, so no separate splat environment class is needed. `eden
-inference`, the training wrappers and the smoke harness (`eden.utils.smoke.build_and_step`) all dispatch
-through it, and new code should too.
+A config of none of these types raises `TypeError`. Gaussian-splat scenes are configured by placing `SplatOptions`
+entries directly inside `scene_options` on any of these three configs and rendered natively by Lux, so no separate
+splat environment class is needed. `eden inference`, the training wrappers and the smoke harness
+(`eden.utils.smoke.build_and_step`) all dispatch through it, and new code should too.
 
 Before it constructs anything, `from_config()` also calls `cfg.check_bindings()`, which names any field a
 TaskMod should have filled ([TaskMods](task-mods.md#check_bindings-name-what-is-still-unset)).

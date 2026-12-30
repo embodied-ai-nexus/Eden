@@ -21,7 +21,6 @@ from eden.options import (
     SceneOptions,
     SplatOptions,
 )
-from eden.options.splat import PCDOptions
 from eden.utils.configs import EdenConfig, EdenRLConfig
 
 RES = (64, 48)
@@ -119,9 +118,11 @@ def test_unified_lux_splat_renders_and_hides_plane(tmp_path, config_cls, env_cls
     )
     cfg = config_cls(
         env_options=EnvOptions(num_envs=2),
-        scene_options=SceneOptions(plane=PlaneOptions()),
+        scene_options=SceneOptions(
+            plane=PlaneOptions(),
+            bg=SplatOptions(path=str(splat_file), hides=["plane"], shadow_strength=0.0),
+        ),
         cameras_options=CamerasOptions(main=CameraOptions(**LOOK)),
-        splat_options=SplatOptions(bg=PCDOptions(path=str(splat_file), hides=["plane"], shadow_strength=0.0)),
     )
     env = env_cls.from_config(cfg, show_viewer=False)
     try:
@@ -147,11 +148,9 @@ def test_entity_attached_splat_follows_per_env_pose(tmp_path):
         scene_options=SceneOptions(
             plane=PlaneOptions(),
             cube=BoxOptions(size=(0.05, 0.05, 0.05), default_root_pos=(0.0, 0.0, 0.25)),
+            prop=SplatOptions(path=str(ply), attach_entity="cube", hides=["cube"], shadow_strength=0.0),
         ),
         cameras_options=CamerasOptions(main=CameraOptions(**LOOK)),
-        splat_options=SplatOptions(
-            prop=PCDOptions(path=str(ply), attach_entity="cube", hides=["cube"], shadow_strength=0.0)
-        ),
     )
     env = EnvBase.from_config(cfg, show_viewer=False)
     try:
@@ -173,11 +172,13 @@ def test_entity_attached_splat_follows_per_env_pose(tmp_path):
 def test_missing_splat_attach_or_hide_entity_fails_fast_at_build(tmp_path):
     """Bad ``attach_entity`` or ``hides`` names raise ``KeyError`` during ``build()``."""
     ply = _write_ply(tmp_path / "bg.ply", np.zeros((1, 3), dtype=np.float32), (1.0, 0.0, 0.0))
-    for pcd_kwargs, missing in (({"attach_entity": "ghost"}, "ghost"), ({"hides": ["ghost"]}, "ghost")):
+    for splat_kwargs, missing in (({"attach_entity": "ghost"}, "ghost"), ({"hides": ["ghost"]}, "ghost")):
         cfg = EdenConfig(
             env_options=EnvOptions(num_envs=1),
-            scene_options=SceneOptions(plane=PlaneOptions()),
-            splat_options=SplatOptions(bg=PCDOptions(path=str(ply), **pcd_kwargs)),
+            scene_options=SceneOptions(
+                plane=PlaneOptions(),
+                bg=SplatOptions(path=str(ply), **splat_kwargs),
+            ),
         )
         env = EnvBase.from_config(cfg, show_viewer=False)
         try:
@@ -197,10 +198,10 @@ def test_splat_to_ibl_bakes_lighting_and_rejects_splatless_scene(tmp_path):
         scene_options=SceneOptions(
             plane=PlaneOptions(),
             cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.0, 0.0, 0.15)),
+            bg=SplatOptions(path=str(ply), hides=["plane"], composite="background"),
         ),
         cameras_options=CamerasOptions(main=CameraOptions(**LOOK)),
         renderer_options=LuxRendererOptions(look="demo", env_map="splats", splat_ibl_origin=(0.0, 0.0, 0.25)),
-        splat_options=SplatOptions(bg=PCDOptions(path=str(ply), hides=["plane"], composite="background")),
     )
     env = EnvBase.from_config(cfg, show_viewer=False)
     try:
@@ -221,7 +222,7 @@ def test_splat_to_ibl_bakes_lighting_and_rejects_splatless_scene(tmp_path):
     )
     env2 = EnvBase.from_config(cfg_no_splats, show_viewer=False)
     try:
-        with pytest.raises(ValueError, match="requires non-empty `splat_options`"):
+        with pytest.raises(ValueError, match="requires at least one `SplatOptions` entry in `scene_options`"):
             env2.build()
     finally:
         env2.destroy()

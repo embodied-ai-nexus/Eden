@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from eden.entities.camera import Camera
     from eden.envs.base import EnvBase
     from eden.options.renderer import LuxRendererOptions
-    from eden.options.splat import SplatOptions
 
 IMAGE_KINDS = ("rgb", "depth", "segmentation", "normal")
 # Exposure EV matching f/4, 1/24 s, ISO 100 (calibration constant 1.2) for the studio "demo" look.
@@ -49,7 +48,6 @@ def lux_outputs(
     *,
     markers: bool = False,
     accumulate: bool | None = None,
-    splat_options: SplatOptions | None = None,
     has_splats: bool = False,
     splat_ibl_maps=None,
 ) -> lux.Outputs:
@@ -91,8 +89,8 @@ def lux_outputs(
         if use_splat_ibl:
             if splat_ibl_maps is None:
                 raise ValueError(
-                    "LuxRendererOptions(env_map='splats') requires non-empty `splat_options` on the config so Lux "
-                    "can bake an environment map from the Gaussian splats."
+                    "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in "
+                    "`scene_options` so Lux can bake an environment map from the Gaussian splats."
                 )
             maps = splat_ibl_maps
             estimated = lux.Lighting.from_env_map(
@@ -128,10 +126,8 @@ def lux_outputs(
             )
             env_map = options.env_map if options.env_map is not None else shaders.sky()
             maps = shaders.EnvironmentMaps([env_map], size=(1024, 512), background=True)
-        ray_traced_splats = (
-            "renderer" if (has_splats and splat_options is not None and splat_options.ray_traced) else None
-        )
-        splat_shadows = bool(splat_options.splat_shadows) if splat_options is not None else True
+        ray_traced_splats = "renderer" if (has_splats and options.splat_ray_traced) else None
+        splat_shadows = bool(options.splat_shadows)
         if options.look == "demo":
             if use_splat_ibl:
                 kw["shader"] = shaders.Pbr(
@@ -237,38 +233,38 @@ class LuxWrapper:
         return group, index
 
     def _build_splats(self) -> None:
-        """Load Gaussian-splat assets declared on ``env.splat_options`` into ``lux.splats.Splat`` slots."""
-        splat_options = self._env.splat_options
+        """Load Gaussian-splat assets declared in ``env.scene_options`` into ``lux.splats.Splat`` slots."""
+        named_splats = self._env.scene_options.named_splats()
         self.splats = []
         self.splat_assets = {}
         self._splat_ibl_cache = {}
-        if splat_options is None or not splat_options.pcds:
+        if not named_splats:
             return
 
         from lux.splats import Splat, SplatAsset
 
-        for name, pcd in splat_options.pcds.items():
-            asset = SplatAsset.from_file(pcd.path)
+        for name, splat in named_splats.items():
+            asset = SplatAsset.from_file(splat.fetch_asset())
             self.splat_assets[name] = asset
             entity = None
             link = None
-            if pcd.attach_entity is not None:
+            if splat.attach_entity is not None:
                 ent = resolve_named_entity(
                     self._env.entities,
-                    pcd.attach_entity,
-                    hint=f"Splat PCD '{name}' attaches to it via `attach_entity`.",
+                    splat.attach_entity,
+                    hint=f"Splat '{name}' attaches to it via `attach_entity`.",
                 )
                 entity = ent.entity
-                if pcd.attach_link is not None:
+                if splat.attach_link is not None:
                     # Validate the link name eagerly at build time rather than letting Lux raise later.
-                    ent.get_link(pcd.attach_link)
-                    link = pcd.attach_link
+                    ent.get_link(splat.attach_link)
+                    link = splat.attach_link
             hidden = []
-            for hidden_name in pcd.hides:
+            for hidden_name in splat.hides:
                 hidden_ent = resolve_named_entity(
                     self._env.entities,
                     hidden_name,
-                    hint=f"Splat PCD '{name}' hides it via `hides`.",
+                    hint=f"Splat '{name}' hides it via `hides`.",
                 )
                 hidden.append(hidden_ent.entity)
             self.splats.append(
@@ -276,17 +272,17 @@ class LuxWrapper:
                     asset,
                     entity=entity,
                     link=link,
-                    pos=tuple(float(v) for v in pcd.pos),
-                    quat=tuple(float(v) for v in pcd.quat),
-                    scale=float(pcd.scale),
+                    pos=tuple(float(v) for v in splat.pos),
+                    quat=tuple(float(v) for v in splat.quat),
+                    scale=float(splat.scale),
                     hides=tuple(hidden),
-                    shadow_strength=float(pcd.shadow_strength),
-                    tint=tuple(float(v) for v in pcd.tint),
-                    multiplier=float(pcd.multiplier),
-                    shadow_radius=float(pcd.shadow_radius),
-                    shadow_samples=int(pcd.shadow_samples),
-                    shadow_smooth=int(pcd.shadow_smooth),
-                    composite=pcd.composite,
+                    shadow_strength=float(splat.shadow_strength),
+                    tint=tuple(float(v) for v in splat.tint),
+                    multiplier=float(splat.multiplier),
+                    shadow_radius=float(splat.shadow_radius),
+                    shadow_samples=int(splat.shadow_samples),
+                    shadow_smooth=int(splat.shadow_smooth),
+                    composite=splat.composite,
                 )
             )
 
@@ -296,8 +292,8 @@ class LuxWrapper:
             return None
         if not self.splats:
             raise ValueError(
-                "LuxRendererOptions(env_map='splats') requires non-empty `splat_options` on the config so Lux can "
-                "bake an environment map from the Gaussian splats."
+                "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in `scene_options` "
+                "so Lux can bake an environment map from the Gaussian splats."
             )
         origin = tuple(float(v) for v in options.splat_ibl_origin)
         maps = self._splat_ibl_cache.get(origin)
@@ -322,8 +318,8 @@ class LuxWrapper:
             self.options.env_map == "splats" or any(g.options.env_map == "splats" for g in self._groups.values())
         ):
             raise ValueError(
-                "LuxRendererOptions(env_map='splats') requires non-empty `splat_options` on the config so Lux can "
-                "bake an environment map from the Gaussian splats."
+                "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in `scene_options` "
+                "so Lux can bake an environment map from the Gaussian splats."
             )
         for camera in self.cameras:
             camera._build_lux_camera()
@@ -343,7 +339,6 @@ class LuxWrapper:
         scene = self._env.scene
         res = tuple(viewer_options.res) if viewer_options.res is not None else (1280, 720)
         viewer_accumulate = True if self.options.look in ("demo", "pathtracer") else None
-        splat_options = self._env.splat_options
         has_splats = bool(self.splats)
         looks = {
             self.options.look: lux_outputs(
@@ -352,7 +347,6 @@ class LuxWrapper:
                 frozenset(IMAGE_KINDS),
                 markers=True,
                 accumulate=viewer_accumulate,
-                splat_options=splat_options,
                 has_splats=has_splats,
                 splat_ibl_maps=self._splat_ibl(self.options),
             ),
@@ -365,7 +359,7 @@ class LuxWrapper:
         )
         tuning = lux.Tuning(
             rt_cores=self.options.rt_cores,
-            splat_cache=splat_options.splat_cache if splat_options is not None else True,
+            splat_cache=self.options.splat_cache,
         )
         raw_rate = getattr(viewer_options, "refresh_rate", None)
         refresh_rate = min(float(raw_rate), 60.0) if raw_rate is not None and float(raw_rate) > 0.0 else 60.0
@@ -459,13 +453,11 @@ class LuxWrapper:
         from genesis.engine.state_change import StateChange
 
         scene = self._env.scene
-        splat_options = self._env.splat_options
         outputs = lux_outputs(
             group.options,
             scene,
             kinds,
             markers=group.markers,
-            splat_options=splat_options,
             has_splats=bool(self.splats),
             splat_ibl_maps=self._splat_ibl(group.options),
         )
@@ -476,7 +468,7 @@ class LuxWrapper:
         )
         tuning = lux.Tuning(
             rt_cores=group.options.rt_cores,
-            splat_cache=splat_options.splat_cache if splat_options is not None else True,
+            splat_cache=group.options.splat_cache,
         )
         lux_cameras = [cam.lux_camera for cam in group.cameras]
         renderer = lux.Renderer(

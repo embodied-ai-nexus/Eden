@@ -14,8 +14,8 @@ A background composite is an overlay too: :class:`BackgroundImageComposite` repl
 image wherever the sim shows one of its ``entities`` or nothing at all, and reports those pixels through
 :meth:`CameraOverlay.replaced_pixels`; the overlays after it leave those pixels as composited, since they no longer
 show the sim surface an overlay locates its marks on. A camera takes at most one; declare it first, so the overlays
-after it paint over the composited frame. Gaussian-splat backgrounds do not use an overlay — Lux renders
-``splat_options`` directly inside the same camera pass with depth occlusion and shadow casting.
+after it paint over the composited frame. Gaussian-splat backgrounds do not use an overlay — Lux renders :class:`~eden.options.splat.SplatOptions` entries in
+``scene_options`` directly inside the same camera pass with depth occlusion and shadow casting.
 
 Writing one: subclass :class:`CameraOverlay`, declare its parameters as class attributes, register it with
 ``@CAMERA_OVERLAY_REGISTRY.register()``, and implement :meth:`CameraOverlay.paint`. Set ``_needs_segmentation = True``

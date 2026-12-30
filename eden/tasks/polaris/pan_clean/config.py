@@ -5,14 +5,12 @@ from __future__ import annotations
 from pydantic import Field
 
 from eden.options.managers.metrics import MetricManagerOptions
-from eden.options.splat import SplatOptions
 from eden.tasks.polaris.base_config import (
     DroidBaseConfig,
     DroidBatchBaseConfig,
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisBellPepper,
@@ -30,12 +28,12 @@ from eden.tasks.polaris.rubric import put_in, rubric
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisPanCleanConfig(DroidBaseConfig):
-    splat_options: SplatOptions = make_polaris_splat(
-        path="pan_clean/assets/g60_stovetop_zed/splat.ply",
-        pos=(-0.45, 0.0, -0.275),
-        quat=(0.7071067811865476, 0.0, 0.0, -0.7071067811865476),
-    )
     scene_options: DroidSceneOptions = DroidSceneOptions(
+        background=make_polaris_splat(
+            path="pan_clean/assets/g60_stovetop_zed/splat.ply",
+            pos=(-0.45, 0.0, -0.275),
+            quat=(0.7071067811865476, 0.0, 0.0, -0.7071067811865476),
+        ),
         bell_pepper=PolarisBellPepper(
             default_root_pos=(
                 0.6868054606124152,
@@ -108,7 +106,6 @@ class PolarisPanCleanBatchedConfig(DroidBatchBaseConfig):
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisPanCleanConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisPanCleanConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisPanCleanConfig, "language_instructions")
     )

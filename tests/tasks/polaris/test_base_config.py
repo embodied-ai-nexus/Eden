@@ -24,11 +24,12 @@ def test_batched_task_is_an_rl_env_reusing_the_single_env_splat(key):
     batched, single = TASK_REGISTRY.build(key + "_batched"), TASK_REGISTRY.build(key)
     assert env_class_for_config(single) is EnvBase
     assert env_class_for_config(batched) is RLEnvBase
-    assert batched.splat_options is not None and batched.splat_options.pcds
-    assert set(batched.splat_options.pcds) == set(single.splat_options.pcds)
-    for pcd in batched.splat_options.pcds.values():
-        assert pcd.hides == ["plane"]
-        assert pcd.composite == "background"
+    single_splats = single.scene_options.named_splats()
+    batched_splats = batched.scene_options.named_splats()
+    assert batched_splats and set(batched_splats) == set(single_splats)
+    for splat in batched_splats.values():
+        assert splat.hides == ["plane"]
+        assert splat.composite == "background"
     assert single.renderer_options.look == "demo"
     assert single.renderer_options.env_map == "splats"
     assert batched.renderer_options.env_map == "splats"
@@ -40,8 +41,9 @@ def test_polaris_splat_options_survive_a_saved_config(key, tmp_path):
     cfg = TASK_REGISTRY.build(key)
     cfg.save_as_json(str(tmp_path / "config.json"), lock_config=False)
     loaded = EdenConfig.load_from_file(str(tmp_path / "config.json"))
-    assert loaded.splat_options is not None
-    assert loaded.splat_options.pcds["background"].hides == ["plane"]
-    assert loaded.splat_options.pcds["background"].composite == "background"
-    assert loaded.splat_options.pcds["background"].path == cfg.splat_options.pcds["background"].path
+    splats = loaded.scene_options.named_splats()
+    assert "background" in splats
+    assert splats["background"].hides == ["plane"]
+    assert splats["background"].composite == "background"
+    assert splats["background"].path == cfg.scene_options.named_splats()["background"].path
     assert loaded.renderer_options.env_map == "splats"

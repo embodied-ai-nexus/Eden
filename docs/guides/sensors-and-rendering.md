@@ -163,21 +163,21 @@ What a body looks like is its `surface`, an `eden.options.surfaces` class: `Defa
 ## Gaussian splats
 
 A Gaussian splat gives a scene a photoreal background (a captured kitchen, a table top) while the physics runs on
-simple collision geometry. Any config (`EdenConfig`, `EdenRLConfig`, or `EdenMimicConfig`) accepts
-`splat_options=SplatOptions(...)` and renders the splats natively inside Lux (both cameras and the interactive
-`lux.Viewer` when `show_viewer=True`) on CUDA, Metal and CPU, with no extra dependencies or per-camera overlay required.
+simple collision geometry. Place one or more [`SplatOptions`](../api/options/splat.md) entries directly in
+`scene_options` alongside the scene's entities; Lux renders them natively in every camera and in `lux.Viewer` on CUDA,
+Metal and CPU, with no extra dependencies or per-camera overlay required.
 
-Each splat is a [`PCDOptions`](../api/options/splat.md) entry given as a named extra of `SplatOptions`. `path` is a
-`.ply` or `.spz` file, fetched from the Hugging Face dataset named by `registry` / `dataset` when it is not a local
-file; `scale`, `pos` and `quat` (wxyz) place it.
+`path` is a `.ply` or `.spz` file, fetched from the Hugging Face dataset named by `registry` / `dataset` when it is
+not a local file; `scale`, `pos` and `quat` (wxyz) place it.
 
 From the PolaRiS port (`eden/tasks/polaris/base_config.py`), simplified:
 
 ```python
-from eden.options.splat import PCDOptions, SplatOptions
+from eden.options import PlaneOptions, SceneOptions, SplatOptions
 
-splat_options = SplatOptions(
-    background=PCDOptions(
+scene_options = SceneOptions(
+    plane=PlaneOptions(),
+    background=SplatOptions(
         path=path,
         dataset="eden_polaris",
         assets_subdir="polaris",
@@ -191,21 +191,21 @@ splat_options = SplatOptions(
 
 Lux depth-composites the splat directly against the simulated meshes in every camera pass:
 
-- `PCDOptions.hides` names collision proxy entities (such as `["plane"]` standing in for a real table) that should be
+- `SplatOptions.hides` names collision proxy entities (such as `["plane"]` standing in for a real table) that should be
   hidden from rendering so the splat shows in their place while physics collisions remain active.
-- `PCDOptions.composite` selects `"depth"` (default: 3D depth-interleaved against simulated meshes) or `"background"`
+- `SplatOptions.composite` selects `"depth"` (default: 3D depth-interleaved against simulated meshes) or `"background"`
   (always behind visible non-hidden meshes — ideal for uncalibrated real-to-sim background captures).
+- `SplatOptions.attach_entity` / `attach_link` bind a splat to an entity or link so it tracks each environment's
+  simulated pose automatically.
+- `SplatOptions.shadow_strength` (with `shadow_radius`, `shadow_samples`, `shadow_smooth`) casts soft shadows from
+  simulated meshes onto the splat surface.
 - `LuxRendererOptions(look="demo", env_map="splats", splat_ibl_origin=...)` bakes an environment map from the scene's
   splats (`EnvironmentMaps.from_splats`) and estimates a matched directional key light (`Lighting.from_env_map`) so
   simulated robots and objects match the captured room's lighting automatically.
-- `PCDOptions.attach_entity` / `attach_link` bind a splat to an entity or link so it tracks each environment's
-  simulated pose automatically.
-- `PCDOptions.shadow_strength` (with `shadow_radius`, `shadow_samples`, `shadow_smooth`) casts soft shadows from
-  simulated meshes onto the splat surface.
-- `SplatOptions.ray_traced=True` renders splats inside Lux's PBR / path-tracer ray pass (and `splat_shadows=True`
-  casts shadows from splats onto meshes).
-- `SplatOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it for splats that move
-  every frame.
+- `LuxRendererOptions.splat_ray_traced=True` traces splats on secondary rays in Lux's PBR / path-tracer pass (and
+  `splat_shadows=True` casts shadows from splats onto meshes).
+- `LuxRendererOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it when updating
+  Gaussian buffers every frame.
 
 ## Camera overlays
 

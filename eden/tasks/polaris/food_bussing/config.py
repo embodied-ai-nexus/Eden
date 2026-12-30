@@ -5,14 +5,12 @@ from __future__ import annotations
 from pydantic import Field
 
 from eden.options.managers.metrics import MetricManagerOptions
-from eden.options.splat import SplatOptions
 from eden.tasks.polaris.base_config import (
     DroidBaseConfig,
     DroidBatchBaseConfig,
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_splat,
 )
 from eden.options.objects.polaris import (
     PolarisBattery,
@@ -27,12 +25,12 @@ from eden.tasks.polaris.rubric import put_in, rubric
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisFoodBussingConfig(DroidBaseConfig):
-    splat_options: SplatOptions = make_polaris_splat(
-        path="food_bussing/assets/g60_corner_charuco_static/splat.ply",
-        pos=(0.52, 0.6, 0.42),
-        quat=(0.5, -0.5, -0.5, -0.5),
-    )
     scene_options: DroidSceneOptions = DroidSceneOptions(
+        background=make_polaris_splat(
+            path="food_bussing/assets/g60_corner_charuco_static/splat.ply",
+            pos=(0.52, 0.6, 0.42),
+            quat=(0.5, -0.5, -0.5, -0.5),
+        ),
         battery=PolarisBattery(
             default_root_pos=(
                 0.385111838579175,
@@ -88,7 +86,6 @@ class PolarisFoodBussingBatchedConfig(DroidBatchBaseConfig):
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisFoodBussingConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_splat(PolarisFoodBussingConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisFoodBussingConfig, "language_instructions")
     )

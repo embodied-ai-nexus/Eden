@@ -54,7 +54,6 @@ from eden.options import (
 from eden.options._metadata import OPTION_METADATA_KEYS
 from eden.options._retired_fields import retired_fields
 from eden.options.options import ConfigurableOptions, Options, unknown_fields_message
-from eden.options.splat import SplatOptions
 from eden.utils.misc import describe_provenance_change, get_eden_provenance, get_package_provenance
 
 
@@ -242,8 +241,6 @@ class EdenConfig(ConfigurableOptions):
     renderer_options: LuxRendererOptions | None
         The Lux renderer options for the scene's cameras and viewer. Defaults to ``LuxRendererOptions()``
         (``look="rasterizer"``) on every backend.
-    splat_options: SplatOptions | None
-        Optional Gaussian-splat scene options (``.ply`` / ``.spz``), rendered natively by Lux on every camera.
     language_instructions: list[str]
         Language instructions for the task.
     """
@@ -258,7 +255,6 @@ class EdenConfig(ConfigurableOptions):
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
     renderer_options: LuxRendererOptions | None = LuxRendererOptions()
-    splat_options: SplatOptions | None = None
 
     language_instructions: list[str] = []
 

@@ -41,7 +41,14 @@ def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
     LuxRendererOptions(shadows=False)
     LuxRendererOptions(look="lights", lights=[LuxLightOptions()], materials="pbr", shadows=False)
     LuxRendererOptions(look="demo", samples=4, denoise=True, env_map="sky.hdr", env_intensity=2.0, shadows=False)
-    LuxRendererOptions(look="demo", env_map="splats", splat_ibl_origin=(0.4, 0.0, 0.3))
+    LuxRendererOptions(
+        look="demo",
+        env_map="splats",
+        splat_ibl_origin=(0.4, 0.0, 0.3),
+        splat_ray_traced=True,
+        splat_shadows=False,
+        splat_cache=False,
+    )
     LuxRendererOptions(
         look="pathtracer",
         samples=4,
@@ -85,6 +92,14 @@ def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
             {"look": "demo", "env_map": "splats", "splat_ibl_origin": (float("nan"), 0.0, 0.0)},
             "finite",
         ),
+        (
+            {"look": "rasterizer", "splat_ray_traced": True},
+            r"LuxRendererOptions\(splat_ray_traced=True\) applies to look='demo' or look='pathtracer' only",
+        ),
+        (
+            {"look": "demo", "splat_shadows": False},
+            r"requires splat_ray_traced=True",
+        ),
     ],
     ids=[
         "samples_off_demo",
@@ -101,6 +116,8 @@ def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
         "negative_diffuse",
         "splat_ibl_origin_without_splats_env_map",
         "nan_splat_ibl_origin",
+        "splat_ray_traced_off_demo",
+        "splat_shadows_without_ray_traced",
     ],
 )
 def test_a_field_the_look_ignores_is_refused_naming_it_and_the_fix(fields, match):

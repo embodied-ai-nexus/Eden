@@ -746,17 +746,18 @@ def test_a_matrix_of_the_wrong_shape_fails_at_load_naming_the_class_and_field():
         to_options({"cam_intrinsic": [[1.0, 0.0], [0.0, 1.0]]}, CameraOptions)
 
 
-def test_splat_pcds_survive_a_round_trip(tmp_path):
-    """``SplatOptions`` collects named ``PCDOptions`` children into ``pcds``; the load must re-absorb them."""
-    from eden.options.splat import PCDOptions, SplatOptions
+def test_scene_splat_survives_a_round_trip(tmp_path):
+    """``SplatOptions`` inside ``SceneOptions`` round-trips cleanly with its class and fields."""
+    from eden.options import PlaneOptions, SceneOptions, SplatOptions
 
     ply = tmp_path / "bg.ply"
     ply.write_bytes(b"")
-    splat = SplatOptions(background=PCDOptions(path=str(ply), scale=2.0))
+    scene = SceneOptions(plane=PlaneOptions(), background=SplatOptions(path=str(ply), scale=2.0))
 
-    reloaded = _convert_value(serialize_obj_with_metadata(splat), SplatOptions)
+    reloaded = _convert_value(serialize_obj_with_metadata(scene), SceneOptions)
 
-    assert set(reloaded.pcds) == {"background"} and reloaded.pcds["background"].scale == 2.0
+    assert set(reloaded.named_splats()) == {"background"}
+    assert reloaded.named_splats()["background"].scale == 2.0
 
 
 # ---------------------------------------------------------------------------

@@ -406,7 +406,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
         renderer_options: LuxRendererOptions | None = None,
-        splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -435,12 +434,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.renderer_options: LuxRendererOptions = (
             renderer_options if renderer_options is not None else LuxRendererOptions()
         )
-        if splat_options is not None and not isinstance(splat_options, SplatOptions):
-            raise TypeError(
-                f"{type(self).__name__}.splat_options must be a `SplatOptions` (or None), "
-                f"got `{type(splat_options).__name__}`."
-            )
-        self.splat_options = splat_options
 
         if self.env_options.cuda_graph_options is not None and not self._HAS_GRADED_PHASE:
             raise ValueError(
@@ -576,6 +569,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             if key == "attachments_dict":
                 continue
             value = getattr(self.scene_options, key)
+            if isinstance(value, SplatOptions):
+                # Visual-only Gaussian splat rendered natively by LuxWrapper (no Genesis physics entity).
+                continue
             if isinstance(value, CompositeEntityOptions):
                 # A composite (e.g. a Droid manipulator) is stored in the scene as one
                 # unit and unfolds here into its sub-entities + welds. The scene stays the
@@ -2102,7 +2098,6 @@ class RLEnvBase(EnvBase[TRLConfig]):
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
         renderer_options: LuxRendererOptions | None = None,
-        splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -2119,7 +2114,6 @@ class RLEnvBase(EnvBase[TRLConfig]):
             cameras_options=cameras_options,
             sensors_options=sensors_options,
             renderer_options=renderer_options,
-            splat_options=splat_options,
             show_viewer=show_viewer,
             eval_mode=eval_mode,
             **kwargs,
@@ -2460,7 +2454,6 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
         renderer_options: LuxRendererOptions | None = None,
-        splat_options: SplatOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -2481,7 +2474,6 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
             cameras_options=cameras_options,
             sensors_options=sensors_options,
             renderer_options=renderer_options,
-            splat_options=splat_options,
             show_viewer=show_viewer,
             eval_mode=eval_mode,
             **kwargs,
@@ -2591,7 +2583,8 @@ def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
     * ``EdenRLConfig``    → ``RLEnvBase``
     * ``EdenConfig``      → ``EnvBase``
 
-    Gaussian-splat scenes (``splat_options``) are supported natively on all three leaves via Lux.
+    Gaussian-splat scenes (:class:`~eden.options.splat.SplatOptions` entries in ``scene_options``)
+    are supported natively on all three leaves via Lux.
 
     The single *dispatch* point for config→env-class, shared by the ``from_config`` wrappers, the
     CLI play path, and the smoke harness. The configs form an inheritance chain

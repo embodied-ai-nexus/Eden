@@ -794,14 +794,8 @@ def test_no_from_config_override_in_the_tree_swallows_unknown_keywords():
     assert not bad, f"these from_config overrides take **kwargs or miss show_viewer/eval_mode: {bad}"
 
 
-def test_env_refuses_foreign_splat_options_or_non_lux_renderer():
+def test_env_refuses_non_lux_renderer():
     """Checked in ``__init__``, so direct construction is covered as well as ``from_config``."""
-    config = EdenConfig(env_options=_TINY)
-    config.splat_options = object()  # type: ignore[assignment]
-    with pytest.raises(TypeError, match="SplatOptions"):
-        EnvBase.from_config(config)
-    with pytest.raises(TypeError, match="SplatOptions"):
-        EnvBase(env_options=_TINY, splat_options=object())  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="LuxRendererOptions"):
         EnvBase(env_options=_TINY, renderer_options=gs.renderers.Rasterizer())  # type: ignore[arg-type]
 

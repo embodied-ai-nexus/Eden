@@ -131,14 +131,25 @@ class LuxRendererOptions(ConfigurableOptions):
     env_map : str | None
         Environment light for the ``"demo"`` or ``"pathtracer"`` look: path of an equirectangular ``.hdr`` /
         ``.exr``, ``"splats"`` to bake an IBL and estimate matched directional lighting from the scene's
-        ``splat_options`` (``EnvironmentMaps.from_splats`` + ``Lighting.from_env_map``), or ``None`` for a
-        procedural sky.
+        :class:`~eden.options.splat.SplatOptions` (``EnvironmentMaps.from_splats`` + ``Lighting.from_env_map``),
+        or ``None`` for a procedural sky.
     env_intensity : float
         Scale of the ``"demo"`` or ``"pathtracer"`` look's environment light (and estimated splat key light when
         ``env_map="splats"``).
     splat_ibl_origin : array-like[float, float, float]
         World-space ``(x, y, z)`` probe centre used when ``env_map="splats"`` bakes the splat capture into an
         environment map (typically the robot workspace centre).
+    splat_ray_traced : bool
+        When ``True`` under ``look="demo"`` or ``look="pathtracer"``, also trace the scene's Gaussian splats on
+        secondary rays (``splats="renderer"``) so meshes reflect/refract the splats and receive diffuse GI and
+        shadows from them.
+    splat_shadows : bool
+        Whether ray-traced splats cast volumetric shadows along direct-light shadow rays (applies when
+        ``splat_ray_traced=True``).
+    splat_cache : bool
+        Enable Lux's tiled splat layer cache (``lux.Tuning(splat_cache=...)``). Keep ``True`` for static
+        backgrounds; set ``False`` when updating Gaussian buffers every frame via
+        ``lux.Renderer.set_splat_gaussians``.
     """
 
     look: LuxLook = "rasterizer"
@@ -156,6 +167,9 @@ class LuxRendererOptions(ConfigurableOptions):
     env_map: str | None = None
     env_intensity: float = 1.0
     splat_ibl_origin: Vec3FType = (0.0, 0.0, 0.5)
+    splat_ray_traced: bool = False
+    splat_shadows: bool = True
+    splat_cache: bool = True
 
     @model_validator(mode="after")
     def _validate_look(self):
@@ -169,6 +183,7 @@ class LuxRendererOptions(ConfigurableOptions):
             "env_map": None,
             "env_intensity": 1.0,
             "splat_ibl_origin": (0.0, 0.0, 0.5),
+            "splat_ray_traced": False,
         }
         if self.look not in env_looks:
             ignored = [name for name, default in demo_only.items() if _as_tuple(getattr(self, name)) != default]
@@ -178,6 +193,11 @@ class LuxRendererOptions(ConfigurableOptions):
                     f"look='demo' or look='pathtracer' only, got look={self.look!r}. Set look='demo'/'pathtracer' or "
                     "drop the field."
                 )
+        if not self.splat_ray_traced and not self.splat_shadows:
+            raise ValueError(
+                "LuxRendererOptions(splat_shadows=False) requires splat_ray_traced=True (volumetric splat shadows "
+                "only run when splats are ray-traced)."
+            )
         if not all(math.isfinite(c) for c in self.splat_ibl_origin):
             raise ValueError(
                 f"LuxRendererOptions.splat_ibl_origin must be finite, got {tuple(self.splat_ibl_origin)!r}."
