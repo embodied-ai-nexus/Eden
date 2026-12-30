@@ -425,33 +425,25 @@ def func_nedo_rigid_evaluate_inputs(
         scratch.scaled_squares[i_o, i_b] = squares
         scratch.free_count[i_o, i_b] = count
         scratch.rms[i_o, i_b] = rms
-    # 3. features, log step scale in the network's layout
-    for i in range(qd.static(sizes.bodies * sizes.envs)):
-        i_n = i // sizes.envs
-        i_b = i % sizes.envs
-        if i_n < sizes.groups:
-            for i_s in qd.static(range(SCALE_SIZE)):
-                scratch.log_scale[i_n, i_b, i_s] = history.log_scale[i_n, i_s, i_b]
+    # Distribute the six components of each vector over adjacent lanes. This keeps the
+    # feature writes together and avoids a serial chain of 42 tanh evaluations per thread.
+    for i in range(qd.static(sizes.bodies * sizes.envs * VECTOR_SIZE)):
+        i_n = i // (sizes.envs * VECTOR_SIZE)
+        i_b = i // VECTOR_SIZE % sizes.envs
+        c = i % VECTOR_SIZE
+        if i_n < sizes.groups and c < SCALE_SIZE:
+            scratch.log_scale[i_n, i_b, c] = history.log_scale[i_n, c, i_b]
         if func_nedo_rigid_is_free(inv_mass, i_n):
-            rms = scratch.rms[graph.body_object[i_n], i_b]
-            g = scratch.gradient[i_n, i_b]
-            last_gradient = history.last_gradient[i_n, i_b]
-            last_update = history.last_update[i_n, i_b]
-            for c in qd.static(range(VECTOR_SIZE)):
-                r = rms[c // 3]
-                scratch.features[i_n, i_b, c] = func_nedo_soft_clip(g[c] / r)
-                scratch.features[i_n, i_b, 6 + c] = func_nedo_soft_clip(last_gradient[c] / r)
-                scratch.features[i_n, i_b, 12 + c] = func_nedo_soft_clip(last_update[c])
-                for start in qd.static(range(0, sizes.older, 12)):
-                    scratch.features[i_n, i_b, 18 + start + c] = func_nedo_soft_clip(
-                        history.older[i_n, start + c, i_b] / r
-                    )
-                    scratch.features[i_n, i_b, 24 + start + c] = func_nedo_soft_clip(
-                        history.older[i_n, start + 6 + c, i_b]
-                    )
+            r = scratch.rms[graph.body_object[i_n], i_b][c // 3]
+            scratch.features[i_n, i_b, c] = func_nedo_soft_clip(scratch.gradient[i_n, i_b][c] / r)
+            scratch.features[i_n, i_b, 6 + c] = func_nedo_soft_clip(history.last_gradient[i_n, i_b][c] / r)
+            scratch.features[i_n, i_b, 12 + c] = func_nedo_soft_clip(history.last_update[i_n, i_b][c])
+            for start in qd.static(range(0, sizes.older, 12)):
+                scratch.features[i_n, i_b, 18 + start + c] = func_nedo_soft_clip(history.older[i_n, start + c, i_b] / r)
+                scratch.features[i_n, i_b, 24 + start + c] = func_nedo_soft_clip(history.older[i_n, start + 6 + c, i_b])
         else:
-            for c in range(18 + sizes.older):
-                scratch.features[i_n, i_b, c] = qd.f32(0.0)
+            for start in qd.static(range(0, 18 + sizes.older, VECTOR_SIZE)):
+                scratch.features[i_n, i_b, start + c] = qd.f32(0.0)
 
 
 @qd.kernel(graph=True)
@@ -469,6 +461,29 @@ def kernel_nedo_rigid_evaluate_inputs(
 
 
 @qd.func
+def func_rigid_propose(
+    graph: qd.template(), history: qd.template(), scratch: qd.template(), inv_mass: qd.template(), i_n, i_b
+):
+    free = func_nedo_rigid_is_free(inv_mass, i_n)
+    direction = qd.Vector.zero(qd.f32, VECTOR_SIZE)
+    if free:
+        for c in qd.static(range(VECTOR_SIZE)):
+            direction[c] = scratch.network_direction[i_n, i_b, c]
+    scratch.direction[i_n, i_b] = direction
+    q = history.rotation[i_n, i_b]
+    i_g = graph.group[i_n]
+    proposed = func_nedo_rigid_join(
+        func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 0]) * func_nedo_rigid_part(direction, 0)),
+        func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 1]) * func_nedo_rigid_part(direction, 1)),
+    )
+    scratch.proposed[i_n, i_b] = proposed
+    update = qd.Vector.zero(qd.f32, VECTOR_SIZE)
+    if qd_isfinite(proposed) and free:
+        update = proposed
+    scratch.update[i_n, i_b] = update
+
+
+@qd.func
 def func_nedo_rigid_evaluate_update(
     sizes: qd.template(),
     graph: NedoRigidOptimizerGraph,
@@ -483,23 +498,7 @@ def func_nedo_rigid_evaluate_update(
     for i in range(qd.static(sizes.bodies * sizes.envs)):
         i_n = i // sizes.envs
         i_b = i % sizes.envs
-        free = func_nedo_rigid_is_free(inv_mass, i_n)
-        direction = qd.Vector.zero(qd.f32, VECTOR_SIZE)
-        if free:
-            for c in qd.static(range(VECTOR_SIZE)):
-                direction[c] = scratch.network_direction[i_n, i_b, c]
-        scratch.direction[i_n, i_b] = direction
-        q = history.rotation[i_n, i_b]
-        i_g = graph.group[i_n]
-        proposed = func_nedo_rigid_join(
-            func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 0]) * func_nedo_rigid_part(direction, 0)),
-            func_quat_rotate(q, qd.exp(scratch.new_log_scale[i_g, i_b, 1]) * func_nedo_rigid_part(direction, 1)),
-        )
-        scratch.proposed[i_n, i_b] = proposed
-        update = qd.Vector.zero(qd.f32, VECTOR_SIZE)
-        if qd_isfinite(proposed) and free:
-            update = proposed
-        scratch.update[i_n, i_b] = update
+        func_rigid_propose(graph, history, scratch, inv_mass, i_n, i_b)
 
 
 @qd.kernel
@@ -514,17 +513,9 @@ def kernel_nedo_rigid_evaluate_update(
 
 
 @qd.func
-def func_nedo_rigid_apply_update(
-    sizes: qd.template(), update: qd.template(), body_com: qd.template(), body_q: qd.template()
-):
-    """Translate the centre of mass by dx and rotate about it by w."""
-    # Skip zero updates to keep kinematic poses exact even when the centre of mass is offset from the origin.
-    for i in range(qd.static(sizes.bodies * sizes.envs)):
-        i_n = i // sizes.envs
-        i_b = i % sizes.envs
-        u = update[i_n, i_b]
-        if (u == qd.f32(0.0)).all():
-            continue
+def func_rigid_apply(update: qd.template(), body_com: qd.template(), body_q: qd.template(), i_n, i_b):
+    u = update[i_n, i_b]
+    if not (u == qd.f32(0.0)).all():
         pose = body_q[i_n, i_b]
         com_local = body_com[i_n]
         pos = func_tf_pos(pose)
@@ -537,9 +528,48 @@ def func_nedo_rigid_apply_update(
         body_q[i_n, i_b] = func_tf_pose(origin, rot_new)
 
 
+@qd.func
+def func_nedo_rigid_apply_update(
+    sizes: qd.template(), update: qd.template(), body_com: qd.template(), body_q: qd.template()
+):
+    """Translate the centre of mass by dx and rotate about it by w."""
+    # Skip zero updates to keep kinematic poses exact even when the centre of mass is offset from the origin.
+    for i in range(qd.static(sizes.bodies * sizes.envs)):
+        i_n = i // sizes.envs
+        i_b = i % sizes.envs
+        func_rigid_apply(update, body_com, body_q, i_n, i_b)
+
+
 @qd.kernel
 def kernel_nedo_rigid_apply_update(sizes: qd.template(), update: qd.Tensor, body_com: qd.Tensor, body_q: qd.Tensor):
     func_nedo_rigid_apply_update(sizes, update, body_com, body_q)
+
+
+@qd.func
+def func_rigid_check_direction(
+    graph: qd.template(), history: qd.template(), scratch: qd.template(), applied: qd.template(), i_n, i_b
+):
+    a = applied[i_n, i_b]
+    p = scratch.proposed[i_n, i_b]
+    changed = False
+    for c in qd.static(range(VECTOR_SIZE)):
+        if a[c] != p[c]:
+            changed = True
+    direction = scratch.direction[i_n, i_b]
+    if changed:
+        q = history.rotation[i_n, i_b]
+        i_g = graph.group[i_n]
+        for part in qd.static(range(SCALE_SIZE)):
+            scale = func_nedo_at_least(qd.exp(scratch.new_log_scale[i_g, i_b, part]), qd.f32(TINY))
+            step = func_quat_rotate_inv(q, func_nedo_rigid_part(a, part))
+            for c in qd.static(range(3)):
+                direction[3 * part + c] = step[c] / scale
+        scratch.direction[i_n, i_b] = direction
+    g = scratch.gradient[i_n, i_b]
+    flag = 0
+    if not (qd_isfinite(g) and qd_isfinite(direction) and qd_isfinite(p)):
+        flag = 1
+    scratch.body_flag[i_n, i_b] = flag
 
 
 @qd.func
@@ -567,27 +597,14 @@ def func_nedo_rigid_commit(
     for i in range(qd.static(sizes.bodies * sizes.envs)):
         i_n = i // sizes.envs
         i_b = i % sizes.envs
-        a = applied[i_n, i_b]
-        p = scratch.proposed[i_n, i_b]
-        changed = False
-        for c in qd.static(range(VECTOR_SIZE)):
-            if a[c] != p[c]:
-                changed = True
-        direction = scratch.direction[i_n, i_b]
-        if changed:
-            q = history.rotation[i_n, i_b]
-            i_g = graph.group[i_n]
-            for part in qd.static(range(SCALE_SIZE)):
-                scale = func_nedo_at_least(qd.exp(scratch.new_log_scale[i_g, i_b, part]), qd.f32(TINY))
-                step = func_quat_rotate_inv(q, func_nedo_rigid_part(a, part))
-                for c in qd.static(range(3)):
-                    direction[3 * part + c] = step[c] / scale
-            scratch.direction[i_n, i_b] = direction
-        g = scratch.gradient[i_n, i_b]
-        flag = 0
-        if not (qd_isfinite(g) and qd_isfinite(direction) and qd_isfinite(p)):
-            flag = 1
-        scratch.body_flag[i_n, i_b] = flag
+        func_rigid_check_direction(graph, history, scratch, applied, i_n, i_b)
+    func_rigid_commit_history(sizes, graph, history, scratch)
+
+
+@qd.func
+def func_rigid_commit_history(
+    sizes: qd.template(), graph: qd.template(), history: qd.template(), scratch: qd.template()
+):
     # 2. group flag, log step scale
     for i in range(qd.static(sizes.groups * sizes.envs)):
         i_g = i // sizes.envs

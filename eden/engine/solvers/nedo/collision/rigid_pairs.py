@@ -1059,8 +1059,7 @@ def func_nedo_rigid_pair_forces(
         out_torque[i_body, i_b] = torque
 
 
-@qd.kernel(fastcache=True)
-def kernel_nedo_rigid_pair_forces(
+def _rigid_pair_forces(
     sizes: qd.template(),
     table: NedoRigidPairTable,
     contacts: NedoRigidContacts,
@@ -1093,6 +1092,10 @@ def kernel_nedo_rigid_pair_forces(
         out_force,
         out_torque,
     )
+
+
+kernel_nedo_rigid_pair_forces = qd.kernel(fastcache=True)(_rigid_pair_forces)
+kernel_nedo_rigid_pair_forces_graph = qd.kernel(graph=True)(_rigid_pair_forces)
 
 
 @qd.kernel(fastcache=True)
@@ -1336,6 +1339,12 @@ class NedoRigidPairs:
         ``out_torque`` ((BODIES, B) vec3), ``body_q_prev`` being the poses the damping and the friction start from.
         """
         kernel_nedo_rigid_pair_forces(
+            *self.force_args(body_q, body_q_prev, shapes, dt, friction_epsilon, out_force, out_torque)
+        )
+
+    def force_args(self, body_q, body_q_prev, shapes, dt, friction_epsilon, out_force, out_torque):
+        """Fixed arguments shared by the eager force pass and the stepper's bound CUDA graph."""
+        return (
             self.sizes,
             self.device_table,
             self.contacts,

@@ -86,6 +86,23 @@ def _state(solver) -> list[np.ndarray]:
     return arrays
 
 
+def test_bound_rigid_step_matches_individual_launches(tmp_path):
+    """Compare the contact graph and combined update against the same functions launched separately."""
+    states = []
+    for bound in (False, True):
+        scene, entities, _ = build_rigid_example(
+            "box_stack", tmp_path, options={"bound_launches": bound, "precision": "tf32"}
+        )
+        try:
+            assert (scene.nedo_solver.stepper.rigid._pair_forces is not None) == bound
+            run_example(scene, entities, "box_stack", 80)
+            states.append(_state(scene.nedo_solver))
+        finally:
+            scene.destroy()
+    for a, b in zip(*states, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
 @pytest.mark.parametrize("name", ["box_stack", "grasp"])
 def test_reruns_give_the_same_bits(name, tmp_path):
     """Two runs of 40 steps from a reset end with the same bits."""

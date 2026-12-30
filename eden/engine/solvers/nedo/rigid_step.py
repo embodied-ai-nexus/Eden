@@ -26,7 +26,7 @@ Every array a step reads before writing it is STATE: the bodies (:class:`~eden.e
 and the optimizer's history. ``scene.reset(state, envs_idx)`` restores the poses, ``q_prev`` (so the reset pose is
 no motion in the next step), the adaptive scale 1 and the start history of the environments together.
 
-On CUDA, group the work before and after the rigid network into two bound graph launches.
+On CUDA, bind the contact, input and update graphs once. The two contact loops share one launch per iteration.
 """
 
 from collections.abc import Callable
@@ -48,6 +48,7 @@ from eden.engine.solvers.nedo.collision.rigid_pairs import (
     NedoRigidPairs,
     RigidShapeArrays,
     collider_shape_offsets,
+    kernel_nedo_rigid_pair_forces_graph,
     rigid_pair_table,
 )
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
@@ -65,11 +66,12 @@ from eden.engine.solvers.nedo.rigid_optimizer import (
     NedoRigidOptimizerGraph,
     NedoRigidOptimizerHistory,
     NedoRigidOptimizerScratch,
-    func_nedo_rigid_apply_update,
-    func_nedo_rigid_commit,
     func_nedo_rigid_evaluate_inputs,
-    func_nedo_rigid_evaluate_update,
     func_nedo_rigid_start_step,
+    func_rigid_apply,
+    func_rigid_check_direction,
+    func_rigid_commit_history,
+    func_rigid_propose,
 )
 
 if TYPE_CHECKING:
@@ -112,9 +114,12 @@ def kernel_rigid_advance(
     com: qd.Tensor,
     q: qd.Tensor,
 ):
-    func_nedo_rigid_evaluate_update(opt, graph, history, scratch, inv_mass)
-    func_nedo_rigid_apply_update(opt, scratch.update, com, q)
-    func_nedo_rigid_commit(opt, graph, history, scratch, scratch.update)
+    # No body reads another body's pose or update until the group flag reduction.
+    for i_n, i_b in qd.ndrange(opt.bodies, opt.envs):
+        func_rigid_propose(graph, history, scratch, inv_mass, i_n, i_b)
+        func_rigid_apply(scratch.update, com, q, i_n, i_b)
+        func_rigid_check_direction(graph, history, scratch, scratch.update, i_n, i_b)
+    func_rigid_commit_history(opt, graph, history, scratch)
 
 
 class RigidStepSizes(Config):
@@ -237,9 +242,23 @@ class NedoRigidStep:
         topology = NetworkTopology.from_pairs(model.graph_pairs, model.body_count, model.body_group)
         self.network = make_network(checkpoint, topology, self.optimizer)
         self._inputs = None
+        self._pair_forces = None
         self._contact = None
         if gs.backend == gs.cuda and options.cuda_graph and options.bound_launches:
             f, o = self.forces, self.optimizer
+            if self.pairs is not None:
+                self._pair_forces = NedoBoundLaunch(
+                    kernel_nedo_rigid_pair_forces_graph,
+                    *self.pairs.force_args(
+                        solver.nedo_bodies.q,
+                        solver.nedo_bodies.q_prev,
+                        self.shapes,
+                        self._dt,
+                        self._friction_epsilon,
+                        f.buffers.body_contact_force,
+                        f.buffers.body_contact_torque,
+                    ),
+                )
             common = (o.sizes, o.graph, o.history, o.scratch)
             self._inputs = {
                 first: NedoBoundLaunch(
@@ -372,7 +391,9 @@ class NedoRigidStep:
         solver = self._solver
         bodies, info = solver.nedo_bodies, solver.nedo_rigid_info
         buffers, optimizer = self.forces.buffers, self.optimizer
-        if self.pairs is not None:
+        if self._pair_forces is not None:
+            self._pair_forces()
+        elif self.pairs is not None:
             self.pairs.evaluate(
                 bodies.q,
                 bodies.q_prev,
