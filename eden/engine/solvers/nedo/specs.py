@@ -262,8 +262,10 @@ class NedoRigidSpec(gs.entities.Rigid):
     describes one: ``gs.morphs.Box``, ``Sphere``, ``Cylinder``, ``MJCF`` or ``URDF``. A capsule comes from an MJCF
     geom. What NeDO bodies cannot hold raises as the entity is added: a mesh collision geom, a link with several
     joints, a joint turned against its link or not at its rest pose, an equality, dry joint friction, or an unsupported
-    actuator. Hinges and slides accept position servos with joint-space targets, springs about the reference pose,
-    damping and armature (see :func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`). A fixed root is welded
+    actuator. Hinges and slides accept one instantaneous position servo per joint, with joint-space targets.
+    For MJCF use a direct ``joint`` transmission. NeDO rejects ``jointinparent`` and actuator dynamics such as
+    a filter time constant. Springs about the reference pose, damping and armature are supported
+    (see :func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`). A fixed root is welded
     to the world: its geoms are static shapes, as a fixed RigidSolver entity's are.
 
     Parameters

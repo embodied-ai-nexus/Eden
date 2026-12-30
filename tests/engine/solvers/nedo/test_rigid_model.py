@@ -381,13 +381,22 @@ def test_a_mesh_collision_geom_is_refused_naming_the_entity_and_the_link(tmp_pat
         scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid(), name="meshy")
 
 
-def test_multiple_drives_on_one_joint_are_refused(tmp_path):
+@pytest.mark.parametrize(
+    ("drives", "reason"),
+    [
+        ('<position joint="j" kp="100"/><velocity joint="j" kv="1"/>', "multiple actuators"),
+        ('<position joint="j" kp="100"/><velocity jointinparent="j" kv="1"/>', "multiple actuators"),
+        ('<position jointinparent="j" kp="100"/>', "jointinparent"),
+        ('<position joint="j" kp="100" timeconst=".1"/>', "internal dynamics"),
+    ],
+)
+def test_unsupported_mjcf_drives_are_refused(tmp_path, drives, reason):
     file = tmp_path / "drives.xml"
     file.write_text(
         '<mujoco><worldbody><body><joint name="j" type="hinge"/><geom size=".05"/></body></worldbody>'
-        '<actuator><position joint="j" kp="100"/><velocity joint="j" kv="1"/></actuator></mujoco>'
+        f"<actuator>{drives}</actuator></mujoco>"
     )
-    with pytest.raises(gs.GenesisException, match="j.*multiple actuators"):
+    with pytest.raises(gs.GenesisException, match=f"j.*{reason}"):
         _scene().add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
 
 

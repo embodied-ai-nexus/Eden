@@ -280,23 +280,23 @@ def _f64(value) -> np.ndarray:
 def validate_mjcf_drives(description: "RigidEntityDescription") -> None:
     """Check transmissions before relying on Genesis' scalar gain and bias arrays.
 
-    A zero gain can mean no actuator, a transmission along a non-X axis, or multiple
-    actuators on one joint. Genesis warns and drops the latter two cases.
+    The resolved gains cannot distinguish direct drives from filtered servos,
+    and can omit a second transmission even when the first has a nonzero gain.
     """
     morph = description.spec.morphs[0]
     if not isinstance(morph, gs.morphs.MJCF):
-        return
-    if not any(j.n_dofs and not np.any(j.dofs_act_gain) for link in description.links for j in link.joints):
         return
 
     import mujoco
     from genesis.utils import mjcf
 
     model = mjcf.build_model(morph.file, not morph.visualization, exclude_ground_plane=morph.exclude_ground_plane)
-    driven = set()
+    driven = {}
     for i, transmission in enumerate(model.actuator_trntype):
         if transmission not in (int(mujoco.mjtTrn.mjTRN_JOINT), int(mujoco.mjtTrn.mjTRN_JOINTINPARENT)):
-            continue
+            gs.raise_exception(
+                f"MJCF actuator {i} uses an unsupported transmission. NeDO requires a direct joint position servo."
+            )
         index = int(model.actuator_trnid[i, 0])
         name = model.joint(index).name or str(index)
         if model.jnt_type[index] in (int(mujoco.mjtJoint.mjJNT_BALL), int(mujoco.mjtJoint.mjJNT_FREE)):
@@ -308,7 +308,20 @@ def validate_mjcf_drives(description: "RigidEntityDescription") -> None:
             gs.raise_exception(
                 f"Joint '{name}' has multiple actuators. Use one position servo with kp and kv for this joint."
             )
-        driven.add(index)
+        driven[index] = i
+
+    for index, i in driven.items():
+        name = model.joint(index).name or str(index)
+        if model.actuator_trntype[i] == int(mujoco.mjtTrn.mjTRN_JOINTINPARENT):
+            gs.raise_exception(
+                f"Joint '{name}' uses jointinparent, which Genesis omits when resolving drives. "
+                "Use joint instead for a hinge or slide."
+            )
+        if model.actuator_dyntype[i] != int(mujoco.mjtDyn.mjDYN_NONE):
+            gs.raise_exception(
+                f"Joint '{name}' has an actuator with internal dynamics. NeDO requires an instantaneous "
+                "position servo. Remove the time constant or use a solver that integrates actuator state."
+            )
 
 
 def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink, ...]:
