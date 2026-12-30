@@ -28,6 +28,7 @@ from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_ne
 from eden.engine.solvers.nedo.checkpoint import DEFORMABLE_WEIGHTS
 from eden.engine.solvers.nedo.materials import NedoRigid
 from eden.engine.solvers.nedo.network import NetworkTopology
+from eden.engine.solvers.nedo.rigid_forces import func_rb_kappa
 from tests.engine.solvers.nedo.rigid_examples import (
     GRAVITY,
     RECORDINGS,
@@ -140,6 +141,21 @@ def genesis_without_fast_math(monkeypatch):
     monkeypatch.undo()
     gs.destroy()
     gs.init(backend=gs.cpu, precision="32", seed=0, logging_level="warning", theme="raw")
+
+
+def test_coincident_joint_frames_have_zero_angular_error(genesis_without_fast_math):
+    """A common rotation of aligned parent and child frames must leave no penalty torque."""
+
+    @qd.kernel
+    def relative(parent: qd.types.vector(4, qd.f32), child: qd.types.vector(4, qd.f32)) -> qd.types.vector(3, qd.f32):
+        identity = qd.Vector([1.0, 0.0, 0.0, 0.0], dt=qd.f32)
+        kappa, _ = func_rb_kappa(parent, child, identity, identity)
+        return kappa
+
+    for w in (3, 4, 7):
+        q = np.array([w, 2, 1, 3], dtype=np.float64)
+        q = (q / np.linalg.norm(q)).astype(np.float32)
+        np.testing.assert_array_equal(relative(q, q).to_numpy(), np.zeros(3))
 
 
 def test_rigid_chain_parts_from_the_recording_no_faster_than_the_pr_from_itself(genesis_without_fast_math, tmp_path):

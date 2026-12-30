@@ -282,19 +282,22 @@ def func_rb_quat_velocity(q_now, q_prev, dt):
         q0 = -q0
     # Subtract the two scalar-vector terms first, as in Warp. Reassociating
     # this product loses precision when consecutive poses are nearly identical.
-    a, b = q1, func_rb_quat_inverse(q0)
-    dq = func_rb_velocity_unit(
-        qd.Vector(
-            [
-                a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-                a[0] * b[1] + b[0] * a[1] + a[2] * b[3] - b[2] * a[3],
-                a[0] * b[2] + b[0] * a[2] + a[3] * b[1] - b[3] * a[1],
-                a[0] * b[3] + b[0] * a[3] + a[1] * b[2] - b[1] * a[2],
-            ],
-            dt=qd.f32,
-        )
-    )
+    dq = func_rb_velocity_unit(func_rb_relative_product(q1, func_rb_quat_inverse(q0)))
     return func_rb_quat_to_rotvec(dq) / dt
+
+
+@qd.func
+def func_rb_relative_product(a, b):
+    """Warp's Hamilton product order for nearly cancelling relative rotations."""
+    return qd.Vector(
+        [
+            a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+            a[0] * b[1] + b[0] * a[1] + a[2] * b[3] - b[2] * a[3],
+            a[0] * b[2] + b[0] * a[2] + a[3] * b[1] - b[3] * a[1],
+            a[0] * b[3] + b[0] * a[3] + a[1] * b[2] - b[1] * a[2],
+        ],
+        dt=qd.f32,
+    )
 
 
 @qd.func
@@ -302,12 +305,17 @@ def func_rb_kappa(q_wp, q_wc, q_wp_rest, q_wc_rest):
     """Newton's ``compute_kappa`` (``NW/rk:428-454``): the rotation vector of the rest-aligned relative rotation
     ``q_rel q_rel_rest^-1`` (hemisphere ``w >= 0``), and that rotation.
     """
-    q_rel = func_rb_quat_mul(func_rb_quat_inverse(q_wp), q_wc)
-    q_rel_rest = func_rb_quat_mul(func_rb_quat_inverse(q_wp_rest), q_wc_rest)
-    q_align = func_rb_quat_mul(q_rel, func_rb_quat_inverse(q_rel_rest))
+    q_rel = func_rb_relative_product(func_rb_quat_inverse(q_wp), q_wc)
+    q_rel_rest = func_rb_relative_product(func_rb_quat_inverse(q_wp_rest), q_wc_rest)
+    q_align = func_rb_relative_product(q_rel, func_rb_quat_inverse(q_rel_rest))
     if q_align[0] < qd.f32(0.0):
         q_align = -q_align
-    return func_rb_quat_to_rotvec(q_align), q_align
+    # Newton normalizes the axis before multiplying by the angle. A one-ulp
+    # difference survives projection onto the locked axes of a free hinge and
+    # is amplified by the angular penalty.
+    v = qd.Vector([q_align[1], q_align[2], q_align[3]], dt=qd.f32)
+    angle = qd.f32(2.0) * qd.atan2(qd.sqrt(v.norm_sqr()), q_align[0])
+    return func_rb_normalize(v) * angle, q_align
 
 
 @qd.func
