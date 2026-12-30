@@ -24,12 +24,18 @@ def _scene(name, directory, network, count):
     )[0]
 
 
-def _shift(scene, env, local=None):
+def _displacement(env, count):
+    # Keep the original 0.5 mm spacing for small runs. Pack larger runs into
+    # the same +/-4 mm range without repeating initial conditions every 17 lanes.
+    return 0.008 * env / max(16, count - 1) - 0.004
+
+
+def _shift(scene, displacement, local=None):
     solver = scene.nedo_solver
     ids = None if local is None else [local]
     pos, _ = solver.get_bodies_pose(envs_idx=ids)
     # Shift the last body only. Each lane has a different initial condition.
-    pos[..., -1, 0] += 0.0005 * (env % 17 - 8)
+    pos[..., -1, 0] += displacement
     solver.set_bodies_pose(pos=pos, envs_idx=ids)
 
 
@@ -45,6 +51,15 @@ def _time(step, count):
 def _errors(x, ref):
     distances = torch.linalg.vector_norm(x.double() - ref.double(), dim=-1)
     return {"rms": distances.square().mean().sqrt().item(), "max": distances.max().item()}
+
+
+def _check_solver_errors(batch, singles):
+    # Genesis reports errors at the next step. Check the last step of each
+    # phase before a reset clears its flags, outside the timed interval.
+    for _, scene, _ in batch.groups():
+        scene.sim.check_errno()
+    for scene in singles:
+        scene.sim.check_errno()
 
 
 def _accuracy(batch, singles, steps):
@@ -66,6 +81,7 @@ def _accuracy(batch, singles, steps):
                 torch.cat([q for _, q in poses]),
             )
         )
+    _check_solver_errors(batch, singles)
     particles, bodies, q, p_ref, b_ref, q_ref = (torch.stack(column) for column in zip(*trajectories, strict=True))
     for actual, reference in ((particles, p_ref), (bodies, b_ref), (q, q_ref)):
         if not torch.isfinite(actual).all() or not torch.isfinite(reference).all():
@@ -94,10 +110,11 @@ def benchmark(directory, lanes, steps, repeats, network):
         singles = []
         for env, name in enumerate(layouts):
             member, local = batch.locate(env)
-            _shift(member, env, local)
+            displacement = _displacement(env, len(layouts))
+            _shift(member, displacement, local)
             scene = factories[name](0)
             stack.callback(scene.destroy)
-            _shift(scene, env)
+            _shift(scene, displacement)
             singles.append(scene)
         checkpoint = batch.get_state()
         starts = [scene.get_state() for scene in singles]
@@ -114,6 +131,7 @@ def benchmark(directory, lanes, steps, repeats, network):
         for _ in range(5):
             step_single()
             batch.step()
+        _check_solver_errors(batch, singles)
         restore()
         errors = _accuracy(batch, singles, steps)
         print("accuracy", json.dumps(errors), flush=True)
@@ -125,6 +143,7 @@ def benchmark(directory, lanes, steps, repeats, network):
                 elapsed = _time(advance, steps)
                 samples[name].append(len(layouts) * steps / elapsed)
                 print(name, i, samples[name][-1], flush=True)
+            _check_solver_errors(batch, singles)
         rates = {key: statistics.median(values) for key, values in samples.items()}
         return {
             "device": torch.cuda.get_device_name(),

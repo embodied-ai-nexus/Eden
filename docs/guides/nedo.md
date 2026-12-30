@@ -242,7 +242,9 @@ A step dispatches one scene per distinct layout in first-use order. Lanes of tha
 
 `batch.step()` runs all scene pre-step callbacks once in layout order before advancing any scene. If any callback vetoes the step, every layout pauses and the call returns `False`. Otherwise it advances all layouts and returns `True`. Callbacks registered during a step first run on the next call. A veto leaves any changes made by the callbacks in place.
 
-Checkpoints belong to one live batch. `batch.reset(ids, state=saved)` restores only the selected lanes and preserves each native scene's default reset state. Use `batch.reset(ids)` to return to the physics state captured at batch creation. Manage external callback or policy state separately. Leaving the `with` block or calling `batch.close()` releases the batch's scenes and buffers. Drop any checkpoints you saved separately to free their storage.
+Checkpoints belong to one live batch. `batch.reset(ids, state=saved)` restores the selected lanes' physics and simulation time (`scene.get_time()`) and preserves each native scene's default reset state. Use `batch.reset(ids)` to return to the state captured at batch creation. Manage external callback or policy state separately.
+
+Leaving the `with` block or calling `batch.close()` releases the batch's scenes and buffers. Drop any checkpoints you saved separately to free their storage. If a pre-step callback closes the batch, `step()` raises `RuntimeError` before calling any remaining callbacks.
 
 For reproducible comparisons with independent scenes, set `network_backend="quadrants"` and `precision="fp32"` in every factory and reference scene as above. On CUDA, `auto` can select Triton. Small differences between batched and single-scene network outputs can grow during contact, even with Triton FP32.
 

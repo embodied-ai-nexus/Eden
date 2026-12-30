@@ -15,10 +15,11 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class NedoBatchState:
-    """A physics checkpoint belonging to one live batch."""
+    """Solver state and per-lane simulation clocks belonging to one live batch."""
 
     owner: object
     states: tuple["SimState", ...]
+    steps: tuple[torch.Tensor, ...]
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,8 @@ class NedoBatch:
         for callback in callbacks:
             if callback():
                 vetoed = True
+            # A callback can close the batch, invalidating every remaining scene.
+            self._require_open()
         if vetoed:
             return False
 
@@ -168,7 +171,13 @@ class NedoBatch:
         return True
 
     def _snapshot(self) -> NedoBatchState:
-        return NedoBatchState(self._owner, tuple(group.scene.get_state() for group in self._groups.values()))
+        # SimState carries a scene-wide counter, but lanes can have different reset histories.
+        groups = self._groups.values()
+        return NedoBatchState(
+            self._owner,
+            tuple(group.scene.get_state() for group in groups),
+            tuple(group.scene.sim.steps.clone() for group in groups),
+        )
 
     def get_state(self) -> NedoBatchState:
         self._require_open()
@@ -189,16 +198,22 @@ class NedoBatch:
             for env in envs_idx:
                 key, local = self._location(env)
                 selected.setdefault(key, set()).add(local)
-        for (key, group), saved in zip(self._groups.items(), checkpoint.states, strict=True):
+        for (key, group), saved, steps in zip(self._groups.items(), checkpoint.states, checkpoint.steps, strict=True):
             if envs_idx is None or key in selected:
                 # Public reset notifies recorders, but Genesis 1.7 also replaces the entire
                 # scene's reset target even when restoring a single lane.
                 scene = group.scene
+                lanes = None if envs_idx is None else sorted(selected[key])
                 native_initial = scene._init_state
                 try:
-                    scene.reset(state=saved, envs_idx=None if envs_idx is None else sorted(selected[key]))
+                    scene.reset(state=saved, envs_idx=lanes)
                 finally:
                     scene._init_state = native_initial
+                # Genesis zeroes these clocks on reset, even when given a saved state.
+                if lanes is None:
+                    scene.sim.steps.copy_(steps)
+                else:
+                    scene.sim.steps[lanes] = steps[lanes]
 
     def _read_particles(self, read):
         self._require_open()

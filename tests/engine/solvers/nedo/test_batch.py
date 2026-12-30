@@ -118,6 +118,33 @@ def test_checkpoint_restore_preserves_native_reset_for_every_lane():
         torch.testing.assert_close(solver.get_bodies_pose()[0], initial)
 
 
+def test_checkpoint_restores_per_lane_simulation_time():
+    with NedoBatch(["small", "small"], FACTORIES) as batch:
+        scene, _ = batch.locate(0)
+        batch.step()
+        batch.reset([0])
+        batch.step()
+        saved = batch.get_state()
+        times = scene.get_time()
+        assert times.tolist() == pytest.approx([batch.dt, 2 * batch.dt])
+        batch.step()
+        batch.reset([0], state=saved)
+        assert scene.get_time().tolist() == pytest.approx([batch.dt, 3 * batch.dt])
+        batch.reset(state=saved)
+        torch.testing.assert_close(scene.get_time(), times, rtol=0, atol=0)
+        batch.reset()
+        assert not scene.get_time().any()
+
+
+def test_closing_in_a_callback_stops_dispatch():
+    with NedoBatch(["small"], FACTORIES) as batch:
+        scene, _ = batch.locate(0)
+        scene.register_pre_step_callback(batch.close)
+        scene.register_pre_step_callback(lambda: pytest.fail("Callback received a destroyed scene"))
+        with pytest.raises(RuntimeError, match="closed"):
+            batch.step()
+
+
 def test_callback_veto_pauses_every_layout_and_callbacks_run_once():
     with NedoBatch(["small", "large"], FACTORIES) as batch:
         first, _ = batch.locate(0)
@@ -158,6 +185,7 @@ def test_close_releases_batch_storage_and_rejects_further_use():
             for array in solver.arrays.values()
         ]
         assert buffers
+        buffers.extend(weakref.ref(steps) for steps in batch._initial.steps)
     batch.close()
     gc.collect()
     assert all(ref() is None for ref in buffers)
