@@ -257,3 +257,20 @@ def test_surface_repair_requires_knot_solver(capsys, options):
         )
     assert exc.value.code == 2
     assert "--repair-passes 2 requires" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--object-motion", "bounded"], "requires --interactions v4"),
+        (["--max-object-shift", "-0.1"], "finite and nonnegative"),
+        (["--max-object-shift", "nan"], "finite and nonnegative"),
+        (["--max-object-shift", "inf"], "finite and nonnegative"),
+    ],
+)
+def test_surface_bounded_motion_options(capsys, args, message):
+    base = ["--source", "grab", "--src", "missing", "--objects", "x", "--out", "out.npz", "--body-model-path", "x"]
+    with pytest.raises(SystemExit) as exc:
+        _run_surface([*base, *args])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err

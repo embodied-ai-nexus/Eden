@@ -48,7 +48,7 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
     table = objects.get("table")
     on_table = table is not None and table[2]
     if floor is None and not on_table:
-        return poses
+        return poses, torch.full_like(poses[..., 0], torch.inf)
     pos, rot = poses[..., :3], quat_to_R(poses[..., 3:])
     if on_table:
         origin, normal, basis, half = tabletop(table[0], meshes["table"])
@@ -58,17 +58,24 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
         height = (normal * offset).sum(-1)
         direction = (normal.unsqueeze(-2) @ rot).squeeze(-2)
     corrections = []
+    gaps = []
     for i, mesh in enumerate(meshes[name]):
         vertices = torch.as_tensor(np.asarray(mesh.vertices), device=poses.device, dtype=poses.dtype)
         lift = pos.new_zeros(poses.shape[1])
+        margin = torch.full_like(lift, torch.inf)
         if floor is not None:
             low = (rot[i, :, 2] @ vertices.T).amin(-1) + pos[i, :, 2]
-            lift = (floor - low).clamp_min(0)
+            margin = low - floor
+            lift = (-margin).clamp_min(0)
         if on_table:
             gap = height[i] + (direction[i] @ vertices.T).amin(-1)
             needed = -gap / normal[i, :, 2].clamp_min(0.9)
             above = inside[i] & (height[i] >= 0) & (normal[i, :, 2] > 0.9)
             lift = torch.where(above, torch.maximum(lift, needed), lift)
+            # Conservative even over an edge. A translation smaller than
+            # this plane distance cannot carry any vertex through the top.
+            margin = torch.minimum(margin, gap)
+        gaps.append(margin)
         corrections.append(lift)
     lift = torch.stack(corrections).masked_fill(~valid, 0)
     # Ease in and out of support without smoothing the source trajectory
@@ -81,7 +88,7 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
     mean = average(lift) / average(valid.to(lift)).clamp_min(1e-6)
     result = poses.clone()
     result[..., 2] += torch.maximum(lift, mean).masked_fill(~valid, 0)
-    return result
+    return result, torch.stack(gaps)
 
 
 def guide(source, delta, strength, valid, fps):

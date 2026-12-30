@@ -208,6 +208,22 @@ def test_template_transfer_and_padded_batch():
         )
         torch.testing.assert_close(kept.object_poses["box"][valid], prescribed[valid], atol=0, rtol=0)
         assert kept.checked_depth_m is not None and not kept.failed.any()
+    frozen = mapping.retarget(
+        [demo, short],
+        {"box": (prescribed, field, False)},
+        object_motion="bounded",
+        max_object_shift=0,
+        keyframe_stride=3,
+        **opts,
+    )
+    torch.testing.assert_close(frozen.object_poses, kept.object_poses, rtol=0, atol=0)
+    torch.testing.assert_close(frozen.qpos, kept.qpos, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="interactions"):
+        mapping.retarget([demo], object_motion="bounded")
+    for limit in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_object_shift"):
+            mapping.retarget([demo], object_motion="bounded", max_object_shift=limit, **opts)
+    _check_bounded_box(mapping, field, kept)
     with pytest.raises(ValueError, match="object_motion"):
         mapping.retarget([demo], object_motion="unknown")
     with pytest.raises(ValueError, match="object_meshes"):
@@ -286,6 +302,13 @@ def test_template_transfer_and_padded_batch():
     grounded = pipe.retarget_many(
         pair, batch_size=2, batch_mode="mixed", repair_passes=2, object_motion="source", **{**opts, "floor": 0.0}
     )
+    bounded = pipe.retarget_many(
+        pair, batch_size=2, batch_mode="mixed", repair_passes=2, object_motion="bounded", **{**opts, "floor": 0.0}
+    )
+    for original, adjusted in zip(grounded, bounded, strict=True):
+        torch.testing.assert_close(adjusted.qpos, original.qpos, atol=0, rtol=0)
+        torch.testing.assert_close(adjusted.object_poses, original.object_poses, atol=0, rtol=0)
+        torch.testing.assert_close(adjusted.checked_depth_m, original.checked_depth_m)
     for result, prop in zip(grounded, (a, b), strict=True):
         expected = r.tensor(prop.poses).clone()
         expected[:, 2] = -prop.mesh.bounds[0, 2]
@@ -1336,7 +1359,7 @@ def test_striking_tool_requires_a_narrow_shaft_in_each_orientation():
 def test_swing_preserves_wrist_transform_and_other_joints(kin):
     from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
     from eden.extensions.retargeting.surface.rig import mv
-    from eden.extensions.retargeting.surface.swing import transfer
+    from eden.extensions.retargeting.surface.swing import follow_tool, transfer
     from eden.utils.geom import R_to_quat, quat_to_R
 
     rig = SurfaceRig(kin, dtype=torch.float64)
@@ -1385,6 +1408,37 @@ def test_swing_preserves_wrist_transform_and_other_joints(kin):
     target = src[0, 15:65, 1]
     assert (obj[15:65, 1] - target).norm() < 0.65 * (pose[15:65, 1] - target).norm()
     assert (new - q).diff(dim=0).abs().max() <= 4.2 / 30 + 1e-6
+
+    # Reverse the coupling for a prescribed path. The wrist now has to
+    # follow the moving implement, including strokes between the knots.
+    reference = q.clone()
+    shoulder = rig.joints.index("right_shoulder_pitch_joint") + 7
+    reference[:, shoulder] += 0.32 * (t * 4 * torch.pi).sin().repeat(2)
+    rp, rR = rig.fk(reference)
+    xyz = rp[:, wrist] + mv(rR[:, wrist], offset)
+    src = torch.cat((xyz, R_to_quat(rR[:, wrist])), -1).reshape(2, 90, 7)
+    src[:, ::2, 3:] *= -1
+    track.poses = src
+    track.prescribed = True
+    grasp = ((p[:, links] - pos[:, None]) @ R[:, wrist]).reshape(2, 90, len(links), 3)
+    track.hand_frame = grasp, weight
+    before = src.clone()
+    clearance = q.new_full(valid.shape, 0.12)
+    clearance[:, :4] = 0.02
+    clearance[:, 76:] = 0.0
+    corrected, checked = follow_tool(
+        solver, q, src.flatten(0, 1), track, valid, 30, local, q.new_zeros(valid.shape), clearance
+    )
+    assert torch.equal(src, before) and not checked.any()
+    assert torch.equal(corrected[:4], q[:4]) and torch.equal(corrected[76:], q[76:])
+    assert torch.equal(corrected[:, :7], q[:, :7])
+    assert torch.equal(corrected[:, 7:][:, unchanged], q[:, 7:][:, unchanged])
+    assert (corrected[:, 7:] >= rig.lower).all() and (corrected[:, 7:] <= rig.upper).all()
+    p2, R2 = rig.fk(corrected)
+    carried = p2[:, wrist] + mv(R2[:, wrist], offset)
+    missed = (pos[15:65] - src[0, 15:65, :3]).norm()
+    assert (carried[15:65] - src[0, 15:65, :3]).norm() < 0.25 * missed
+    assert corrected.diff(dim=0).abs().max() <= 6.5 / 30 + 1e-6
 
 
 def test_collision_retry_guards_motion_and_depth():
@@ -1443,7 +1497,7 @@ def test_supported_object_path():
     tracks = {"box": (pose, None, False)}
     meshes = {"box": [box, box]}
     before = pose.clone()
-    out = supported_poses("box", tracks, meshes, 0.02, valid, 30.0)
+    out, _ = supported_poses("box", tracks, meshes, 0.02, valid, 30.0)
     torch.testing.assert_close(pose, before, rtol=0, atol=0)
     torch.testing.assert_close(out[1], pose[1], rtol=0, atol=0)
     torch.testing.assert_close(out[..., :2], pose[..., :2], rtol=0, atol=0)
@@ -1462,7 +1516,7 @@ def test_supported_object_path():
     meshes["table"] = [table, table]
     pose[..., 2] = 0.68
     pose[1, :, 0] = 1.5
-    out = supported_poses("box", tracks, meshes, 0.0, valid, 30.0)
+    out, _ = supported_poses("box", tracks, meshes, 0.0, valid, 30.0)
     torch.testing.assert_close(out[1], pose[1], rtol=0, atol=0)
     corners = pose.new_tensor(box.vertices) @ quat_to_R(out[0, :, 3:]).mT + out[0, :, None, :3]
     local = (corners - slab[0, :, None, :3]) @ quat_to_R(slab[0, :, 3:])
@@ -1509,3 +1563,94 @@ def test_source_lift_only_follows_demonstrated_face_contact():
     torch.testing.assert_close(out[0, 51:], pose[0, 51:], atol=0, rtol=0)
     torch.testing.assert_close(out[1], pose[1], atol=0, rtol=0)
     torch.testing.assert_close(out[..., 3:], pose[..., 3:], atol=0, rtol=0)
+
+
+def test_bounded_motion_tracks_shared_slip():
+    from eden.extensions.retargeting.surface.adjust import follow, project, shift_limit
+
+    # A held prop rolls past two fingers together. Opposing slip cannot
+    # be corrected by translation and must not drive a neighboring lane.
+    t = torch.arange(80, dtype=torch.float64) / 30
+    delta = torch.zeros(2, len(t), 2, 3, dtype=t.dtype)
+    delta[..., 0] = (0.012 * torch.sin(12 * t))[:, None]
+    delta[1, :, 1] *= -1
+    weight = torch.ones_like(delta[..., 0])
+    valid = torch.ones_like(weight[..., 0], dtype=torch.bool)
+    valid[:, 60:] = False
+    weight[:, 45:55] = 0
+    gap = torch.full_like(weight[..., 0], 0.06)
+    gap[:, :10] = 0.002
+    gap[:, 10:15] = 0.011
+    limit = shift_limit(gap, weight, valid, 30, 0.008)
+    shift = project(follow(delta, weight, valid, 30), limit)
+    assert not shift[:, :10].any() and not shift[:, 45:55].any() and not shift[:, 60:].any()
+    assert not shift[1].any()
+    assert (shift.norm(dim=-1) <= limit + 1e-9).all()
+    assert (limit <= 0.008).all() and (limit <= gap).all()
+    error = delta[0, 15:40, 0]
+    assert (error - shift[0, 15:40]).diff(dim=0).norm() < 0.65 * error.diff(dim=0).norm()
+
+
+def test_bounded_motion_rejects_jumps_and_new_deep_collisions():
+    from eden.extensions.retargeting.surface.adjust import _limit_motion, _safe
+
+    pose = torch.zeros(5, 12, 3)
+    trial = pose.clone()
+    trial[:, :, 0] = 0.002
+    trial[1, 6, 1] = 0.005
+    before = torch.zeros(5, 12)
+    before[:, :3] = torch.tensor([0.014, 0.009, 0.004])
+    after = before / 2
+    after[2, :2] = 0.011
+    after[3, 0] = 0.015
+    # One valid frame followed by padding must not affect another lane.
+    valid = torch.ones_like(before, dtype=torch.bool)
+    valid[4, 1:] = False
+    trial[4, 1:] = 10.0
+    limited = _limit_motion(pose, trial, valid, 30.0)
+    torch.testing.assert_close(limited[0], trial[0])
+    torch.testing.assert_close(limited[4, 0], trial[4, 0])
+    assert 0 < limited[1].diff(n=3, dim=0).square().mean().sqrt() * 30**3 <= 1.0001
+    assert _safe(before, after).tolist() == [True, True, False, False, True]
+
+
+def _check_bounded_box(mapping, field, fit):
+    # Place the near wall of the 10 cm cube 4 mm inside an extremal guard
+    # on a real robot. The first lane can move 2 mm, the other is locked.
+    from dataclasses import replace
+
+    from eden.extensions.retargeting.surface import Anchors, ObjectTrack
+    from eden.extensions.retargeting.surface.adjust import adjust
+    from eden.extensions.retargeting.surface.rig import mv
+
+    rig, solver = mapping.rig, mapping.solver
+    q = fit.qpos[:1, 0]
+    p, R = rig.fk(q)
+    rot = R[0, solver.links]
+    guards = torch.cat((solver.collision_offsets, mapping.check_offsets), 1)
+    centers = p[0, solver.links] + mv(rot, solver.center)
+    points = centers[:, None] + guards @ rot.mT
+    index = points[..., 0].flatten().argmax()
+    wall = points.reshape(-1, 3)[index]
+    box = rig.tensor([0.046, 0, 0, 1, 0, 0, 0]).expand(2, 20, 7).clone()
+    box[..., :3] += wall
+    sample = (index // guards.shape[1] * solver.k).reshape(1)
+    anchors = Anchors(sample, (wall - box[..., :3]).unsqueeze(-2), box.new_full((2, 20, 1), 5))
+    track = ObjectTrack(box, anchors, fixed=False, field=field, prescribed=True)
+    valid = torch.ones_like(box[..., 0], dtype=torch.bool)
+    result = replace(
+        fit,
+        qpos=q.expand(2, 20, -1).clone(),
+        object_poses={"box": box},
+        valid=valid,
+        checked_depth_m=box.new_full((2, 20), 0.004),
+    )
+    limit = box.new_zeros(2, 20)
+    limit[0] = 0.002
+    adjust(mapping, result, {"box": track}, {}, {"box": limit}, 30.0)
+    delta = result.object_poses["box"] - box
+    assert (delta[0, :, 0] > 0.0015).all()
+    assert (delta.norm(dim=-1) <= limit + 1e-7).all()
+    assert not delta[1].any() and not delta[..., 3:].any()
+    assert (result.checked_depth_m[0] < result.checked_depth_m[1] - 0.0015).all()
+    torch.testing.assert_close(result.qpos, q.expand_as(result.qpos), rtol=0, atol=0)

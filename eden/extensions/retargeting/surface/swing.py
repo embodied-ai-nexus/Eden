@@ -188,3 +188,158 @@ def transfer(solver, q, pose, track, valid, fps, guards, depth, graph=None):
     take = moving & (safe.all(1) & finite)[:, None]
     mask = take.reshape(-1, 1)
     return torch.where(mask, updated, q), torch.where(mask, result, pose), torch.where(take, new, depth)
+
+
+def _fit_wrist(rig, q, pose, valid, fps, side, key, center, p, R, *, smoothing, damping):
+    """Keep the fitted wrist-to-handle transform through the striking interval."""
+    B, T = valid.shape
+    wrist = rig.index([rig.names.index(n) for n in ("l_wrist", "r_wrist")])
+    rows = torch.arange(B * T, device=q.device)
+    select = side.repeat_interleave(T)
+    idx = rows, wrist[select]
+    ref = torch.arange(B, device=q.device) * T + key
+    Q = quat_to_R(pose[:, 3:])
+    # Track a point inside the fingers so a little wrist rotation error
+    # won't push the hand off a thin shaft.
+    local = mv(Q[ref].mT, center[ref] - pose[ref, :3])
+    desired = pose[:, :3] + mv(Q, local.repeat_interleave(T, 0))
+    relative = Q[ref].mT @ R[idx][ref]
+    target = R_to_quat(Q @ relative.repeat_interleave(T, 0))
+    lever = mv(R[idx][ref].mT, center[ref] - p[idx][ref]).repeat_interleave(T, 0)
+    candidate = q.clone()
+    free = rig.moves[wrist].sum(0) == 1
+    moving = (rig.moves[idx[1]] != 0) & free
+    temporal = TemporalFilter(valid, q.dtype, fps, smoothing, velocity=0.0)
+    # Express orientation error as displacement at a 6 cm offset.
+    weight = 0.06
+
+    def solve(A, rhs):
+        H = A @ A.mT
+        H.diagonal(dim1=-2, dim2=-1).add_(damping)
+        sol, info = torch.linalg.solve_ex(H, rhs[..., None])
+        return torch.where((info == 0)[:, None], mv(A.mT, sol.squeeze(-1)), 0)
+
+    for i in range(9):
+        if i:
+            p, R = rig.fk(candidate, fused=True)
+        xyz = p[idx] + mv(R[idx], lever)
+        error = torch.cat((desired - xyz, weight * quat_box_minus(target, R_to_quat(R[idx]))), -1)
+        jv, jw = rig.jacobian(candidate, p, R, wrist, xyz[:, None].expand(-1, 2, 3))
+        J = torch.cat((jv, weight * jw), 2)[rows, select, :, 6:] * free
+        joints = candidate[:, 7:]
+        # Reduce mobility only toward a bound. Resolve on the remaining
+        # joints so a saturated wrist does not stall the elbow.
+        step = solve(J, error)
+        margin = torch.where(step < 0, joints - rig.lower, rig.upper - joints)
+        mobility = (margin / step.abs().clamp_min(0.09)).clamp(0, 1)
+        step = solve(J * mobility[:, None], error) * mobility
+        updated = (joints + step.clamp(-0.28, 0.28)).clamp(rig.lower, rig.upper)
+        filtered = temporal.apply(updated).flatten(0, 1)
+        candidate[:, 7:] = torch.where(moving, filtered.clamp(rig.lower, rig.upper), q[:, 7:])
+
+    # Carry the same finger closure through the strokes. The arm, base
+    # and opposite hand never inherit joint angles from the reference.
+    fingers = rig.tensor([[n.startswith(s) for n in rig.joints] for s in ("l_", "r_")])
+    lock = fingers[select].bool() & (rig.moves[idx[1]] == 0)
+    candidate[:, 7:] = torch.where(lock, q[ref, 7:].repeat_interleave(T, 0), candidate[:, 7:])
+    return candidate
+
+
+def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap):
+    """Prescribed counterpart to transfer. The tool drives the arm at full rate."""
+    rig = solver.rig
+    B, T = valid.shape
+    if (
+        track.hand_frame is None
+        or T < fps
+        or T < 4
+        or not rig.floating
+        or not all(w in rig.names for w in ("l_wrist", "r_wrist"))
+    ):
+        return q, depth
+    tool = _striking_tool(track.field) & (valid.sum(1) >= fps)
+    if not tool.any():
+        return q, depth
+    a = track.anchors
+    arm = rig.tensor([[float(n.startswith(s)) for s in ("l_", "r_")] for n in rig.names])
+    mass = a.weight @ arm[solver.links[a.sample // solver.k]]
+    source = TemporalFilter(valid, q.dtype, fps, 0.6, velocity=0).pose(track.poses).view(B, T, 7)
+    side, gain = _activity(source, mass, valid, fps)
+    gain = gain.squeeze(-1) * tool[:, None]
+    if not gain.any():
+        return q, depth
+
+    # Keep the correction inside one sustained grasp. A release splits the
+    # interval, even for two grasps of the same implement by the same hand.
+    on = mass.gather(2, side[:, None, None].expand(B, T, 1)).squeeze(-1)
+    held = (on > 40) & (mass.sum(2) < 1.5 * on) & valid
+    segment = (~held).long().cumsum(1)
+    held &= segment == segment.gather(1, gain.argmax(1, keepdim=True))
+    active = _window(gain[..., None], max(1, round(fps * 0.60)))[..., 0] > 0.01
+    # Preserve pickup and set-down. Fade inside the airborne interval,
+    # so even the first and last few centimetres retain the support fit.
+    airborne = support_gap > 0.030
+    blend = _fade(active & held & airborne, max(1, round(fps * 0.22))).to(q)
+    Q = quat_to_R(pose[:, 3:])
+    hand = arm[solver.links].mT[side]
+    digits = hand * rig.tensor(["distal" in n for n in rig.names])[solver.links]
+    weights = hand + 4 * digits
+    weights = weights / weights.sum(-1, keepdim=True).clamp_min(1)
+
+    def measure(p, R):
+        rot = R.index_select(1, solver.links)
+        centers = p.index_select(1, solver.links) + mv(rot, solver.center)
+        origin = pose[:, None, :3]
+        if q.is_cuda and q.dtype == torch.float32:
+            from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
+
+            d = reduce_guards(guards, track.field, (centers, rot, origin, Q), depth_only=True)[0]
+        else:
+            points = centers[:, :, None] + guards @ rot.mT
+            d = deepest((points - origin[:, :, None]) @ Q[:, None], track.field)[0]
+        local = ((centers - origin) @ Q).reshape(B, T, -1, 3)
+        return centers, local, d.reshape(B, T, -1)
+
+    # Select an actual, low-penetration grasp near the burst, with support
+    # on several digits. Averaging joint angles can open a curved grasp.
+    p, R = rig.fk(q, fused=True)
+    centers, local, sdf = measure(p, R)
+    center = (weights.repeat_interleave(T, 0)[:, None] @ centers).squeeze(1)
+    err = ((local - track.hand_frame[0]).norm(dim=-1) * weights[:, None]).sum(-1)
+    dist = (sdf.clamp(-0.035, 0.035).abs() * digits[:, None]).sum(-1) / digits.sum(-1, keepdim=True).clamp_min(1)
+    nearby = held & (_window(gain[..., None], round(fps * 1.25))[..., 0] > 0)
+    key = (err + 2 * (dist + depth)).masked_fill(~nearby, torch.inf).argmin(1)
+
+    def slip(x):
+        speed = x.diff(dim=1).norm(dim=-1) * weights[:, None]
+        return (speed.sum(-1) * gain[:, 1:]).sum(-1)
+
+    # Judge the whole blended motion, including entry and exit. Try a
+    # more damped solution near joint limits before giving up a stroke.
+    baseline = slip(local)
+    pending = gain.sum(1) > 0
+    output, checked_depth = q, depth
+    for smoothing, damping in ((0.48, 0.0027), (0.85, 0.004)):
+        candidate = _fit_wrist(rig, q, pose, valid, fps, side, key, center, p, R, smoothing=smoothing, damping=damping)
+        trial = q.lerp(candidate, blend.reshape(-1, 1))
+        _, after, checked = measure(*rig.fk(trial, fused=True))
+        new = checked.amax(-1).clamp_min(0).masked_fill(~valid, 0)
+        keep = pending & (slip(after) < 0.85 * baseline)
+        keep &= new.amax(1) <= depth.amax(1) + 0.0003
+        keep &= new.square().sum(1) <= depth.square().sum(1)
+        for threshold in (0.005, 0.010):
+            keep &= (new > threshold).sum(1) <= (depth > threshold).sum(1)
+
+        # Allow the acceleration demanded by an impact. Still cap joint
+        # speed (rad/s) and whole-clip RMS jerk (rad/s³) in physical units.
+        speed = trial[:, 7:].reshape(B, T, -1).diff(dim=1).masked_fill(~valid[:, 1:, None], 0)
+        keep &= speed.abs().amax((1, 2)) * fps <= 6.5
+        jerk = speed.diff(n=2, dim=1).masked_fill(~valid[:, 3:, None], 0)
+        rate = jerk.square().mean(-1).sum(1) * fps**6 / valid[:, 3:].sum(1).clamp_min(1)
+        keep &= rate <= 120**2
+        output = torch.where(keep.repeat_interleave(T)[:, None], trial, output)
+        checked_depth = torch.where(keep[:, None], new, checked_depth)
+        pending &= ~keep
+        if not pending.any():
+            break
+    return output, checked_depth

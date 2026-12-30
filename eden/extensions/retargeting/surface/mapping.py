@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 
 import numpy as np
 import torch
@@ -239,6 +240,7 @@ class SurfaceMap:
         self_collision=True,
         adapt_lift=True,
         object_motion="adaptive",
+        max_object_shift=0.020,
         object_meshes=None,
         clearance=0.002,
         contact_stability=20.0,
@@ -252,6 +254,7 @@ class SurfaceMap:
         _standoff=0.0,
         _seed_clearance=None,
         _face_lock=True,
+        _before_adjust=None,
         repair_passes=1,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
@@ -266,6 +269,9 @@ class SurfaceMap:
         keeps native rotations and retargets the hands to the moving mesh.
         With adapt_lift, a demonstrated lower-face interaction can shift a lift
         to reach the robot's face. Disable it to allow only support correction.
+        V4 object_motion="bounded" permits additional translations during
+        grasps up to max_object_shift metres from this supported, lift-adapted
+        path. Zero gives the source fit. Object orientations are unchanged.
         In adaptive mode, adapt_lift scales the free prop prior to the robot's leg length
         relative to the lowest demonstrated prop height in the valid prefix.
         Clearance is in metres. Set contact_stability to zero for intentional
@@ -293,9 +299,14 @@ class SurfaceMap:
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
 
-        if object_motion not in ("adaptive", "source"):
-            raise ValueError("Use object_motion='adaptive' or 'source'.")
-        if object_motion == "source" and objects:
+        if object_motion not in ("adaptive", "source", "bounded"):
+            raise ValueError("Use object_motion='adaptive', 'source' or 'bounded'.")
+        if not math.isfinite(max_object_shift) or max_object_shift < 0:
+            raise ValueError("Use a finite, nonnegative max_object_shift in metres.")
+        if object_motion == "bounded" and interactions != "v4":
+            raise ValueError("Use interactions='v4' for bounded object motion.")
+        prescribed = object_motion in ("source", "bounded")
+        if prescribed and objects:
             table = objects.get("table")
             on_table = table is not None and table[2]
             for name, (_, _, fixed) in objects.items():
@@ -339,6 +350,7 @@ class SurfaceMap:
                         self_collision=self_collision,
                         adapt_lift=adapt_lift,
                         object_motion=object_motion,
+                        max_object_shift=max_object_shift,
                         object_meshes={k: [v[i]] for k, v in object_meshes.items()} if object_meshes else None,
                         clearance=clearance,
                         contact_stability=contact_stability,
@@ -461,6 +473,8 @@ class SurfaceMap:
                 if tracked is not pairs:
                     acceleration *= 2.5
                 pairs = tracked
+        limits = {}
+        support_gaps = {}
         tracks = {}
         for name, (poses, field, fixed) in (objects or {}).items():
             self.solver._check(poses, (*valid.shape, 7), name)
@@ -471,7 +485,7 @@ class SurfaceMap:
                     self.rig.index([]), raw.new_empty((*valid.shape, 0, 3)), raw.new_empty((*valid.shape, 0))
                 )
                 tracks[name] = ObjectTrack(poses, empty, field=field)
-                if object_motion == "source" and name == "table" and object_meshes:
+                if prescribed and name == "table" and object_meshes:
                     from eden.extensions.retargeting.surface.support import above_table
 
                     tracks[name].tabletop = above_table(poses, object_meshes[name], raw, valid, fps)
@@ -500,7 +514,7 @@ class SurfaceMap:
                         )
                         bias = bias + 0.016 * palm[obj.anchors.sample // self.solver.k][None, None, :, None]
                     obj.anchors.target += axis * (bias * panels[name][:, None, None, None].to(q))
-                if object_motion == "source":
+                if prescribed:
                     from eden.extensions.retargeting.surface.contact import hand_frame
                     from eden.extensions.retargeting.surface.support import supported_poses
 
@@ -509,7 +523,12 @@ class SurfaceMap:
 
                     if adapt_lift and name in graphs:
                         adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
-                    obj.poses = supported_poses(name, objects, object_meshes, floor, valid, fps, obj.poses)
+                    obj.poses, gap = supported_poses(name, objects, object_meshes, floor, valid, fps, obj.poses)
+                    support_gaps[name] = gap
+                    if object_motion == "bounded" and max_object_shift > 0:
+                        from eden.extensions.retargeting.surface.adjust import shift_limit
+
+                        limits[name] = shift_limit(gap, obj.anchors.weight, valid, fps, max_object_shift)
                     continue
                 if adapt_lift and floor is not None and feet and self.rig.floating:
                     heights = [
@@ -573,7 +592,7 @@ class SurfaceMap:
             # Prescribed motion already couples the whole hand to the
             # demonstrated grip. Keep the semantic graph, without the
             # extra free-prop lock between the face and the wrist.
-            "_face_lock": _face_lock and object_motion != "source",
+            "_face_lock": _face_lock and not prescribed,
         }
         fit = {"iterations": iterations, "damping": 0.044, "posture": 0.005, "base_weight": 1.5, "relaxation": 0.85}
         refine = {
@@ -595,14 +614,54 @@ class SurfaceMap:
             from eden.extensions.retargeting.surface.trajectory import TrajectoryGrid
 
             grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride, width=valid.shape[1])
-            return grid.solve(
+            result = grid.solve(
                 self.solver, goal, q, tracks, graphs, pairs, config, fit, refine, seed_clearance=_seed_clearance
             )
-        first = self.solver.retarget_motion(goal, q, **fit, **config)
-        result = self.solver.retarget_motion(
-            goal, first.qpos, objects=tracks, graphs=graphs, pairs=pairs, **refine, **config
-        )
-        result.failed |= first.failed
+        else:
+            first = self.solver.retarget_motion(goal, q, **fit, **config)
+            result = self.solver.retarget_motion(
+                goal, first.qpos, objects=tracks, graphs=graphs, pairs=pairs, **refine, **config
+            )
+            result.failed |= first.failed
+        if limits:
+            from eden.extensions.retargeting.surface.adjust import adjust
+
+            if _before_adjust is not None:
+                _before_adjust(result)
+                result = replace(result, object_poses=result.object_poses.copy())
+            adjust(self, result, tracks, graphs, limits, fps)
+        if prescribed and repair_passes == 2:
+            moving = [name for name, obj in tracks.items() if not obj.fixed]
+            if len(moving) == 1:
+                from eden.extensions.retargeting.surface.swing import follow_tool
+
+                name = moving[0]
+                guards = torch.cat((self.solver.collision_offsets, self.check_offsets), 1)
+                poses = {k: pose.flatten(0, 1) for k, pose in result.object_poses.items()}
+                before = result.qpos.flatten(0, 1)
+                fitted, checked = follow_tool(
+                    self.solver,
+                    before,
+                    poses[name],
+                    tracks[name],
+                    valid,
+                    fps,
+                    guards,
+                    result.checked_depth_m,
+                    support_gaps[name],
+                )
+                if fitted is not before:
+                    result = self.solver._evaluate(
+                        fitted,
+                        goal,
+                        tracks,
+                        poses,
+                        valid,
+                        result.failed,
+                        result.pair_overflow,
+                        checked,
+                        result.repaired,
+                    )
         return result
 
     def _paths(self):

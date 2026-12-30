@@ -859,15 +859,21 @@ def _run_surface(extra_args: list[str]) -> None:
     )
     p.add_argument(
         "--object-motion",
-        choices=("adaptive", "source"),
+        choices=("adaptive", "source", "bounded"),
         default="adaptive",
-        help="Fit props jointly or follow the source path with floor and tabletop clearance",
+        help="Fit props jointly, follow the supported source path, or allow small translations during grasps",
+    )
+    p.add_argument(
+        "--max-object-shift",
+        type=float,
+        default=0.020,
+        help="Translation budget in metres relative to the supported path for --object-motion bounded",
     )
     p.add_argument(
         "--adapt-lift",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Allow height adaptation. In source mode, only a lower-face interaction can adapt the lift.",
+        help="Allow height adaptation. In source and bounded modes, only a lower-face interaction can adapt the lift.",
     )
     p.add_argument("--cpu", action="store_true", help="Use CPU even if CUDA is available")
     p.add_argument(
@@ -904,6 +910,10 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
     args = p.parse_args(extra_args)
+    if args.object_motion == "bounded" and args.interactions != "v4":
+        p.error("--object-motion bounded requires --interactions v4")
+    if not 0 <= args.max_object_shift < float("inf"):
+        p.error("--max-object-shift must be finite and nonnegative")
     if args.repair_passes == 2 and (
         args.interactions != "v4"
         or args.keyframe_stride == 1
@@ -959,6 +969,7 @@ def _run_surface(extra_args: list[str]) -> None:
         [human],
         tracks,
         object_motion=args.object_motion,
+        max_object_shift=args.max_object_shift,
         adapt_lift=args.adapt_lift,
         object_meshes={prop.name: [prop.mesh] for prop in objects},
         acceleration=args.acceleration,

@@ -179,7 +179,7 @@ class SurfacePipeline:
             for start in range(0, len(jobs), stride):
                 yield jobs[start : start + stride]
 
-    def _solve_batch(self, batch, mode, interactions, *, risks=None, **kwargs):
+    def _solve_batch(self, batch, mode, interactions, *, risks=None, sources=None, **kwargs):
         maps = [self._mapping(template, h) for _, h, _, template, _ in batch]
         mapping = maps[0]
         mixed = mode == "mixed"
@@ -203,10 +203,14 @@ class SurfacePipeline:
                 grids.append(self._field(objects[j], signature[j][2], mapping.rig))
             grid = ObjectField.stack(grids) if mixed else grids[0]
             tracks[name] = mapping.rig.tensor(poses), grid, fixed
-        if kwargs.get("object_motion") == "source":
+        if kwargs.get("object_motion") in ("source", "bounded"):
             kwargs["object_meshes"] = {
                 name: [objects[j].mesh for _, _, objects, *_ in batch] for j, name in enumerate(tracks)
             }
+        # A small prop translation must not select a different arm or hand
+        # trajectory. Score retry eligibility and both IK branches on the
+        # same supported path used in source mode.
+        original = []
         out = mapping.retarget(
             [h for _, h, *_ in batch],
             tracks,
@@ -214,9 +218,11 @@ class SurfacePipeline:
             interactions=interactions,
             _maps=maps if mixed else None,
             _width=width,
+            _before_adjust=original.append if sources is not None else None,
             **kwargs,
         )
-        if risks is not None and out.checked_depth_m is not None:
+        reference = original[0] if original else out
+        if risks is not None and reference.checked_depth_m is not None:
             free = [field for _, field, fixed in tracks.values() if not fixed]
             if len(free) == 1:
                 # Carry eligibility with its original lane. The field may
@@ -224,15 +230,22 @@ class SurfacePipeline:
                 field = free[0]
                 broad = field.broad_surface().expand(len(batch))
                 thin = (field.thin_surface_boost() > 0).expand(len(batch))
-                flags = torch.stack((out.checked_depth_m.amax(1), broad, thin), -1)
+                flags = torch.stack((reference.checked_depth_m.amax(1), broad, thin), -1)
                 risks.extend(zip(jobs, flags[: len(jobs)]))
-        for row, (i, h, objects, _, _) in enumerate(jobs):
-            item = out if len(batch) == 1 and h.num_frames == width else _trim(out, row, h.num_frames)
+
+        def unpack(result, row, h, objects):
+            item = result if len(batch) == 1 and h.num_frames == width else _trim(result, row, h.num_frames)
             if mixed:
                 item.object_poses = {o.name: item.object_poses[key] for o, key in zip(objects, tracks, strict=True)}
+            return item
+
+        for row, (i, h, objects, _, _) in enumerate(jobs):
+            item = unpack(out, row, h, objects)
+            if sources is not None:
+                sources[i] = unpack(reference, row, h, objects) if original else item
             yield i, item
 
-    def _retry_collisions(self, risks, results, size, mode, interactions, kwargs):
+    def _retry_collisions(self, risks, results, size, mode, interactions, kwargs, sources=None):
         """Compact trapped grasps into new tiles, preserving each lane's original timing."""
         if not risks:
             return
@@ -251,7 +264,7 @@ class SurfacePipeline:
             elif thin and peak >= 0.008:
                 approach = "thin"
             elif (
-                kwargs.get("object_motion") != "source"
+                kwargs.get("object_motion") not in ("source", "bounded")
                 and "jaw" in h.joint_names
                 and np.linalg.norm(h.joint_pos[:, h.joint_index("jaw")] - prop.poses[:, :3], axis=-1).min() < 0.20
             ):
@@ -280,10 +293,12 @@ class SurfacePipeline:
                 opts.update(_face_lock=False)
             work = [(h, obs) for _, h, obs, _ in selected]
             choices = []
+            trials = {} if sources is not None else None
             for batch in self._schedule(work, mode, size):
-                for j, trial in self._solve_batch(batch, mode, interactions, **opts):
+                for j, trial in self._solve_batch(batch, mode, interactions, sources=trials, **opts):
                     i, _, _, prop = selected[j]
-                    choices.append((i, trial, _prefer_retry(results[i], trial, prop, self.kin.n_base_q)))
+                    old, new = (sources[i], trials[j]) if sources is not None else (results[i], trial)
+                    choices.append((i, trial, _prefer_retry(old, new, prop, self.kin.n_base_q)))
             for (i, trial, _), keep in zip(choices, torch.stack([x[2] for x in choices]).tolist(), strict=True):
                 if keep:
                     results[i] = trial
@@ -307,7 +322,8 @@ class SurfacePipeline:
             raise ValueError("Use interactions='v4' for mixed-geometry batching.")
         results = {}
         risks = [] if kwargs.get("repair_passes") == 2 else None
+        sources = {} if risks is not None and kwargs.get("object_motion") == "bounded" else None
         for batch in self._schedule(items, batch_mode, batch_size):
-            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, **kwargs))
-        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, kwargs)
+            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, sources=sources, **kwargs))
+        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, kwargs, sources)
         return [results[i] for i in range(len(results))]

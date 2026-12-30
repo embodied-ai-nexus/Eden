@@ -861,6 +861,46 @@ and `checked_depth_m` on the intended motions before changing modes.
 An exact prop path can increase sliding or joint speeds when the reach
 or finger geometry differs from the human's.
 
+To reduce finger slip and penetration during a grasp, change the v4
+example above to `object_motion="bounded", max_object_shift=0.020`.
+On the CLI use `--object-motion bounded --max-object-shift 0.020`.
+The limit is a **Euclidean distance in metres** from the source-mode
+result, after support correction and optional face adaptation. Set it to
+zero to reproduce source mode. The solver keeps the rotations, timing and
+fixed obstacles unchanged. During contact it estimates shared finger
+motion in object coordinates, checks surface clearance and smooths the
+translation over the clip. The allowance tapers to zero near placement
+and is zero without a demonstrated grasp. The added translation can
+change by at most 0.24 m/s (8 mm per frame at 30 Hz). The solver limits
+the jerk of the resulting path over each clip. If the final collision
+check finds a higher peak, more squared penetration or more frames past
+5 or 10 mm on its samples, it keeps the supported path for that prop.
+Independent mesh samples can still show regressions.
+
+A translation cannot correct opposing finger motion or resolve every
+collision.
+
+#### Repeated strikes with a handheld tool
+
+For a hammer swing, use `interactions="v4"`, `repair_passes=2` and
+`object_motion="source"` or `"bounded"`. When a narrow shaft and a wider
+head move through repeated reversals in a sustained one-handed grasp,
+the final pass drives the wrist from the fitted tool path at every
+frame. It uses an existing low-penetration grip near the strokes and
+blends back to normal finger motion at the edges of the grasp. Within
+30 mm of a support the previous hand fit is preserved. The pass
+leaves the tool, floating base, spine and other arm alone. It requires
+one movable object and a floating rig with both Wuji wrists.
+
+The solver checks motion over the entire clip, including transitions.
+The new grip must reduce weighted hand motion in tool coordinates by
+at least 15%. The solver limits peak joint speed to 6.5 rad/s and RMS
+joint jerk to 120 rad/s³. It checks squared penetration, peak depth
+and frame counts above 5 and 10 mm on the same collision samples.
+An unreachable stroke can retain the previous fit. Compare the hand
+in tool coordinates during the strikes. A low motion jerk alone can
+also result from a wrist staying still while the tool swings.
+
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.
 
