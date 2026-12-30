@@ -111,6 +111,7 @@ from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
 from eden.engine.solvers.nedo.rigid_geom import func_cross as func_rb_cross
 from eden.engine.solvers.nedo.rigid_geom import func_dot as func_rb_dot
 from eden.engine.solvers.nedo.rigid_geom import func_identity_tf
+from eden.engine.solvers.nedo.rigid_geom import func_joint_frame as func_rb_tf_mul
 from eden.engine.solvers.nedo.rigid_geom import func_normalize as func_rb_normalize
 from eden.engine.solvers.nedo.rigid_geom import func_quat_inverse as func_rb_quat_inverse
 from eden.engine.solvers.nedo.rigid_geom import func_quat_mul as func_rb_quat_mul
@@ -119,7 +120,6 @@ from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate as func_rb_quat
 from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate_inv as func_rb_quat_rotate_inv
 from eden.engine.solvers.nedo.rigid_geom import func_quat_to_matrix as func_rb_quat_to_matrix
 from eden.engine.solvers.nedo.rigid_geom import func_quat_to_rotvec as func_rb_quat_to_rotvec
-from eden.engine.solvers.nedo.rigid_geom import func_tf_multiply as func_rb_tf_mul
 from eden.engine.solvers.nedo.rigid_geom import func_tf_point as func_rb_tf_point
 from eden.engine.solvers.nedo.rigid_geom import func_tf_pos as func_rb_pos
 from eden.engine.solvers.nedo.rigid_geom import func_tf_pose as func_rb_pose
@@ -262,15 +262,38 @@ def func_rb_identity_minus_outer(a):
 
 
 @qd.func
+def func_rb_velocity_unit(q):
+    """Normalize in Newton's xyzw summation order even though the state is wxyz."""
+    length = qd.sqrt(q[1] * q[1] + q[2] * q[2] + q[3] * q[3] + q[0] * q[0])
+    unit = qd.Vector([1.0, 0.0, 0.0, 0.0], dt=qd.f32)
+    if length > 0.0:
+        unit = q * (qd.f32(1.0) / length)
+    return unit
+
+
+@qd.func
 def func_rb_quat_velocity(q_now, q_prev, dt):
     """Newton's ``quat_velocity`` (``NW/math/spatial.py:179-207``): the angular velocity [rad/s] of the normalized
     shortest arc from ``q_prev`` to ``q_now`` over ``dt``, world frame.
     """
-    q1 = func_rb_quat_normalize(q_now)
-    q0 = func_rb_quat_normalize(q_prev)
+    q1 = func_rb_velocity_unit(q_now)
+    q0 = func_rb_velocity_unit(q_prev)
     if q1.dot(q0) < qd.f32(0.0):
         q0 = -q0
-    dq = func_rb_quat_normalize(func_rb_quat_mul(q1, func_rb_quat_inverse(q0)))
+    # Subtract the two scalar-vector terms first, as in Warp. Reassociating
+    # this product loses precision when consecutive poses are nearly identical.
+    a, b = q1, func_rb_quat_inverse(q0)
+    dq = func_rb_velocity_unit(
+        qd.Vector(
+            [
+                a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+                a[0] * b[1] + b[0] * a[1] + a[2] * b[3] - b[2] * a[3],
+                a[0] * b[2] + b[0] * a[2] + a[3] * b[1] - b[3] * a[1],
+                a[0] * b[3] + b[0] * a[3] + a[1] * b[2] - b[1] * a[2],
+            ],
+            dt=qd.f32,
+        )
+    )
     return func_rb_quat_to_rotvec(dq) / dt
 
 

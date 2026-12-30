@@ -323,11 +323,9 @@ def worst_errors(scene: str, structs=None, rigid=None) -> tuple[dict[str, float]
     kinds = dict(PHASE_CHECKS)
     for key, value in out.items():
         cuda = pr_terms.get(f"{scene}/cuda/{key}") if pr_terms is not None else None
-        expected_raw = (
-            xyzw_to_wxyz_pose(run[key]) if key.endswith(("init/body_inertia_q", "init/body_q")) else run[key].numpy()
-        )
-        expected_parts = parts(key, expected_raw)
-        cuda_parts = parts(key, cuda.numpy()) if cuda is not None else [(None, None)] * len(expected_parts)
+        convert = xyzw_to_wxyz_pose if key.endswith(("init/body_inertia_q", "init/body_q")) else np.asarray
+        expected_parts = parts(key, convert(run[key]))
+        cuda_parts = parts(key, convert(cuda)) if cuda is not None else [(None, None)] * len(expected_parts)
         for (name, part), (_, expected), (_, cuda_part) in zip(
             parts(key, value), expected_parts, cuda_parts, strict=True
         ):
@@ -415,6 +413,17 @@ def test_each_phase_matches_the_pr_cpu_recording(scene):
     outputs.
     """
     port, spread, detail = worst_errors(scene)
+    if spread:
+        # Both recordings store xyzw. The maximum component error is invariant under
+        # a common permutation, so compare to the spread in the original layout.
+        _, recording, _ = _scene_recording(scene)
+        terms = torch.load(PR_TERMS, weights_only=True)
+        for pose in ("init/body_inertia_q", "init/body_q"):
+            assert spread[pose] == max(
+                max_abs(terms[f"{scene}/cuda/{key}"].numpy(), value.numpy())
+                for key, value in recording.items()
+                if key.endswith("/" + pose)
+            )
     tolerance = phase_tolerances(spread, _scene_recording(scene)[2])
     for name, value in port.items():
         assert value <= tolerance[name], (scene, name, port, spread, detail)

@@ -135,6 +135,21 @@ def func_identity_tf():
 
 
 @qd.func
+def func_joint_frame(pose, local):
+    """Place a joint anchor with Warp's unit quaternion product order.
+
+    The two-cross-product shortcut changes the last bit of an anchor. Subtracting
+    nearly coincident anchors before multiplying by the penalty amplifies that error.
+    """
+    q = func_tf_quat(pose)
+    axis = qd.Vector([q[1], q[2], q[3]], dt=qd.f32)
+    v = func_tf_pos(local)
+    two = qd.f32(2.0)
+    offset = v * (two * q[0] * q[0] - qd.f32(1.0)) + axis * (two * func_dot(axis, v)) + func_cross(axis, v) * q[0] * two
+    return func_tf_pose(func_tf_pos(pose) + offset, func_quat_mul(q, func_tf_quat(local)))
+
+
+@qd.func
 def func_tf_multiply(A, B):
     """Compose two 7-vector poses ``A B = (rot(qA, pB) + pA, qA qB)``."""
     qa = func_tf_quat(A)
