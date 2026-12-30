@@ -25,7 +25,7 @@ import quadrants as qd
 from genesis.engine.solvers.rigid.collider.utils import func_det3
 from genesis.utils.misc import qd_isfinite
 
-from eden.engine.solvers.nedo.rigid_geom import (
+from eden.engine.solvers.nedo.rigid.geom import (
     func_cross,
     func_dot,
     func_length,
@@ -38,7 +38,7 @@ from eden.engine.solvers.nedo.rigid_geom import (
 )
 
 # ----------------------------------------------------------------------------------------------------------------
-# Vector math (transforms are 7 floats: x, y, z, qw, qx, qy, qz, handled by eden.engine.solvers.nedo.rigid_geom)
+# Vector math (transforms are 7 floats: x, y, z, qw, qx, qy, qz, handled by eden.engine.solvers.nedo.rigid.geom)
 #
 # Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
 # promote the arithmetic around it to float64.

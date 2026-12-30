@@ -1,11 +1,11 @@
 """Rollouts of the six NeDO rigid examples through the NeDO step, and the checks of their recordings (task S3.7).
 
-:func:`run_example` steps a scene of :func:`~tests.engine.solvers.nedo.rigid_examples.build_rigid_example` the way the
+:func:`run_example` steps a scene of :func:`~tests.engine.solvers.nedo.rigid.examples.build_rigid_example` the way the
 PR's ``ExampleNeDO`` loop does (``tools/record_pr8_rigid.py`` of the recordings): one NeDO step per ``scene.step``, and
 for ``grasp`` the example's ``drive`` once per frame of 1/60 s. :func:`example_criterion` is each example's
 ``test_final``, on the solver's arrays. :func:`load_recorded_start` puts a recording's model arrays and step-start
 state into a built solver, so that a step starts from the PR's bits rather than from the float32 rounding of the
-Genesis morphs (``test_rigid_model.py`` holds those within 3.1e-7 relative, which the 1e5 N/m joint rows turn into
+Genesis morphs (``rigid/test_model.py`` holds those within 3.1e-7 relative, which the 1e5 N/m joint rows turn into
 forces of a few mN).
 """
 
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 from eden.utils.geom import transform_by_quat
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
 
 #: The NeDO steps of one frame of each example: its ``substeps`` (``FRAME_DT / sim_dt``).
 EXAMPLE_SUBSTEPS = {

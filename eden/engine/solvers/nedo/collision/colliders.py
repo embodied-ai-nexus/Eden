@@ -63,7 +63,7 @@ from eden.engine.solvers.nedo.forces import (
     func_projected_isotropic_friction,
 )
 from eden.engine.solvers.nedo.options import NedoColliderContact
-from eden.engine.solvers.nedo.rigid_geom import (
+from eden.engine.solvers.nedo.rigid.geom import (
     func_cross,
     func_length,
     func_quat_rotate,
@@ -73,7 +73,7 @@ from eden.engine.solvers.nedo.rigid_geom import (
     func_tf_pos,
     func_tf_quat,
 )
-from eden.engine.solvers.nedo.rigid_model import GEO_BOX, GEO_CAPSULE, GEO_CYLINDER, GEO_PLANE, GEO_SPHERE
+from eden.engine.solvers.nedo.rigid.model import GEO_BOX, GEO_CAPSULE, GEO_CYLINDER, GEO_PLANE, GEO_SPHERE
 
 #: The contact slots of one particle.
 BODY_CONTACT_SLOTS = Size("body_contact_slots")
@@ -1041,7 +1041,7 @@ class NedoBodyShapeContacts:
             rigid_forces.buffers.soft_contact_torque, dt, friction_epsilon, soft_ke, soft_kd, soft_mu,
         )
 
-    The reaction is not masked for kinematic bodies: the rigid force pass (``rigid_forces.py``) folds the
+    The reaction is not masked for kinematic bodies: the rigid force pass (``rigid/forces.py``) folds the
     ``soft_contact_*`` buffers in and applies the kinematic mask.
     """
 

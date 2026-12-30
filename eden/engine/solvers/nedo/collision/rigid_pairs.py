@@ -60,7 +60,7 @@ from eden.engine.solvers.nedo.collision.box_box import (
 )
 from eden.engine.solvers.nedo.data import BODIES
 from eden.engine.solvers.nedo.forces import func_projected_isotropic_friction
-from eden.engine.solvers.nedo.rigid_geom import (  # noqa: F401
+from eden.engine.solvers.nedo.rigid.geom import (  # noqa: F401
     func_cross,
     func_dot,
     func_identity_tf,

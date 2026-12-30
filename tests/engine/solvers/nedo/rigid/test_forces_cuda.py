@@ -14,14 +14,14 @@ import torch
 import eden as en
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
-from eden.engine.solvers.nedo.rigid_forces import (
+from eden.engine.solvers.nedo.rigid.forces import (
     NedoRigidForceBuffers,
     NedoRigidForceParams,
     func_nedo_rigid_forces,
     func_nedo_rigid_start,
 )
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
-from tests.engine.solvers.nedo.test_rigid_forces import (
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.test_forces import (
     RIGID_SCENES,
     _batch_run,
     _scene_recording,

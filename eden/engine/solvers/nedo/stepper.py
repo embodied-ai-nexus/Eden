@@ -39,7 +39,7 @@ P10 the velocity ``(pos - pos_prev) / dt``; an environment with a position that 
 A change of the particle flags or masses after build (``NedoSolver.set_particles_pinned``) gives every environment a
 fresh optimizer history (:meth:`NedoLearnedStepper.flags_changed`), as the PR's ``notify_model_changed`` does.
 
-With NeDO bodies (:class:`~eden.engine.solvers.nedo.rigid_step.NedoRigidStep`, which lists the body phases) the
+With NeDO bodies (:class:`~eden.engine.solvers.nedo.rigid.step.NedoRigidStep`, which lists the body phases) the
 step runs, in this order: the body detection (the body-body records and the particle-body records at the step-start
 poses) before either start; the body start (the inertial target and the start of the iterate); the particle start
 above; per iteration the contact forces of the colliders and then of the NeDO bodies on the particles, the particle
@@ -155,7 +155,7 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_soft_clip,
     func_nedo_update_adaptive_scale,
 )
-from eden.engine.solvers.nedo.rigid_step import NedoRigidStep
+from eden.engine.solvers.nedo.rigid.step import NedoRigidStep
 from eden.engine.solvers.nedo.solver import NedoErrorCode, NedoStepper, func_nedo_pinned_position
 
 if TYPE_CHECKING:

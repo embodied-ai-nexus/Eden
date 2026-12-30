@@ -9,7 +9,7 @@ within ``max(3 spread, 1.5 d)``: the spread is the largest distance of one CUDA 
 three or five runs. ``tools/extract_rigid_cuda_finals.py`` writes the mean and the bound to
 ``recordings/rigid-cuda-finals.pt``. The bound takes in the PR's CPU run because a swinging chain is chaotic: rigid_chain
 amplifies a 1e-7 m difference into tens of mm over its 480 steps, in the PR's own reruns too
-(``test_rigid_step.py::test_rigid_chain_parts_from_the_recording_no_faster_than_the_pr_from_itself``).
+(``rigid/test_step.py::test_rigid_chain_parts_from_the_recording_no_faster_than_the_pr_from_itself``).
 """
 
 import genesis as gs
@@ -18,8 +18,8 @@ import pytest
 import torch
 
 import eden as en
-from tests.engine.solvers.nedo.rigid_examples import RECORDINGS, RIGID_EXAMPLES, build_rigid_example
-from tests.engine.solvers.nedo.rigid_rollouts import EXAMPLE_STEPS, body_poses, example_criterion, run_example
+from tests.engine.solvers.nedo.rigid.examples import RECORDINGS, RIGID_EXAMPLES, build_rigid_example
+from tests.engine.solvers.nedo.rigid.rollouts import EXAMPLE_STEPS, body_poses, example_criterion, run_example
 
 if not torch.cuda.is_available():
     pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)

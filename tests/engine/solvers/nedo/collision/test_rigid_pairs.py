@@ -36,7 +36,7 @@ from eden.engine.solvers.nedo.collision.rigid_pairs import (
     rigid_pair_table,
 )
 from eden.utils.geom import transform_by_quat, transform_quat_by_quat
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
 RECORDINGS = PROGRESS / "recordings"

@@ -266,7 +266,7 @@ class NedoRigidSpec(gs.entities.Rigid):
     For MJCF use a direct ``joint`` transmission. NeDO rejects ``jointinparent`` and actuator dynamics such as
     a filter time constant. Passive springs use MJCF ``springref`` (zero by default), independently of
     ``ref`` and the joint-space target. Damping and armature are supported
-    (see :func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`). A fixed root is welded
+    (see :func:`eden.engine.solvers.nedo.rigid.model.build_rigid_model`). A fixed root is welded
     to the world: its geoms are static shapes, as a fixed RigidSolver entity's are.
 
     Parameters

@@ -7,7 +7,7 @@ of the RigidSolver the bodies collide with, into the arrays Newton's ``ModelBuil
 constructor make for the same bodies: bodies, joints and their VBD constraint rows, shapes, the shape pairs that may
 touch, and the graph, objects and groups of NeDO rigid (``PR/rigid:45-149``). The six rigid examples of newton-neural
 PR 8 rebuilt from Genesis morphs give the arrays of their recorded ``model.pt`` (``tests/engine/solvers/nedo/
-test_rigid_model.py``).
+rigid/test_model.py``).
 
 Each link of an entity is one body, entity after entity in link order, and joint ``j`` has body ``j`` as its child.
 A link's joint maps to Newton's: FREE to FREE and a root with no joint (``fixed=True``) to FIXED, both with parent -1;

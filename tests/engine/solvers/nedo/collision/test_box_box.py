@@ -22,7 +22,7 @@ import torch
 from eden.engine.solvers.nedo.collision.rigid_pairs import NEWTON_BOX
 from eden.utils.geom import axis_angle_to_quat, quat_to_R
 from tests.engine.solvers.nedo.collision.test_rigid_pairs import PROGRESS, RECORD_KEYS, Model
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
 
 pytestmark = pytest.mark.usefixtures("genesis_on_cpu_debug")
 

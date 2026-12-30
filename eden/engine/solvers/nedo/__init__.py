@@ -16,7 +16,7 @@ RigidSolver and sits ahead of it in the simulator's solvers (see :mod:`.hosting`
 - :mod:`.materials`, :mod:`.specs`: the ``NedoCloth``, ``NedoElastic`` and ``NedoRigid`` materials, their specs, and
   the grid morphs ``NedoClothGrid`` and ``NedoSoftGrid``;
 - :mod:`.entity`: the cloth and solid entities, which turn a morph into the input of :mod:`.model`, and the rigid
-  entity (NeDO bodies), whose description :mod:`.rigid_model` turns into Newton's body and joint arrays;
+  entity (NeDO bodies), whose description :mod:`.rigid.model` turns into Newton's body and joint arrays;
 - :mod:`.data`: the solver's arrays, environment last, each with its ``DataKind``;
 - :mod:`.solver`: the Genesis solver, its substep hooks, state and render context;
 - :mod:`.hosting`: installing the solver on one scene.

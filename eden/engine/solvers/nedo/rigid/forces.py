@@ -108,24 +108,24 @@ from genesis.utils.data import ENVS, Config, Data, DataKind, field
 
 from eden.engine.solvers.nedo.data import BODIES, JOINTS, NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
-from eden.engine.solvers.nedo.rigid_geom import func_cross as func_rb_cross
-from eden.engine.solvers.nedo.rigid_geom import func_dot as func_rb_dot
-from eden.engine.solvers.nedo.rigid_geom import func_identity_tf
-from eden.engine.solvers.nedo.rigid_geom import func_joint_frame as func_rb_tf_mul
-from eden.engine.solvers.nedo.rigid_geom import func_normalize as func_rb_normalize
-from eden.engine.solvers.nedo.rigid_geom import func_quat_inverse as func_rb_quat_inverse
-from eden.engine.solvers.nedo.rigid_geom import func_quat_mul as func_rb_quat_mul
-from eden.engine.solvers.nedo.rigid_geom import func_quat_normalize as func_rb_quat_normalize
-from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate as func_rb_quat_rotate
-from eden.engine.solvers.nedo.rigid_geom import func_quat_rotate_inv as func_rb_quat_rotate_inv
-from eden.engine.solvers.nedo.rigid_geom import func_quat_to_matrix as func_rb_quat_to_matrix
-from eden.engine.solvers.nedo.rigid_geom import func_quat_to_rotvec as func_rb_quat_to_rotvec
-from eden.engine.solvers.nedo.rigid_geom import func_tf_point as func_rb_tf_point
-from eden.engine.solvers.nedo.rigid_geom import func_tf_pos as func_rb_pos
-from eden.engine.solvers.nedo.rigid_geom import func_tf_pose as func_rb_pose
-from eden.engine.solvers.nedo.rigid_geom import func_tf_quat as func_rb_quat
-from eden.engine.solvers.nedo.rigid_geom import func_vec_to_skew as func_rb_skew
-from eden.engine.solvers.nedo.rigid_model import (
+from eden.engine.solvers.nedo.rigid.geom import func_cross as func_rb_cross
+from eden.engine.solvers.nedo.rigid.geom import func_dot as func_rb_dot
+from eden.engine.solvers.nedo.rigid.geom import func_identity_tf
+from eden.engine.solvers.nedo.rigid.geom import func_joint_frame as func_rb_tf_mul
+from eden.engine.solvers.nedo.rigid.geom import func_normalize as func_rb_normalize
+from eden.engine.solvers.nedo.rigid.geom import func_quat_inverse as func_rb_quat_inverse
+from eden.engine.solvers.nedo.rigid.geom import func_quat_mul as func_rb_quat_mul
+from eden.engine.solvers.nedo.rigid.geom import func_quat_normalize as func_rb_quat_normalize
+from eden.engine.solvers.nedo.rigid.geom import func_quat_rotate as func_rb_quat_rotate
+from eden.engine.solvers.nedo.rigid.geom import func_quat_rotate_inv as func_rb_quat_rotate_inv
+from eden.engine.solvers.nedo.rigid.geom import func_quat_to_matrix as func_rb_quat_to_matrix
+from eden.engine.solvers.nedo.rigid.geom import func_quat_to_rotvec as func_rb_quat_to_rotvec
+from eden.engine.solvers.nedo.rigid.geom import func_tf_point as func_rb_tf_point
+from eden.engine.solvers.nedo.rigid.geom import func_tf_pos as func_rb_pos
+from eden.engine.solvers.nedo.rigid.geom import func_tf_pose as func_rb_pose
+from eden.engine.solvers.nedo.rigid.geom import func_tf_quat as func_rb_quat
+from eden.engine.solvers.nedo.rigid.geom import func_vec_to_skew as func_rb_skew
+from eden.engine.solvers.nedo.rigid.model import (
     JOINT_BALL,
     JOINT_DISTANCE,
     JOINT_FIXED,
@@ -215,7 +215,7 @@ class RigidForceTerms(Config):
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Matrix and rotation operations (vector, quaternion and transform ops are imported from rigid_geom).
+# Matrix and rotation operations (vector, quaternion and transform ops are imported from rigid.geom).
 # Every float literal is wrapped in qd.f32: a bare literal takes Genesis' precision, and at precision 64 it would
 # promote the arithmetic around it to float64.
 # ----------------------------------------------------------------------------------------------------------------

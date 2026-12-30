@@ -26,8 +26,8 @@ from genesis.utils import element as gs_element
 from genesis.utils import mesh as gs_mesh
 
 from eden.engine.solvers.nedo import morphs as nedo_morphs
-from eden.engine.solvers.nedo import rigid_model
 from eden.engine.solvers.nedo.model import ClothMesh, SolidMesh
+from eden.engine.solvers.nedo.rigid import model as rigid_model
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoMesh, NedoSoftGrid
 
 if TYPE_CHECKING:
@@ -338,7 +338,7 @@ class NedoRigidEntity(Entity):
 
     Genesis resolves the spec into a rigid description as the entity is added
     (``RigidEntityDescription.resolve``), and the links in the frames the morph authored
-    (:func:`~eden.engine.solvers.nedo.rigid_model.authored_links`), so a body NeDO cannot hold fails at
+    (:func:`~eden.engine.solvers.nedo.rigid.model.authored_links`), so a body NeDO cannot hold fails at
     ``scene.add_entity``. The solver builds the scene's bodies from :attr:`source` at ``scene.build``.
 
     Poses read and write the link frames (the authored origin of each link, not its centre of mass), positions in m and
@@ -499,7 +499,7 @@ class NedoRigidEntity(Entity):
 
     @property
     def source(self) -> "rigid_model.RigidEntitySource":
-        """What the solver's build hands to :func:`~eden.engine.solvers.nedo.rigid_model.build_rigid_model`."""
+        """What the solver's build hands to :func:`~eden.engine.solvers.nedo.rigid.model.build_rigid_model`."""
         return self._source
 
     @property

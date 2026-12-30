@@ -1,8 +1,8 @@
-"""Tests of the coupled NeDO step of bodies and particles: ``eden.engine.solvers.nedo.rigid_step`` and the body phases
+"""Tests of the coupled NeDO step of bodies and particles: ``eden.engine.solvers.nedo.rigid.step`` and the body phases
 of ``eden.engine.solvers.nedo.stepper`` (spec 12.2, task S3.7).
 
-The six rigid examples of newton-neural PR 8 run as Genesis scenes (``rigid_examples.py``) and are checked against the
-PR's CPU float32 recordings (task S3.0) and against each example's own ``test_final`` (``rigid_rollouts.py``):
+The six rigid examples of newton-neural PR 8 run as Genesis scenes (``rigid/examples.py``) and are checked against the
+PR's CPU float32 recordings (task S3.0) and against each example's own ``test_final`` (``rigid/rollouts.py``):
 
 - step 1 from the recorded model arrays and start state within 1e-5 m and 1e-5 rad of the recording. The quadrants
   network is not the PR's torch network bit for bit (S3.1: within 5.3e-6 of every recorded call), so the iterate
@@ -24,12 +24,13 @@ import pytest
 import quadrants as qd
 import torch
 
-from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_nedo_scene, rigid_model
+from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.checkpoint import DEFORMABLE_WEIGHTS
 from eden.engine.solvers.nedo.materials import NedoRigid
 from eden.engine.solvers.nedo.network import NetworkTopology
-from eden.engine.solvers.nedo.rigid_forces import func_rb_kappa
-from tests.engine.solvers.nedo.rigid_examples import (
+from eden.engine.solvers.nedo.rigid import model as rigid_model
+from eden.engine.solvers.nedo.rigid.forces import func_rb_kappa
+from tests.engine.solvers.nedo.rigid.examples import (
     GRAVITY,
     RECORDINGS,
     RIGID_EXAMPLES,
@@ -37,7 +38,7 @@ from tests.engine.solvers.nedo.rigid_examples import (
     write_mjcf,
     xyzw_to_wxyz_pose,
 )
-from tests.engine.solvers.nedo.rigid_rollouts import (
+from tests.engine.solvers.nedo.rigid.rollouts import (
     EXAMPLE_STEPS,
     body_poses,
     example_criterion,

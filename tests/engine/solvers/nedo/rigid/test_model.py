@@ -1,4 +1,4 @@
-"""The host model of the NeDO bodies (``eden.engine.solvers.nedo.rigid_model``): the six rigid examples of newton-neural
+"""The host model of the NeDO bodies (``eden.engine.solvers.nedo.rigid.model``): the six rigid examples of newton-neural
 PR 8, built from Genesis morphs and MJCF in a real scene, against the arrays Newton's builder and SolverVBD recorded
 (``model.pt`` of task S3.0), and what a NeDO body refuses.
 
@@ -17,7 +17,7 @@ import trimesh
 from eden.engine.solvers.nedo import NedoColliderContact, NedoOptions, create_nedo_scene
 from eden.engine.solvers.nedo.materials import NedoRigid
 from eden.engine.solvers.nedo.network import NetworkTopology
-from eden.engine.solvers.nedo.rigid_model import (
+from eden.engine.solvers.nedo.rigid.model import (
     JOINT_BALL,
     JOINT_FIXED,
     JOINT_FREE,
@@ -26,7 +26,7 @@ from eden.engine.solvers.nedo.rigid_model import (
     JOINT_ROWS_OF_TYPE,
 )
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
-from tests.engine.solvers.nedo.rigid_examples import (
+from tests.engine.solvers.nedo.rigid.examples import (
     RIGID_EXAMPLES,
     build_rigid_example,
     load_rigid_recording,

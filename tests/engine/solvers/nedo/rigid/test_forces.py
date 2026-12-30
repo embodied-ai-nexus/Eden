@@ -1,4 +1,4 @@
-"""Tests of the rigid objective of a NeDO step (``eden.engine.solvers.nedo.rigid_forces``).
+"""Tests of the rigid objective of a NeDO step (``eden.engine.solvers.nedo.rigid.forces``).
 
 Oracles:
 
@@ -34,8 +34,8 @@ import torch
 
 from eden.engine.solvers.nedo import NedoRigid, create_nedo_scene
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
-from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass, RigidForceTerms
-from eden.engine.solvers.nedo.rigid_model import (
+from eden.engine.solvers.nedo.rigid.forces import NedoRigidForcePass, RigidForceTerms
+from eden.engine.solvers.nedo.rigid.model import (
     GEO_CAPSULE,
     GEO_SPHERE,
     JOINT_DISTANCE,
@@ -46,7 +46,7 @@ from eden.engine.solvers.nedo.rigid_model import (
 from eden.utils.geom import transform_by_quat
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
 from tests.engine.solvers.nedo.recorded_scenes import PR8_ROOT, RECORDINGS
-from tests.engine.solvers.nedo.rigid_examples import build_rigid_example, xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
+from tests.engine.solvers.nedo.rigid.examples import build_rigid_example, xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
 
 RIGID_SCENES = ("box_stack", "rigid_chain", "chain_on_ground", "box_on_soft", "cloth_on_boxes", "grasp")
 REFERENCE = PR8_ROOT / "newton_neural/tests/reference"
@@ -433,7 +433,7 @@ def test_each_phase_matches_the_pr_cpu_recording(scene):
 @pytest.mark.parametrize("scene", RIGID_SCENES)
 def test_each_phase_matches_the_pr_cpu_recording_on_the_genesis_scene(scene, tmp_path):
     """The same check on the arrays the NeDO solver fills from the example rebuilt as a Genesis scene (S3.2's
-    ``rigid_examples.py``), its pass built with :meth:`NedoRigidForcePass.from_model`.
+    ``rigid/examples.py``), its pass built with :meth:`NedoRigidForcePass.from_model`.
     """
     _scene_recording(scene)
     built, _, _ = build_rigid_example(scene, tmp_path, stepper=NedoFreeFallStepper())
@@ -897,7 +897,7 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(scene):
     give the same bits. Under fast math the CPU compiler vectorizes the quaternion update of the step start differently
     in the two kernels, which moves one component of ``inertia_q`` and of the start pose by an ulp in some environments
     (rigid_chain, grasp: 3e-11 on a quaternion component); every other output keeps its bits.
-    ``test_rigid_forces_cuda.py`` checks the GPU, where a kernel's arithmetic does not depend on the env count.
+    ``rigid/test_forces_cuda.py`` checks the GPU, where a kernel's arithmetic does not depend on the env count.
     """
     batch = _batch_run(scene, [0, 1, 2, 3])
     assert not np.array_equal(batch["force"][:, 0], batch["force"][:, 3])  # the environments do differ

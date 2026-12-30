@@ -16,7 +16,7 @@ One Genesis substep, in the order the simulator runs it (the hosting puts this s
    with several steps per substep), and the stepper advances the particles and NeDO bodies by one NeDO step;
 4. the simulator commits the solver's change log, which redraws the bodies.
 
-For ``NedoRigidSpec`` entities, :func:`~eden.engine.solvers.nedo.rigid_model.build_rigid_model` creates one body
+For ``NedoRigidSpec`` entities, :func:`~eden.engine.solvers.nedo.rigid.model.build_rigid_model` creates one body
 per link not welded to the world. The solver stores the model in ``nedo_rigid_info`` and ``nedo_bodies`` with loop
 bounds in :attr:`NedoSolver.rigid_sizes`. In such scenes the RigidSolver may hold only fixed entities.
 
@@ -70,7 +70,6 @@ from genesis.utils.geom import transform_pos_quat_by_trans_quat
 from genesis.utils.misc import qd_destroy_data
 
 from eden.engine._surface import require_members
-from eden.engine.solvers.nedo import rigid_model
 from eden.engine.solvers.nedo.collision.colliders import NedoColliderShape, collider_shape, owned_body_shape_mask
 from eden.engine.solvers.nedo.data import (
     BODY_FLAG_KINEMATIC,
@@ -86,8 +85,9 @@ from eden.engine.solvers.nedo.data import (
 from eden.engine.solvers.nedo.entity import NedoClothEntity, NedoEntity, NedoRigidEntity, NedoSolidEntity
 from eden.engine.solvers.nedo.model import NedoModel, build_model
 from eden.engine.solvers.nedo.options import NedoOptions
-from eden.engine.solvers.nedo.rigid_geom import func_tf_multiply, func_tf_pos, func_tf_quat
-from eden.engine.solvers.nedo.rigid_model import NedoRigidModel
+from eden.engine.solvers.nedo.rigid import model as rigid_model
+from eden.engine.solvers.nedo.rigid.geom import func_tf_multiply, func_tf_pos, func_tf_quat
+from eden.engine.solvers.nedo.rigid.model import NedoRigidModel
 from eden.engine.solvers.nedo.specs import NedoClothSpec, NedoMesh, NedoRigidSpec, NedoSolidSpec
 
 if TYPE_CHECKING:
@@ -486,7 +486,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
 
     def _build_bodies(self, colliders: "list[NedoColliderShape]") -> None:
         """Build the NeDO bodies: the host model of the NeDO rigid entities and of the colliders, their static shapes
-        (:func:`~eden.engine.solvers.nedo.rigid_model.build_rigid_model`), then the arrays, at the authored poses.
+        (:func:`~eden.engine.solvers.nedo.rigid.model.build_rigid_model`), then the arrays, at the authored poses.
 
         NeDO bodies move nothing of the RigidSolver, which moves its entities by itself: every RigidSolver entity of a
         scene with NeDO bodies must be fixed, the RigidSolver then moving none of them, so that the bodies collide with
@@ -1303,7 +1303,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     @property
     def rigid_model(self) -> NedoRigidModel | None:
         """The host model of the NeDO bodies and the shapes they collide with
-        (:func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`), None until a scene with NeDO bodies is built.
+        (:func:`eden.engine.solvers.nedo.rigid.model.build_rigid_model`), None until a scene with NeDO bodies is built.
         """
         return self._rigid_model
 

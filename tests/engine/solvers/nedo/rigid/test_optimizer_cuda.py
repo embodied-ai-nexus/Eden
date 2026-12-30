@@ -12,7 +12,7 @@ import quadrants as qd
 import torch
 
 import eden as en
-from eden.engine.solvers.nedo.rigid_optimizer import (
+from eden.engine.solvers.nedo.rigid.optimizer import (
     NedoRigidOptimizerGraph,
     NedoRigidOptimizerHistory,
     NedoRigidOptimizerScratch,
@@ -21,8 +21,8 @@ from eden.engine.solvers.nedo.rigid_optimizer import (
     kernel_nedo_rigid_commit,
     kernel_nedo_rigid_evaluate_inputs,
 )
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
-from tests.engine.solvers.nedo.test_rigid_optimizer import (
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.test_optimizer import (
     RIGID_SCENES,
     _batch_run,
     _scene_recording,

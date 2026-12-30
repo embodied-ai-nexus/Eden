@@ -10,7 +10,7 @@ P2 :meth:`NedoRigidStep.detect`, once per step at the step-start poses: the body
    (:class:`~eden.engine.solvers.nedo.collision.colliders.NedoBodyShapeContacts`). Call it before the step start of
    the bodies and of the particles, which overwrite both poses.
 P3 :meth:`NedoRigidStep.start`: the step start, the inertial target and the start of the iterate
-   (:class:`~eden.engine.solvers.nedo.rigid_forces.NedoRigidForcePass`).
+   (:class:`~eden.engine.solvers.nedo.rigid.forces.NedoRigidForcePass`).
 P7 per iteration, :meth:`NedoRigidStep.iterate`: the body-body contact wrenches at the iterate, the body force pass
    (which adds the particles' reaction that the particle force pass wrote before it, see
    :meth:`NedoRigidStep.particle_contact_forces`), on the first iteration ``history_at_step_start``, the optimizer's
@@ -55,13 +55,13 @@ from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJoints
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch
 from eden.engine.solvers.nedo.network import NetworkTopology
 from eden.engine.solvers.nedo.optimizer import HISTORY_AT_STEP_START
-from eden.engine.solvers.nedo.rigid_forces import (
+from eden.engine.solvers.nedo.rigid.forces import (
     NedoRigidForceBuffers,
     NedoRigidForceParams,
     NedoRigidForcePass,
     func_nedo_rigid_forces,
 )
-from eden.engine.solvers.nedo.rigid_optimizer import (
+from eden.engine.solvers.nedo.rigid.optimizer import (
     NedoRigidOptimizer,
     NedoRigidOptimizerGraph,
     NedoRigidOptimizerHistory,

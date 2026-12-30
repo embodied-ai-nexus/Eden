@@ -61,7 +61,7 @@ iterate); ``inv_mass`` (N,), the effective inverse mass (``NedoBodiesInfo.inv_ma
 and ``body_force`` and ``body_torque`` (N, B) 3-vectors, world frame, the force pass's total with the kinematic rows
 zeroed.
 
-Not done here: the force pass and the step start (``rigid_forces.py``) and the order of the phases (``stepper.py``).
+Not done here: the force pass and the step start (``rigid/forces.py``) and the order of the phases (``stepper.py``).
 """
 
 import dataclasses
@@ -78,7 +78,7 @@ from eden.engine.solvers.nedo.optimizer import (
     func_nedo_at_least,
     func_nedo_soft_clip,
 )
-from eden.engine.solvers.nedo.rigid_geom import (
+from eden.engine.solvers.nedo.rigid.geom import (
     func_quat_inverse,
     func_quat_mul,
     func_quat_normalize,
@@ -227,7 +227,7 @@ _SCRATCH_LAYOUT = _row_major(
 # Functions
 # ----------------------------------------------------------------------------------------------------------------
 #
-# Quaternions are Eden's canonical ``(w, x, y, z)`` (backed by ``rigid_geom``).
+# Quaternions are Eden's canonical ``(w, x, y, z)`` (backed by ``rigid.geom``).
 
 
 @qd.func

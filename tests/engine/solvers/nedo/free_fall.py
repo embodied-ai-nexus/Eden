@@ -4,7 +4,7 @@ import quadrants as qd
 from genesis.utils.misc import qd_isfinite
 
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoInfo, NedoParticles
-from eden.engine.solvers.nedo.rigid_geom import (
+from eden.engine.solvers.nedo.rigid.geom import (
     func_quat_mul,
     func_quat_rotate,
     func_quat_rotate_inv,

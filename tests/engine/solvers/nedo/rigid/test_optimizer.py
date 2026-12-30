@@ -1,4 +1,4 @@
-"""Tests of the NeDO rigid optimizer around its network (``eden.engine.solvers.nedo.rigid_optimizer``).
+"""Tests of the NeDO rigid optimizer around its network (``eden.engine.solvers.nedo.rigid.optimizer``).
 
 Oracles:
 
@@ -28,10 +28,10 @@ from genesis.utils.data import DataKind, iter_data
 
 from eden.engine.solvers.nedo.checkpoint import RIGID_WEIGHTS, fetch_nedo_weights, load_nedo_checkpoint
 from eden.engine.solvers.nedo.network import NedoNetwork, NetworkTopology
-from eden.engine.solvers.nedo.rigid_optimizer import NedoRigidOptimizer
+from eden.engine.solvers.nedo.rigid.optimizer import NedoRigidOptimizer
 from eden.utils.geom import transform_by_quat, transform_quat_by_quat
 from tests.engine.solvers.nedo.recorded_scenes import PR8_ROOT, RECORDINGS
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose, xyzw_to_wxyz_quat
 
 RIGID_SCENES = ("box_stack", "rigid_chain", "chain_on_ground", "box_on_soft", "cloth_on_boxes", "grasp")
 RIGID_PARITY = PR8_ROOT / "newton_neural/tests/reference/nedo_rigid_parity.pt"

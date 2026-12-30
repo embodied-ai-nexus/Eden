@@ -34,7 +34,7 @@ from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoRigidS
 from eden.engine.solvers.nedo.specs import NedoClothGrid, NedoSoftGrid
 from eden.utils.geom import axis_angle_to_quat, quat_to_R, transform_pos_quat_by_trans_quat
 from tests.engine.solvers.nedo.free_fall import NedoFreeFallStepper
-from tests.engine.solvers.nedo.rigid_examples import xyzw_to_wxyz_pose
+from tests.engine.solvers.nedo.rigid.examples import xyzw_to_wxyz_pose
 
 PROGRESS = Path(os.environ.get("NEDO_PROGRESS", "<NEDO_PROGRESS unset>"))
 RECORDINGS = Path(os.environ.get("NEDO_RUN_RECORDINGS", PROGRESS / "recordings"))
@@ -1543,7 +1543,7 @@ def test_welded_nedo_rigid_link_collides_with_cloth_not_child_and_fixed_joint_no
     3) a fixed child joint reads no per-DOF arrays during NedoRigidForcePass.evaluate.
     """
     from eden.engine.solvers.nedo.materials import NedoRigid
-    from eden.engine.solvers.nedo.rigid_forces import NedoRigidForcePass
+    from eden.engine.solvers.nedo.rigid.forces import NedoRigidForcePass
 
     mjcf = tmp_path / "welded_arm.xml"
     mjcf.write_text(
