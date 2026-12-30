@@ -193,6 +193,14 @@ The last two switches are experimental and independent. Use them with the counti
 
 ## Mixed parallel environments with two-way contact
 
+Run the headless batch recipe from the Eden repository root. Eden downloads the default NeDO deformable and rigid weights on first use. The recipe builds its cloth and boxes procedurally, so it needs no standalone checkout.
+
+```bash
+uv run python examples/recipes/nedo/batch.py --cpu
+```
+
+Environments 0 and 2 share a scene with an 81-particle cloth over one box. Environment 1 uses a wider 117-particle cloth over two boxes. Compare the corner heights of 0 and 2 after the recipe pulls upward only in 2. The last table shows that restoring 2 rewinds its clock to 80 ms while 0 and 1 stay at 160 ms. Use `--steps` to change the 24 steps per phase, or omit `--cpu` to use CUDA when available.
+
 Use `NedoBatch` for headless scenes with different mesh sizes, materials, body counts or connectivity. Give each distinct setup a layout key. A factory takes the number of instances of that key and returns a fresh scene built with that many environments, including for a single instance. All layouts use the same scene timestep. Each must contain NeDO particles and at least one dynamic NeDO body.
 
 ```python
