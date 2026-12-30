@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from eden.extensions.retargeting.surface.field import ObjectField
-from eden.extensions.retargeting.surface.mapping import SurfaceMap, _has_hands, _object_policy
+from eden.extensions.retargeting.surface.mapping import SurfaceMap, _default_passes, _has_hands, _object_policy
 from eden.extensions.retargeting.surface.solver import BatchResult
 
 
@@ -308,8 +308,9 @@ class SurfacePipeline:
         """Retarget a bounded list of loaded clips and return results in input order.
 
         With movable props, floating rigs with two Wuji hands default to
-        object_hand_body priority and source motion. Use priority="balanced"
-        for the previous v4 fit, or object_motion="adaptive" to fit jointly.
+        object_hand_body priority, source motion and two passes for knot fits.
+        Use priority="balanced" for the previous v4 fit, or
+        object_motion="adaptive" to fit jointly.
 
         Stable solves each clip at native length. Packed groups identical templates
         and objects. Mixed also batches different subjects and meshes with matching
@@ -334,10 +335,26 @@ class SurfacePipeline:
         )
         moving = {**kwargs, "priority": priority, "object_motion": motion}
         results = {}
-        risks = [] if kwargs.get("repair_passes") == 2 else None
-        sources = {} if risks is not None and motion == "bounded" else None
+        risks = []
+        sources = {} if motion == "bounded" else None
         for batch in self._schedule(items, batch_mode, batch_size):
-            options = moving if any(not obj.fixed for obj in batch[0][2]) else kwargs
-            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, sources=sources, **options))
+            has_prop = any(not obj.fixed for obj in batch[0][2])
+            options = moving if has_prop else kwargs
+            passes = options.get("repair_passes")
+            if passes is None and has_prop:
+                passes = _default_passes(
+                    priority, batch[0][1].fps, options.get("keyframe_stride"), options.get("acceleration", 64.0)
+                )
+            retry = has_prop and passes == 2
+            results.update(
+                self._solve_batch(
+                    batch,
+                    batch_mode,
+                    interactions,
+                    risks=risks if retry else None,
+                    sources=sources if retry else None,
+                    **options,
+                )
+            )
         self._retry_collisions(risks, results, batch_size, batch_mode, interactions, moving, sources)
         return [results[i] for i in range(len(results))]

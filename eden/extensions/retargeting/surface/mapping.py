@@ -35,6 +35,15 @@ def _object_policy(interactions, priority, object_motion, *, whole_body):
     return interactions, priority, object_motion
 
 
+def _default_passes(priority, fps, stride, acceleration):
+    """Use the full grasp recovery schedule only when the solver has knots."""
+    if priority != "object_hand_body":
+        return 1
+    if stride is None:
+        stride = round(fps / 7.5) if acceleration and math.isfinite(fps) else 1
+    return 2 if type(stride) is int and stride > 1 else 1
+
+
 def _has_hands(floating, names):
     return floating and all(w in names for w in ("l_wrist", "r_wrist"))
 
@@ -284,7 +293,7 @@ class SurfaceMap:
         _seed_clearance=None,
         _face_lock=True,
         _before_adjust=None,
-        repair_passes=1,
+        repair_passes=None,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
 
@@ -330,8 +339,9 @@ class SurfaceMap:
         30 Hz), then fit contacts at every frame. Set keyframe_stride=1 to
         run the full-rate phase 2 schedule for fast events. Explicit iteration
         counts override the initialization and contact-fit budgets.
-        Use repair_passes=2 for an extra temporally filtered clearance pass
-        on remaining deep intersections in the v4 knot solver.
+        Ordered grasps use two repair passes on the v4 knot solver by default.
+        Full-rate solves and other policies default to one. Set repair_passes=1
+        to skip the extra clearance and grasp recovery work.
         """
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
@@ -357,6 +367,10 @@ class SurfaceMap:
         if object_motion == "bounded" and interactions != "v4":
             raise ValueError("Use interactions='v4' for bounded object motion.")
         prescribed = object_motion in ("source", "bounded")
+        if repair_passes is None:
+            repair_passes = (
+                _default_passes(priority, clips[0].fps, keyframe_stride, acceleration) if moving_prop and clips else 1
+            )
         if fit_tool_height and (not prescribed or floor is None or repair_passes != 2):
             raise ValueError("Use fit_tool_height with source or bounded motion, a floor and repair_passes=2.")
         if prescribed and objects:

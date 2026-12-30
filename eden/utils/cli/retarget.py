@@ -912,13 +912,12 @@ def _run_surface(extra_args: list[str]) -> None:
         "--repair-passes",
         type=int,
         choices=(1, 2),
-        default=1,
-        help="Use 2 to retry remaining deep contacts after the smoothed v4 fit",
+        help="Use two passes for ordered v4 knot fits by default, one otherwise",
     )
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
     args = p.parse_args(extra_args)
-    from eden.extensions.retargeting.surface.mapping import _object_policy
+    from eden.extensions.retargeting.surface.mapping import _default_passes, _object_policy
 
     args.interactions, priority, args.object_motion = _object_policy(
         args.interactions,
@@ -928,6 +927,8 @@ def _run_surface(extra_args: list[str]) -> None:
     )
     if priority == "object_hand_body" and (args.interactions != "v4" or args.object_motion == "adaptive"):
         p.error("--priority object-hand-body requires --interactions v4 and source or bounded object motion")
+    if args.repair_passes is None:
+        args.repair_passes = _default_passes(priority, 30, args.keyframe_stride, args.acceleration)
     if args.fit_tool_height and (args.object_motion == "adaptive" or args.repair_passes != 2):
         p.error("--fit-tool-height requires --object-motion source or bounded and --repair-passes 2")
     if args.object_motion == "bounded" and args.interactions != "v4":

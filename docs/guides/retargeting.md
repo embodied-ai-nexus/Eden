@@ -610,9 +610,10 @@ batches are scheduled to keep the fitted motion independent of padding.
 
 `repair_passes=2` also works in stable mode or on a single clip with
 `eden retarget surface --interactions v4 --repair-passes 2`. It requires
-the knot schedule for clips longer than two frames. The default is one
-pass. The second pass re-evaluates the active links after temporal
-filtering, keeping the root, props and original grip protection fixed.
+the knot schedule for clips longer than two frames. Ordered grasps use two
+passes by default with knots. Other fits default to one pass. The second
+pass re-evaluates the active links after temporal filtering, keeping the
+root, props and original grip protection fixed.
 It also damps the fitted joints using the same temporal filter when
 enabled. It uses the Phase 3 depth tests plus two limits per clip. The peak
 joint step can increase by at most 0.003 rad. The sum of squared third
@@ -893,6 +894,10 @@ For whole-body demonstrations with movable objects, G1 + Wuji and
 Oli + Wuji now use `priority="object_hand_body"` by default in v4.
 This also applies when requesting bounded translations. The CLI flag
 is `--priority object-hand-body`. Fixed obstacles alone do not activate it.
+Ordered grasp fits use the two-pass schedule by default when the knot
+stride exceeds one. Setting `repair_passes=1` keeps the prescribed object
+path and skips the second clearance pass and alternative collision fit.
+A full-rate solve still defaults to one pass.
 
 ```python
 results = pipeline.retarget_many(

@@ -308,11 +308,11 @@ def test_template_transfer_and_padded_batch():
         pair, batch_size=2, batch_mode="mixed", repair_passes=2, object_motion="bounded", **{**opts, "floor": 0.0}
     )
     ordered = pipe.retarget_many(
-        pair, batch_size=2, batch_mode="mixed", repair_passes=2, priority="object_hand_body", **{**opts, "floor": 0.0}
+        pair, batch_size=2, batch_mode="mixed", priority="object_hand_body", **{**opts, "floor": 0.0}
     )
     for source, prioritized in zip(grounded, ordered, strict=True):
         torch.testing.assert_close(source.object_poses, prioritized.object_poses, atol=0, rtol=0)
-        torch.testing.assert_close(source.qpos[..., :7], prioritized.qpos[..., :7], atol=0, rtol=0)
+        torch.testing.assert_close(source.qpos, prioritized.qpos, atol=0, rtol=0)
     with pytest.raises(ValueError, match="object_hand_body"):
         pipe.retarget_many(pair, priority="object_hand_body", object_motion="adaptive", **opts)
     with pytest.raises(ValueError, match="priority"):
@@ -1817,3 +1817,14 @@ def test_surface_priority_defaults(whole_body, version, priority, motion, expect
     from eden.extensions.retargeting.surface.mapping import _object_policy
 
     assert _object_policy(version, priority, motion, whole_body=whole_body) == expected
+
+
+def test_ordered_grasp_defaults_to_two_knot_passes_only():
+    from eden.extensions.retargeting.surface.mapping import _default_passes
+
+    assert _default_passes("object_hand_body", 30, None, 64) == 2
+    assert _default_passes("object_hand_body", 10, None, 64) == 1
+    assert _default_passes("object_hand_body", 30, 1, 64) == 1
+    assert _default_passes("object_hand_body", 30, None, 0) == 1
+    assert _default_passes("object_hand_body", 30, 4, 0) == 2
+    assert _default_passes("balanced", 30, 4, 64) == 1
