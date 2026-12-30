@@ -635,9 +635,8 @@ class BackgroundComposite(CameraOverlay):
                 f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
             )
             raise ValueError(
-                f"{name} its Lux look casts no shadows. Use LuxRendererOptions(look='rasterizer') with "
-                "EnvOptions.rasterizer_shadows=True, look='lights' with a light of shadow=True, look='demo', or "
-                "look='pathtracer'."
+                f"{name} its Lux look casts no shadows. Use LuxRendererOptions(look='rasterizer', shadows=True), "
+                "look='lights' with a light of shadow=True, look='demo', or look='pathtracer'."
             )
 
 

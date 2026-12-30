@@ -280,7 +280,7 @@ def test_a_camera_shared_by_several_envs_is_refused(monkeypatch):
 @pytest.fixture(scope="module")
 def separate_env():
     """Two envs, each rendered by the camera on its own."""
-    return build_env(grasp_scene_config(num_envs=2, env_separate_rigid=True))
+    return build_env(grasp_scene_config(num_envs=2))
 
 
 def test_a_camera_that_renders_each_env_samples_the_env_asked_for(separate_env):

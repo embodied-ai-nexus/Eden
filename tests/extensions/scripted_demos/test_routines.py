@@ -47,7 +47,6 @@ def env():
 def camera_env():
     config = TASK_REGISTRY.build("robosuite_lift")
     config.env_options.num_envs = 2
-    config.env_options.env_separate_rigid = True
     return build_env(config, reset=True)
 
 

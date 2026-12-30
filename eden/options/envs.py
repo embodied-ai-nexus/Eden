@@ -190,8 +190,6 @@ class EnvOptions(ConfigurableOptions):
         Whether to enable the default viewer keyboard shortcuts. Defaults to True.
     background_color: array-like[float, float, float]
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
-    rasterizer_shadows: bool
-        Whether Lux's ``"rasterizer"`` look renders shadows. Defaults to True.
     update_sensors_every_substep: bool
         If False (default), Genesis's ``SensorManager.step()`` runs only on the
         last sub-step of the env decimation loop. Intermediate sub-step sensor
@@ -310,7 +308,6 @@ class EnvOptions(ConfigurableOptions):
     noslip_iterations: int = 0
     use_hibernation: bool = False
 
-    env_separate_rigid: bool = False
     env_spacing: Vec2FType = (0.0, 0.0)
     center_envs_at_origin: bool = False
     show_link_frame: bool = False
@@ -321,7 +318,6 @@ class EnvOptions(ConfigurableOptions):
     show_FPS: bool = False
     enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
-    rasterizer_shadows: bool = True
 
     record_final_observations: bool = False
     update_sensors_every_substep: bool = False

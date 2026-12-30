@@ -443,12 +443,13 @@ def _shadow_env(tmp_path, renderer_options, floor=None):
     ("renderer_options", "match"),
     [
         (LuxRendererOptions(look="unlit"), "its Lux look casts no shadows"),
+        (LuxRendererOptions(shadows=False), r"casts no shadows\. Use .*shadows=True"),
         (
             LuxRendererOptions(look="lights", lights=[LuxLightOptions(shadow=False)]),
             r"casts no shadows. Use .*look='lights' with a light of shadow=True",
         ),
     ],
-    ids=["unlit", "lights_without_shadow"],
+    ids=["unlit", "rasterizer_shadows_off", "lights_without_shadow"],
 )
 def test_a_lux_look_with_no_shadows_to_carry_fails_at_build(tmp_path, renderer_options, match):
     env = _shadow_env(tmp_path, renderer_options)

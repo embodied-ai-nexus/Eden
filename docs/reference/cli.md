@@ -103,7 +103,7 @@ files as read-only. Use a checkout to contribute changes to Eden.
 
 ```bash
 eden doctor --cpu --json
-eden doctor --task reacher --renderer lux --offline --json
+eden doctor --task reacher --offline --json
 ```
 
 Runs read-only preflight checks without initializing Genesis, building a scene, or downloading from the network.
@@ -114,10 +114,9 @@ when an offline root file is missing). Exits 0 on pass, 1 when blocked, 2 on inv
 | Flag | Meaning |
 |---|---|
 | `--task TASK` | Check cached assets for this registered task without building it. |
-| `--renderer {lux}` | Validate packages and GPU requirements for this renderer. |
 | `--extra NAME` | Validate installed versions for this optional extra (repeatable). |
 | `--offline` | Treat uncached task assets as a hard blocker (never downloads). |
-| `--cpu` | Indicate a CPU-only run (do not fail when CUDA is unavailable, unless the renderer requires GPU). |
+| `--cpu` | Indicate a CPU-only run (do not fail when CUDA is unavailable). |
 | `--json` | Emit the structured `CommandResult` JSON envelope to stdout (alias for `--result-json -`). |
 | `--result-json [PATH]` | Emit the unified JSON result envelope to stdout (`-`) or `PATH`. |
 

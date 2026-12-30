@@ -813,14 +813,6 @@ def test_attaching_to_a_missing_entity_fails_at_construction():
         EnvBase.from_config(EdenConfig(env_options=_TINY, scene_options=scene))
 
 
-def test_env_separate_rigid_reaches_genesis_as_split_envs():
-    """Eden passes the current ``split_envs`` keyword, not the deprecated one."""
-    env = EnvBase.from_config(
-        EdenConfig(env_options=EnvOptions(num_envs=2, env_separate_rigid=True), scene_options=SceneOptions())
-    )
-    assert env.scene.options.vis.split_envs is True
-
-
 @pytest.mark.parametrize(
     "integrator, expected",
     [

@@ -115,7 +115,7 @@ every environment of every camera in one launch, and writes the images straight 
 
 | `look` | Shading | Use it for |
 |---|---|---|
-| `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `EnvOptions.rasterizer_shadows` | General-purpose shading matching Genesis' default `VisOptions` lights and `EnvOptions.background_color`. |
+| `"rasterizer"` (default) | pyrender's metallic-roughness BRDF under `VisOptions`' lights and ambient light, shadow rays when `shadows=True` | General-purpose shading matching Genesis' default `VisOptions` lights and `EnvOptions.background_color`. |
 | `"lights"` | the `lights` list (`LuxLightOptions`), with `ambient`, `diffuse` and `materials` | Fast batched RL training with custom declarative lights (e.g. `materials="linear"`, `transparency=False`). |
 | `"demo"` | physically based shading, an environment map (`env_map`, a sky by default) with ambient occlusion, a sun, exposure and tone mapping; `samples` renders averaged, `denoise` | Studio PBR demo recordings and Gaussian-splat IBL compositing (`env_map="splats"`). |
 | `"pathtracer"` | multi-bounce Monte Carlo path tracing (`lux.shaders.PathTracer.from_scene`) with automatic glass/metal/emissive surface conversion, environment map, a sun, Uncharted2 tone mapping; `samples` renders averaged, `denoise` | Photorealistic multi-bounce path tracing (glass, metals, reflections, emissive surfaces). |
@@ -256,7 +256,7 @@ darken the background wherever the sim pass shows a shadow on the composite's `e
 entity, since the shadows are read from them.
 
 Lux renders the view again with its lights' shadows off, once per step for all the cameras it draws, so any surface
-works in every look that casts shadows (`"rasterizer"` with `EnvOptions.rasterizer_shadows=True`, `"lights"` with a
+works in every look that casts shadows (`"rasterizer"` with `shadows=True`, `"lights"` with a
 light of `shadow=True`, `"demo"`, or `"pathtracer"`). The `"demo"` look's sky lights the shadowed floor too, so its
 shadows are lighter than the other looks'. Shading holds about `20 * N * H * W` bytes of temporaries per frame
 (about 1 GB at 1024 envs of 224x224).

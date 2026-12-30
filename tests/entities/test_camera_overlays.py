@@ -187,7 +187,8 @@ def _config(
     """
     floor = PlaneOptions() if floor_color is None else PlaneOptions(color=(*floor_color, 1.0))
     return EdenConfig(
-        env_options=EnvOptions(num_envs=num_envs, sim_dt=0.005, rasterizer_shadows=shadows),
+        env_options=EnvOptions(num_envs=num_envs, sim_dt=0.005),
+        renderer_options=LuxRendererOptions(shadows=shadows),
         scene_options=SceneOptions(floor=floor, cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=cube_pos)),
         metric_options=MetricManagerOptions(
             lifted=MetricTerm.configure(func=metrics.object_lifted, params={"entity_name": "cube", "min_height": 0.3}),

@@ -28,9 +28,6 @@ from eden.utils.distribution import (
 )
 from eden.utils.misc import get_assets_dir, get_eden_run_provenance
 
-#: Built-in renderer names accepted by ``eden doctor --renderer``.
-SUPPORTED_RENDERERS = ("lux",)
-
 
 def _find_package_locations(module_name: str) -> list[str]:
     """Locate a top-level package on disk without importing it."""
@@ -534,7 +531,6 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
 def run_doctor(
     *,
     task: str | None = None,
-    renderer: str | None = None,
     extras: tuple[str, ...] = (),
     offline: bool = False,
     cpu: bool = False,
@@ -555,15 +551,6 @@ def run_doctor(
     _record(*check_eden_version())
     _record(*check_genesis_api())
     _record(*check_lux_package())
-
-    if renderer is not None and renderer not in SUPPORTED_RENDERERS:
-        return CommandResult(
-            command="doctor",
-            status="invalid_input",
-            reason_code="unknown_renderer",
-            message=f"Unknown renderer {renderer!r}; expected one of {list(SUPPORTED_RENDERERS)}.",
-            data={"supported_renderers": list(SUPPORTED_RENDERERS)},
-        )
 
     extras_to_check: list[str] = list(dict.fromkeys(extras))
     if extras_to_check:
@@ -599,7 +586,6 @@ def run_doctor(
         message=msg,
         data={
             "task": task,
-            "renderer": renderer,
             "offline": offline,
             "cpu": cpu,
             "checks_executed": checks_executed,

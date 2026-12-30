@@ -112,8 +112,6 @@ def _make_env_options(*, num_envs: int = 20) -> EnvOptions:
         multiplier_collision_broad_phase=16,
         enable_multi_contact=True,
         enable_torsional_friction=True,
-        env_separate_rigid=True,
-        rasterizer_shadows=False,
     )
 
 
@@ -270,6 +268,7 @@ class LiberoConfig(EdenRLConfig):
     """Shared production configuration for data-driven LIBERO tasks."""
 
     env_options: EnvOptions = Field(default_factory=_make_env_options)
+    renderer_options: LuxRendererOptions = LuxRendererOptions(shadows=False)
     action_options: ActionManagerOptions = Field(default_factory=_make_action_options)
     observation_options: ObservationManagerOptions = Field(default_factory=_make_observation_options)
     termination_options: TerminationManagerOptions = Field(default_factory=_make_termination_options)

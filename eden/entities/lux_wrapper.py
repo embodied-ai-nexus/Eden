@@ -16,7 +16,7 @@ camera follows an entity); otherwise a repeat read in the same step reuses the p
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import torch
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 IMAGE_KINDS = ("rgb", "depth", "segmentation", "normal")
 # Exposure EV matching f/4, 1/24 s, ISO 100 (calibration constant 1.2) for the studio "demo" look.
 _STUDIO_EXPOSURE_EV = -math.log2(1.2 * (4.0**2) * 24 * 100 / 32000)
+# Map Eden's public LuxRendererOptions.materials names onto lux.Lighting.materials values.
+_LUX_MATERIALS = {"genesis": "genesis", "linear": "linear", "pbr": "nyx"}
 
 
 def lux_outputs(
@@ -71,14 +73,17 @@ def lux_outputs(
         return lux.Outputs(**kw)
     if options.look == "rasterizer":
         # Genesis' rasterizer (pyrender's mesh.frag): its metallic-roughness BRDF with the specular term and the sky
-        # metals mirror, VisOptions' lights and ambient light, shadow rays in place of its shadow maps.
-        kw["shader"] = shaders.Rasterizer.from_scene(scene)
+        # metals mirror, VisOptions' lights and ambient light, and shadow rays controlled by options.shadows.
+        lighting = replace(lux.Lighting.rasterizer(scene), shadows=options.shadows)
+        vis = getattr(getattr(scene, "options", None), "vis", None)
+        kw["shader"] = shaders.Rasterizer(lighting, plane_reflection=bool(getattr(vis, "plane_reflection", False)))
     elif options.look == "lights":
         kw["lighting"] = lux.Lighting(
             lights=tuple(light.to_lux() for light in options.lights),
             ambient=tuple(options.ambient),
             diffuse=options.diffuse,
-            materials=options.materials,
+            materials=_LUX_MATERIALS[options.materials],
+            shadows=options.shadows,
             opaque=not options.transparency,
         )
     elif options.look in ("demo", "pathtracer"):
@@ -95,25 +100,31 @@ def lux_outputs(
                 method="sun",
                 upper_hemisphere=True,
                 ambient=False,
-                shadows=True,
+                shadows=options.shadows,
                 intensity=4.5 * options.env_intensity,
-                materials="nyx",
+                materials=_LUX_MATERIALS["pbr"],
             )
             lighting = lux.Lighting(
                 lights=(*estimated.lights, *(light.to_lux() for light in options.lights)),
                 ambient=(0.0, 0.0, 0.0),
                 diffuse=1.0,
-                materials="nyx",
+                materials=_LUX_MATERIALS["pbr"],
+                shadows=options.shadows,
             )
         else:
             sun = lux.Light(
-                kind="directional", dir=(0.55, 0.25, -1.0), color=(1.0, 0.96, 0.9), intensity=8.0, shadow=True
+                kind="directional",
+                dir=(0.55, 0.25, -1.0),
+                color=(1.0, 0.96, 0.9),
+                intensity=8.0,
+                shadow=options.shadows,
             )
             lighting = lux.Lighting(
                 lights=(sun, *(light.to_lux() for light in options.lights)),
                 ambient=(0.0, 0.0, 0.0),
                 diffuse=1.0,
-                materials="nyx",
+                materials=_LUX_MATERIALS["pbr"],
+                shadows=options.shadows,
             )
             env_map = options.env_map if options.env_map is not None else shaders.sky()
             maps = shaders.EnvironmentMaps([env_map], size=(1024, 512), background=True)
@@ -398,8 +409,10 @@ class LuxWrapper:
     def casts_shadows(self, group: _CameraGroup) -> bool:
         """Whether ``group``'s look shows shadows."""
         options = group.options
+        if not options.shadows:
+            return False
         if options.look == "rasterizer":
-            return bool(self._env.scene.visualizer.context.shadow) and bool(self._env.scene.options.vis.lights)
+            return bool(self._env.scene.options.vis.lights)
         if options.look == "lights":
             return any(light.shadow for light in options.lights)
         return options.look in ("demo", "pathtracer")

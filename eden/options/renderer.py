@@ -88,7 +88,7 @@ class LuxRendererOptions(ConfigurableOptions):
           fastest. What a policy trained on segmentation-like colours needs.
         - ``"rasterizer"``: Genesis' rasterizer shading for the scene (``lux.shaders.Rasterizer``): pyrender's
           metallic-roughness BRDF under ``VisOptions``' lights and ambient light, the sky metals mirror, and shadow
-          rays when ``EnvOptions.rasterizer_shadows``. The default.
+          rays when ``shadows=True``. The default.
         - ``"lights"``: the lights of ``lights`` with ``ambient``, ``diffuse`` and ``materials``.
         - ``"demo"``: demo-quality physically based shading of Genesis' material factors, an environment map
           (``env_map``, or a procedural sky), a sun with shadows plus ``lights``, ambient occlusion and a tone mapper;
@@ -97,15 +97,18 @@ class LuxRendererOptions(ConfigurableOptions):
         - ``"pathtracer"``: multi-bounce Monte Carlo path tracing (``lux.shaders.PathTracer.from_scene``) with
           automatic glass/metal/emissive surface conversion, environment map, a sun plus ``lights``, Uncharted2
           tone mapping, ``samples`` renders averaged per frame and optional ``denoise``.
+    shadows : bool
+        Cast shadow rays for shadow-casting lights in the chosen look (ignored by ``"unlit"``, which refuses
+        ``shadows=False``). Defaults to ``True``.
     lights : list[LuxLightOptions]
         Lights of the ``"lights"`` look, and extra lights of the ``"demo"`` and ``"pathtracer"`` looks.
     ambient : array-like[float, float, float]
         Ambient light of the ``"lights"`` look.
     diffuse : float
         Factor of the base colour under a light, for the ``"lights"`` look.
-    materials : {"genesis", "linear", "nyx"}
-        How surface colours are read: ``"genesis"`` as sRGB, ``"linear"`` as linear, ``"nyx"`` as PBR material
-        factors. ``"demo"`` and ``"pathtracer"`` always read them as ``"nyx"``.
+    materials : {"genesis", "linear", "pbr"}
+        How surface colours are read: ``"genesis"`` as sRGB, ``"linear"`` as linear, ``"pbr"`` as PBR material
+        factors. ``"demo"`` and ``"pathtracer"`` always read them as ``"pbr"``.
     transparency : bool
         Blend surfaces whose alpha is below 1 over what lies behind them. ``False`` draws every surface opaque.
     particles : {"auto", "surface", "particles"}
@@ -139,10 +142,11 @@ class LuxRendererOptions(ConfigurableOptions):
     """
 
     look: LuxLook = "rasterizer"
+    shadows: bool = True
     lights: list[LuxLightOptions] = Field(default_factory=list)
     ambient: Vec3FType = (0.1, 0.1, 0.1)
     diffuse: float = 1.0
-    materials: Literal["genesis", "linear", "nyx"] = "genesis"
+    materials: Literal["genesis", "linear", "pbr"] = "genesis"
     transparency: bool = True
     particles: Literal["auto", "surface", "particles"] = "auto"
     surface_backend: Literal["gpu", "cpu"] = "gpu"
@@ -209,6 +213,10 @@ class LuxRendererOptions(ConfigurableOptions):
             raise ValueError(
                 f"LuxRendererOptions(look={self.look!r}) takes at most {limit} lights, got {len(self.lights)}"
                 + (f" (Lux renders {MAX_LIGHTS}, and this look adds its sun)." if adds_sun else ".")
+            )
+        if self.look == "unlit" and not self.shadows:
+            raise ValueError(
+                "LuxRendererOptions(look='unlit') draws base colours with no lighting or shadows; drop shadows=False."
             )
         if self.look in ("unlit", "rasterizer") and self.lights:
             raise ValueError(

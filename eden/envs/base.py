@@ -496,14 +496,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
             vis_options=gs.options.VisOptions(
-                # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
-                # passes the old keyword, so Eden passes the new one.
-                split_envs=self.env_options.env_separate_rigid,
                 show_world_frame=self.env_options.show_world_frame,
                 show_cameras=self.env_options.show_camera_frustums,
                 segmentation_level=self.env_options.segmentation_level,
                 background_color=self.env_options.background_color,
-                shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
                 # No ``dt=`` here: a solver dt is now an *authored* integration interval, and

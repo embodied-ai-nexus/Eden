@@ -17,7 +17,7 @@ from PIL import Image
 from eden.entities.camera import Camera, resolved_cam_fov
 from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay
 from eden.envs.base import EnvBase
-from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
+from eden.options import BoxOptions, EntityOptions, EnvOptions, LuxRendererOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
 from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import FrankaEmikaPanda
@@ -67,7 +67,8 @@ def env(tmp_path_factory):
     background = tmp_path_factory.mktemp("camera") / "background.png"
     Image.new("RGB", (32, 24), MAGENTA).save(background)
     config = EdenConfig(
-        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4, rasterizer_shadows=False),
+        env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
+        renderer_options=LuxRendererOptions(shadows=False),
         scene_options=SceneOptions(
             floor=PlaneOptions(), cube=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.0, 0.0, 0.5))
         ),
@@ -528,7 +529,8 @@ def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
     Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
     env = EnvBase.from_config(
         EdenConfig(
-            env_options=EnvOptions(num_envs=1, rasterizer_shadows=False),
+            env_options=EnvOptions(num_envs=1),
+            renderer_options=LuxRendererOptions(shadows=False),
             scene_options=SceneOptions(floor=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
             cameras_options=CamerasOptions(
                 cam=CameraOptions(
@@ -541,7 +543,7 @@ def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
         show_viewer=False,
     )
     try:
-        with pytest.raises(ValueError, match="rasterizer_shadows=True"):
+        with pytest.raises(ValueError, match="shadows=True"):
             env.build()
     finally:
         env.destroy()

@@ -38,7 +38,9 @@ def test_a_light_lux_would_refuse_fails_at_config_time(fields, match):
 def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
     """The validator that refuses fields a look ignores must accept the defaults, and the demo/pathtracer fields."""
     LuxRendererOptions()
-    LuxRendererOptions(look="demo", samples=4, denoise=True, env_map="sky.hdr", env_intensity=2.0)
+    LuxRendererOptions(shadows=False)
+    LuxRendererOptions(look="lights", lights=[LuxLightOptions()], materials="pbr", shadows=False)
+    LuxRendererOptions(look="demo", samples=4, denoise=True, env_map="sky.hdr", env_intensity=2.0, shadows=False)
     LuxRendererOptions(look="demo", env_map="splats", splat_ibl_origin=(0.4, 0.0, 0.3))
     LuxRendererOptions(
         look="pathtracer",
@@ -65,6 +67,7 @@ def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
         ({"look": "lights", "lights": [LuxLightOptions()], "env_intensity": 2.0}, "env_intensity=2.0"),
         ({"look": "demo", "samples": 0}, "samples must be >= 1, got 0"),
         ({"look": "pathtracer", "samples": 0}, "samples must be >= 1, got 0"),
+        ({"look": "unlit", "shadows": False}, "draws base colours with no lighting or shadows"),
         ({"look": "unlit", "lights": [LuxLightOptions()]}, "got look='unlit' with 1 light"),
         ({"look": "rasterizer", "lights": [LuxLightOptions()] * 2}, "takes its lights from the scene's VisOptions"),
         ({"look": "lights"}, "needs at least one light in `lights`.*Use look='unlit'"),
@@ -89,6 +92,7 @@ def test_the_defaults_and_the_demo_fields_on_the_demo_look_validate():
         "env_intensity_off_demo",
         "zero_samples_demo",
         "zero_samples_pathtracer",
+        "shadows_on_unlit",
         "lights_on_unlit",
         "lights_on_rasterizer",
         "lights_look_without_lights",
