@@ -234,7 +234,12 @@ def test_flashdex_import_lists_every_source_the_importer_reads():
 
 
 @pytest.mark.parametrize(
-    "options", [[], ["--interactions", "v4", "--keyframe-stride", "1"], ["--interactions", "v4", "--acceleration", "0"]]
+    "options",
+    [
+        ["--interactions", "v2"],
+        ["--interactions", "v4", "--keyframe-stride", "1"],
+        ["--interactions", "v4", "--acceleration", "0"],
+    ],
 )
 def test_surface_repair_requires_knot_solver(capsys, options):
     with pytest.raises(SystemExit) as exc:
@@ -262,7 +267,17 @@ def test_surface_repair_requires_knot_solver(capsys, options):
 @pytest.mark.parametrize(
     "args, message",
     [
-        (["--object-motion", "bounded"], "requires --interactions v4"),
+        (["--interactions", "v2", "--object-motion", "bounded"], "requires --interactions v4"),
+        (["--rig", "g1", "--priority", "object-hand-body"], "requires --interactions v4"),
+        (["--repair-passes", "2", "--object-motion", "bounded"], "Expected a raw GRAB"),
+        (["--priority", "object-hand-body"], "Expected a raw GRAB"),
+        (["--object-motion", "adaptive"], "Expected a raw GRAB"),
+        (["--interactions", "graph", "--priority", "object-hand-body"], "requires --interactions v4"),
+        (
+            ["--interactions", "v4", "--priority", "object-hand-body", "--object-motion", "adaptive"],
+            "source or bounded",
+        ),
+        (["--fit-tool-height"], "--fit-tool-height requires"),
         (["--max-object-shift", "-0.1"], "finite and nonnegative"),
         (["--max-object-shift", "nan"], "finite and nonnegative"),
         (["--max-object-shift", "inf"], "finite and nonnegative"),

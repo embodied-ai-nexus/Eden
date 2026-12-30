@@ -10,18 +10,24 @@ import torch
 class TemporalFilter:
     """Symmetric acceleration-regularized projection for short offline sequences.
 
-    Solve min ||x-y||² + v||Dx||² + a||D²x||², independently on each valid
+    Solve min ||x-y||² + v||Dx||² + a||D²x||² + j||D³x||², independently on each valid
     prefix. Keep the right-hand side dense so a single batched GEMM filters all
     joint and pose channels in each iteration. Scale coefficients with frame rate.
     """
 
-    def __init__(self, valid, dtype, fps, acceleration, velocity=0.02, *, boost=None):
-        if not math.isfinite(fps) or fps <= 0 or any(not math.isfinite(k) or k < 0 for k in (acceleration, velocity)):
+    def __init__(self, valid, dtype, fps, acceleration, velocity=0.02, *, boost=None, jerk=0.0):
+        if (
+            not math.isfinite(fps)
+            or fps <= 0
+            or any(not math.isfinite(k) or k < 0 for k in (acceleration, velocity, jerk))
+        ):
             raise ValueError("Use positive fps and finite nonnegative temporal weights.")
         t = valid.shape[1]
         I = torch.eye(t, dtype=dtype, device=valid.device)
         A = I.expand(len(valid), -1, -1)
-        for order, k in ((1, velocity), (2, acceleration)):
+        for order, k in ((1, velocity), (2, acceleration), (3, jerk)):
+            if not k:
+                continue
             if t > order:
                 # Give approaching body contacts more acceleration damping
                 # without changing inactive clips in a mixed bucket.

@@ -23,6 +23,22 @@ from eden.utils.geom import R_to_quat, quat_to_R
 from eden.utils.mesh import get_link_mesh
 
 
+def _object_policy(interactions, priority, object_motion, *, whole_body):
+    """Resolve implicit defaults before building support meshes or scheduling retries."""
+    if interactions is None:
+        interactions = "v4" if whole_body else "v2"
+    if priority is None:
+        ordered = whole_body and interactions == "v4" and object_motion != "adaptive"
+        priority = "object_hand_body" if ordered else "balanced"
+    if object_motion is None:
+        object_motion = "source" if priority == "object_hand_body" else "adaptive"
+    return interactions, priority, object_motion
+
+
+def _has_hands(floating, names):
+    return floating and all(w in names for w in ("l_wrist", "r_wrist"))
+
+
 def _stack_results(results, width):
     def pad(x, repeat=False):
         shape = (1, width - x.shape[1], *x.shape[2:])
@@ -181,6 +197,17 @@ class SurfaceMap:
         height = (guards @ R[links].swapaxes(-1, -2) + p[links, None])[..., 2]
         self.sole_height = rig.tensor(height.min(1))
         self.standing_height = float(np.ptp(height))
+        # A T-pose gives an arm-specific, grounded wrist height. Keep the
+        # hand length as reserve for wrapping the fingers around the shaft.
+        self.tool_reach = None
+        shoulders = ("left_shoulder_pitch_link", "right_shoulder_pitch_link")
+        wrists = ("l_wrist", "r_wrist")
+        if rig.floating and all(n in names for n in shoulders + wrists):
+            reach = []
+            for shoulder, wrist in zip(shoulders, wrists, strict=True):
+                origin = p[names.index(shoulder)]
+                reach.append(origin[2] - height.min() + np.linalg.norm(p[names.index(wrist)] - origin))
+            self.tool_reach = rig.tensor(reach)
         self.solver.self_collision = SelfCollision(
             rig, kin, np.concatenate((local, guards[:, :42]), axis=1), links, (p, R), preset.self_collision_exclude
         )
@@ -239,13 +266,15 @@ class SurfaceMap:
         refinement=None,
         self_collision=True,
         adapt_lift=True,
-        object_motion="adaptive",
+        fit_tool_height=False,
+        object_motion=None,
+        priority=None,
         max_object_shift=0.020,
         object_meshes=None,
         clearance=0.002,
         contact_stability=20.0,
         steady_grip=False,
-        interactions="v2",
+        interactions=None,
         cuda_graphs=None,
         batch_mode=None,
         keyframe_stride=None,
@@ -268,7 +297,15 @@ class SurfaceMap:
         SurfacePipeline supplies these meshes automatically. The source mode
         keeps native rotations and retargets the hands to the moving mesh.
         With adapt_lift, a demonstrated lower-face interaction can shift a lift
-        to reach the robot's face. Disable it to allow only support correction.
+        to reach the robot's face. Independently, fit_tool_height can lower
+        unreachable overhead strikes. Both precede the translation budget.
+        Disable both options to allow only support correction in source mode.
+        With movable props, floating rigs with two Wuji wrists default to
+        v4 and priority="object_hand_body". Explicit adaptive motion selects
+        balanced priority. Other direct calls default to v2. Ordered priority
+        defaults to source motion. It fixes the selected prop path before
+        restoring lost grips. Arm tracking may yield to hand contact
+        during a demonstrated grasp.
         V4 object_motion="bounded" permits additional translations during
         grasps up to max_object_shift metres from this supported, lift-adapted
         path. Zero gives the source fit. Object orientations are unchanged.
@@ -299,6 +336,20 @@ class SurfaceMap:
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
 
+        moving_prop = any(not fixed for _, _, fixed in (objects or {}).values())
+        interactions, priority, object_motion = _object_policy(
+            interactions,
+            priority,
+            object_motion,
+            whole_body=moving_prop and _has_hands(self.rig.floating, self.rig.names),
+        )
+        if priority not in ("balanced", "object_hand_body"):
+            raise ValueError("Use priority='balanced' or 'object_hand_body'.")
+        ordered = priority == "object_hand_body"
+        if ordered and (interactions != "v4" or object_motion == "adaptive"):
+            raise ValueError(
+                "Use priority='object_hand_body' with interactions='v4' and source or bounded object motion."
+            )
         if object_motion not in ("adaptive", "source", "bounded"):
             raise ValueError("Use object_motion='adaptive', 'source' or 'bounded'.")
         if not math.isfinite(max_object_shift) or max_object_shift < 0:
@@ -306,6 +357,8 @@ class SurfaceMap:
         if object_motion == "bounded" and interactions != "v4":
             raise ValueError("Use interactions='v4' for bounded object motion.")
         prescribed = object_motion in ("source", "bounded")
+        if fit_tool_height and (not prescribed or floor is None or repair_passes != 2):
+            raise ValueError("Use fit_tool_height with source or bounded motion, a floor and repair_passes=2.")
         if prescribed and objects:
             table = objects.get("table")
             on_table = table is not None and table[2]
@@ -349,7 +402,9 @@ class SurfaceMap:
                         refinement=refinement,
                         self_collision=self_collision,
                         adapt_lift=adapt_lift,
+                        fit_tool_height=fit_tool_height,
                         object_motion=object_motion,
+                        priority=priority,
                         max_object_shift=max_object_shift,
                         object_meshes={k: [v[i]] for k, v in object_meshes.items()} if object_meshes else None,
                         clearance=clearance,
@@ -523,6 +578,10 @@ class SurfaceMap:
 
                     if adapt_lift and name in graphs:
                         adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
+                    if fit_tool_height and self.tool_reach is not None and sum(not v[2] for v in objects.values()) == 1:
+                        from eden.extensions.retargeting.surface.swing import fit_height
+
+                        obj.poses = fit_height(self.solver, obj, valid, fps, floor, self.tool_reach)
                     obj.poses, gap = supported_poses(name, objects, object_meshes, floor, valid, fps, obj.poses)
                     support_gaps[name] = gap
                     if object_motion == "bounded" and max_object_shift > 0:
@@ -662,6 +721,10 @@ class SurfaceMap:
                         checked,
                         result.repaired,
                     )
+        if ordered and result.checked_depth_m is not None:
+            from eden.extensions.retargeting.surface.priority import prioritize_grasps
+
+            result = prioritize_grasps(self, result, tracks, goal, fps, floor, self_collision)
         return result
 
     def _paths(self):

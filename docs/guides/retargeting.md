@@ -428,7 +428,9 @@ with a 4 mm shell. Check thin geometry and increase the grid resolution when nee
 
 To transfer close body–object interactions, pass `interactions="graph"` to
 `mapping.retarget` or add `--interactions graph` to `eden retarget surface`.
-The default is `v2`. The graph uses aligned SMPL-X rest meshes and G1 or Oli
+For whole-body motion with a movable prop and two Wuji hands, both
+`mapping.retarget` and the CLI default to `v4` with object, hand, then body
+priority. Other direct calls still default to `v2`. The graph uses aligned SMPL-X rest meshes and G1 or Oli
 link conventions (+x forward, +z up). It tracks the lower face, forehead, ears
 and chest relative to each movable object. The jaw area on a faceplate is a
 virtual target. A separate set of visual surface samples checks clearance.
@@ -444,8 +446,8 @@ interaction keep the original fitting objective. No action or prop names are nee
 ### Constrained refinement (v4)
 
 Use `interactions="v4"` in Python or `--interactions v4` on the CLI to run the
-semantic graph with contact normalization and a final joint correction. This is
-opt-in. Use `"graph"` for the v3 baseline. Both use the same calibration. With
+semantic graph with contact normalization and a final joint correction.
+Use `"graph"` for the v3 baseline. Both use the same calibration. With
 no movable prop the grip budget and final contact repair are inactive.
 
 Each Wuji digit has a separate weight budget, shared across links and samples.
@@ -833,13 +835,15 @@ results = pipeline.retarget_many(
 
 The CLI equivalent adds `--object-motion source` to
 `eden retarget surface --interactions v4 --repair-passes 2`.
-The default `adaptive` mode still fits the prop and robot jointly.
+With both Wuji hands on a floating robot, source motion is the v4
+default for movable props. Select `object_motion="adaptive"` for a
+joint prop and robot fit with balanced priority.
 
 Source mode removes the prop's six optimization variables. Both the
 coarse fit and full-rate contact refinement use the demonstrated
 rotations and timing, including motion between knots. Each hand follows
 its demonstrated patch centers in the object's frame while it grasps.
-The fingers can release independently. Two corrections are possible.
+The fingers can release independently. Three corrections are possible.
 
 - The solver lifts a penetrating mesh just enough to clear the floor
   or a fixed rectangular `table` and eases the correction over adjacent
@@ -852,6 +856,9 @@ The fingers can release independently. Two corrections are possible.
   lowest height. Set `adapt_lift=False` or `--no-adapt-lift` to keep only
   the vertical support correction. A shorter robot can lose its stance
   when forced to reach the original human drinking height.
+- An optional height fit can bring an overhead tool into the robot's
+  reach. Set `fit_tool_height=True` to enable it independently of face
+  adaptation. This option is off by default. See the strike example below.
 
 `SurfacePipeline` and the CLI pass the meshes automatically. With
 `SurfaceMap.retarget`, pass `object_meshes` mapping each object name to
@@ -865,7 +872,7 @@ To reduce finger slip and penetration during a grasp, change the v4
 example above to `object_motion="bounded", max_object_shift=0.020`.
 On the CLI use `--object-motion bounded --max-object-shift 0.020`.
 The limit is a **Euclidean distance in metres** from the source-mode
-result, after support correction and optional face adaptation. Set it to
+result, after support correction and any enabled face or overhead adaptation. Set it to
 zero to reproduce source mode. The solver keeps the rotations, timing and
 fixed obstacles unchanged. During contact it estimates shared finger
 motion in object coordinates, checks surface clearance and smooths the
@@ -880,17 +887,68 @@ Independent mesh samples can still show regressions.
 A translation cannot correct opposing finger motion or resolve every
 collision.
 
+#### Object, hand, then body
+
+For whole-body demonstrations with movable objects, G1 + Wuji and
+Oli + Wuji now use `priority="object_hand_body"` by default in v4.
+This also applies when requesting bounded translations. The CLI flag
+is `--priority object-hand-body`. Fixed obstacles alone do not activate it.
+
+```python
+results = pipeline.retarget_many(
+    jobs,
+    batch_mode="mixed",
+    batch_size=6,
+    repair_passes=2,
+    adapt_lift=False,
+)
+```
+
+1. **Object.** Establish the path with the source and support rules above.
+   To explicitly allow a small translation, add `object_motion="bounded"`.
+   The grasp correction takes the resulting prop poses as fixed inputs.
+   Jointly optimized `adaptive` motion is incompatible with this order.
+2. **Hand.** For each hand, use demonstrated thumb and finger contacts to
+   identify an uninterrupted grasp. If the hand moves away from its target
+   in object coordinates, look for an opposing grip in that same interval.
+   Follow it with the wrist and fingers at full frame rate. Account for the
+   table and floor during pickup, then refine finger clearance by moving
+   the wrist. Ease into and out of the correction within the grasp.
+3. **Body.** Start from the body fit. Only the holding arm and its fingers
+   may yield to a better grip. The base, trunk and legs keep their original
+   motion. A closer elbow pose cannot override a successful correction.
+
+This is a conservative recovery pass for floating rigs with two named
+wrists and digit links. It tries the worst missed grasp for each hand and
+prop, with at least 0.1 seconds of hand error above 30 mm at 30 Hz.
+It retains the current motion without a suitable reference, during a large
+demonstrated change of grip, or if the candidate fails the contact,
+clearance or temporal checks. It cannot recover an out-of-reach handle
+by moving the feet. Inspect contact through pickup and release as well as
+during the main action. Geometric contact alone does not establish that
+friction and forces can support the object.
+
+Use `priority="balanced"` or `--priority balanced` to disable grasp
+recovery. Without an explicit motion policy this restores joint fitting.
+Use `interactions="v2"` for the older direct solver. Standalone hands,
+rigs without paired Wuji wrists, and body-only clips keep their existing
+defaults.
+
 #### Repeated strikes with a handheld tool
 
 For a hammer swing, use `interactions="v4"`, `repair_passes=2` and
 `object_motion="source"` or `"bounded"`. When a narrow shaft and a wider
 head move through repeated reversals in a sustained one-handed grasp,
 the final pass drives the wrist from the fitted tool path at every
-frame. It uses an existing low-penetration grip near the strokes and
-blends back to normal finger motion at the edges of the grasp. Within
-30 mm of a support the previous hand fit is preserved. The pass
-leaves the tool, floating base, spine and other arm alone. It requires
-one movable object and a floating rig with both Wuji wrists.
+frame. It tries grips from the swing and the surrounding grasp, then
+compares the feasible paths by slip, joint jerk and penetration. It
+penalizes third differences of joint positions during arm IK and applies
+a shorter position correction at the grasp center so that smoothing
+does not erase the strikes. The arm blends back to normal finger motion
+at the edges of the grasp. Within 30 mm of a support the previous hand
+fit is preserved. This final pass leaves the tool, floating base, spine and
+other arm alone. It requires one movable object and a floating rig with
+both Wuji wrists.
 
 The solver checks motion over the entire clip, including transitions.
 The new grip must reduce weighted hand motion in tool coordinates by
@@ -900,6 +958,44 @@ and frame counts above 5 and 10 mm on the same collision samples.
 An unreachable stroke can retain the previous fit. Compare the hand
 in tool coordinates during the strikes. A low motion jerk alone can
 also result from a wrist staying still while the tool swings.
+
+#### Overhead reach
+
+A short robot can leave the floor trying to reach a tool above its head.
+If the task allows changing the absolute height of the swing, opt in to
+height fitting before solving for the body.
+
+```python
+results = pipeline.retarget_many(
+    jobs,
+    batch_mode="mixed",
+    batch_size=6,
+    interactions="v4",
+    repair_passes=2,
+    object_motion="bounded",
+    fit_tool_height=True,
+    max_object_shift=0.020,
+)
+```
+
+The CLI switch is `--fit-tool-height`. Use a floor and a single moving
+tool. The solver estimates the raised wrist height from the standing
+shoulder height and the shoulder-to-wrist distance in the calibrated
+T-pose. It acts only on repeated strikes in one grasp whose peak tool
+origin exceeds that estimate by more than 12 cm. It lowers the peak
+toward wrist height by at most 45% of the lift. A constant offset on the
+upper 30% of a sustained lift preserves relative motion there. The shift
+fades out at lower heights and grasp boundaries. The reference keeps the
+recorded horizontal coordinates and rotations.
+
+This change can be tens of centimetres. In bounded mode, the 20 mm
+allowance in the example applies **after** the height fit. Compare with
+`object_motion="source"` and the same height setting to measure that
+allowance. Leave height fitting disabled when the target must remain at
+a fixed height. For support correction alone use source mode with both
+`adapt_lift=False` and `fit_tool_height=False`. Check feet, hand clearance
+and the impact location in the scene. A kinematic fit cannot establish
+physical balance or tool forces.
 
 When processing a long library, size the template and field caches for
 the working set or use smaller input lists to avoid repeated calibration.

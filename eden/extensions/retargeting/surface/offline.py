@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from eden.extensions.retargeting.surface.field import ObjectField
-from eden.extensions.retargeting.surface.mapping import SurfaceMap
+from eden.extensions.retargeting.surface.mapping import SurfaceMap, _has_hands, _object_policy
 from eden.extensions.retargeting.surface.solver import BatchResult
 
 
@@ -307,6 +307,10 @@ class SurfacePipeline:
     def retarget_many(self, items, *, batch_size=4, batch_mode="stable", interactions="v4", **kwargs):
         """Retarget a bounded list of loaded clips and return results in input order.
 
+        With movable props, floating rigs with two Wuji hands default to
+        object_hand_body priority and source motion. Use priority="balanced"
+        for the previous v4 fit, or object_motion="adaptive" to fit jointly.
+
         Stable solves each clip at native length. Packed groups identical templates
         and objects. Mixed also batches different subjects and meshes with matching
         joint order, fps and object roles, retaining each row's own calibration.
@@ -320,10 +324,20 @@ class SurfacePipeline:
             raise ValueError("Use batch_mode='stable', 'packed' or 'mixed'.")
         if batch_mode == "mixed" and interactions != "v4":
             raise ValueError("Use interactions='v4' for mixed-geometry batching.")
+        # A mixed workload may include fixed-only or empty scenes. Only the
+        # groups with a moving prop need the grasp policy and support meshes.
+        _, priority, motion = _object_policy(
+            interactions,
+            kwargs.get("priority"),
+            kwargs.get("object_motion"),
+            whole_body=_has_hands(self.kin.floating, self.kin.link_names),
+        )
+        moving = {**kwargs, "priority": priority, "object_motion": motion}
         results = {}
         risks = [] if kwargs.get("repair_passes") == 2 else None
-        sources = {} if risks is not None and kwargs.get("object_motion") == "bounded" else None
+        sources = {} if risks is not None and motion == "bounded" else None
         for batch in self._schedule(items, batch_mode, batch_size):
-            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, sources=sources, **kwargs))
-        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, kwargs, sources)
+            options = moving if any(not obj.fixed for obj in batch[0][2]) else kwargs
+            results.update(self._solve_batch(batch, batch_mode, interactions, risks=risks, sources=sources, **options))
+        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, moving, sources)
         return [results[i] for i in range(len(results))]

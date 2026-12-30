@@ -220,6 +220,8 @@ def test_template_transfer_and_padded_batch():
     torch.testing.assert_close(frozen.qpos, kept.qpos, rtol=0, atol=0)
     with pytest.raises(ValueError, match="interactions"):
         mapping.retarget([demo], object_motion="bounded")
+    with pytest.raises(ValueError, match="fit_tool_height"):
+        mapping.retarget([demo], object_motion="source", fit_tool_height=True, repair_passes=2, **opts)
     for limit in (-0.01, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="max_object_shift"):
             mapping.retarget([demo], object_motion="bounded", max_object_shift=limit, **opts)
@@ -305,6 +307,16 @@ def test_template_transfer_and_padded_batch():
     bounded = pipe.retarget_many(
         pair, batch_size=2, batch_mode="mixed", repair_passes=2, object_motion="bounded", **{**opts, "floor": 0.0}
     )
+    ordered = pipe.retarget_many(
+        pair, batch_size=2, batch_mode="mixed", repair_passes=2, priority="object_hand_body", **{**opts, "floor": 0.0}
+    )
+    for source, prioritized in zip(grounded, ordered, strict=True):
+        torch.testing.assert_close(source.object_poses, prioritized.object_poses, atol=0, rtol=0)
+        torch.testing.assert_close(source.qpos[..., :7], prioritized.qpos[..., :7], atol=0, rtol=0)
+    with pytest.raises(ValueError, match="object_hand_body"):
+        pipe.retarget_many(pair, priority="object_hand_body", object_motion="adaptive", **opts)
+    with pytest.raises(ValueError, match="priority"):
+        pipe.retarget_many(pair, priority="unknown", **opts)
     for original, adjusted in zip(grounded, bounded, strict=True):
         torch.testing.assert_close(adjusted.qpos, original.qpos, atol=0, rtol=0)
         torch.testing.assert_close(adjusted.object_poses, original.object_poses, atol=0, rtol=0)
@@ -492,6 +504,23 @@ def test_temporal_projection_mask_and_sign():
     torch.testing.assert_close(y[2, 0], x[2, 0])
     with pytest.raises(ValueError):
         TemporalFilter(valid, torch.float32, 0.0, 1.0)
+    with pytest.raises(ValueError):
+        TemporalFilter(valid, torch.float32, 30, 0, jerk=-1)
+
+
+def test_jerk_projection_preserves_quadratic_motion_and_ignores_padding():
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+    t = torch.arange(20, dtype=torch.float64)
+    valid = t[None] < torch.tensor([20, 13, 2])[:, None]
+    x = torch.stack((t.square(), (t % 2) * 0.1), -1).expand(3, -1, -1).clone()
+    x[~valid] = 1.0e4
+    y = TemporalFilter(valid, x.dtype, 30, 0, velocity=0, jerk=8).apply(x)
+    torch.testing.assert_close(y[..., 0], x[..., 0])
+    torch.testing.assert_close(y[~valid], x[~valid])
+    torch.testing.assert_close(y[2], x[2])
+    for i, count in enumerate((20, 13)):
+        assert y[i, :count, 1].diff(n=3).norm() < 0.02 * x[i, :count, 1].diff(n=3).norm()
 
 
 def test_contact_hysteresis_and_release():
@@ -1359,7 +1388,7 @@ def test_striking_tool_requires_a_narrow_shaft_in_each_orientation():
 def test_swing_preserves_wrist_transform_and_other_joints(kin):
     from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
     from eden.extensions.retargeting.surface.rig import mv
-    from eden.extensions.retargeting.surface.swing import follow_tool, transfer
+    from eden.extensions.retargeting.surface.swing import fit_height, follow_tool, transfer
     from eden.utils.geom import R_to_quat, quat_to_R
 
     rig = SurfaceRig(kin, dtype=torch.float64)
@@ -1408,6 +1437,25 @@ def test_swing_preserves_wrist_transform_and_other_joints(kin):
     target = src[0, 15:65, 1]
     assert (obj[15:65, 1] - target).norm() < 0.65 * (pose[15:65, 1] - target).norm()
     assert (new - q).diff(dim=0).abs().max() <= 4.2 / 30 + 1e-6
+
+    # Height fitting changes the plateau alone and retains the displacement
+    # between any two strikes. No adjustment on a non-grasping or padded lane.
+    overhead = src.clone()
+    overhead[..., 2] = 1.9
+    overhead[:, :5, 2] = 0.9
+    overhead[:, 75:, 2] = 0.9
+    overhead[:, 80:, 2] = 7
+    overhead[:, 30:50, 2] -= 0.1
+    track.poses = overhead
+    reach = rig.tensor([1.55, 1.55])
+    lowered = fit_height(solver, track, valid, 30, 0.0, reach)
+    torch.testing.assert_close(lowered[0, 20:60, 2], overhead[0, 20:60, 2] - 0.35)
+    assert torch.equal(lowered[1], overhead[1])
+    assert torch.equal(lowered[:, 75:], overhead[:, 75:])
+    assert torch.equal(lowered[:, :5], overhead[:, :5])
+    assert torch.equal(lowered[..., :2], overhead[..., :2])
+    assert torch.equal(lowered[..., 3:], overhead[..., 3:])
+    assert torch.equal(fit_height(solver, track, valid, 30, 0.0, reach + 0.4), overhead)
 
     # Reverse the coupling for a prescribed path. The wrist now has to
     # follow the moving implement, including strokes between the knots.
@@ -1654,3 +1702,118 @@ def _check_bounded_box(mapping, field, fit):
     assert not delta[1].any() and not delta[..., 3:].any()
     assert (result.checked_depth_m[0] < result.checked_depth_m[1] - 0.0015).all()
     torch.testing.assert_close(result.qpos, q.expand_as(result.qpos), rtol=0, atol=0)
+
+
+def test_priority_grasp_fade_respects_release_and_clip_boundaries():
+    from eden.extensions.retargeting.surface.priority import _interval
+
+    valid = torch.ones((4, 90), dtype=torch.bool)
+    valid[1, 60:] = False
+    held = valid.clone()
+    held[:, 35:38] = False
+    miss = torch.zeros_like(held, dtype=torch.float32)
+    miss[0, 3:10] = 0.055
+    miss[1, 55:60] = 0.060
+    miss[1, 60:] = 1
+    miss[2, 10] = 0.1
+    miss[3, 35:38] = 0.050
+    same, blend = _interval(held, valid, miss, 30)
+    assert blend[0, 0] == blend[1, 59] == 1
+    assert not same[0, 35:].any() and not same[1, :38].any()
+    assert not blend[~held].any() and not blend[2:].any()
+    for i, length in enumerate((90, 60)):
+        ix = slice(i, i + 1), slice(length)
+        assert torch.equal(_interval(held[ix], valid[ix], miss[ix], 30)[1], blend[ix])
+        assert blend[ix].diff(dim=1).abs().max() < 0.12
+
+
+def test_grasp_priority_requires_opposition_and_penalizes_penetration():
+    from eden.extensions.retargeting.surface.priority import _grip
+
+    depth = torch.tensor([[0.0, -0.002, -0.001]]).expand(4, -1).clone()
+    thumb = torch.tensor([True, False, False])
+    axis = torch.tensor([[1.0, 0, 0], [-1.0, 0, 0], [-1.0, 0, 0]]).expand(4, -1, -1).clone()
+    # Same-side contact, penetration and a detached thumb all lose to a pinch.
+    axis[1, 2] *= -1
+    depth[2, 0] = 0.010
+    depth[3, 0] = -0.020
+    cost = _grip(depth, axis, thumb, ~thumb)
+    assert cost[0] < 0.002 and (cost[1:] > 0.010).all()
+
+
+def test_priority_tracks_a_lift_without_body_or_prop_drift(kin):
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
+    from eden.extensions.retargeting.surface.priority import prioritize_grasps
+    from eden.extensions.retargeting.surface.rig import mv
+    from eden.extensions.retargeting.surface.solver import Targets
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    names = ["r_thumb_distal", "r_index_finger_distal"]
+    if not rig.floating or "l_wrist" not in rig.names or not all(n in rig.names for n in names):
+        return
+    links = rig.index([rig.names.index(n) for n in names])
+    # Put two material samples on opposite sides of a sphere. The initial
+    # robot pose is exact at rest but fails to follow the subsequent lift.
+    t = rig.tensor(np.arange(90))
+    q = rig.tensor(poses(kin, 1)).expand(180, -1).contiguous()
+    p, R = rig.fk(q)
+    center = p[0, links].mean(0)
+    unit = rig.tensor([[0, -1, 0], [0, 1, 0]])
+    patch = center + 0.022 * unit
+    points = mv(R[0, links].mT, patch - p[0, links])[:, None]
+    normals = mv(R[0, links].mT, unit)[:, None]
+    solver = SurfaceRetargeter(rig, links, points, normals)
+    mapping = SimpleNamespace(solver=solver, rig=rig, link_names=names, check_offsets=solver.dx)
+    axis = rig.tensor(np.linspace(-0.1, 0.1, 41))
+    grid = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"))
+    sdf = grid.norm(dim=0, keepdim=True) - 0.020
+    high = rig.tensor([0.1] * 3)
+    field = ObjectField(torch.cat((sdf, torch.nn.functional.normalize(grid, dim=0))), -high, high)
+    pose = q.new_zeros((2, 90, 7))
+    pose[..., :3] = center
+    pose[..., 3] = 1
+    pose[..., 2] += 0.05 * (0.5 - 0.5 * torch.cos(2 * torch.pi * t / 89))
+    demo = (patch - center).expand(2, 90, 2, 3)
+    mass = q.new_full((2, 90, 2), 30)
+    mass[1, :, 0] = 0  # A nearby open hand must not be locked.
+    track = ObjectTrack(
+        pose, Anchors(rig.index([0, 1]), demo, mass), fixed=False, prescribed=True, field=field, hand_frame=(demo, mass)
+    )
+    valid = torch.ones((2, 90), device=q.device, dtype=torch.bool)
+    goal = Targets(patch[:, None].expand(2, 90, 2, 1, 3), unit[:, None].expand(2, 90, 2, 1, 3))
+    tracks = {"ball": track}
+    before = solver._evaluate(
+        q, goal, tracks, {"ball": pose.flatten(0, 1)}, valid, ~valid, ~valid, t.new_zeros(valid.shape), None
+    )
+    result = prioritize_grasps(mapping, before, tracks, goal, 30, None, False)
+    assert torch.equal(result.object_poses["ball"], pose)
+    assert torch.equal(result.qpos[1], before.qpos[1])
+    assert torch.equal(result.qpos[0, :, :7], before.qpos[0, :, :7])
+    fixed = rig.moves[rig.names.index("l_wrist")].bool()
+    assert torch.equal(result.qpos[0, :, 7:][:, fixed], before.qpos[0, :, 7:][:, fixed])
+    xyz, rot = rig.fk(result.qpos[0])
+    moved = xyz[:, links] + mv(rot[:, links], solver.center)
+    assert (moved[45].mean(0) - pose[0, 45, :3]).norm() < 0.008
+
+
+@pytest.mark.parametrize(
+    "whole_body, version, priority, motion, expected",
+    [
+        (True, None, None, None, ("v4", "object_hand_body", "source")),
+        (True, "v4", None, "bounded", ("v4", "object_hand_body", "bounded")),
+        (True, "v4", None, "source", ("v4", "object_hand_body", "source")),
+        (True, "v4", None, "adaptive", ("v4", "balanced", "adaptive")),
+        (True, "v4", "balanced", None, ("v4", "balanced", "adaptive")),
+        (True, "v4", "balanced", "bounded", ("v4", "balanced", "bounded")),
+        (False, None, None, None, ("v2", "balanced", "adaptive")),
+        (False, "v4", None, None, ("v4", "balanced", "adaptive")),
+        (True, "v2", None, None, ("v2", "balanced", "adaptive")),
+        (True, "graph", None, None, ("graph", "balanced", "adaptive")),
+    ],
+)
+def test_surface_priority_defaults(whole_body, version, priority, motion, expected):
+    from eden.extensions.retargeting.surface.mapping import _object_policy
+
+    assert _object_policy(version, priority, motion, whole_body=whole_body) == expected

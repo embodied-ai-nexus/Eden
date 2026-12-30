@@ -854,13 +854,16 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument(
         "--interactions",
         choices=("v2", "graph", "v4"),
-        default="v2",
-        help="Enable semantic head and chest interactions with graph, or add constrained refinement with v4",
+        help="Interaction solver (default v4 with Wuji hands, v2 otherwise)",
+    )
+    p.add_argument(
+        "--priority",
+        choices=("balanced", "object-hand-body"),
+        help="Default to object-hand-body for v4 with Wuji hands, balanced for adaptive motion or other rigs",
     )
     p.add_argument(
         "--object-motion",
         choices=("adaptive", "source", "bounded"),
-        default="adaptive",
         help="Fit props jointly, follow the supported source path, or allow small translations during grasps",
     )
     p.add_argument(
@@ -868,6 +871,11 @@ def _run_surface(extra_args: list[str]) -> None:
         type=float,
         default=0.020,
         help="Translation budget in metres relative to the supported path for --object-motion bounded",
+    )
+    p.add_argument(
+        "--fit-tool-height",
+        action="store_true",
+        help="Lower out-of-reach overhead strikes before fitting. This changes the reference for --max-object-shift.",
     )
     p.add_argument(
         "--adapt-lift",
@@ -910,6 +918,18 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
     args = p.parse_args(extra_args)
+    from eden.extensions.retargeting.surface.mapping import _object_policy
+
+    args.interactions, priority, args.object_motion = _object_policy(
+        args.interactions,
+        args.priority.replace("-", "_") if args.priority else None,
+        args.object_motion,
+        whole_body=args.rig.endswith("_wuji"),
+    )
+    if priority == "object_hand_body" and (args.interactions != "v4" or args.object_motion == "adaptive"):
+        p.error("--priority object-hand-body requires --interactions v4 and source or bounded object motion")
+    if args.fit_tool_height and (args.object_motion == "adaptive" or args.repair_passes != 2):
+        p.error("--fit-tool-height requires --object-motion source or bounded and --repair-passes 2")
     if args.object_motion == "bounded" and args.interactions != "v4":
         p.error("--object-motion bounded requires --interactions v4")
     if not 0 <= args.max_object_shift < float("inf"):
@@ -969,8 +989,10 @@ def _run_surface(extra_args: list[str]) -> None:
         [human],
         tracks,
         object_motion=args.object_motion,
+        priority=priority,
         max_object_shift=args.max_object_shift,
         adapt_lift=args.adapt_lift,
+        fit_tool_height=args.fit_tool_height,
         object_meshes={prop.name: [prop.mesh] for prop in objects},
         acceleration=args.acceleration,
         clearance=args.clearance,
