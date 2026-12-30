@@ -357,11 +357,10 @@ def func_collide_capsule_capsule(pos1, axis1_unit, radius1, half1, pos2, axis2_u
         vec1 = pos1 + axis1_unit * hi
         t = qd.math.clamp(func_dot(axis1_unit * hi - delta, axis2_unit), -half2, half2)
         vec2 = pos2 + axis2_unit * t
-        if hi - lo > qd.f32(1.0e-6) * half1:
+        low_point = pos1 + axis1_unit * lo
+        if hi - lo > qd.f32(1.0e-6) * half1 and func_dot(vec1 - low_point, vec1 - low_point) > 0.0:
             t = qd.math.clamp(func_dot(axis1_unit * lo - delta, axis2_unit), -half2, half2)
-            dist1, pos1_out, normal1 = func_collide_sphere_sphere(
-                pos1 + axis1_unit * lo, radius1, pos2 + axis2_unit * t, radius2
-            )
+            dist1, pos1_out, normal1 = func_collide_sphere_sphere(low_point, radius1, pos2 + axis2_unit * t, radius2)
     dist0, pos0, normal0 = func_collide_sphere_sphere(vec1, radius1, vec2, radius2)
     return dist0, dist1, pos0, pos1_out, normal0, normal1
 

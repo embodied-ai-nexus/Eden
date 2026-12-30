@@ -237,6 +237,17 @@ def test_a_free_body_keeps_the_frame_its_asset_authors_not_its_centre_of_mass(tm
     np.testing.assert_allclose(body.get_links_pos().numpy(), [[0.1, 0.2, 0.5]], atol=1e-7)
 
 
+def test_unnamed_links_exclude_only_their_actual_parent(tmp_path):
+    link = '<body pos="0 0 .09"><joint type="hinge"/><geom type="box" size=".05 .05 .05"/>'
+    scene = _scene()
+    scene.add_entity(gs.morphs.MJCF(file=_mjcf(tmp_path, link * 3 + "</body>" * 3)), material=NedoRigid())
+    scene.build()
+    try:
+        np.testing.assert_array_equal(scene.nedo_solver.rigid_model.shape_contact_pairs, [[0, 2]])
+    finally:
+        scene.destroy()
+
+
 def test_mjcf_exclusions_cover_all_geoms_and_stay_within_the_entity(tmp_path):
     file = tmp_path / "excluded.xml"
     file.write_text(
@@ -370,6 +381,16 @@ def test_a_mesh_collision_geom_is_refused_naming_the_entity_and_the_link(tmp_pat
         scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid(), name="meshy")
 
 
+def test_multiple_drives_on_one_joint_are_refused(tmp_path):
+    file = tmp_path / "drives.xml"
+    file.write_text(
+        '<mujoco><worldbody><body><joint name="j" type="hinge"/><geom size=".05"/></body></worldbody>'
+        '<actuator><position joint="j" kp="100"/><velocity joint="j" kv="1"/></actuator></mujoco>'
+    )
+    with pytest.raises(gs.GenesisException, match="j.*multiple actuators"):
+        _scene().add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
+
+
 def test_a_drive_that_is_not_a_position_servo_is_refused(tmp_path):
     file = tmp_path / "motor.xml"
     file.write_text(
@@ -383,12 +404,13 @@ def test_a_drive_that_is_not_a_position_servo_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["ball", "free"])
-def test_a_multi_axis_actuator_is_refused(tmp_path, kind):
+@pytest.mark.parametrize("gear", ["1 1 1 1 1 1", "0 1 0 0 0 0"])
+def test_a_multi_axis_actuator_is_refused(tmp_path, kind, gear):
     file = tmp_path / "motor.xml"
     file.write_text(
         f'<mujoco><worldbody><body name="arm"><joint name="motorized" type="{kind}"/>'
         '<geom type="sphere" size=".05"/></body></worldbody>'
-        '<actuator><motor joint="motorized" gear="1 1 1 1 1 1"/></actuator></mujoco>'
+        f'<actuator><motor joint="motorized" gear="{gear}"/></actuator></mujoco>'
     )
     with pytest.raises(gs.GenesisException, match="motorized.*actuator.*hinges and slides"):
         _scene().add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())

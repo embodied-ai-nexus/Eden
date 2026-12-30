@@ -596,6 +596,15 @@ def test_plane_capsule_counts_distinct_endpoints_once(half, count):
     np.testing.assert_allclose(force[0, 0, 2], 30.0 * count, atol=2e-4)
 
 
+def test_capsules_with_coincident_endpoints_have_one_load():
+    model = _capsule_pair(1e-9, 1e-9, margin=0.0)
+    pose = np.array([[0, 0, 0.5, 1, 0, 0, 0], [0.199, 0, 0.5, 1, 0, 0, 0]], dtype=np.float32)
+    model.detect(pose)
+    assert len(model.records()["normal"]) == 1
+    force, _ = model.evaluate(pose, pose, 1 / 300)
+    np.testing.assert_allclose(force[:, 0, 0], [-30, 30], atol=2e-4)
+
+
 def test_skew_capsule_contact_clamps_to_the_segment_endpoint():
     # The closest approach of the infinite lines is beyond capsule 1's top end.
     model = _capsule_pair(0.5, 0.3)

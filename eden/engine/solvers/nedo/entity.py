@@ -369,6 +369,7 @@ class NedoRigidEntity(Entity):
                 f"{[eq.name for eq in self.desc.equalities]}, which NeDO bodies do not hold (Newton's joints "
                 "only). Remove them from the asset, or simulate the entity with the RigidSolver."
             )
+        rigid_model.validate_mjcf_drives(self.desc)
         links = rigid_model.authored_links(self.desc)
         material = self.material
         self._source = rigid_model.RigidEntitySource(

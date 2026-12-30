@@ -277,6 +277,40 @@ def _f64(value) -> np.ndarray:
     return np.asarray(value, dtype=np.float64)
 
 
+def validate_mjcf_drives(description: "RigidEntityDescription") -> None:
+    """Check transmissions before relying on Genesis' scalar gain and bias arrays.
+
+    A zero gain can mean no actuator, a transmission along a non-X axis, or multiple
+    actuators on one joint. Genesis warns and drops the latter two cases.
+    """
+    morph = description.spec.morphs[0]
+    if not isinstance(morph, gs.morphs.MJCF):
+        return
+    if not any(j.n_dofs and not np.any(j.dofs_act_gain) for link in description.links for j in link.joints):
+        return
+
+    import mujoco
+    from genesis.utils import mjcf
+
+    model = mjcf.build_model(morph.file, not morph.visualization, exclude_ground_plane=morph.exclude_ground_plane)
+    driven = set()
+    for i, transmission in enumerate(model.actuator_trntype):
+        if transmission not in (int(mujoco.mjtTrn.mjTRN_JOINT), int(mujoco.mjtTrn.mjTRN_JOINTINPARENT)):
+            continue
+        index = int(model.actuator_trnid[i, 0])
+        name = model.joint(index).name or str(index)
+        if model.jnt_type[index] in (int(mujoco.mjtJoint.mjJNT_BALL), int(mujoco.mjtJoint.mjJNT_FREE)):
+            gs.raise_exception(
+                f"Joint '{name}' has an actuator. NeDO supports position servos only on hinges and slides. "
+                "Remove the actuator or use the Genesis rigid solver."
+            )
+        if index in driven:
+            gs.raise_exception(
+                f"Joint '{name}' has multiple actuators. Use one position servo with kp and kv for this joint."
+            )
+        driven.add(index)
+
+
 def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink, ...]:
     """The links of a resolved Genesis rigid description in the frames its morph authored.
 
@@ -567,12 +601,12 @@ class _Builder:
             is_fixed = all(joint.type == gs.JOINT_TYPE.FIXED for joint in link.joints)
             welded.append(is_fixed and (link.parent == -1 or welded[link.parent]))
         link_body = {}
-        link_shapes: dict[str, range] = {}
+        link_shapes = []
         for i_l, link in enumerate(links):
             owner = f"NeDO rigid entity '{source.name}', link '{link.name}'"
             material = {"ke": source.ke, "kd": source.kd, "margin": source.margin, "gap": source.gap, "collider": -1}
             start = len(self.shape["type"])
-            link_shapes[link.name] = range(start, start + len(link.geoms))
+            link_shapes.append(range(start, start + len(link.geoms)))
             if welded[i_l]:
                 for geom in link.geoms:
                     g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(
@@ -629,13 +663,15 @@ class _Builder:
 
         # Resolve Genesis' link names within this entity. Use shape pairs because welded links
         # all share body -1, but only the named link (or direct parent) should be excluded.
-        for link in links:
-            excluded = link.contact_exclusions
+        # Unnamed MJCF links share the empty string. Only explicit exclusions use names.
+        named = {link.name: i for i, link in enumerate(links) if link.name}
+        for i, link in enumerate(links):
+            excluded = [named[name] for name in link.contact_exclusions]
             if link.parent != -1:
-                excluded = (*excluded, links[link.parent].name)
-            for name in excluded:
-                for a in link_shapes[link.name]:
-                    for b in link_shapes[name]:
+                excluded.append(link.parent)
+            for other in excluded:
+                for a in link_shapes[i]:
+                    for b in link_shapes[other]:
                         self.excluded_pairs.add((min(a, b), max(a, b)))
 
     def _add_joint(self, owner, source, link, links, welded, body, parent_body):
