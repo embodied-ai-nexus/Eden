@@ -1247,6 +1247,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/nedo/batch",
+    "path": "examples/recipes/nedo/batch.py",
+    "tier": "recipe",
+    "purpose": "Drape different cloth grids over boxes in one NeDO batch and rewind a single environment.",
+    "capabilities": [
+      "solver.nedo",
+      "scene.heterogeneous"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/nedo/batch.py --cpu",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/nedo/standalone",
     "path": "examples/recipes/nedo/standalone.py",
     "tier": "recipe",

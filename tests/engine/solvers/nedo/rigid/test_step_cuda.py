@@ -21,12 +21,15 @@ import eden as en
 from tests.engine.solvers.nedo.rigid.examples import RECORDINGS, RIGID_EXAMPLES, build_rigid_example
 from tests.engine.solvers.nedo.rigid.rollouts import EXAMPLE_STEPS, body_poses, example_criterion, run_example
 
-if not torch.cuda.is_available():
-    pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
-pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
 #: The port's network precision and the config of the PR's babel runs it is held to.
 CONFIGS = {"fp32": "cuda-fp32", "tf32": "cuda-tf32-compiled"}
+
+
+@pytest.fixture(scope="module")
+def triton_network():
+    pytest.importorskip("triton", reason="needs the triton package")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -51,6 +54,7 @@ def _cuda_finals() -> dict[str, torch.Tensor]:
     return torch.load(path, weights_only=True)
 
 
+@pytest.mark.usefixtures("triton_network")
 @pytest.mark.slow
 @pytest.mark.parametrize("precision", list(CONFIGS))
 @pytest.mark.parametrize("name", RIGID_EXAMPLES)
@@ -86,6 +90,7 @@ def _state(solver) -> list[np.ndarray]:
     return arrays
 
 
+@pytest.mark.usefixtures("triton_network")
 def test_bound_rigid_step_matches_individual_launches(tmp_path):
     """Compare the contact graph and combined update against the same functions launched separately."""
     states = []
@@ -103,6 +108,7 @@ def test_bound_rigid_step_matches_individual_launches(tmp_path):
         np.testing.assert_array_equal(a, b)
 
 
+@pytest.mark.usefixtures("triton_network")
 @pytest.mark.parametrize("name", ["box_stack", "grasp"])
 def test_reruns_give_the_same_bits(name, tmp_path):
     """Two runs of 40 steps from a reset end with the same bits."""
@@ -115,6 +121,7 @@ def test_reruns_give_the_same_bits(name, tmp_path):
         np.testing.assert_array_equal(a, b)
 
 
+@pytest.mark.usefixtures("triton_network")
 def test_an_environment_alone_gives_its_bits_in_a_batch(tmp_path):
     """The grasp scene in a batch of 4 environments, the gripper started at a different place in each: environment 2
     has the bits of the same scene of one environment started where environment 2 is.
@@ -137,3 +144,40 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(tmp_path):
         batch.nedo_solver.nedo_state.particles.pos.to_numpy()[:, b],
         alone.nedo_solver.nedo_state.particles.pos.to_numpy()[:, 0],
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["box_on_soft", "cloth_on_boxes"])
+def test_fp32_contact_matches_single_scene(name, tmp_path):
+    """Cover the transition to contact. Pre-contact free fall alone can hide batch-dependent rounding."""
+    options = {"precision": "fp32", "network_backend": "quadrants"}
+    batch, _, _ = build_rigid_example(name, tmp_path, n_envs=4, options=options)
+    try:
+        single, _, _ = build_rigid_example(name, tmp_path, options=options)
+        try:
+            for scene, ids in ((batch, [3]), (single, None)):
+                solver = scene.nedo_solver
+                pos, _ = solver.get_bodies_pose(envs_idx=ids)
+                pos[..., -1, 0] -= 0.004
+                solver.set_bodies_pose(pos=pos, envs_idx=ids)
+            for _ in range(90):
+                batch.step(update_visualizer=False)
+                single.step(update_visualizer=False)
+            batch.sim.check_errno()
+            single.sim.check_errno()
+
+            def values(scene):
+                solver = scene.nedo_solver
+                return (
+                    solver.get_particles_pos(),
+                    solver.get_particles_vel(),
+                    *solver.get_bodies_pose(),
+                    *solver.get_bodies_vel(),
+                )
+
+            for actual, expected in zip(values(batch), values(single), strict=True):
+                torch.testing.assert_close(actual[3], expected, atol=0, rtol=0)
+        finally:
+            single.destroy()
+    finally:
+        batch.destroy()
