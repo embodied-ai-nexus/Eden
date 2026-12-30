@@ -18,7 +18,7 @@ import numpy as np
 import trimesh as tm
 
 import eden as en
-from eden.engine.solvers.vibration import Asset, Region, write_wav
+from eden.engine.solvers.vibration import SHEET_MATERIALS, Asset, Region, get_sheet_material, write_wav
 from eden.utils.assets import get_asset_path
 
 DT = 1 / 2000  # 0.5 ms rigid step = 24 audio samples at 48 kHz
@@ -55,18 +55,32 @@ def _solid_collider_mesh(mesh: tm.Trimesh, thickness: float = 0.015) -> tm.Trime
     return out
 
 
-def load_patch(part: str, *, glb_path: Path | None = None, node: str = "*"):
+def load_patch(
+    part: str,
+    *,
+    glb_path: Path | None = None,
+    node: str = "*",
+    material: str | None = None,
+    thickness_mm: float = 1.2,
+):
     """Load a vibrating patch from ``objects/instruments/drums`` or a user-supplied GLB."""
+    sheet = get_sheet_material(material) if material is not None else None
+    thickness_m = thickness_mm * 1.0e-3
     if glb_path is not None:
         asset = Asset(glb_path)
-        selected = asset.select(Region(node=node, rigidity=64.0, density=5.0, count=48))
+        region = (
+            Region(node=node, sheet=sheet, thickness=thickness_m, count=96)
+            if sheet is not None
+            else Region(node=node, rigidity=64.0, density=5.0, count=48)
+        )
+        selected = asset.select(region)
         if len(selected) != 1:
             matched = sorted(p.name for p in selected)
             raise ValueError(
                 f"Pattern {node!r} matched {len(selected)} nodes ({matched}) in {glb_path}; "
                 f"pass --node <name> to select one of {sorted(asset.parts)}."
             )
-        return asset, selected[0], None, 0.008, None
+        return asset, selected[0], None, sheet.damping if sheet is not None else 0.008, None
 
     spec = json.loads(Path(get_asset_path("objects/instruments/drums/instrument.json")).read_text())
     cfg = spec["parts"][part]
@@ -77,17 +91,22 @@ def load_patch(part: str, *, glb_path: Path | None = None, node: str = "*"):
         r = v - v.mean(0)
         axis = np.linalg.svd(r, full_matrices=False)[2][-1]
         pins = np.linalg.norm(r - np.outer(r @ axis, axis), axis=1) < cfg["pin_radius_m"]
-    region = Region(
-        node=part,
-        tension=cfg["tension"],
-        rigidity=cfg["rigidity"],
-        density=cfg["density"],
-        pins=pins,
-        count=48 if cfg["tension"] else 96,
-    )
+    if sheet is not None:
+        region = Region(node=part, sheet=sheet, thickness=thickness_m, pins=pins, count=96 if en.is_smoke() else 360)
+        damping = sheet.damping
+    else:
+        region = Region(
+            node=part,
+            tension=cfg["tension"],
+            rigidity=cfg["rigidity"],
+            density=cfg["density"],
+            pins=pins,
+            count=48 if cfg["tension"] else 96,
+        )
+        damping = float(cfg["damping"])
     (patch,) = asset.select(region)
     urdf = get_asset_path("objects/instruments/drums/drums.urdf")
-    return asset, patch, np.asarray(cfg["normal"], dtype=float), float(cfg["damping"]), urdf
+    return asset, patch, np.asarray(cfg["normal"], dtype=float), damping, urdf
 
 
 def simulate(
@@ -138,6 +157,9 @@ def simulate(
             if native:
                 scene.step()
                 block = coupler.contacts(other=ball)
+            elif patch.sheet is not None:
+                block = coupler.sphere(ball.links[0], RADIUS, stiffness=patch.sheet.contact_stiffness, loss=0.22)
+                scene.step()
             else:
                 block = coupler.sphere(ball.links[0], RADIUS)
                 scene.step()
@@ -145,10 +167,11 @@ def simulate(
             forces.append(block.force)
             coords.append(block.coordinates)
 
+        force_cat = np.concatenate(forces)
         return {
-            "force": np.concatenate(forces),
+            "force": force_cat,
             "q": np.vstack(coords),
-            "stereo": patch.listen(np.vstack(accel)),
+            "stereo": patch.listen(np.vstack(accel), force=force_cat, damping=damping),
             "frequency": patch.frequency,
             "ball_vel": ball.get_vel()[0].cpu().numpy(),
         }
@@ -164,6 +187,11 @@ def main():
     )
     parser.add_argument("--input", type=Path, help="Optional custom GLB asset instead of objects/instruments/drums")
     parser.add_argument("--node", default="*", help="Node wildcard when using --input")
+    parser.add_argument(
+        "--material",
+        help=f"Optional SheetMaterial preset override (presets: {', '.join(sorted(SHEET_MATERIALS))})",
+    )
+    parser.add_argument("--thickness-mm", type=float, default=1.2, help="Sheet thickness in mm when using --material")
     parser.add_argument("-s", "--steps", type=int, default=2000, help="Number of 0.5 ms simulation steps")
     parser.add_argument("-c", "--cpu", action="store_true", help="Run Genesis on CPU")
     parser.add_argument("-v", "--vis", action="store_true", help="Show Genesis viewer")
@@ -174,7 +202,13 @@ def main():
     args = parser.parse_args()
     if args.steps < 1:
         parser.error("Use a positive step count.")
-    _, patch, normal, damping, urdf = load_patch(args.part, glb_path=args.input, node=args.node)
+    _, patch, normal, damping, urdf = load_patch(
+        args.part,
+        glb_path=args.input,
+        node=args.node,
+        material=args.material,
+        thickness_mm=args.thickness_mm,
+    )
     import genesis as gs
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)

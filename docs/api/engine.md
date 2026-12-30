@@ -159,7 +159,11 @@ rendering. See the [vibrating asset regions guide](../guides/vibration-regions.m
 [3D instruments and cavities guide](../guides/resonance.md), and the
 [vibrating strings guide](../guides/vibration.md).
 
-### 3D asset regions
+### 3D asset regions and sheet materials
+
+::: eden.engine.solvers.vibration.materials
+    options:
+      show_root_heading: false
 
 ::: eden.engine.solvers.vibration.regions
     options:

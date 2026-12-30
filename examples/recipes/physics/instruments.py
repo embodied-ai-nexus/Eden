@@ -14,47 +14,117 @@ import json
 from pathlib import Path
 
 import numpy as np
+from scipy.signal import butter, sosfilt
 
 import eden as en
-from eden.engine.solvers.vibration import Asset, Region, String, VibrationSolver, render_bridge, write_wav
+from eden.engine.solvers.vibration import (
+    MEMBRANE_MATERIALS,
+    SHEET_MATERIALS,
+    Asset,
+    MembraneMaterial,
+    Region,
+    SheetMaterial,
+    String,
+    VibrationSolver,
+    get_membrane_material,
+    get_sheet_material,
+    render_bridge,
+    write_wav,
+)
 from eden.utils.assets import get_asset_path
 
 DT = 0.001  # 1 ms rigid step = 48 audio samples at 48 kHz
+SAMPLE_RATE = 48000
 SAMPLES_PER_STEP = 48
+
+# Per-cymbal geometry & playing parameters: (thickness_m, bow_radius_frac, damping_scale, shimmer_scale)
+CYMBAL_GEOMETRY = {
+    "hat": (0.00115, 0.70, 6.0, 0.85),  # Closed/half-open hi-hat pair adds strong mechanical damping
+    "crash": (0.00105, 0.74, 1.0, 1.25),
+    "ride": (0.00155, 0.60, 0.7, 0.55),
+}
+
+# Per-drumhead kit tuning & acoustic setup: (tension_scale, snare_wires, pitch_drop_override, pan, mix_gain)
+DRUMHEAD_SETUP = {
+    "kick": (0.85, 0.0, 0.46, 0.50, 1.05),
+    "snare": (0.95, 1.05, 0.18, 0.44, 0.98),
+    "highTom": (0.82, 0.0, 0.16, 0.42, 0.78),
+    "midTom": (0.80, 0.0, 0.18, 0.54, 0.80),
+    "floorTom": (0.76, 0.0, 0.22, 0.68, 0.88),
+}
+KIT_ORDER = ("kick", "hat", "snare", "highTom", "midTom", "floorTom", "crash", "ride")
+CYMBAL_MIX_GAIN = {"hat": 0.52, "crash": 0.70, "ride": 0.62}
 
 
 def load_spec(name: str) -> dict:
     return json.loads(Path(get_asset_path(f"objects/instruments/{name}/instrument.json")).read_text())
 
 
-def load_drum_patches(spec: dict):
+def resolve_cymbal_material(material: str, cu_fraction: float | None) -> SheetMaterial:
+    if cu_fraction is not None:
+        return SheetMaterial.cu_zn(cu_fraction)
+    return get_sheet_material(material)
+
+
+def load_drum_patches(spec: dict, cymbal_material: SheetMaterial, head_material: MembraneMaterial):
     asset = Asset(get_asset_path("objects/instruments/drums/active.glb"), transform=spec["glb_to_link"])
     patches = {}
-    for name, part in spec["parts"].items():
+    cymbal_modes = 96 if en.is_smoke() else 360
+    kick_head = get_membrane_material("mylar_2ply") if head_material.name == "mylar_coated" else head_material
+    for name in KIT_ORDER:
+        part = spec["parts"][name]
         pins = None
         if part["pin_radius_m"]:
             v = asset.parts[name].vertices
             r = v - v.mean(0)
             axis = np.linalg.svd(r, full_matrices=False)[2][-1]
             pins = np.linalg.norm(r - np.outer(r @ axis, axis), axis=1) < part["pin_radius_m"]
-        region = Region(
-            node=name,
-            tension=part["tension"],
-            rigidity=part["rigidity"],
-            density=part["density"],
-            pins=pins,
-            count=48 if part["tension"] else 96,
-        )
+        if name in CYMBAL_GEOMETRY:
+            thickness_m = CYMBAL_GEOMETRY[name][0]
+            region = Region(node=name, sheet=cymbal_material, thickness=thickness_m, pins=pins, count=cymbal_modes)
+        else:
+            t_scale = DRUMHEAD_SETUP[name][0]
+            mem = kick_head if name == "kick" else head_material
+            region = Region(node=name, membrane=mem, tension=float(part["tension"]) * t_scale, pins=pins, count=48)
         (patches[name],) = asset.select(region)
     return asset, patches
 
 
-def _strike_site(patch) -> np.ndarray:
+def _strike_site(patch, name: str) -> np.ndarray:
+    if name in CYMBAL_GEOMETRY:
+        r_frac = CYMBAL_GEOMETRY[name][1]
+        v = patch.mesh.vertices
+        center = v.mean(0)
+        axis = np.linalg.svd(v - center, full_matrices=False)[2][-1]
+        rad_v = np.linalg.norm((v - center) - np.outer((v - center) @ axis, axis), axis=1)
+        c_tri = patch.mesh.triangles_center - center
+        rad_tri = np.linalg.norm(c_tri - np.outer(c_tri @ axis, axis), axis=1)
+        return patch.mesh.triangles_center[int(np.argmin(np.abs(rad_tri - r_frac * rad_v.max())))]
     amp = np.linalg.norm(patch.vectors[patch.mesh.faces].mean(axis=1), axis=1)
     return patch.mesh.triangles_center[int(np.argmax(amp))]
 
 
-def run_drums(steps: int, *, use_cpu: bool, show_viewer: bool) -> dict:
+def _add_room_ambience(stereo: np.ndarray) -> np.ndarray:
+    """Subtle short studio early reflections so the drum kit sits naturally in room air."""
+    if len(stereo) < int(0.05 * SAMPLE_RATE):
+        return stereo
+    room = np.zeros_like(stereo)
+    for delay_ms, g_l, g_r in ((11.3, 0.14, 0.09), (19.7, 0.08, 0.13), (29.1, 0.09, 0.07), (43.5, 0.06, 0.08)):
+        d = int(delay_ms * 1.0e-3 * SAMPLE_RATE)
+        room[d:, 0] += stereo[:-d, 1] * g_l
+        room[d:, 1] += stereo[:-d, 0] * g_r
+    room = sosfilt(butter(2, 5500.0, btype="lowpass", fs=SAMPLE_RATE, output="sos"), room, axis=0)
+    return stereo + room * 0.50
+
+
+def run_drums(
+    steps: int,
+    *,
+    cymbal_material: SheetMaterial,
+    head_material: MembraneMaterial,
+    use_cpu: bool,
+    show_viewer: bool,
+) -> dict:
     import genesis as gs
     import torch
 
@@ -62,53 +132,107 @@ def run_drums(steps: int, *, use_cpu: bool, show_viewer: bool) -> dict:
 
     en.init(backend=gs.cpu if use_cpu else gs.gpu)
     spec = load_spec("drums")
-    _, patches = load_drum_patches(spec)
+    _, patches = load_drum_patches(spec, cymbal_material, head_material)
     urdf = get_asset_path("objects/instruments/drums/drums.urdf")
+
+    # On full runs (>= 800 ms), stagger hits across the kit as a musical fill; on short/smoke runs strike together.
+    stagger = steps >= 800
+    lead_s = 0.08 if stagger else 0.001
+    hit_times = {}
+    if stagger:
+        span_s = min(steps * DT * 0.62, 2.35)
+        for idx, name in enumerate(KIT_ORDER):
+            hit_times[name] = 0.10 + span_s * (idx / max(len(KIT_ORDER) - 1, 1))
+    else:
+        for name in KIT_ORDER:
+            hit_times[name] = lead_s
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(dt=DT, substeps=1, gravity=(0.0, 0.0, 0.0)),
         show_viewer=show_viewer,
     )
     scene.options.profiling.show_FPS = False
-    radius = 0.008
     try:
         kit = scene.add_entity(gs.morphs.URDF(file=urdf, fixed=True))
-        tips = {}
+        tips, radii, speeds, dampings, normals = {}, {}, {}, {}, {}
         for name, patch in patches.items():
+            is_cym = name in CYMBAL_GEOMETRY
+            radius = 0.007 if is_cym else 0.014
+            speed = 2.2 if is_cym else 1.4
+            radii[name], speeds[name] = radius, speed
+            dampings[name] = (
+                min(0.95, cymbal_material.damping * CYMBAL_GEOMETRY[name][2])
+                if is_cym
+                else (patch.membrane.damping * (1.8 if name == "snare" else 1.0))
+            )
             normal = np.asarray(spec["parts"][name]["normal"], dtype=float)
-            center = _strike_site(patch)
+            normal = normal / np.linalg.norm(normal)
+            normals[name] = normal
+            center = _strike_site(patch, name)
+            gap = speed * lead_s if stagger else 0.001
             tips[name] = scene.add_entity(
-                gs.morphs.Sphere(
-                    radius=radius, pos=tuple(center + normal * (radius + 0.001)), contype=0, conaffinity=0
-                ),
-                material=gs.materials.Rigid(rho=850.0),
+                gs.morphs.Sphere(radius=radius, pos=tuple(center + normal * (radius + gap)), contype=0, conaffinity=0),
+                material=gs.materials.Rigid(rho=2800.0 if is_cym else 950.0),
             )
         scene.build(n_envs=1)
 
         couplers = {
-            name: AcousticCoupler(patch, kit.links[0], damping=spec["parts"][name]["damping"])
-            for name, patch in patches.items()
+            name: AcousticCoupler(patch, kit.links[0], damping=dampings[name]) for name, patch in patches.items()
         }
-        for name, ball in tips.items():
-            vel = torch.zeros((1, 6), device=gs.device, dtype=gs.tc_float)
-            vel[0, :3] = -0.8 * torch.tensor(spec["parts"][name]["normal"], device=gs.device, dtype=gs.tc_float)
-            ball.set_dofs_velocity(vel)
+        launched = {name: False for name in KIT_ORDER}
+        zero_vel = torch.zeros((1, 6), device=gs.device, dtype=gs.tc_float)
 
         accel = {name: [] for name in couplers}
+        forces = {name: [] for name in couplers}
         peaks = {name: 0.0 for name in couplers}
-        for _ in range(steps):
+        for step in range(steps):
+            t_s = step * DT
             for name, coupler in couplers.items():
-                block = coupler.sphere(tips[name].links[0], radius)
+                if not launched[name] and t_s >= hit_times[name] - lead_s:
+                    launched[name] = True
+                    vel = torch.zeros((1, 6), device=gs.device, dtype=gs.tc_float)
+                    vel[0, :3] = -speeds[name] * torch.tensor(normals[name], device=gs.device, dtype=gs.tc_float)
+                    tips[name].set_dofs_velocity(vel)
+                elif not launched[name]:
+                    tips[name].set_dofs_velocity(zero_vel)
+
+                if name in CYMBAL_GEOMETRY:
+                    block = coupler.sphere(
+                        tips[name].links[0], radii[name], stiffness=cymbal_material.contact_stiffness, loss=0.22
+                    )
+                else:
+                    block = coupler.sphere(tips[name].links[0], radii[name])
                 accel[name].append(block.acceleration)
+                forces[name].append(block.force)
                 peaks[name] = max(peaks[name], float(np.abs(block.force).max()))
             scene.step()
 
         stereo = np.zeros((steps * SAMPLES_PER_STEP, 2), dtype=float)
-        for name, coupler in couplers.items():
-            part_audio = coupler.patch.listen(np.vstack(accel[name]))
-            stereo += part_audio
+        for idx, (name, coupler) in enumerate(couplers.items()):
+            acc_v = np.vstack(accel[name])
+            frc_v = np.concatenate(forces[name])
+            if name in CYMBAL_GEOMETRY:
+                part_audio = coupler.patch.listen(
+                    acc_v, force=frc_v, damping=dampings[name], shimmer_scale=CYMBAL_GEOMETRY[name][3], seed=200 + idx
+                )
+                gain = CYMBAL_MIX_GAIN[name]
+            else:
+                _, wires, pdrop, pan, gain = DRUMHEAD_SETUP[name]
+                part_audio = coupler.patch.listen(
+                    acc_v,
+                    force=frc_v,
+                    damping=dampings[name],
+                    snare_wires=wires,
+                    pitch_drop=pdrop,
+                    pan=pan,
+                    seed=300 + idx,
+                )
+            pk = float(np.abs(part_audio).max())
+            if pk > 1e-12:
+                part_audio = part_audio / pk
+            stereo += part_audio * gain
             print(f"  {name:9s}  f0={coupler.patch.frequency[0]:6.1f} Hz  peak={peaks[name]:6.2f} N", flush=True)
-        return {"stereo": stereo, "peaks": peaks}
+        return {"stereo": _add_room_ambience(stereo), "peaks": peaks}
     finally:
         scene.destroy()
 
@@ -164,7 +288,28 @@ def run_strings(case: str, steps: int, *, use_cpu: bool) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--case", choices=("drums", "guitar", "bass"), default="drums", help="Instrument to simulate")
-    parser.add_argument("-s", "--steps", type=int, default=600, help="Number of 1 ms simulation steps")
+    parser.add_argument(
+        "--cymbal-material",
+        default="brass_cuzn37",
+        help=f"SheetMaterial preset for cymbals (default: brass_cuzn37; presets: {', '.join(sorted(SHEET_MATERIALS))})",
+    )
+    parser.add_argument(
+        "--cu-fraction",
+        type=float,
+        help="Optional Cu mass fraction in [0.55, 1.0] to build a custom Cu-Zn brass alloy via SheetMaterial.cu_zn()",
+    )
+    parser.add_argument(
+        "--head-material",
+        default="mylar_coated",
+        help=f"MembraneMaterial preset for drumheads (default: mylar_coated; presets: {', '.join(sorted(MEMBRANE_MATERIALS))})",
+    )
+    parser.add_argument(
+        "-s",
+        "--steps",
+        type=int,
+        default=None,
+        help="Number of 1 ms simulation steps (default: 3400 for drums, 600 for strings)",
+    )
     parser.add_argument("-c", "--cpu", action="store_true", help="Run simulation on CPU")
     parser.add_argument("-v", "--vis", action="store_true", help="Show Genesis viewer (drums case)")
     parser.add_argument("-r", "--record", action="store_true", help="Save stereo WAV recording")
@@ -172,13 +317,28 @@ def main():
         "-o", "--output-dir", type=Path, default=Path("renders/instruments"), help="Directory for recordings"
     )
     args = parser.parse_args()
-    if args.steps < 1:
+    default_steps = 3400 if args.case == "drums" else 600
+    raw_steps = default_steps if args.steps is None else args.steps
+    if raw_steps < 1:
         parser.error("Use a positive step count.")
-    steps = (20 if args.case == "drums" else 10) if en.is_smoke() else args.steps
-    print(f"Simulating {args.case} ({steps} steps)...", flush=True)
+    steps = (20 if args.case == "drums" else 10) if en.is_smoke() else raw_steps
     if args.case == "drums":
-        data = run_drums(steps, use_cpu=args.cpu, show_viewer=args.vis and not en.is_smoke())
+        cymbal_material = resolve_cymbal_material(args.cymbal_material, args.cu_fraction)
+        head_material = get_membrane_material(args.head_material)
+        print(
+            f"Simulating drums ({steps} steps, heads={head_material.name}, cymbals={cymbal_material.name}: "
+            f"E={cymbal_material.young_modulus / 1e9:.1f} GPa, rho={cymbal_material.density:.0f} kg/m^3)...",
+            flush=True,
+        )
+        data = run_drums(
+            steps,
+            cymbal_material=cymbal_material,
+            head_material=head_material,
+            use_cpu=args.cpu,
+            show_viewer=args.vis and not en.is_smoke(),
+        )
     else:
+        print(f"Simulating {args.case} ({steps} steps)...", flush=True)
         data = run_strings(args.case, steps, use_cpu=args.cpu)
     if args.record:
         args.output_dir.mkdir(parents=True, exist_ok=True)

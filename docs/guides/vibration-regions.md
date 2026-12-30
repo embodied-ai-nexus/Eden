@@ -65,7 +65,12 @@ patch, = plate_asset.select(Region(node="panel", vertices=right, rigidity=64, de
 - `material="Brass*"` matches imported material names. Vertex colors alone have no material name.
 - By default, the perimeter is fixed, including holes. A boolean vertex mask in `pins` replaces
   this rule. Pin shared edges if neighboring faces should stay rigid.
-- Specify tension in N/m, flexural rigidity in N m, or both, and areal density in kg/m².
+- Specify tension in N/m, flexural rigidity in N m, or both, and areal density in kg/m²—or pass
+  a `SheetMaterial` (e.g. `"brass_cuzn37"`, `"bronze_b20"`, `"bronze_b8"`, `"steel"`, `"aluminum"`,
+  `"titanium"`, `"spruce"`, or `SheetMaterial.cu_zn(0.625)`) with `thickness` in metres for metal/wood
+  plates, or a `MembraneMaterial` (e.g. `"mylar_coated"`, `"mylar_clear"`, `"mylar_2ply"`, `"calfskin"`)
+  with `tension` in N/m for drumheads with viscoelastic damping, nonlinear pitch glide, and optional
+  snare-wire radiation.
   Each matching node gives an independent patch. Choose disjoint patches to avoid duplicating loads.
 
 ## Choose one coupling path per contact pair

@@ -7,7 +7,17 @@ from scipy.spatial import Delaunay
 from trimesh.visual.material import PBRMaterial
 from trimesh.visual.texture import TextureVisuals
 
-from eden.engine.solvers.vibration import Asset, Region, drumhead
+from eden.engine.solvers.vibration import (
+    MEMBRANE_MATERIALS,
+    SHEET_MATERIALS,
+    Asset,
+    MembraneMaterial,
+    Region,
+    SheetMaterial,
+    drumhead,
+    get_membrane_material,
+    get_sheet_material,
+)
 
 
 def _make_plate_glb(path):
@@ -183,3 +193,131 @@ def test_disconnected_components_materials_and_deform_validation(tmp_path):
     part.visual.face_materials = np.full(len(part.faces), -1, dtype=int)
     with pytest.raises(ValueError, match="No triangles"):
         asset.select(Region(material="Brass", tension=100.0))
+
+
+def test_sheet_materials_presets_cu_zn_and_region_radiation(tmp_path):
+    """SheetMaterial presets, Cu-Zn alloy interpolation, Region validation, and material-aware radiation."""
+    brass = get_sheet_material("brass_cuzn37")
+    assert get_sheet_material("brass") is brass
+    assert get_sheet_material("CuZn37") is brass
+    assert get_sheet_material("b20") is SHEET_MATERIALS["bronze_b20"]
+    assert brass.young_modulus == pytest.approx(107.0e9)
+    assert brass.density == pytest.approx(8440.0)
+    assert brass.hertz_stiffness(0.007) > 0
+
+    # Cu-Zn alloy interpolation matches C27200 (63/37) and monotonically increases stiffness/density with Cu.
+    m63 = SheetMaterial.cu_zn(0.63)
+    m85 = SheetMaterial.cu_zn(0.85)
+    assert m63.young_modulus == pytest.approx(107.0e9)
+    assert m63.density == pytest.approx(8440.0)
+    assert m85.young_modulus > m63.young_modulus and m85.density > m63.density
+
+    with pytest.raises(ValueError, match="Available presets"):
+        get_sheet_material("unobtanium")
+    with pytest.raises(ValueError, match="copper_fraction"):
+        SheetMaterial.cu_zn(0.40)
+    with pytest.raises(ValueError, match="thickness"):
+        Region(sheet="brass_cuzn37")
+    with pytest.raises(ValueError, match="sheet"):
+        Region(rigidity=10.0, thickness=0.001)
+    with pytest.raises(ValueError, match="rigidity"):
+        Region(sheet="brass_cuzn37", thickness=0.001, rigidity=10.0)
+    with pytest.raises(ValueError, match="density"):
+        Region(sheet="brass_cuzn37", thickness=0.001, density=5.0)
+
+    # Region(sheet=..., thickness=...) must match explicit Kirchhoff plate rigidity & areal density identically.
+    path = tmp_path / "plate.glb"
+    asset, _ = _make_plate_glb(path)
+    h = 0.0012
+    (p_mat,) = asset.select(Region("panel", sheet="brass_cuzn37", thickness=h, count=12))
+    (p_exp,) = asset.select(Region("panel", rigidity=brass.plate_rigidity(h), density=brass.areal_density(h), count=12))
+    np.testing.assert_allclose(p_mat.frequency, p_exp.frequency, rtol=1e-12)
+    assert p_mat.sheet is brass
+
+    # Steel (higher E/rho) must have higher modal frequencies than CuZn37 brass at identical thickness.
+    (p_steel,) = asset.select(Region("panel", sheet="steel", thickness=h, count=12))
+    assert p_steel.frequency[0] > p_mat.frequency[0] * 1.3
+
+    # Material-configured listen() applies unbaffled dipole roll-off and force-coupled shimmer when force is given.
+    n = 4800
+    t = np.arange(n) / 48000.0
+    acc = np.sin(2.0 * np.pi * t[:, None] * p_mat.frequency[None, :]) * np.exp(-12.0 * t[:, None])
+    force = np.zeros(n)
+    force[10:22] = 60.0
+    dry = p_exp.listen(acc)
+    brass_audio = p_mat.listen(acc, force=force, seed=7)
+    (p_b20,) = asset.select(Region("panel", sheet="bronze_b20", thickness=h, count=12))
+    b20_audio = p_b20.listen(acc, force=force, seed=7)
+    assert brass_audio.shape == dry.shape and np.isfinite(brass_audio).all()
+    assert abs(brass_audio).max() > 0
+
+    # Shimmer + unbaffled dipole raises spectral centroid far above baffled low-order modes;
+    # CuZn37 yellow brass is brighter than warmer B20 cast bronze.
+    freqs = np.fft.rfftfreq(n, 1.0 / 48000.0)
+
+    def _centroid(stereo):
+        pw = np.abs(np.fft.rfft(stereo.mean(1))) ** 2
+        return float((freqs * pw).sum() / pw.sum())
+
+    c_dry, c_b20, c_brass = _centroid(dry), _centroid(b20_audio), _centroid(brass_audio)
+    assert c_brass > c_b20 > c_dry * 3.0
+
+    # Baffled tonewood (shimmer=0, unbaffled=False) matches raw monopole radiation even when force is supplied.
+    spruce = get_sheet_material("spruce")
+    (p_spruce,) = asset.select(Region("panel", sheet=spruce, thickness=0.003, count=12))
+    (p_spruce_exp,) = asset.select(
+        Region("panel", rigidity=spruce.plate_rigidity(0.003), density=spruce.areal_density(0.003), count=12)
+    )
+    np.testing.assert_allclose(p_spruce.listen(acc, force=force), p_spruce_exp.listen(acc), rtol=1e-12)
+
+    with pytest.raises(ValueError, match="1D force"):
+        p_mat.listen(acc, force=np.zeros((n, 2)))
+
+
+def test_membrane_materials_and_snare_wire_radiation(tmp_path):
+    """MembraneMaterial presets, Region validation, and realistic drumhead + snare-wire radiation."""
+    coated = get_membrane_material("mylar_coated")
+    assert get_membrane_material("coated") is coated
+    assert get_membrane_material("ambassador") is coated
+    assert get_membrane_material("emperor") is MEMBRANE_MATERIALS["mylar_2ply"]
+    assert get_membrane_material("calfskin").density < coated.density
+
+    with pytest.raises(ValueError, match="Available presets"):
+        get_membrane_material("rubber_duck")
+    with pytest.raises(ValueError, match="not both"):
+        Region(sheet="brass_cuzn37", thickness=0.001, membrane="mylar_coated", tension=1200.0)
+    with pytest.raises(ValueError, match="positive tension"):
+        Region(membrane="mylar_coated", tension=0.0)
+    with pytest.raises(ValueError, match="thickness"):
+        Region(membrane="mylar_coated", tension=1200.0, thickness=0.00025)
+
+    path = tmp_path / "drum.glb"
+    asset, _ = _make_drum_glb(path)
+    (p_tom,) = asset.select(Region("batter", membrane="mylar_coated", tension=1800.0, count=16))
+    (p_2ply,) = asset.select(Region("batter", membrane="mylar_2ply", tension=1800.0, count=16))
+    # Thicker 2-ply head has higher areal density -> lower fundamental frequency at the same tension.
+    assert p_2ply.frequency[0] < p_tom.frequency[0]
+
+    n = 9600
+    t = np.arange(n) / 48000.0
+    acc = np.sin(2.0 * np.pi * t[:, None] * p_tom.frequency[None, :]) * np.exp(-15.0 * t[:, None])
+    force = np.zeros(n)
+    force[100:130] = 25.0
+    tom_audio = p_tom.listen(acc, force=force, seed=3)
+    snare_audio = p_tom.listen(acc, force=force, snare_wires=1.0, seed=3)
+    assert tom_audio.shape == (n, 2) and np.isfinite(tom_audio).all()
+    assert snare_audio.shape == (n, 2) and np.isfinite(snare_audio).all()
+
+    # Engaging steel snare wires raises high-frequency (> 2 kHz) spectral energy dramatically vs bare tom head.
+    freqs = np.fft.rfftfreq(n, 1.0 / 48000.0)
+    hi_tom = float((np.abs(np.fft.rfft(tom_audio.mean(1))) ** 2)[freqs > 2000.0].sum())
+    hi_snare = float((np.abs(np.fft.rfft(snare_audio.mean(1))) ** 2)[freqs > 2000.0].sum())
+    tot_tom = float((np.abs(np.fft.rfft(tom_audio.mean(1))) ** 2).sum())
+    tot_snare = float((np.abs(np.fft.rfft(snare_audio.mean(1))) ** 2).sum())
+    assert (hi_snare / tot_snare) > (hi_tom / tot_tom) * 3.0
+
+    # Custom MembraneMaterial validates fields cleanly.
+    custom = MembraneMaterial("custom_head", density=1300.0, thickness=0.00028, snare_wires=0.6)
+    assert custom.areal_density == pytest.approx(1300.0 * 0.00028)
+    with pytest.raises(ValueError, match="pan"):
+        p_tom.listen(acc, force=force, pan=1.5)

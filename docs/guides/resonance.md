@@ -16,8 +16,13 @@ The recipe fetches the authored 3D instrument assets under `objects/instruments/
 
 - **`drums`**: loads `drums.urdf`, `active.glb`, and `instrument.json`, binds all eight percussion
   surfaces (`kick`, `snare`, `highTom`, `midTom`, `floorTom`, `ride`, `crash`, `hat`) to the kit link
-  with `AcousticCoupler`, strikes each patch with a moving sphere, and mixes stereo monopole audio.
-  Pass `-v` to inspect the kit in the Genesis viewer.
+  with `AcousticCoupler`, strikes each patch with a moving sphere, and mixes stereo audio. Drumheads
+  default to coated PET Mylar (`--head-material mylar_coated`; presets `mylar_coated`, `mylar_clear`,
+  `mylar_2ply`, `calfskin`) with nonlinear tension pitch glide, maple-shell warmth, and snare-wire
+  coupling on the snare; cymbals default to CuZn37 yellow brass (`--cymbal-material brass_cuzn37`) and
+  can be switched to any `SheetMaterial` preset (`bronze_b20`, `bronze_b8`, `steel`, `titanium`,
+  `aluminum`) or any custom Cu-Zn alloy via `--cu-fraction 0.625`. Pass `-v` to inspect the kit in the
+  Genesis viewer.
 - **`guitar` / `bass`**: loads the authored string parameters and `link_to_string` frames from
   `instrument.json`, sweeps a spherical pick across each string with `VibrationSolver.advance(..., trace_stride=12)`,
   reports bridge forces and link-frame pick reactions, and renders 48 kHz stereo audio via `render_bridge`.
