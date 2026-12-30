@@ -1084,8 +1084,8 @@ def kernel_nedo_iteration_commit_with_self_contact(
     pos_before: qd.Tensor,
     applied: qd.Tensor,
 ):
-    """Newton's 22-feature model truncates accumulated motion from the detection pose.
-    The older model and standalone solver use incremental DAT with a scale cap.
+    """Newton's coupled step and 22-feature model truncate motion from the detection pose.
+    The standalone and multi-pass paths use incremental DAT with a scale cap.
     """
     if qd.static(accumulated):
         func_planar_truncation(self_contact_sizes, topology, pairs, truncation, gamma[None])
@@ -1387,12 +1387,12 @@ class NedoLearnedStepper(NedoStepper):
             weights = load_standalone_checkpoint(fetch_nedo_weights(options.checkpoint))
         else:
             weights = self._load_checkpoint(options.checkpoint, "NeDODeformable", "checkpoint")
-        if (
-            not standalone
-            and weights.settings["input_size"] == 22
-            and "dat_init_max_passes" not in options.model_fields_set
-        ):
+        # Newton detects again after one capped prediction. Subsequent updates
+        # accumulate from that detection pose until the end of the step.
+        newton_dat = not standalone and (weights.settings["input_size"] == 22 or self.rigid is not None)
+        if newton_dat and "dat_init_max_passes" not in options.model_fields_set:
             self._init_passes = 1
+        self._accumulated_dat = newton_dat and self._init_passes == 1
         self._shape_contacts = self._shape_contacts or (
             self.rigid is not None and self.rigid.shape_contacts is not None
         )
@@ -1667,7 +1667,7 @@ class NedoLearnedStepper(NedoStepper):
             max_log_scale = _constant(math.log(truncation.max_displacement))
             self._self_contact_commit = {
                 next_force: (sc.sizes, next_force, options.checkpoint_format == "standalone",
-                             optimizer.sizes.inputs == 22 and self._init_passes == 1, *detection,
+                             self._accumulated_dat, *detection,
                              sc.topology_data, sc.pairs, relaxation, *force_law,
                              pos_prev, forces.buffers.self_contact, max_log_scale)
                 for next_force in (True, False)

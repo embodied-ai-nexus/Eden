@@ -117,9 +117,9 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         dat_conservative_bound_relaxation``; when fast motion hits that cap, each extra pass re-runs self-contact
         detection at the advanced iterate (only for environments that hit the cap, with no host readback) and
         continues toward the inertial target, matching original NeDO's 8-pass ``prepare()``. Set to 1 for single-pass
-        initialization. The 22-input Newton model defaults to one pass and accumulates displacement
-        from the detection position. Other models and explicitly selected multi-pass runs use incremental
-        truncation. The default for other models is 8.
+        initialization. Newton scenes with NeDO rigid bodies or a 22-input checkpoint
+        default to one pass and accumulate displacement from the detection position. Other scenes default to
+        8 passes. Explicit multi-pass runs use incremental truncation.
     history_at_step_start : str, optional
         What the first iteration of a step sees of the last step: "clear", "carry", "keep_scale" or "reset_scale" (see
         ``LearnedOptimizer`` of the pull request). Defaults to "clear" for the original 9 inputs and "carry" for the 22-input PR checkpoint.

@@ -94,6 +94,25 @@ def test_step_one_matches_the_recording(name, tmp_path):
     assert angle <= STEP_ONE_ANGLE, f"{name}: a body is turned {angle:.3e} rad from the recording"
 
 
+def test_coupled_cloth_initialization_matches_recorded_fast_fall(tmp_path):
+    """At step 62 the prediction exceeds the self-contact radius allowed in one Newton pass."""
+    run = _recording("cloth_on_boxes", "cpu-fp32-run0.pt")
+    scene, _, _ = build_rigid_example("cloth_on_boxes", tmp_path)
+    solver = scene.nedo_solver
+    particles = solver.nedo_state.particles
+    stepper = solver.stepper
+    for field, key in (
+        (particles.pos, "particle_q"),
+        (particles.vel, "particle_qd"),
+        (stepper.optimizer.history.adaptive_scale, "adaptive_scale"),
+    ):
+        field.from_numpy(np.ascontiguousarray(run[f"step0062/pre/{key}"].numpy()[:, None]))
+    stepper._particles_start(solver)
+    np.testing.assert_allclose(
+        particles.pos.to_numpy()[:, 0], run["step0062/init/particle_q"].numpy(), atol=1e-7, rtol=0
+    )
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("name", RIGID_EXAMPLES)
 def test_the_example_criterion_holds_after_the_full_rollout(name, tmp_path):
