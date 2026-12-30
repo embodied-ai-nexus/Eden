@@ -176,13 +176,24 @@ def iteration_errors(opt: NedoRigidOptimizer, model: dict, run: dict, prefix: st
     s.new_log_scale.from_numpy(per_env(run[prefix + "ropt/network_new_log_scale"]))
     opt.evaluate_update(inv_mass)
     errors["direction"] = relative_error(s.direction.to_numpy()[:, 0], run[prefix + "ropt/direction"])
-    errors["proposed"] = relative_error(s.proposed.to_numpy()[:, 0], run[prefix + "ropt/proposed"])
-    errors["filtered_update"] = relative_error(s.update.to_numpy()[:, 0], run[prefix + "rapply/filtered_update"])
+    proposed = s.proposed.to_numpy()[:, 0]
+    filtered = s.update.to_numpy()[:, 0]
+    recorded_proposed = run[prefix + "ropt/proposed"].numpy()
+    recorded_filtered = run[prefix + "rapply/filtered_update"].numpy()
+    errors["proposed"] = relative_error(proposed, recorded_proposed)
+    errors["filtered_update"] = relative_error(filtered, recorded_filtered)
+    # The filter must preserve the same rows exactly, even when the two backends round a proposal differently.
+    np.testing.assert_array_equal(
+        np.any(filtered != proposed, axis=1), np.any(recorded_filtered != recorded_proposed, axis=1), err_msg=prefix
+    )
     pose = vectors(per_env(xyzw_to_wxyz_pose(run[prefix + "rapply/body_q_before"])), 7)
     opt.apply_update(vectors(model["model/body_com"].numpy(), 3), pose)
     errors["body_q after the update"] = relative_error(
         pose.to_numpy()[:, 0], xyzw_to_wxyz_pose(run[prefix + "rapply/body_q"])
     )
+    # Commit detects truncation by exact comparison. Pair the recorded applied step with its own proposal
+    # so a rounding difference between backends cannot trigger a spurious direction reconstruction.
+    s.proposed.from_numpy(per_env(recorded_proposed))
     opt.commit(vectors(per_env(run[prefix + "rhistory/applied"]), 6))
     errors["stored direction"] = relative_error(s.direction.to_numpy()[:, 0], run[prefix + "rhistory/direction"])
     errors["group_flag"] = float(np.abs(s.flag.to_numpy()[:, 0] - run[prefix + "rhistory/group_flag"].numpy()).max())
