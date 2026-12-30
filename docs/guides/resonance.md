@@ -28,6 +28,15 @@ The recipe fetches the authored 3D instrument assets under `objects/instruments/
   reports bridge forces and link-frame pick reactions, and renders 48 kHz stereo audio via `render_bridge`.
 - Pass `-r` to write the normalized 48 kHz stereo WAV under `renders/instruments/`.
 
+For live mouse interaction (click/drag to strike drums or strum strings, right-drag to orbit,
+`M`/`H` to swap cymbal/drumhead materials live, with low-latency `ffplay`/`aplay` stereo audio):
+
+```bash
+uv run python examples/recipes/physics/interactive_instruments.py --case drums
+uv run python examples/recipes/physics/interactive_instruments.py --case guitar
+uv run python examples/recipes/physics/interactive_instruments.py --case bass
+```
+
 ## Drive a surface from Python
 
 ```python

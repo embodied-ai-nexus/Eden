@@ -1442,6 +1442,20 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/physics/interactive_instruments",
+    "path": "examples/recipes/physics/interactive_instruments.py",
+    "tier": "recipe",
+    "purpose": "Interactive 3D drum kit, guitar, and bass playground with mouse striking/strumming and live audio.",
+    "capabilities": [
+      "solver.vibration",
+      "solver.rigid",
+      "teleop.gui"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/physics/interactive_instruments.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/physics/ipc_objects_falling",
     "path": "examples/recipes/physics/ipc_objects_falling.py",
     "tier": "recipe",
