@@ -382,6 +382,25 @@ def test_a_drive_that_is_not_a_position_servo_is_refused(tmp_path):
         scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid(), name="motor")
 
 
+@pytest.mark.parametrize("kind", ["ball", "free"])
+def test_a_multi_axis_actuator_is_refused(tmp_path, kind):
+    file = tmp_path / "motor.xml"
+    file.write_text(
+        f'<mujoco><worldbody><body name="arm"><joint name="motorized" type="{kind}"/>'
+        '<geom type="sphere" size=".05"/></body></worldbody>'
+        '<actuator><motor joint="motorized" gear="1 1 1 1 1 1"/></actuator></mujoco>'
+    )
+    with pytest.raises(gs.GenesisException, match="motorized.*actuator.*hinges and slides"):
+        _scene().add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
+
+
+@pytest.mark.parametrize(("kind", "term"), [("slide", "frictionloss"), ("ball", "damping")])
+def test_unsupported_passive_terms_name_the_joint(tmp_path, kind, term):
+    file = _mjcf(tmp_path, f'<body><joint name="j" type="{kind}" {term}="1"/><geom size=".05"/></body>')
+    with pytest.raises(gs.GenesisException, match=f"joint 'j'.*{term}"):
+        _scene().add_entity(gs.morphs.MJCF(file=file), material=NedoRigid())
+
+
 def test_the_joint_penalties_scale_grouping_and_collider_gap_come_from_the_options(tmp_path):
     scene = create_nedo_scene(
         nedo_options=NedoOptions(

@@ -132,7 +132,8 @@ def newton_structs(arrays: dict, n_envs: int = 1) -> tuple[NedoBodies, NedoBodie
     joints.X_c.from_numpy(_f32(model("joint_X_c")))
     joints.axis.from_numpy(_f32(model("joint_axis")))
     joints.rest_angle.from_numpy(_f32(solver("joint_rest_angle")))
-    # Newton recordings have no actuator force bounds.
+    # Newton recordings have no passive terms or actuator force bounds.
+    joints.passive.fill(0.0)
     joints.force_range.from_numpy(_f32(np.tile([-np.inf, np.inf], (dof_count, 1))))
     for name in ("target_ke", "target_kd", "limit_lower", "limit_upper", "limit_ke", "limit_kd"):
         getattr(joints, name).from_numpy(_f32(model("joint_" + name)))
@@ -724,6 +725,45 @@ def test_genesis_effort_ranges_bound_slide_and_hinge_drives_but_leave_joint_stop
         )
         np.testing.assert_allclose(rigid.force.to_numpy()[0, :, 0], [1.0, -2.0, -100.0], atol=2e-4)
         np.testing.assert_allclose(rigid.torque.to_numpy()[1, :, 2], [4.0, -3.0, 0.5], atol=1e-5)
+    finally:
+        scene.destroy()
+
+
+def test_passive_loads_are_independent_of_the_joint_space_servo(tmp_path):
+    file = tmp_path / "passive.xml"
+    file.write_text(
+        """<mujoco><compiler angle="radian"/><worldbody>
+        <body name="slide"><joint name="x" type="slide" axis="1 0 0" stiffness="100" damping="10" armature="1"/>
+            <geom type="box" size=".05 .05 .05"/></body>
+        <body name="arm" pos="0 0 1"><joint name="z" type="hinge" ref=".3" stiffness="20"/>
+            <geom type="box" size=".05 .05 .05"/></body>
+        </worldbody><actuator>
+        <position joint="z" kp="100" kv="5" gear="-1" forcelimited="true" forcerange="-2 1"/>
+        </actuator></mujoco>"""
+    )
+    scene = create_nedo_scene(sim_options=gs.options.SimOptions(dt=0.01), show_viewer=False)
+    scene.nedo_solver.set_stepper(NedoFreeFallStepper())
+    robot = scene.add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
+    scene.build()
+    try:
+        solver = scene.nedo_solver
+        info, bodies = solver.nedo_rigid_info, solver.nedo_bodies
+        rigid = NedoRigidForcePass.from_model(solver.rigid_model, 1, distance_ke=DISTANCE_KE, distance_kd=DISTANCE_KD)
+        robot.control_dofs_position([0.0, 0.5])
+        np.testing.assert_array_equal(info.joints.target_kd.to_numpy(), [0, 5])
+        solver.set_bodies_pose(pos=[0.1, 0, 0], bodies_idx=0)
+        solver.set_bodies_pose(quat=[np.cos(0.05), 0, 0, np.sin(0.05)], bodies_idx=1)
+        # A step from 0.10 to 0.11 m gives 1 m/s, up from 0.8 m/s.
+        q = bodies.q.to_numpy()
+        q[0, 0, 0] = 0.11
+        bodies.q.from_numpy(q)
+        velocity = np.zeros((2, 1, 6), dtype=np.float32)
+        velocity[0, 0, 0] = 0.8
+        bodies.qd_start.from_numpy(velocity)
+        rigid.evaluate(bodies, info.bodies, info.joints, solver.nedo_info.dt, RigidForceTerms(inertia=False))
+        np.testing.assert_allclose(rigid.force.to_numpy()[0, 0, 0], -11 - 10 - 20, atol=1e-4)
+        # The servo pulls toward 0.5 rad, clipped to +1 Nm. The spring about 0.3 rad adds -2 Nm.
+        np.testing.assert_allclose(rigid.torque.to_numpy()[1, 0, 2], 1 - 2, atol=1e-5)
     finally:
         scene.destroy()
 

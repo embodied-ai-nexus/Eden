@@ -381,7 +381,7 @@ def func_rb_unwrap_hinge_angle(angle, reference):
 
 @qd.func
 def func_rb_drive_limit_active(i_dof, joints: NedoJointsInfo):
-    """Whether a joint DOF has a drive (``target_ke > 0`` or ``target_kd > 0``) or a limit (``limit_ke > 0`` and a
+    """Whether a joint DOF has a passive load, a drive (``target_ke > 0`` or ``target_kd > 0``) or a limit (``limit_ke > 0`` and a
     finite bound), ``_drive_row_applies_force`` and ``_limit_row_exists`` (``NW/rk:2702-2726``).
     """
     max_val = qd.f32(JOINT_LIMIT_NONE)
@@ -389,11 +389,24 @@ def func_rb_drive_limit_active(i_dof, joints: NedoJointsInfo):
     has_limits = joints.limit_ke[i_dof] > 0.0 and (
         joints.limit_lower[i_dof] > -max_val or joints.limit_upper[i_dof] < max_val
     )
-    return has_drive or has_limits
+    passive = joints.passive[i_dof]
+    return has_drive or has_limits or passive[0] > 0.0 or passive[1] > 0.0 or passive[2] > 0.0
 
 
 @qd.func
-def func_rb_drive_limit(q, rate, target_pos, target_vel, i_dof, penalty_k, inv_dt, joints: NedoJointsInfo):
+def func_rb_start_velocity(bodies: NedoBodies, body, i_b, lever):
+    """Step-start linear velocity of an anchor and angular velocity of its body, both in world axes."""
+    v = qd.Vector.zero(qd.f32, 3)
+    w = qd.Vector.zero(qd.f32, 3)
+    if body >= 0:
+        vel = bodies.qd_start[body, i_b]
+        w = qd.Vector([vel[3], vel[4], vel[5]], dt=qd.f32)
+        v = qd.Vector([vel[0], vel[1], vel[2]], dt=qd.f32) + func_rb_cross(w, lever)
+    return v, w
+
+
+@qd.func
+def func_rb_drive_limit(q, rate, start_rate, target_pos, target_vel, i_dof, penalty_k, inv_dt, joints: NedoJointsInfo):
     """The legacy drive or limit of one joint DOF (``_load_joint_axis_drive_limit`` and ``_eval_joint_axis_drive_limit``
     with ``use_compliant_alm = 0``, ``NW/rk:2465-2590`` and ``2764-2850``): the scalar load ``f`` and its stiffness
     ``h``, both 0 when neither acts.
@@ -441,6 +454,11 @@ def func_rb_drive_limit(q, rate, target_pos, target_vel, i_dof, penalty_k, inv_d
     elif mode != _MODE_NONE:
         f = limit_ke * error + limit_kd * rate
         h = limit_ke + limit_kd * inv_dt
+    # Genesis' passive spring is relative to qpos0. Rotor inertia resists acceleration,
+    # including during braking. Neither load is clipped by the actuator or displaced by a stop.
+    stiffness, damping, armature = joints.passive[i_dof]
+    f += stiffness * (q - joints.rest_angle[i_dof]) + damping * rate + armature * (rate - start_rate) * inv_dt
+    h += stiffness + (damping + armature * inv_dt) * inv_dt
     return f, h
 
 
@@ -561,8 +579,19 @@ def func_rb_joint_wrenches(
             # Quadrants can evaluate both sides of a boolean expression. A trailing fixed joint's
             # qd_start is one past the end of the drive and limit arrays.
             drive_or_limit = False
+            start_rate = qd.f32(0.0)
             if jt == sizes.revolute or jt == sizes.prismatic:
                 drive_or_limit = func_rb_drive_limit_active(i_dof, joints)
+                if joints.passive[i_dof][2] > 0.0:
+                    rp0 = x_p_prev - func_rb_tf_point(parent_pose_prev, parent_com)
+                    rc0 = x_c_prev - func_rb_tf_point(child_pose_prev, child_com)
+                    vp, wp = func_rb_start_velocity(bodies, parent, i_b, rp0)
+                    vc, wc = func_rb_start_velocity(bodies, child, i_b, rc0)
+                    axis0 = func_rb_quat_rotate(q_wp_prev, joints.axis[i_dof])
+                    if jt == sizes.revolute:
+                        start_rate = func_rb_dot(wc - wp, axis0)
+                    else:
+                        start_rate = func_rb_dot(vc - vp, axis0)
             unit = qd.Matrix([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dt=qd.f32)
 
             # The linear row (NW/rk:1653-1731): the parent takes f, the child -f, each with the torque r x f
@@ -612,7 +641,7 @@ def func_rb_joint_wrenches(
                         omega_c = func_rb_quat_velocity(q_wc, q_wc_prev, dt)
                         rate = func_rb_dot(func_rb_mat_t_vec(jacobian, omega_c - omega_p), a)
                         f_scalar, h_scalar = func_rb_drive_limit(
-                            theta_abs, rate, bodies.joint_target_q[joints.q_start[j], i_b],
+                            theta_abs, rate, start_rate, bodies.joint_target_q[joints.q_start[j], i_b],
                             bodies.joint_target_qd[i_dof, i_b], i_dof, joints.material_k[c_start + 2], inv_dt, joints,
                         )  # fmt: skip
                         if h_scalar > 0.0:
@@ -625,8 +654,8 @@ def func_rb_joint_wrenches(
                 along = func_rb_dot(c_vec, axis_w)
                 rate = func_rb_dot((c_vec - (x_c_prev - x_p_prev)) * inv_dt, axis_w)
                 f_scalar, h_scalar = func_rb_drive_limit(
-                    along, rate, bodies.joint_target_q[joints.q_start[j], i_b], bodies.joint_target_qd[i_dof, i_b],
-                    i_dof, joints.material_k[c_start + 2], inv_dt, joints,
+                    along, rate, start_rate, bodies.joint_target_q[joints.q_start[j], i_b],
+                    bodies.joint_target_qd[i_dof, i_b], i_dof, joints.material_k[c_start + 2], inv_dt, joints,
                 )  # fmt: skip
                 if h_scalar > 0.0:
                     f_drive = f_scalar * axis_w

@@ -582,6 +582,20 @@ def test_shallow_capsule_crossing_has_an_interior_contact(z):
     np.testing.assert_allclose(force[:, 0, 0], [-3.0, 3.0], atol=1e-4)
 
 
+@pytest.mark.parametrize(("half", "count"), [(0.0, 1), (1e-9, 1), (0.0005, 2)])
+def test_plane_capsule_counts_distinct_endpoints_once(half, count):
+    arrays = _box_arrays(0.099)
+    arrays["shape_type"][1] = NEWTON_CAPSULE
+    arrays["shape_scale"][1] = [0.1, half, 0.0]
+    arrays["shape_margin"].fill(0)
+    model = Model(arrays)
+    q = arrays["body_q"]
+    model.detect(q)
+    assert len(model.records()["normal"]) == count
+    force, _ = model.evaluate(q, q, 1.0 / 300.0)
+    np.testing.assert_allclose(force[0, 0, 2], 30.0 * count, atol=2e-4)
+
+
 def test_skew_capsule_contact_clamps_to_the_segment_endpoint():
     # The closest approach of the infinite lines is beyond capsule 1's top end.
     model = _capsule_pair(0.5, 0.3)

@@ -261,8 +261,9 @@ class NedoRigidSpec(gs.entities.Rigid):
     Genesis parses the morph as it parses a RigidSolver entity (``RigidEntityDescription.resolve``), so any rigid morph
     describes one: ``gs.morphs.Box``, ``Sphere``, ``Cylinder``, ``MJCF`` or ``URDF``. A capsule comes from an MJCF
     geom. What NeDO bodies cannot hold raises as the entity is added: a mesh collision geom, a link with several
-    joints, a joint turned against its link or not at its rest pose, an equality, an actuator that is not a position
-    servo (see :func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`). A fixed root (``fixed=True``) is welded
+    joints, a joint turned against its link or not at its rest pose, an equality, dry joint friction, or an unsupported
+    actuator. Hinges and slides accept position servos with joint-space targets, springs about the reference pose,
+    damping and armature (see :func:`eden.engine.solvers.nedo.rigid_model.build_rigid_model`). A fixed root is welded
     to the world: its geoms are static shapes, as a fixed RigidSolver entity's are.
 
     Parameters

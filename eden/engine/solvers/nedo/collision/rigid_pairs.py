@@ -693,8 +693,11 @@ def func_detect_analytic_pair(
         plane_normal = func_quat_rotate(quat_a, z_axis)
         capsule_axis = func_quat_rotate(quat_b, z_axis)
         segment = capsule_axis * scale_b[1]
-        dist0, cpos0 = func_collide_plane_sphere(plane_normal, pos_a, pos_b + segment, scale_b[0])
-        dist1, cpos1 = func_collide_plane_sphere(plane_normal, pos_a, pos_b - segment, scale_b[0])
+        end0, end1 = pos_b + segment, pos_b - segment
+        dist0, cpos0 = func_collide_plane_sphere(plane_normal, pos_a, end0, scale_b[0])
+        # A zero-length segment, or one lost to float32 rounding in world space, is a single sphere.
+        if func_dot(end0 - end1, end0 - end1) > 0.0:
+            dist1, cpos1 = func_collide_plane_sphere(plane_normal, pos_a, end1, scale_b[0])
         normal = plane_normal
     elif kind == sizes.capsule_capsule:
         axis_a = func_quat_rotate(quat_a, z_axis)

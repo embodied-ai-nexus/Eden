@@ -1507,7 +1507,9 @@ class NedoLearnedStepper(NedoStepper):
                 )  # fmt: skip
                 network.use_graph = options.cuda_graph
                 return network
-            return _QuadrantsNetwork(weights, topology, optimizer.n_envs, optimizer)
+            network = _QuadrantsNetwork(weights, topology, optimizer.n_envs, optimizer)
+            network.network.use_graph = options.cuda_graph
+            return network
 
         return make
 

@@ -113,7 +113,8 @@ class NedoRigidModel:
     ``joint_q_start`` / ``joint_qd_start`` (J + 1,), ``joint_dof_dim`` (J, 2), ``joint_enabled`` (J,),
     ``joint_articulation`` (J,); per DOF ``joint_axis`` (D, 3), ``joint_target_ke``, ``joint_target_kd``,
     ``joint_limit_lower``, ``joint_limit_upper``, ``joint_limit_ke``, ``joint_limit_kd``, ``joint_target_qd``,
-    ``joint_rest_angle`` (D,), Genesis' actuator bounds ``joint_force_range`` (D, 2); per coordinate
+    ``joint_rest_angle`` (D,), Genesis' actuator bounds ``joint_force_range`` (D, 2) and passive parameters
+    ``joint_passive`` (D, 3) for stiffness, damping and armature; per coordinate
     ``joint_target_q`` (C,), the initial targets; VBD's rows
     ``joint_constraint_start`` / ``joint_constraint_dim`` (J,) and ``joint_material_k`` / ``joint_penalty_kd`` (R,).
 
@@ -158,6 +159,7 @@ class NedoRigidModel:
     joint_target_ke: np.ndarray
     joint_target_kd: np.ndarray
     joint_force_range: np.ndarray
+    joint_passive: np.ndarray
     joint_limit_lower: np.ndarray
     joint_limit_upper: np.ndarray
     joint_limit_ke: np.ndarray
@@ -503,6 +505,7 @@ class _Builder:
                 "target_ke",
                 "target_kd",
                 "force_range",
+                "passive",
                 "limit_lower",
                 "limit_upper",
                 "limit_ke",
@@ -662,6 +665,26 @@ class _Builder:
         else:
             articulation = self.joint["articulation"][parent_body]
 
+        if joint is not None:
+            if np.any(joint.dofs_frictionloss):
+                raise ValueError(
+                    f"{owner}: joint '{joint.name}' has frictionloss {joint.dofs_frictionloss}. NeDO has no dry "
+                    "joint friction. Set frictionloss='0' or use the Genesis rigid solver."
+                )
+            if joint_type not in JOINTS_ONE_DOF:
+                if np.any(joint.dofs_act_gain) or np.any(joint.dofs_act_bias):
+                    raise ValueError(
+                        f"{owner}: joint '{joint.name}' has an actuator. NeDO supports position servos only on "
+                        "hinges and slides. Remove this actuator or use the Genesis rigid solver."
+                    )
+                for name in ("stiffness", "damping", "armature"):
+                    values = getattr(joint, f"dofs_{name}")
+                    if np.any(values):
+                        raise ValueError(
+                            f"{owner}: joint '{joint.name}' has {name} {values}. NeDO supports {name} only on "
+                            f"hinges and slides. Set {name}='0' or use the Genesis rigid solver."
+                        )
+
         unlimited = (-JOINT_LIMIT_NONE, JOINT_LIMIT_NONE)
         limit_gains = (source.joint_limit_ke, source.joint_limit_kd)
         if joint_type == JOINT_FREE:
@@ -697,12 +720,17 @@ class _Builder:
                     "not a position servo (gain kp, bias [0, -kp, -kv]). A NeDO joint drive is Newton's target_ke / "
                     "target_kd: use an MJCF <position kp=... kv=...> actuator."
                 )
+            # Genesis folds the signed transmission into both gain and bias. Our targets
+            # are in joint coordinates, so reversing the actuator reverses both together.
+            damping = -bias[2] if gain >= 0.0 else bias[2]
+            if damping < 0.0:
+                raise ValueError(f"{owner}: joint '{joint.name}' has negative servo damping {damping}. Use kv >= 0.")
             axis = _f64(joint.dofs_motion_vel[0] if linear else joint.dofs_motion_ang[0])
             lower, upper = _f64(joint.dofs_limit[0])
             lower = lower if np.isfinite(lower) else -JOINT_LIMIT_NONE
             upper = upper if np.isfinite(upper) else JOINT_LIMIT_NONE
             dof_dim, axes = ((1, 0) if linear else (0, 1)), (axis / np.linalg.norm(axis))[None]
-            dof_values = [(gain, -bias[2], lower, upper, *limit_gains, reference)]
+            dof_values = [(abs(gain), damping, lower, upper, *limit_gains, reference)]
             # The drive holds the authored pose until a target is set
             target_q = [reference]
         else:
@@ -735,8 +763,10 @@ class _Builder:
         if joint_type in JOINTS_ONE_DOF:
             # Genesis resolves actuator and joint effort limits into the same DOF range.
             self.dof["force_range"].append(joint.dofs_force_range[0])
+            self.dof["passive"].append((joint.dofs_stiffness[0], joint.dofs_damping[0], joint.dofs_armature[0]))
         else:
             self.dof["force_range"].extend([(-np.inf, np.inf)] * len(dof_values))
+            self.dof["passive"].extend([(0.0, 0.0, 0.0)] * len(dof_values))
         # VBD's rows (`SolverVBD._init_joint_penalty_k`): linear, angular, then the drive and limit row of a 1-DOF joint
         row_values = [(self.joint_ke[0], self.joint_kd[0]), (self.joint_ke[1], self.joint_kd[1])]
         if n_rows == 3:
@@ -897,6 +927,7 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
         joint_target_ke=floats(dof["target_ke"], n_dofs),
         joint_target_kd=floats(dof["target_kd"], n_dofs),
         joint_force_range=floats(dof["force_range"], (n_dofs, 2)),
+        joint_passive=floats(dof["passive"], (n_dofs, 3)),
         joint_limit_lower=floats(dof["limit_lower"], n_dofs),
         joint_limit_upper=floats(dof["limit_upper"], n_dofs),
         joint_limit_ke=floats(dof["limit_ke"], n_dofs),

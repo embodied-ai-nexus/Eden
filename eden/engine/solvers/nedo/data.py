@@ -269,7 +269,7 @@ class NedoJointsInfo(Data, kind=DataKind.CONSTANT, shape=(JOINTS,)):
     (VBD's scalar rows: FREE 0, BALL 1, FIXED 2, REVOLUTE and PRISMATIC 3), `enabled` and `articulation`.
 
     Per DOF (``JOINT_DOFS``): `axis` (in the joint frame), the drive `target_ke` / `target_kd`,
-    its `force_range` (N or N m on the child), the limits
+    its `force_range` (N or N m on the child), `passive` (stiffness, damping, armature), the limits
     `limit_lower` / `limit_upper` (``-+1e10`` for none, Newton's ``MAXVAL``) and `limit_ke` / `limit_kd`, and
     `rest_angle`. Per row (``JOINT_ROWS``): `material_k`, the penalty stiffness of the plain-penalty form, and
     `penalty_kd`, its damping.
@@ -292,6 +292,7 @@ class NedoJointsInfo(Data, kind=DataKind.CONSTANT, shape=(JOINTS,)):
     target_ke: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     target_kd: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     force_range: qd.Tensor = field((qd.f32, 2), shape=(JOINT_DOFS,), kind=DataKind.INFO)
+    passive: qd.Tensor = field((qd.f32, 3), shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_lower: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_upper: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)
     limit_ke: qd.Tensor = field(qd.f32, shape=(JOINT_DOFS,), kind=DataKind.INFO)

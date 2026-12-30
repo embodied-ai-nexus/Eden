@@ -636,6 +636,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
             ("target_ke", model.joint_target_ke),
             ("target_kd", model.joint_target_kd),
             ("force_range", model.joint_force_range),
+            ("passive", model.joint_passive),
             ("limit_lower", model.joint_limit_lower),
             ("limit_upper", model.joint_limit_upper),
             ("limit_ke", model.joint_limit_ke),

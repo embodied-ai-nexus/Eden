@@ -274,6 +274,18 @@ def test_distance_joint_holds_a_body(monkeypatch):
 # ----------------------------------------------------------------------------------------------------------------
 
 
+def test_eager_quadrants_applies_to_both_networks(tmp_path):
+    scene, _, _ = build_rigid_example(
+        "box_on_soft", tmp_path, options={"network_backend": "quadrants", "cuda_graph": False}
+    )
+    try:
+        stepper = scene.nedo_solver.stepper
+        assert not stepper._network.network.use_graph
+        assert not stepper.rigid.network.network.use_graph
+    finally:
+        scene.destroy()
+
+
 def test_a_scene_of_bodies_alone_builds_no_particle_module(tmp_path):
     """box_stack has bodies and no particle: the stepper builds the body modules (body-body contact included) and none
     of the particles', and the bodies fall.
