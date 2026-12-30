@@ -316,6 +316,23 @@ def test_membrane_materials_and_snare_wire_radiation(tmp_path):
     tot_snare = float((np.abs(np.fft.rfft(snare_audio.mean(1))) ** 2).sum())
     assert (hi_snare / tot_snare) > (hi_tom / tot_tom) * 3.0
 
+    # Center vs rim strike: FEM mode excitation shapes the radiated spectrum (rim has higher spectral centroid).
+    verts = p_tom.mesh.vertices
+    rads = np.linalg.norm(verts[:, :2], axis=1)
+    _, _, w_center = p_tom.project(verts[int(np.argmin(rads))])
+    _, _, w_rim = p_tom.project(verts[int(np.argmin(np.abs(rads - rads.max() * 0.80)))])
+    acc_center = (np.sin(2.0 * np.pi * t[:, None] * p_tom.frequency[None, :]) * np.exp(-15.0 * t[:, None])) * w_center[
+        None, :
+    ]
+    acc_rim = (np.sin(2.0 * np.pi * t[:, None] * p_tom.frequency[None, :]) * np.exp(-15.0 * t[:, None])) * w_rim[
+        None, :
+    ]
+    center_audio = p_tom.listen(acc_center, force=force, seed=3)
+    rim_audio = p_tom.listen(acc_rim, force=force, seed=3)
+    pw_c = np.abs(np.fft.rfft(center_audio.mean(1))) ** 2
+    pw_r = np.abs(np.fft.rfft(rim_audio.mean(1))) ** 2
+    assert float((freqs * pw_r).sum() / pw_r.sum()) > float((freqs * pw_c).sum() / pw_c.sum()) * 1.15
+
     # Custom MembraneMaterial validates fields cleanly.
     custom = MembraneMaterial("custom_head", density=1300.0, thickness=0.00028, snare_wires=0.6)
     assert custom.areal_density == pytest.approx(1300.0 * 0.00028)

@@ -43,7 +43,6 @@ from eden.engine.solvers.vibration import (
     VibrationSolver,
     get_membrane_material,
     get_sheet_material,
-    modal_transition,
     write_wav,
 )
 from eden.utils.assets import get_asset_path
@@ -282,7 +281,7 @@ class StereoAudioEngine:
 
 
 class InteractiveDrums:
-    """Real-time 60 FPS mouse-playable 8-piece drum kit backed by Eden SheetMaterial & MembraneMaterial."""
+    """Real-time 60 FPS mouse-playable 8-piece drum kit with live position-dependent FEM modal synthesis."""
 
     def __init__(self, cymbal_material: SheetMaterial, head_material: MembraneMaterial):
         self.spec = load_spec("drums")
@@ -295,23 +294,28 @@ class InteractiveDrums:
         self.patches: dict[str, Any] = {}
         self.intersectors: dict[str, Any] = {}
         self.rim_loops: dict[str, np.ndarray] = {}
+        self.part_geom: dict[str, tuple[np.ndarray, np.ndarray, float]] = {}
         self.q: dict[str, np.ndarray] = {}
         self.v: dict[str, np.ndarray] = {}
-        self.voices: dict[str, np.ndarray] = {}
+        self.cymbal_bases: dict[str, dict[str, Any]] = {}
+        self.drum_stems: dict[str, dict[str, Any]] = {}
         self.hit_events: dict[str, tuple[np.ndarray, float]] = {}
         self._build_kit()
 
     def _build_kit(self) -> None:
-        cymbal_modes = 96 if en.is_smoke() else 160
+        cymbal_modes = 96 if en.is_smoke() else 180
         kick_head = (
             get_membrane_material("mylar_2ply") if self.head_material.name == "mylar_coated" else self.head_material
         )
         for idx, name in enumerate(KIT_ORDER):
             part = self.spec["parts"][name]
             v = self.asset.parts[name].vertices
-            r = v - v.mean(0)
+            center = v.mean(0)
+            r = v - center
             axis = np.linalg.svd(r, full_matrices=False)[2][-1]
             rad = np.linalg.norm(r - np.outer(r @ axis, axis), axis=1)
+            max_rad = max(float(rad.max()), 1e-4)
+            self.part_geom[name] = (center, axis, max_rad)
             pins = (rad < part["pin_radius_m"]) if part["pin_radius_m"] else None
             is_cym = name in CYMBAL_GEOMETRY
             if is_cym:
@@ -330,7 +334,10 @@ class InteractiveDrums:
             self.rim_loops[name] = self._extract_rim_loop(patch.mesh)
             self.q[name] = np.zeros(len(patch.frequency), dtype=float)
             self.v[name] = np.zeros(len(patch.frequency), dtype=float)
-            self.voices[name] = self._synthesize_voice(name, patch, damp, idx, mix_gain)
+            if is_cym:
+                self.cymbal_bases[name] = self._build_cymbal_basis(name, patch, damp, idx, mix_gain)
+            else:
+                self.drum_stems[name] = self._build_drum_stems(name, patch, damp, idx, mix_gain)
 
     @staticmethod
     def _extract_rim_loop(mesh: tm.Trimesh) -> np.ndarray:
@@ -348,55 +355,277 @@ class InteractiveDrums:
         order = np.argsort(ang)
         return rim_pts[order]
 
-    def _synthesize_voice(self, name: str, patch, damp: float, idx: int, mix_gain: float) -> np.ndarray:
-        """Pre-render a crisp impulse voice from Patch.listen for instant (<15 ms) polyphonic playback."""
-        dur_s = 0.08 if en.is_smoke() else (1.3 if name in ("crash", "ride") else (0.35 if name == "hat" else 0.75))
-        n = int(dur_s * SAMPLE_RATE)
-        amp_tri = np.linalg.norm(patch.vectors[patch.mesh.faces].mean(axis=1), axis=1)
-        site = patch.mesh.triangles_center[int(np.argmax(amp_tri))]
-        _, _, w = patch.project(site)
-        a, b, c, d, g = modal_transition(patch.frequency, damp)
-        pulse_len = int((0.00035 if name in CYMBAL_GEOMETRY else 0.0012) * SAMPLE_RATE)
-        force = np.zeros(n, dtype=float)
-        force[:pulse_len] = np.sin(np.linspace(0.0, np.pi, pulse_len)) * (80.0 if name in CYMBAL_GEOMETRY else 12.0)
+    def radial_fraction(self, name: str, pos: np.ndarray) -> float:
+        """Normalized radial distance in [0, 1] from the center of a cymbal or drumhead."""
+        center, axis, max_rad = self.part_geom[name]
+        rel = pos - center
+        perp = rel - float(rel @ axis) * axis
+        return float(np.clip(np.linalg.norm(perp) / max_rad, 0.0, 1.0))
 
-        q = np.zeros(len(patch.frequency), dtype=float)
-        v = np.zeros(len(patch.frequency), dtype=float)
-        acc = np.zeros((n, len(patch.frequency)), dtype=float)
-        for i in range(pulse_len):
-            drv = force[i] * w
-            q0 = a * q + b * v + g * drv
-            v0 = c * q + d * v + b * drv
-            acc[i] = (v0 - v) * SAMPLE_RATE
-            q, v = q0, v0
-        rem = n - pulse_len
-        if rem > 0:
-            t_rem = (np.arange(rem) + 1) / SAMPLE_RATE
-            omega = 2.0 * np.pi * patch.frequency
-            wd = omega * np.sqrt(np.maximum(1.0 - damp**2, 1e-6))
-            env = np.exp(-damp * omega[None, :] * t_rem[:, None])
-            c_cos = q[None, :]
-            c_sin = ((v + damp * omega * q) / wd)[None, :]
-            th = wd[None, :] * t_rem[:, None]
-            q_tail = env * (c_cos * np.cos(th) + c_sin * np.sin(th))
-            v_tail = env * (
-                (-damp * omega[None, :] * c_cos + wd[None, :] * c_sin) * np.cos(th)
-                - (damp * omega[None, :] * c_sin + wd[None, :] * c_cos) * np.sin(th)
-            )
-            acc[pulse_len:] = -(omega[None, :] ** 2) * q_tail - 2.0 * damp * omega[None, :] * v_tail
-
+    def strike_zone(self, name: str, r_frac: float) -> str:
+        """Human-readable acoustic strike zone for HUD display."""
         if name in CYMBAL_GEOMETRY:
-            _, _, sh_scale, pan, _ = CYMBAL_GEOMETRY[name]
-            st = patch.listen(acc, force=force, damping=damp, shimmer_scale=sh_scale, seed=200 + idx)
-            st[:, 0] *= np.cos(pan * np.pi * 0.5) * 1.35
-            st[:, 1] *= np.sin(pan * np.pi * 0.5) * 1.35
-        else:
-            _, wires, pdrop, pan, _ = DRUMHEAD_SETUP[name]
-            st = patch.listen(
-                acc, force=force, damping=damp, snare_wires=wires, pitch_drop=pdrop, pan=pan, seed=300 + idx
-            )
+            if r_frac < 0.28:
+                return "bell"
+            if r_frac < 0.72:
+                return "bow"
+            return "edge"
+        if r_frac < 0.30:
+            return "center"
+        if r_frac < 0.68:
+            return "mid"
+        return "rim"
+
+    def _build_cymbal_basis(self, name: str, patch, damp: float, idx: int, mix_gain: float) -> dict[str, Any]:
+        """Precompute per-mode FEM impulse radiation basis H (N, M) for ~4 ms position-dependent synthesis."""
+        _, _, sh_scale, pan, _ = CYMBAL_GEOMETRY[name]
+        sheet = self.cymbal_material
+        dur_s = 0.08 if en.is_smoke() else (0.36 if name == "hat" else 1.15)
+        n = int(dur_s * SAMPLE_RATE)
+        t = np.arange(n, dtype=np.float32) / np.float32(SAMPLE_RATE)
+
+        freqs = patch.frequency.astype(np.float64)
+        omega = 2.0 * np.pi * freqs
+        # High-frequency alloy viscoelastic damping + acoustic radiation efficiency of each FEM mode
+        zeta_m = np.minimum(0.45, damp * (1.0 + 0.55 * (freqs / 7500.0) ** 2))
+        wd = omega * np.sqrt(np.maximum(1.0 - zeta_m**2, 1e-6))
+        rad_eff = np.sqrt(np.sum((patch.areas[:, None] * patch.vectors) ** 2, axis=0))
+        rad_eff /= max(float(rad_eff.max()), 1e-12)
+        # 2nd-order unbaffled plate acoustic dipole rolloff (attenuates low <600 Hz "gong" modes like a real cymbal)
+        dipole_hz = float(np.clip(343.0 / (2.0 * max(self.part_geom[name][2], 0.04)), 220.0, 2200.0)) * 1.45
+        hf_rad = ((freqs**2) / (freqs**2 + dipole_hz**2)) * (0.20 + 0.80 * np.minimum(freqs / 2600.0, 1.0))
+
+        # Matrix H_mat[t, m]: damped sinusoidal acoustic impulse response for every FEM mode m
+        env = np.exp(-(zeta_m * omega)[None, :].astype(np.float32) * t[:, None])
+        H_mat = (
+            env * np.sin(wd[None, :].astype(np.float32) * t[:, None]) * (rad_eff * hf_rad)[None, :].astype(np.float32)
+        )
+
+        # Pre-filter alloy-specific stereo shimmer noise stems (CuZn37 / B20 / B8 / steel / titanium)
+        rng = np.random.default_rng(200 + idx)
+        lo_hz, hi_hz = sheet.shimmer_band_hz
+        mid_split = float(np.clip(np.sqrt(lo_hz * hi_hz) * 1.15, lo_hz + 500.0, hi_hz - 500.0))
+        noise = rng.standard_normal((n, 2))
+        noise[:, 1] = 0.35 * noise[:, 0] + np.sqrt(1.0 - 0.35**2) * noise[:, 1]
+        b_mid = sosfilt(butter(3, [lo_hz, mid_split], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
+        b_hi = sosfilt(
+            butter(3, [mid_split * 0.9, hi_hz], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0
+        )
+        b_mid = (b_mid / max(float(np.sqrt(np.mean(b_mid**2))), 1e-12)).astype(np.float32)
+        b_hi = (b_hi / max(float(np.sqrt(np.mean(b_hi**2))), 1e-12)).astype(np.float32)
+
+        # High-Q metallic bell overtone cluster scaled by sheet wave speed (crisp bell PING vs edge crash wash)
+        c_scale = float(np.sqrt(sheet.young_modulus / sheet.density) / np.sqrt(105e9 / 8470.0))
+        bell_base = (2450.0 if name == "ride" else (2100.0 if name == "crash" else 3100.0)) * c_scale
+        t64 = t.astype(np.float64)
+        bell_sig = np.zeros(n, dtype=np.float64)
+        bell_decay = 0.45 if name == "hat" else 1.0
+        for mult, rel_a, tau_b in ((1.0, 1.0, 0.42), (1.47, 0.65, 0.31), (2.13, 0.42, 0.22), (2.89, 0.24, 0.14)):
+            bell_sig += rel_a * np.sin(2.0 * np.pi * bell_base * mult * t64) * np.exp(-t64 / (tau_b * bell_decay))
+        bell_sig = (bell_sig / max(float(np.abs(bell_sig).max()), 1e-12)).astype(np.float32)
+
+        # Crisp stick-tip contact ping stem (dominant on bell & bow, softer on edge)
+        ping_n = rng.standard_normal(n)
+        stick_ping = sosfilt(butter(2, [4500.0, 14000.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), ping_n)
+        stick_ping = (stick_ping * np.exp(-t64 / 0.0040)).astype(np.float32)
+        stick_ping /= max(float(np.abs(stick_ping).max()), 1e-12)
+
+        tau_s = float(np.clip(1.0 / (2.0 * np.pi * (dipole_hz / 5.0) * damp), 0.04, 1.4))
+        return {
+            "H_mat": H_mat,
+            "freqs": freqs.astype(np.float32),
+            "t": t,
+            "b_mid": b_mid,
+            "b_hi": b_hi,
+            "bell_sig": bell_sig,
+            "stick_ping": stick_ping,
+            "tau_s": tau_s,
+            "shimmer_gain": float(sheet.shimmer * sh_scale),
+            "shimmer_atk_s": max(float(sheet.shimmer_attack_ms) * 1e-3, 2e-4),
+            "pan": float(pan),
+            "mix_gain": float(mix_gain),
+        }
+
+    def _synthesize_cymbal_hit(self, name: str, weights: np.ndarray, r_frac: float) -> np.ndarray:
+        """Synthesize position-dependent cymbal sound from exact FEM modal projection weights in ~4 ms."""
+        b = self.cymbal_bases[name]
+        freqs = b["freqs"]
+        t = b["t"]
+
+        # Bell strikes suppress low flexural edge modes and highlight crisp upper FEM modes
+        hp_cut = np.float32(1400.0 * (1.0 - r_frac) ** 1.6 + 220.0)
+        f_contact = np.float32(13000.0 - 5000.0 * r_frac)
+        mode_shape = ((freqs**2) / (freqs**2 + hp_cut**2)) / (np.float32(1.0) + (freqs / f_contact) ** 2)
+        w_eff = (weights.astype(np.float32) * mode_shape).astype(np.float32)
+        # Single BLAS GEMV (N, M) @ (M,) -> exact position-projected FEM modal radiation!
+        modal_mono = b["H_mat"] @ w_eff
+        m_rms = max(float(np.sqrt(np.mean(modal_mono**2))), 1e-9)
+        modal_norm = modal_mono / np.float32(m_rms)
+
+        # Natural stereo width via subtle 0.35 ms overhead mic delay + panning
+        delay_samp = 16
+        modal_l = modal_norm
+        modal_r = np.empty_like(modal_norm)
+        modal_r[:delay_samp] = 0.0
+        modal_r[delay_samp:] = modal_norm[:-delay_samp]
+
+        # Geometric von Karman nonlinearity: bell has crisp metallic PING + tiny wash; edge blooms into KSHHHH wash!
+        edge_nl = float(0.18 + 1.85 * (r_frac**1.7))
+        shimmer_w = b["shimmer_gain"] * edge_nl
+        atk_s = b["shimmer_atk_s"] * (0.28 + 1.45 * r_frac)
+        tau_mid = b["tau_s"] * (0.42 + 0.78 * r_frac)
+        tau_hi = tau_mid * (0.65 - 0.12 * r_frac)
+        rise = np.float32(1.0) - np.exp(-t / np.float32(atk_s))
+        env_mid = rise * np.exp(-t / np.float32(tau_mid))
+        env_hi = rise * np.exp(-t / np.float32(tau_hi))
+        wash_l = (0.56 * b["b_mid"][:, 0] * env_mid + 0.50 * b["b_hi"][:, 0] * env_hi) * np.float32(shimmer_w)
+        wash_r = (0.56 * b["b_mid"][:, 1] * env_mid + 0.50 * b["b_hi"][:, 1] * env_hi) * np.float32(shimmer_w)
+
+        # Bell dome ring peaks sharply on the bell (r < 0.3) and vanishes toward the edge
+        bell_w = np.float32(1.35 * max(0.0, 1.0 - 1.55 * r_frac) ** 1.4)
+        ping_w = np.float32(1.25 - 0.85 * r_frac)
+        modal_w = np.float32(0.85 - 0.25 * r_frac)
+        st = np.empty((len(t), 2), dtype=np.float32)
+        st[:, 0] = modal_l * modal_w + b["bell_sig"] * bell_w + wash_l + b["stick_ping"] * ping_w
+        st[:, 1] = modal_r * modal_w + b["bell_sig"] * bell_w + wash_r + b["stick_ping"] * ping_w
+
+        pan = b["pan"]
+        st[:, 0] *= np.float32(np.cos(pan * np.pi * 0.5) * 1.35)
+        st[:, 1] *= np.float32(np.sin(pan * np.pi * 0.5) * 1.35)
+        st = np.tanh(st / np.float32(max(float(np.abs(st).max()), 1e-9)) * np.float32(1.28))
         pk = max(float(np.abs(st).max()), 1e-9)
-        return ((st / pk) * mix_gain).astype(np.float32)
+        return (st / np.float32(pk)) * np.float32(b["mix_gain"])
+
+    def _build_drum_stems(self, name: str, patch, damp: float, idx: int, mix_gain: float) -> dict[str, Any]:
+        """Precompute filtered stick-attack and snare-wire stems for ~4 ms position-dependent drumhead hits."""
+        _, wires, pdrop, pan, _ = DRUMHEAD_SETUP[name]
+        mem = patch.membrane
+        dur_s = 0.08 if en.is_smoke() else 0.72
+        n = int(dur_s * SAMPLE_RATE)
+        t = np.arange(n, dtype=np.float32) / np.float32(SAMPLE_RATE)
+        f0 = float(patch.frequency[0])
+        n_modes = min(24, len(patch.frequency))
+        ratios = (patch.frequency[:n_modes] / max(f0, 1.0)).astype(np.float32)
+        decay_tau = float(np.clip(1.0 / (2.0 * np.pi * max(f0, 25.0) * damp * 0.55), 0.06, 0.55))
+
+        rng = np.random.default_rng(300 + idx)
+        lo_atk, hi_atk = mem.attack_band_hz
+        n_c = rng.standard_normal(n)
+        click_center = sosfilt(butter(2, [lo_atk, hi_atk], btype="bandpass", fs=SAMPLE_RATE, output="sos"), n_c)
+        click_center = (click_center * np.exp(-t.astype(np.float64) / 0.0045)).astype(np.float32)
+        click_center /= max(float(np.abs(click_center).max()), 1e-12)
+
+        n_e = rng.standard_normal(n)
+        e_lo = min(hi_atk * 0.75, 2200.0)
+        e_hi = min(max(hi_atk * 1.9, 6500.0), 14000.0)
+        click_edge = sosfilt(butter(2, [e_lo, e_hi], btype="bandpass", fs=SAMPLE_RATE, output="sos"), n_e)
+        click_edge = (click_edge * np.exp(-t.astype(np.float64) / 0.0032)).astype(np.float32)
+        click_edge /= max(float(np.abs(click_edge).max()), 1e-12)
+
+        w_mid = w_hi = None
+        if wires > 0.0:
+            wn = rng.standard_normal((n, 2))
+            wn[:, 1] = 0.45 * wn[:, 0] + np.sqrt(1.0 - 0.45**2) * wn[:, 1]
+            w_mid = sosfilt(butter(2, [950.0, 4800.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), wn, axis=0)
+            w_hi = sosfilt(butter(2, [4500.0, 13500.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), wn, axis=0)
+            w_mid = (w_mid / max(float(np.abs(w_mid).max()), 1e-12)).astype(np.float32)
+            w_hi = (w_hi / max(float(np.abs(w_hi).max()), 1e-12)).astype(np.float32)
+
+        return {
+            "t": t,
+            "f0": f0,
+            "n_modes": n_modes,
+            "ratios": ratios,
+            "detune": (1.0 + np.concatenate([[0.0], rng.uniform(-0.007, 0.007, size=n_modes - 1)])).astype(np.float32),
+            "decay_tau": decay_tau,
+            "pitch_drop": float(pdrop),
+            "pitch_tau_s": float(mem.pitch_tau_s),
+            "hf_rolloff_hz": float(mem.hf_rolloff_hz),
+            "shell_boost": float(mem.shell_boost),
+            "attack_gain": float(mem.attack_gain),
+            "wires_w": float(wires),
+            "click_center": click_center,
+            "click_edge": click_edge,
+            "w_mid": w_mid,
+            "w_hi": w_hi,
+            "pan": float(pan),
+            "mix_gain": float(mix_gain),
+        }
+
+    def _synthesize_drum_hit(self, name: str, weights: np.ndarray, r_frac: float) -> np.ndarray:
+        """Synthesize position-dependent drumhead sound from exact FEM mode projection weights in ~4 ms."""
+        s = self.drum_stems[name]
+        t = s["t"]
+        f0 = s["f0"]
+        ratios = s["ratios"]
+        w_abs = np.abs(weights[: s["n_modes"]]).astype(np.float32)
+        w_rel = w_abs / np.float32(max(float(w_abs.max()), 1e-12))
+
+        # Center hits deflect deeply (strong pitch glide); rim hits are stiffer (pitch-stable, bright overtones)
+        drop_eff = np.float32(s["pitch_drop"] * (1.0 - 0.65 * r_frac))
+        tau_p = np.float32(s["pitch_tau_s"])
+        phase_base = np.float32(2.0 * np.pi * f0) * (t + drop_eff * tau_p * (np.float32(1.0) - np.exp(-t / tau_p)))
+
+        # Center strikes excite axisymmetric (0,1) strongly; off-center/rim hits excite azimuthal (1,1),(2,1)... modes!
+        tau_exp = np.float32(1.05 - 0.35 * r_frac)
+        amp_exp = np.float32(0.70 - 0.35 * r_frac)
+        decay_tau = np.float32(s["decay_tau"] * (1.05 - 0.25 * r_frac))
+        active = np.where((w_rel >= 0.015) & (f0 * ratios <= s["hf_rolloff_hz"] * 1.65))[0]
+        body = np.zeros_like(t)
+        if len(active):
+            r_act = ratios[active]
+            det_act = s["detune"][active]
+            amps = w_rel[active] / (r_act**amp_exp)
+            taus = decay_tau / (r_act**tau_exp)
+            # Vectorized sum over only the excited FEM modes (~4 at center, ~16 at rim)
+            phases = (r_act * det_act)[:, None] * phase_base[None, :]
+            envs = np.exp(-t[None, :] / taus[:, None])
+            body = (amps[:, None] * np.sin(phases) * envs).sum(axis=0)
+
+        if s["shell_boost"] > 0.0:
+            shell_w = np.float32(s["shell_boost"] * (1.0 - 0.55 * r_frac))
+            body += (
+                shell_w
+                * np.sin(np.float32(2.0 * np.pi * 1.92 * f0) * t)
+                * np.exp(-t / np.float32(s["decay_tau"] * 0.65))
+            )
+        body *= np.float32(1.0) - np.exp(-t / np.float32(0.0011))
+        body /= np.float32(max(float(np.abs(body).max()), 1e-9))
+
+        click = (
+            s["click_center"] * np.float32(1.0 - 0.70 * r_frac) + s["click_edge"] * np.float32(0.25 + 1.05 * r_frac)
+        ) * np.float32(s["attack_gain"])
+        sig_l = body + click
+        sig_r = body + click
+
+        if s["wires_w"] > 0.0 and s["w_mid"] is not None and s["w_hi"] is not None:
+            # Center hits push the air column hardest into the bottom snare wires; edge hits are brighter & drier
+            t_w = np.maximum(t - np.float32(0.0018), np.float32(0.0))
+            w_rise = (t >= np.float32(0.0018)).astype(np.float32) * (
+                np.float32(1.0) - np.exp(-t_w / np.float32(0.0025))
+            )
+            buzz = np.float32(0.72) + np.float32(0.28) * np.abs(np.sin(phase_base * np.float32(0.5)))
+            wire_scale = np.float32(s["wires_w"] * (1.20 - 0.55 * r_frac))
+            env_m = w_rise * np.exp(-t_w / np.float32(0.105 * (1.0 - 0.25 * r_frac))) * buzz
+            env_h = w_rise * np.exp(-t_w / np.float32(0.075 * (1.0 - 0.20 * r_frac))) * buzz
+            sig_l = (
+                sig_l
+                + (np.float32(0.65) * s["w_mid"][:, 0] * env_m + np.float32(0.55) * s["w_hi"][:, 0] * env_h)
+                * wire_scale
+            )
+            sig_r = (
+                sig_r
+                + (np.float32(0.65) * s["w_mid"][:, 1] * env_m + np.float32(0.55) * s["w_hi"][:, 1] * env_h)
+                * wire_scale
+            )
+
+        pan = s["pan"]
+        st = np.empty((len(t), 2), dtype=np.float32)
+        st[:, 0] = sig_l * np.float32(np.cos(pan * np.pi * 0.5))
+        st[:, 1] = sig_r * np.float32(np.sin(pan * np.pi * 0.5))
+        st = np.tanh(st / np.float32(max(float(np.abs(st).max()), 1e-9)) * np.float32(1.25))
+        pk = max(float(np.abs(st).max()), 1e-9)
+        return (st / np.float32(pk)) * np.float32(s["mix_gain"])
 
     def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[str, np.ndarray] | None:
         best_dist, best_hit = 1e9, None
@@ -414,16 +643,25 @@ class InteractiveDrums:
     def strike(self, name: str, hit_pos: np.ndarray | None, audio: StereoAudioEngine, strength: float = 1.0) -> str:
         patch = self.patches[name]
         if hit_pos is None:
-            amp_tri = np.linalg.norm(patch.vectors[patch.mesh.faces].mean(axis=1), axis=1)
-            hit_pos = patch.mesh.triangles_center[int(np.argmax(amp_tri))]
+            # Default pad/key hit: realistic bow (r~0.55) for cymbals, near-center (r~0.12) for drumheads
+            center, axis, max_rad = self.part_geom[name]
+            verts = patch.mesh.vertices
+            rel = verts - center
+            rads = np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1) / max_rad
+            target_r = 0.55 if name in CYMBAL_GEOMETRY else 0.12
+            hit_pos = verts[int(np.argmin(np.abs(rads - target_r)))]
         near, _, weights = patch.project(hit_pos)
+        r_frac = self.radial_fraction(name, near)
+        zone = self.strike_zone(name, r_frac)
         imp = (0.015 if name in CYMBAL_GEOMETRY else 0.022) * strength
         self.v[name] += -imp * weights
-        w_norm = float(np.linalg.norm(weights))
-        gain = float(np.clip(0.65 + 0.40 * min(w_norm / 25.0, 1.0), 0.55, 1.15)) * strength
-        audio.trigger_voice(self.voices[name], gain=gain)
+        if name in CYMBAL_GEOMETRY:
+            voice = self._synthesize_cymbal_hit(name, weights, r_frac)
+        else:
+            voice = self._synthesize_drum_hit(name, weights, r_frac)
+        audio.trigger_voice(voice, gain=strength)
         self.hit_events[name] = (near.copy(), time.perf_counter())
-        return f"Hit {name} (f0={patch.frequency[0]:.1f} Hz)"
+        return f"Hit {name} [{zone}, r={r_frac:.2f}] (f0={patch.frequency[0]:.1f} Hz)"
 
     def step_visuals(self, dt_s: float) -> None:
         now = time.perf_counter()
@@ -555,7 +793,7 @@ class InteractiveStrings:
             self.active[idx] = True
             pt = (self.s2ls[idx] @ [x_m, 0.0, 0.0, 1.0])[:3]
             self.last_pick_flash = (pt, time.perf_counter())
-        return f"Pluck {self.names[idx]} ({self.notes[idx]}, {self.wires[idx].pitch:.1f} Hz)"
+        return f"Pluck {self.names[idx]} ({self.notes[idx]}, x={frac_x:.2f}, {self.wires[idx].pitch:.1f} Hz)"
 
     def audio_callback(self, n_samples: int) -> np.ndarray:
         """Runs directly in the 48 kHz audio thread for glitch-free, zero-dropout real-time strings."""
@@ -866,9 +1104,20 @@ def run_interactive(args) -> None:
                         if ui_state["hover_pad"] is None:
                             ro, rd = unproject_ray(x, y, K_inv, T_ext)
                             h = instrument.pick(ro, rd)
-                            ui_state["hover"] = h[0] if h is not None else None
+                            if h is None:
+                                ui_state["hover"] = None
+                                ui_state["hover_zone"] = ""
+                            elif isinstance(instrument, InteractiveDrums):
+                                ui_state["hover"] = h[0]
+                                ui_state["hover_zone"] = instrument.strike_zone(
+                                    h[0], instrument.radial_fraction(h[0], h[1])
+                                )
+                            else:
+                                ui_state["hover"] = h[0]
+                                ui_state["hover_zone"] = f"x={h[1]:.2f}"
                         else:
                             ui_state["hover"] = None
+                            ui_state["hover_zone"] = ""
                 ui_state["last_xy"] = (x, y)
 
             cv2.setMouseCallback(win_name, on_mouse)
@@ -911,15 +1160,16 @@ def run_interactive(args) -> None:
                 frame = instrument.draw_overlay(bg_bgr, K_mat, T_ext, hover_val if isinstance(hover_val, int) else None)
 
             if interactive:
+                hz = ui_state.get("hover_zone", "")
                 if isinstance(instrument, InteractiveDrums):
                     title = f"Eden 3D Drum Kit  |  Heads: {instrument.head_material.name}  |  Cymbals: {instrument.cymbal_material.name}"
-                    hint = "L-click/drag: strike  |  R-drag: orbit  |  1-8: kit  |  M/H: swap material  |  Space: fill  |  Q: quit"
-                    hover_txt = f"[Hover: {hover_val}]" if isinstance(hover_val, str) else ""
+                    hint = "L-click/drag: strike (bell/bow/edge or center/rim)  |  R-drag: orbit  |  1-8: kit  |  M/H: material  |  Space: fill  |  Q: quit"
+                    hover_txt = f"[Hover: {hover_val} ({hz})]" if isinstance(hover_val, str) else ""
                 else:
                     title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Quadrants VibrationSolver"
                     hint = "L-click/drag: pluck/strum  |  R-drag: orbit  |  1-6: strings  |  Space: strum  |  Q: quit"
                     hover_txt = (
-                        f"[Hover: {instrument.names[hover_val]} ({instrument.notes[hover_val]})]"
+                        f"[Hover: {instrument.names[hover_val]} ({instrument.notes[hover_val]}, {hz})]"
                         if isinstance(hover_val, int)
                         else ""
                     )

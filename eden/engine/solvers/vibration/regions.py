@@ -347,11 +347,18 @@ class Patch:
                 sound[start:, channel] += lfilter(kernel[:, mode_idx], [1.0], acc[:n_out, mode_idx])
         if self.membrane is not None:
             return self._apply_membrane_radiation(
-                sound, force=force, damping=damping, snare_wires=snare_wires, pitch_drop=pitch_drop, pan=pan, seed=seed
+                sound,
+                acc=acc,
+                force=force,
+                damping=damping,
+                snare_wires=snare_wires,
+                pitch_drop=pitch_drop,
+                pan=pan,
+                seed=seed,
             )
         return self._apply_sheet_radiation(sound, force=force, damping=damping, shimmer_scale=shimmer_scale, seed=seed)
 
-    def _apply_membrane_radiation(self, sound, *, force, damping, snare_wires, pitch_drop, pan, seed):
+    def _apply_membrane_radiation(self, sound, *, acc, force, damping, snare_wires, pitch_drop, pan, seed):
         mem = self.membrane
         if mem is None or force is None or not len(sound):
             return sound
@@ -380,9 +387,12 @@ class Patch:
             return sound
 
         f0 = float(self.frequency[0])
-        ratios = self.frequency[:12] / max(f0, 1.0)
+        n_modes_use = min(20, len(self.frequency))
+        ratios = self.frequency[:n_modes_use] / max(f0, 1.0)
+        omega = 2.0 * np.pi * self.frequency[:n_modes_use]
+        win_len = int(0.08 * SAMPLE_RATE)
+
         zeta = float(mem.damping if damping is None else damping)
-        # Physical exponential decay time derived from fundamental frequency and modal damping ratio
         decay_tau = float(np.clip(1.0 / (2.0 * np.pi * max(f0, 25.0) * zeta * 0.55), 0.06, 0.55))
         drop = float(mem.pitch_drop if pitch_drop is None else pitch_drop)
         wires_w = float(mem.snare_wires if snare_wires is None else snare_wires)
@@ -411,15 +421,20 @@ class Patch:
             rem = n - hit_idx
             if rem <= 16:
                 continue
+            # Weight each eigenmode by its actual simulated RMS velocity in the hit window (center vs rim strikes).
+            win_acc = acc[hit_idx : min(n, hit_idx + win_len), :n_modes_use]
+            mode_vel_rms = np.sqrt(np.mean(win_acc**2, axis=0)) / np.maximum(omega, 1.0)
+            pk_rms = float(mode_vel_rms.max())
+            mode_rel = mode_vel_rms / pk_rms if pk_rms > 1.0e-12 else np.ones(n_modes_use, dtype=float)
             t = np.arange(rem) / SAMPLE_RATE
             phase_base = 2.0 * np.pi * f0 * (t + drop * mem.pitch_tau_s * (1.0 - np.exp(-t / mem.pitch_tau_s)))
 
             body = np.zeros(rem, dtype=float)
-            for m_idx, r in enumerate(ratios[:10]):
-                if f0 * r > mem.hf_rolloff_hz * 1.4:
+            for m_idx, r in enumerate(ratios):
+                if f0 * r > mem.hf_rolloff_hz * 1.4 or mode_rel[m_idx] < 0.015:
                     continue
-                m_amp = 1.0 if m_idx == 0 else (0.36 / (r**1.35))
-                m_tau = decay_tau / (r**1.15)
+                m_amp = float(mode_rel[m_idx]) / (r**0.65)
+                m_tau = decay_tau / (r**1.05)
                 detune = 1.0 + rng.uniform(-0.008, 0.008) if m_idx > 0 else 1.0
                 body += m_amp * np.sin(phase_base * r * detune) * np.exp(-t / m_tau)
 
