@@ -1445,7 +1445,7 @@
     "key": "recipes/physics/interactive_instruments",
     "path": "examples/recipes/physics/interactive_instruments.py",
     "tier": "recipe",
-    "purpose": "Interactive 3D drum kit, guitar, and bass playground with mouse striking/strumming and live audio.",
+    "purpose": "Interactive 60 FPS 3D drum kit, guitar, and bass playground with mouse striking/strumming and live audio.",
     "capabilities": [
       "solver.vibration",
       "solver.rigid",
