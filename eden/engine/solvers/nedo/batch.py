@@ -99,20 +99,31 @@ class NedoBatch:
                     _rows(ids, self.particle_offsets, self.device),
                     _rows(ids, self.body_offsets, self.device),
                 )
-            self._initial = self.get_state()
+            self._initial: NedoBatchState | None = self._snapshot()
             self._resources = stack.pop_all()
 
+    def _require_open(self) -> NedoBatchState:
+        if self._initial is None:
+            raise RuntimeError("This NeDO batch is closed. Create a new NedoBatch to continue.")
+        return self._initial
+
     def __enter__(self):
+        self._require_open()
         return self
 
     def __exit__(self, *exc):
         self.close()
 
     def close(self):
+        """Release the batch's checkpoints, row indices and scenes. Safe to call repeatedly."""
+        self._initial = None
+        self._groups.clear()
+        self._locations.clear()
         self._resources.close()
 
     def groups(self) -> Iterator[tuple[str, "Scene", tuple[int, ...]]]:
         """Yield layout, native scene and global IDs in lane order for vectorized controls."""
+        self._require_open()
         for key, group in self._groups.items():
             yield key, group.scene, group.envs
 
@@ -123,20 +134,50 @@ class NedoBatch:
 
     def locate(self, env: int) -> tuple["Scene", int]:
         """Resolve a global environment for native entity controls and joint commands."""
+        self._require_open()
         key, local = self._location(env)
         return self._groups[key].scene, local
 
-    def step(self):
-        """Advance every environment by dt without rendering."""
+    def step(self) -> bool:
+        """Advance all layouts by dt, returning False if a pre-step callback vetoes the whole step."""
+        self._require_open()
+        # Snapshot all layouts before invoking any callback. As in Genesis, run every callback
+        # even on a veto, and defer registrations made during this step until the next one.
+        callbacks = [cb for group in self._groups.values() for cb in group.scene._pre_step_callbacks]
+        vetoed = False
+        for callback in callbacks:
+            if callback():
+                vetoed = True
+        if vetoed:
+            return False
+
         for group in self._groups.values():
-            group.scene.step(update_visualizer=False)
+            scene = group.scene
+            registered = scene._pre_step_callbacks
+            if not registered:
+                scene.step(update_visualizer=False)
+                continue
+            # Scene.step would run the callbacks again. Keep registrations made during
+            # the native step, including when a recorder or the solver raises.
+            scene._pre_step_callbacks = []
+            try:
+                scene.step(update_visualizer=False)
+            finally:
+                registered.extend(scene._pre_step_callbacks)
+                scene._pre_step_callbacks = registered
+        return True
+
+    def _snapshot(self) -> NedoBatchState:
+        return NedoBatchState(self._owner, tuple(group.scene.get_state() for group in self._groups.values()))
 
     def get_state(self) -> NedoBatchState:
-        return NedoBatchState(self._owner, tuple(group.scene.get_state() for group in self._groups.values()))
+        self._require_open()
+        return self._snapshot()
 
     def reset(self, envs_idx: Sequence[int] | torch.Tensor | None = None, *, state: NedoBatchState | None = None):
         """Restore selected global IDs from the initial or a saved physics state."""
-        checkpoint = self._initial if state is None else state
+        initial = self._require_open()
+        checkpoint = initial if state is None else state
         if checkpoint.owner is not self._owner:
             raise ValueError("Use a checkpoint from this NeDO batch.")
         selected = {}
@@ -150,9 +191,17 @@ class NedoBatch:
                 selected.setdefault(key, set()).add(local)
         for (key, group), saved in zip(self._groups.items(), checkpoint.states, strict=True):
             if envs_idx is None or key in selected:
-                group.scene.reset(state=saved, envs_idx=None if envs_idx is None else sorted(selected[key]))
+                # Public reset notifies recorders, but Genesis 1.7 also replaces the entire
+                # scene's reset target even when restoring a single lane.
+                scene = group.scene
+                native_initial = scene._init_state
+                try:
+                    scene.reset(state=saved, envs_idx=None if envs_idx is None else sorted(selected[key]))
+                finally:
+                    scene._init_state = native_initial
 
     def _read_particles(self, read):
+        self._require_open()
         pos = torch.empty((self.particle_offsets[-1], 3), device=self.device, dtype=torch.float32)
         for group in self._groups.values():
             pos[group.particles] = read(group.scene.nedo_solver)
@@ -165,6 +214,7 @@ class NedoBatch:
         return self._read_particles(lambda solver: solver.get_particles_vel())
 
     def _read_bodies(self, read, width):
+        self._require_open()
         pos = torch.empty((self.body_offsets[-1], 3), device=self.device, dtype=torch.float32)
         second = pos.new_empty((len(pos), width))
         for group in self._groups.values():
@@ -181,6 +231,7 @@ class NedoBatch:
 
     def set_particles_external_force(self, force: torch.Tensor):
         """Set persistent per-particle forces in newtons in global packed order."""
+        self._require_open()
         shape = (self.particle_offsets[-1], 3)
         if force.shape != shape or force.device != self.device or force.dtype != torch.float32:
             raise ValueError(f"Provide packed float32 particle forces of shape {shape} on {self.device}.")

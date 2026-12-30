@@ -238,7 +238,11 @@ gs.destroy()
 
 NeDO solves the particles and `NedoRigid` bodies together. Both receive contact forces and the bodies receive torques. Genesis RigidSolver geoms such as the ground must be fixed. Moving one-way colliders and the recorded `warp_contacts` graph are outside this API.
 
-A step dispatches one scene per distinct layout in first-use order. Lanes of that scene run in parallel. With all layouts unique there is no parallel speedup from grouping. Particle and body tensors concatenate the environments in the original request order without padding. Use `batch.locate(i)` for one native scene and lane, or iterate `batch.groups()` for vectorized joint commands. Checkpoints belong to one live batch. Use `batch.reset(ids)` to return to the original physics state after any number of checkpoint restores. Manage external callback or policy state separately.
+A step dispatches one scene per distinct layout in first-use order. Lanes of that scene run in parallel. With all layouts unique there is no parallel speedup from grouping. Particle and body tensors concatenate the environments in the original request order without padding. Use `batch.locate(i)` for one native scene and lane, or iterate `batch.groups()` for vectorized joint commands.
+
+`batch.step()` runs all scene pre-step callbacks once in layout order before advancing any scene. If any callback vetoes the step, every layout pauses and the call returns `False`. Otherwise it advances all layouts and returns `True`. Callbacks registered during a step first run on the next call. A veto leaves any changes made by the callbacks in place.
+
+Checkpoints belong to one live batch. `batch.reset(ids, state=saved)` restores only the selected lanes and preserves each native scene's default reset state. Use `batch.reset(ids)` to return to the physics state captured at batch creation. Manage external callback or policy state separately. Leaving the `with` block or calling `batch.close()` releases the batch's scenes and buffers. Drop any checkpoints you saved separately to free their storage.
 
 For reproducible comparisons with independent scenes, set `network_backend="quadrants"` and `precision="fp32"` in every factory and reference scene as above. On CUDA, `auto` can select Triton. Small differences between batched and single-scene network outputs can grow during contact, even with Triton FP32.
 

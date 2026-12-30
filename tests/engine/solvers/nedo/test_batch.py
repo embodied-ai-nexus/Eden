@@ -1,5 +1,7 @@
 """Mixed NeDO layouts share an environment index and no physics state."""
 
+import gc
+import weakref
 from functools import partial
 
 import genesis as gs
@@ -90,6 +92,83 @@ def test_layout_validation():
         NedoBatch([], FACTORIES)
     with pytest.raises(ValueError, match="unknown"):
         NedoBatch(["small", "unknown"], FACTORIES)
+
+
+def test_checkpoint_restore_preserves_native_reset_for_every_lane():
+    with NedoBatch(["small", "small"], FACTORIES) as batch:
+        scene, _ = batch.locate(0)
+        solver = scene.nedo_solver
+        initial, _ = solver.get_bodies_pose()
+        solver.set_bodies_pose(pos=initial + 0.1)
+        saved = batch.get_state()
+        solver.set_bodies_pose(pos=initial + 0.2)
+        batch.reset([0], state=saved)
+        scene.reset(envs_idx=[1])
+        restored, _ = solver.get_bodies_pose()
+        torch.testing.assert_close(restored[0], initial[0] + 0.1)
+        torch.testing.assert_close(restored[1], initial[1])
+
+        # A caller can also register a new native reset target after batch creation.
+        solver.set_bodies_pose(pos=initial + 0.3)
+        scene.reset(state=scene.get_state())
+        batch.reset(state=saved)
+        scene.reset()
+        torch.testing.assert_close(solver.get_bodies_pose()[0], initial + 0.3)
+        batch.reset()
+        torch.testing.assert_close(solver.get_bodies_pose()[0], initial)
+
+
+def test_callback_veto_pauses_every_layout_and_callbacks_run_once():
+    with NedoBatch(["small", "large"], FACTORIES) as batch:
+        first, _ = batch.locate(0)
+        last, _ = batch.locate(1)
+        events = []
+
+        def prepare_first():
+            events.append("small")
+            if events.count("small") == 2:
+                last.register_pre_step_callback(lambda: events.append("new"))
+            return events.count("small") == 3
+
+        def pause_once():
+            events.append("large")
+            return events.count("large") == 1
+
+        first.register_pre_step_callback(prepare_first)
+        last.register_pre_step_callback(pause_once)
+        assert batch.step() is False
+        assert events == ["small", "large"]
+        assert first.get_time().item() == last.get_time().item() == 0
+        assert batch.step() is True
+        assert events == ["small", "large"] * 2
+        assert first.get_time().item() == last.get_time().item() == pytest.approx(batch.dt)
+        # A veto by the first layout still runs the other callbacks, including the new one.
+        assert batch.step() is False
+        assert events == ["small", "large"] * 3 + ["new"]
+        assert first.get_time().item() == last.get_time().item() == pytest.approx(batch.dt)
+
+
+def test_close_releases_batch_storage_and_rejects_further_use():
+    with NedoBatch(["small"], FACTORIES) as batch:
+        scene = weakref.ref(batch.locate(0)[0])
+        buffers = [
+            weakref.ref(array)
+            for state in batch._initial.states
+            for solver in state.solvers.values()
+            for array in solver.arrays.values()
+        ]
+        assert buffers
+    batch.close()
+    gc.collect()
+    assert all(ref() is None for ref in buffers)
+    assert scene() is None
+    for operation in (batch.step, batch.get_state, batch.reset, batch.get_particles_pos, batch.get_bodies_pose):
+        with pytest.raises(RuntimeError, match="closed"):
+            operation()
+    with pytest.raises(RuntimeError, match="closed"):
+        batch.locate(0)
+    with pytest.raises(RuntimeError, match="closed"):
+        list(batch.groups())
 
 
 def test_interleaved_lanes_match_independent_scenes():
