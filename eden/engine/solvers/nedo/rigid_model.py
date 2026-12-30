@@ -114,7 +114,7 @@ class NedoRigidModel:
     ``joint_articulation`` (J,); per DOF ``joint_axis`` (D, 3), ``joint_target_ke``, ``joint_target_kd``,
     ``joint_limit_lower``, ``joint_limit_upper``, ``joint_limit_ke``, ``joint_limit_kd``, ``joint_target_qd``,
     ``joint_rest_angle`` (D,), Genesis' actuator bounds ``joint_force_range`` (D, 2) and passive parameters
-    ``joint_passive`` (D, 3) for stiffness, damping and armature; per coordinate
+    ``joint_passive`` (D, 3) for stiffness, damping and armature, ``joint_spring_ref`` (D,) for spring equilibrium; per coordinate
     ``joint_target_q`` (C,), the initial targets; VBD's rows
     ``joint_constraint_start`` / ``joint_constraint_dim`` (J,) and ``joint_material_k`` / ``joint_penalty_kd`` (R,).
 
@@ -160,6 +160,7 @@ class NedoRigidModel:
     joint_target_kd: np.ndarray
     joint_force_range: np.ndarray
     joint_passive: np.ndarray
+    joint_spring_ref: np.ndarray
     joint_limit_lower: np.ndarray
     joint_limit_upper: np.ndarray
     joint_limit_ke: np.ndarray
@@ -268,6 +269,7 @@ class AuthoredLink:
     geoms: tuple[AuthoredGeom, ...]
     vgeoms: tuple[AuthoredGeom, ...]
     contact_exclusions: tuple[str, ...]
+    spring_ref: float | None = None
 
 
 _IDENTITY_QUAT = np.array([1.0, 0.0, 0.0, 0.0])
@@ -277,15 +279,16 @@ def _f64(value) -> np.ndarray:
     return np.asarray(value, dtype=np.float64)
 
 
-def validate_mjcf_drives(description: "RigidEntityDescription") -> None:
-    """Check transmissions before relying on Genesis' scalar gain and bias arrays.
+def rigid_links(description: "RigidEntityDescription") -> tuple[AuthoredLink, ...]:
+    """Validate MJCF drives and restore the spring positions omitted by Genesis.
 
     The resolved gains cannot distinguish direct drives from filtered servos,
     and can omit a second transmission even when the first has a nonzero gain.
     """
+    links = authored_links(description)
     morph = description.spec.morphs[0]
     if not isinstance(morph, gs.morphs.MJCF):
-        return
+        return links
 
     import mujoco
     from genesis.utils import mjcf
@@ -317,11 +320,38 @@ def validate_mjcf_drives(description: "RigidEntityDescription") -> None:
                 f"Joint '{name}' uses jointinparent, which Genesis omits when resolving drives. "
                 "Use joint instead for a hinge or slide."
             )
+        if model.actuator_gaintype[i] != int(mujoco.mjtGain.mjGAIN_FIXED):
+            gs.raise_exception(
+                f"Joint '{name}' uses {mujoco.mjtGain(model.actuator_gaintype[i]).name}. "
+                "NeDO requires a fixed gain. Use a <position> servo or gaintype='fixed'."
+            )
+        if model.actuator_biastype[i] not in (int(mujoco.mjtBias.mjBIAS_NONE), int(mujoco.mjtBias.mjBIAS_AFFINE)):
+            gs.raise_exception(f"Joint '{name}' requires an affine bias for a NeDO position servo.")
         if model.actuator_dyntype[i] != int(mujoco.mjtDyn.mjDYN_NONE):
             gs.raise_exception(
                 f"Joint '{name}' has an actuator with internal dynamics. NeDO requires an instantaneous "
                 "position servo. Remove the time constant or use a solver that integrates actuator state."
             )
+
+    # Genesis keeps MuJoCo's depth-first joint order. Match only hinges and slides
+    # so fixed links, free roots and unnamed joints do not shift the spring coordinates.
+    scalar = np.flatnonzero(
+        np.isin(model.jnt_type, (int(mujoco.mjtJoint.mjJNT_HINGE), int(mujoco.mjtJoint.mjJNT_SLIDE)))
+    )
+    indices = [
+        i
+        for i, link in enumerate(links)
+        for joint in link.joints
+        if joint.type in (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC)
+    ]
+    resolved = list(links)
+    for i, j in zip(indices, scalar, strict=True):
+        # qpos_spring is in radians for hinges, and in unscaled asset units for slides.
+        ref = float(model.qpos_spring[model.jnt_qposadr[j]])
+        if model.jnt_type[j] == int(mujoco.mjtJoint.mjJNT_SLIDE):
+            ref *= morph.scale
+        resolved[i] = dataclasses.replace(links[i], spring_ref=ref)
+    return tuple(resolved)
 
 
 def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink, ...]:
@@ -553,6 +583,7 @@ class _Builder:
                 "target_kd",
                 "force_range",
                 "passive",
+                "spring_ref",
                 "limit_lower",
                 "limit_upper",
                 "limit_ke",
@@ -812,9 +843,11 @@ class _Builder:
         if joint_type in JOINTS_ONE_DOF:
             # Genesis resolves actuator and joint effort limits into the same DOF range.
             self.dof["force_range"].append(joint.dofs_force_range[0])
+            self.dof["spring_ref"].append(reference if link.spring_ref is None else link.spring_ref)
             self.dof["passive"].append((joint.dofs_stiffness[0], joint.dofs_damping[0], joint.dofs_armature[0]))
         else:
             self.dof["force_range"].extend([(-np.inf, np.inf)] * len(dof_values))
+            self.dof["spring_ref"].extend([0.0] * len(dof_values))
             self.dof["passive"].extend([(0.0, 0.0, 0.0)] * len(dof_values))
         # VBD's rows (`SolverVBD._init_joint_penalty_k`): linear, angular, then the drive and limit row of a 1-DOF joint
         row_values = [(self.joint_ke[0], self.joint_kd[0]), (self.joint_ke[1], self.joint_kd[1])]
@@ -976,6 +1009,7 @@ def _finalize(builder: _Builder, scale_by: str) -> NedoRigidModel:
         joint_target_ke=floats(dof["target_ke"], n_dofs),
         joint_target_kd=floats(dof["target_kd"], n_dofs),
         joint_force_range=floats(dof["force_range"], (n_dofs, 2)),
+        joint_spring_ref=floats(dof["spring_ref"], n_dofs),
         joint_passive=floats(dof["passive"], (n_dofs, 3)),
         joint_limit_lower=floats(dof["limit_lower"], n_dofs),
         joint_limit_upper=floats(dof["limit_upper"], n_dofs),

@@ -388,6 +388,11 @@ def test_a_mesh_collision_geom_is_refused_naming_the_entity_and_the_link(tmp_pat
         ('<position joint="j" kp="100"/><velocity jointinparent="j" kv="1"/>', "multiple actuators"),
         ('<position jointinparent="j" kp="100"/>', "jointinparent"),
         ('<position joint="j" kp="100" timeconst=".1"/>', "internal dynamics"),
+        (
+            '<general joint="j" gaintype="affine" gainprm="100 10 0" biastype="affine" biasprm="0 -100 0"/>',
+            "fixed gain",
+        ),
+        ('<general joint="j" gainprm="100" biastype="user" biasprm="0 -100 0"/>', "affine bias"),
     ],
 )
 def test_unsupported_mjcf_drives_are_refused(tmp_path, drives, reason):
@@ -398,6 +403,23 @@ def test_unsupported_mjcf_drives_are_refused(tmp_path, drives, reason):
     )
     with pytest.raises(gs.GenesisException, match=f"j.*{reason}"):
         _scene().add_entity(gs.morphs.MJCF(file=str(file)), material=NedoRigid())
+
+
+def test_mjcf_spring_references_follow_joint_units_and_morph_scale(tmp_path):
+    file = tmp_path / "springs.xml"
+    file.write_text(
+        """<mujoco><compiler angle="degree"/><worldbody>
+        <body name="arm"><joint type="hinge" springref="30"/><geom size=".05"/>
+            <body name="slider" pos="0 0 1"><joint type="slide" springref=".02"/><geom size=".05"/></body>
+        </body></worldbody></mujoco>"""
+    )
+    scene = _scene()
+    try:
+        scene.add_entity(gs.morphs.MJCF(file=str(file), scale=2.0), material=NedoRigid())
+        scene.build()
+        np.testing.assert_allclose(scene.nedo_solver.nedo_rigid_info.joints.spring_ref.to_numpy(), [np.pi / 6, 0.04])
+    finally:
+        scene.destroy()
 
 
 def test_a_drive_that_is_not_a_position_servo_is_refused(tmp_path):

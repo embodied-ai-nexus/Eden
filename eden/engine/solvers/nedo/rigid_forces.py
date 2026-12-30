@@ -485,10 +485,10 @@ def func_rb_drive_limit(q, rate, start_rate, target_pos, target_vel, i_dof, pena
     elif mode != _MODE_NONE:
         f = limit_ke * error + limit_kd * rate
         h = limit_ke + limit_kd * inv_dt
-    # Genesis' passive spring is relative to qpos0. Rotor inertia resists acceleration,
+    # Spring equilibrium can differ from the hinge reference. Rotor inertia resists acceleration,
     # including during braking. Neither load is clipped by the actuator or displaced by a stop.
     stiffness, damping, armature = joints.passive[i_dof]
-    f += stiffness * (q - joints.rest_angle[i_dof]) + damping * rate + armature * (rate - start_rate) * inv_dt
+    f += stiffness * (q - joints.spring_ref[i_dof]) + damping * rate + armature * (rate - start_rate) * inv_dt
     h += stiffness + (damping + armature * inv_dt) * inv_dt
     return f, h
 

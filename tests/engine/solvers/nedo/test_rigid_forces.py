@@ -134,6 +134,7 @@ def newton_structs(arrays: dict, n_envs: int = 1) -> tuple[NedoBodies, NedoBodie
     joints.rest_angle.from_numpy(_f32(solver("joint_rest_angle")))
     # Newton recordings have no passive terms or actuator force bounds.
     joints.passive.fill(0.0)
+    joints.spring_ref.fill(0.0)
     joints.force_range.from_numpy(_f32(np.tile([-np.inf, np.inf], (dof_count, 1))))
     for name in ("target_ke", "target_kd", "limit_lower", "limit_upper", "limit_ke", "limit_kd"):
         getattr(joints, name).from_numpy(_f32(model("joint_" + name)))
@@ -738,13 +739,17 @@ def test_genesis_effort_ranges_bound_slide_and_hinge_drives_but_leave_joint_stop
         scene.destroy()
 
 
-def test_passive_loads_are_independent_of_the_joint_space_servo(tmp_path):
+@pytest.mark.parametrize(
+    ("spring", "spring_torque"),
+    [("", -8.0), ('springref=".3"', -2.0), ('springref=".4"', 0.0)],
+)
+def test_passive_loads_are_independent_of_the_joint_space_servo(tmp_path, spring, spring_torque):
     file = tmp_path / "passive.xml"
     file.write_text(
-        """<mujoco><compiler angle="radian"/><worldbody>
-        <body name="slide"><joint name="x" type="slide" axis="1 0 0" stiffness="100" damping="10" armature="1"/>
+        f"""<mujoco><compiler angle="radian"/><worldbody>
+        <body name="slide"><joint name="x" type="slide" axis="1 0 0" stiffness="100" springref=".02" damping="10" armature="1"/>
             <geom type="box" size=".05 .05 .05"/></body>
-        <body name="arm" pos="0 0 1"><joint name="z" type="hinge" ref=".3" stiffness="20"/>
+        <body name="arm" pos="0 0 1"><joint name="z" type="hinge" ref=".3" stiffness="20" {spring}/>
             <geom type="box" size=".05 .05 .05"/></body>
         </worldbody><actuator>
         <position joint="z" kp="100" kv="5" gear="-1" forcelimited="true" forcerange="-2 1"/>
@@ -770,9 +775,9 @@ def test_passive_loads_are_independent_of_the_joint_space_servo(tmp_path):
         velocity[0, 0, 0] = 0.8
         bodies.qd_start.from_numpy(velocity)
         rigid.evaluate(bodies, info.bodies, info.joints, solver.nedo_info.dt, RigidForceTerms(inertia=False))
-        np.testing.assert_allclose(rigid.force.to_numpy()[0, 0, 0], -11 - 10 - 20, atol=1e-4)
-        # The servo pulls toward 0.5 rad, clipped to +1 Nm. The spring about 0.3 rad adds -2 Nm.
-        np.testing.assert_allclose(rigid.torque.to_numpy()[1, 0, 2], 1 - 2, atol=1e-5)
+        np.testing.assert_allclose(rigid.force.to_numpy()[0, 0, 0], -9 - 10 - 20, atol=1e-4)
+        # The servo at q=0.4 rad is clipped to +1 Nm. Only the spring sees springref.
+        np.testing.assert_allclose(rigid.torque.to_numpy()[1, 0, 2], 1 + spring_torque, atol=1e-5)
     finally:
         scene.destroy()
 
