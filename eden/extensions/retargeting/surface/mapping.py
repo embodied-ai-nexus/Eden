@@ -738,7 +738,7 @@ class SurfaceMap:
         if ordered and result.checked_depth_m is not None:
             from eden.extensions.retargeting.surface.priority import prioritize_grasps
 
-            result = prioritize_grasps(self, result, tracks, goal, fps, floor, self_collision)
+            result = prioritize_grasps(self, result, tracks, goal, fps, floor, self_collision, cuda_graphs=cuda_graphs)
         return result
 
     def _paths(self):

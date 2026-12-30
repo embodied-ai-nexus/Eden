@@ -144,7 +144,7 @@ def _grip(depth, normal, thumb, fingers):
     return a.abs() + b.abs() + 0.010 * (cosine + 0.2).relu()
 
 
-def prioritize_grasps(mapping, result, tracks, goal, fps, floor, self_collision):
+def prioritize_grasps(mapping, result, tracks, goal, fps, floor, self_collision, *, cuda_graphs=False):
     """Hold the prop fixed, correct lost grasps, then prefer the original posture."""
     solver, rig = mapping.solver, mapping.rig
     valid = result.valid
@@ -221,6 +221,7 @@ def prioritize_grasps(mapping, result, tracks, goal, fps, floor, self_collision)
                 polish=TemporalFilter(valid, q.dtype, fps, 0, velocity=0, jerk=0.035),
                 weight=0.065,
                 offset=offset,
+                cuda_graphs=cuda_graphs,
             )
             trial = q.lerp(fitted, blend.reshape(-1, 1))
             trial = _seat(solver, trial, pose, obj, guards, weights, side, blend, valid, fps)

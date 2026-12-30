@@ -1704,6 +1704,40 @@ def _check_bounded_box(mapping, field, fit):
     torch.testing.assert_close(result.qpos, q.expand_as(result.qpos), rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_wrist_replay_refreshes_hand_and_reference(kin):
+    from eden.extensions.retargeting.surface.swing import _fit_wrist
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+    rig = SurfaceRig(kin, device="cuda")
+    if not rig.floating or not all(w in rig.names for w in ("l_wrist", "r_wrist")):
+        return
+    n = 24
+    valid = torch.ones((2, n), device=rig.device, dtype=torch.bool)
+    valid[1, -3:] = False
+    q = rig.tensor(poses(kin, 2)).repeat_interleave(n, dim=0)
+    p, R = rig.fk(q, fused=True)
+    wrist = rig.index([rig.names.index(w) for w in ("l_wrist", "r_wrist")])
+    pose = q.new_zeros((len(q), 7))
+    pose[:, 3] = 1
+    opts = {
+        "temporal": TemporalFilter(valid, q.dtype, 30, 0.14, velocity=0, jerk=12.0),
+        "polish": TemporalFilter(valid, q.dtype, 30, 0, velocity=0, jerk=0.035),
+        "weight": 0.065,
+    }
+    # Reuse a program with the same shapes but different sides, key frames and targets.
+    for i in range(2):
+        side = rig.index([i, 1 - i])
+        key = rig.index([1 + i, 3 + i])
+        center = p[torch.arange(len(q), device=q.device), wrist[side.repeat_interleave(n)]]
+        pose[:, 2] = torch.linspace(0, 0.03 * (1 + i), n, device=q.device).repeat(2)
+        args = (rig, q, pose, valid, 30, side, key, center, p, R)
+        eager = _fit_wrist(*args, **opts)
+        replayed = _fit_wrist(*args, **opts, cuda_graphs=True)
+        assert (eager - q).abs().amax() > 1e-4
+        torch.testing.assert_close(replayed, eager, rtol=1e-5, atol=1e-6)
+
+
 def test_priority_grasp_fade_respects_release_and_clip_boundaries():
     from eden.extensions.retargeting.surface.priority import _interval
 

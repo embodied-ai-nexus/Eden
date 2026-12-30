@@ -535,6 +535,7 @@ those references. Without a cache directory only memory caching is used.
 - V4 uses CUDA graph replay for repeated float32 solver updates on CUDA.
   The full-rate path captures steps inside the solve. Phase 3 also reuses
   captured steps across compatible calls.
+  This includes the nine wrist updates used to recover an opposing grasp.
   Use `cuda_graphs=False` or `--no-cuda-graphs` for eager execution.
   Graph replay and the semantic interaction graph are independent options.
 

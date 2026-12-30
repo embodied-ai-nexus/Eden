@@ -231,7 +231,59 @@ def fit_height(solver, track, valid, fps, floor, reach):
     return out
 
 
-def _fit_wrist(rig, q, pose, valid, fps, side, key, center, p, R, *, temporal, polish, weight, offset=None):
+def _wrist_update(rig, J, error, joints, damping):
+    def solve(A, rhs, damping):
+        H = A @ A.mT
+        H.diagonal(dim1=-2, dim2=-1).add_(damping)
+        sol, info = torch.linalg.solve_ex(H, rhs[..., None])
+        return torch.where((info == 0)[:, None], mv(A.mT, sol.squeeze(-1)), 0)
+
+    # Reduce mobility only toward a bound. Resolve on the remaining
+    # joints so a saturated wrist does not stall the elbow.
+    step = solve(J, error, damping)
+    margin = torch.where(step < 0, joints - rig.lower, rig.upper - joints)
+    mobility = (margin / step.abs().clamp_min(0.09)).clamp(0, 1)
+    return solve(J * mobility[:, None], error, damping) * mobility
+
+
+def _wrist_step(rig, q, reference, wrist, select, weight, free, moving, lever, target, desired, temporal):
+    """Build one arm update so iterations can share a CUDA graph."""
+
+    def advance(_, initial=None):
+        rows = torch.arange(len(q), device=q.device)
+        idx = rows, wrist[select]
+        p, R = rig.fk(q, fused=True) if initial is None else initial
+        xyz = p[idx] + mv(R[idx], lever)
+        error = torch.cat((desired - xyz, weight * quat_box_minus(target, R_to_quat(R[idx]))), -1)
+        jv, jw = rig.jacobian(q, p, R, wrist, xyz[:, None].expand(-1, 2, 3))
+        J = torch.cat((jv, weight * jw), 2)[rows, select, :, 6:] * free
+        joints = q[:, 7:]
+        step = _wrist_update(rig, J, error, joints, 0.003)
+        updated = (joints + step.clamp(-0.28, 0.28)).clamp(rig.lower, rig.upper)
+        filtered = temporal.apply(updated).flatten(0, 1)
+        q[:, 7:] = torch.where(moving, filtered.clamp(rig.lower, rig.upper), reference[:, 7:])
+
+    return advance
+
+
+def _fit_wrist(
+    rig,
+    q,
+    pose,
+    valid,
+    fps,
+    side,
+    key,
+    center,
+    p,
+    R,
+    *,
+    temporal,
+    polish,
+    weight,
+    offset=None,
+    cuda_graphs=False,
+):
     """Keep the fitted wrist-to-handle transform through the striking interval."""
     B, T = valid.shape
     wrist = rig.index([rig.names.index(n) for n in ("l_wrist", "r_wrist")])
@@ -253,32 +305,28 @@ def _fit_wrist(rig, q, pose, valid, fps, side, key, center, p, R, *, temporal, p
     free = rig.moves[wrist].sum(0) == 1
     moving = (rig.moves[idx[1]] != 0) & free
 
-    def solve(A, rhs, damping):
-        H = A @ A.mT
-        H.diagonal(dim1=-2, dim2=-1).add_(damping)
-        sol, info = torch.linalg.solve_ex(H, rhs[..., None])
-        return torch.where((info == 0)[:, None], mv(A.mT, sol.squeeze(-1)), 0)
+    state = {
+        "rig": rig,
+        "q": candidate,
+        "reference": q,
+        "wrist": wrist,
+        "select": select,
+        "weight": weight,
+        "free": free,
+        "moving": moving,
+        "lever": lever,
+        "target": target,
+        "desired": desired,
+        "temporal": temporal,
+    }
+    if cuda_graphs and q.is_cuda and q.dtype == torch.float32:
+        from eden.extensions.retargeting.surface.replay import run
 
-    def update(J, error, joints, damping):
-        # Reduce mobility only toward a bound. Resolve on the remaining
-        # joints so a saturated wrist does not stall the elbow.
-        step = solve(J, error, damping)
-        margin = torch.where(step < 0, joints - rig.lower, rig.upper - joints)
-        mobility = (margin / step.abs().clamp_min(0.09)).clamp(0, 1)
-        return solve(J * mobility[:, None], error, damping) * mobility
-
-    for i in range(9):
-        if i:
-            p, R = rig.fk(candidate, fused=True)
-        xyz = p[idx] + mv(R[idx], lever)
-        error = torch.cat((desired - xyz, weight * quat_box_minus(target, R_to_quat(R[idx]))), -1)
-        jv, jw = rig.jacobian(candidate, p, R, wrist, xyz[:, None].expand(-1, 2, 3))
-        J = torch.cat((jv, weight * jw), 2)[rows, select, :, 6:] * free
-        joints = candidate[:, 7:]
-        step = update(J, error, joints, 0.003)
-        updated = (joints + step.clamp(-0.28, 0.28)).clamp(rig.lower, rig.upper)
-        filtered = temporal.apply(updated).flatten(0, 1)
-        candidate[:, 7:] = torch.where(moving, filtered.clamp(rig.lower, rig.upper), q[:, 7:])
+        run(_wrist_step, state, [(0, 9)], outputs=("q",))
+    else:
+        advance = _wrist_step(**state)
+        for i in range(9):
+            advance(i, (p, R) if not i else None)
 
     # Filtering every joint equally can delay fast reversals. Restore
     # just the position of the grasp center with a damped, minimum-norm
@@ -287,7 +335,7 @@ def _fit_wrist(rig, q, pose, valid, fps, side, key, center, p, R, *, temporal, p
     xyz = p[idx] + mv(R[idx], lever)
     jv, _ = rig.jacobian(candidate, p, R, wrist, xyz[:, None].expand(-1, 2, 3))
     joints = candidate[:, 7:]
-    step = update(jv[rows, select, :, 6:] * free, desired - xyz, joints, 0.012)
+    step = _wrist_update(rig, jv[rows, select, :, 6:] * free, desired - xyz, joints, 0.012)
     corrected = joints + polish.apply(step).flatten(0, 1).clamp(-0.1, 0.1)
     candidate[:, 7:] = torch.where(moving, corrected.clamp(rig.lower, rig.upper), joints)
 
