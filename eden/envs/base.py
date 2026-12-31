@@ -1628,9 +1628,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_manager._on_reset_finished(envs_idx=envs_idx)
         self.clear_debug_objects()
 
-        for sensor in self.sensors.values():
-            sensor.reset(envs_idx=envs_idx)
-
         self.obs_buf = self.observation_manager.compute(update_history=True)
 
         return self.obs_buf, {"log": self.reset_info}
@@ -1823,6 +1820,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         envs_idx = self._reset_scene_and_events(envs_idx)
         if envs_idx is None:
             return dict()
+
+        for sensor in self.sensors.values():
+            sensor.reset(envs_idx=envs_idx)
 
         reset_info = self._reset_managers(envs_idx)
         # After the loop, never inside it: metric_manager.reset and the episode-length curricula

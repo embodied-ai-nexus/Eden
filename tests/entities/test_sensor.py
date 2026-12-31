@@ -394,3 +394,120 @@ def test_lux_radar_and_ultrasonic_readings(lux_env):
         torch.testing.assert_close(ranges[1], torch.full((1, 1), 1.2), atol=1e-2, rtol=0)
     finally:
         fwd.set_pos_offset(torch.tensor([0.2, 0.0, 0.0], device=lux_env.device), envs_idx=mask)
+
+
+def test_lux_sensor_per_env_reset_clears_only_reset_envs():
+    """Partial resets (explicit ``env.reset`` and ``RLEnvBase`` auto-reset) clear Lux Doppler/shutter only for reset envs."""
+    from eden.options.managers.observations import (
+        ObservationGroupOptions,
+        ObservationManagerOptions,
+        ObservationTermOptions,
+    )
+    from eden.options.managers.terminations import TerminationManagerOptions, TerminationTermOptions
+    from eden.utils.configs import EdenRLConfig
+
+    config = EdenRLConfig(
+        env_options=EnvOptions(num_envs=2, sim_dt=0.02, decimation=1, episode_length_s=0.2),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            robot=BoxOptions(size=(0.2, 0.2, 0.2), fixed=True, default_root_pos=(0.0, 0.0, 3.0)),
+            target=BoxOptions(size=(0.8, 0.8, 0.8), fixed=False, default_root_pos=(0.0, 0.0, 2.0)),
+        ),
+        sensors_options=SensorsOptions(
+            radar=SensorOptions(
+                sensor=RadarOptions(
+                    fov=(10.0, 10.0),
+                    n_rays=(4, 4),
+                    pos_offset=(0.0, 0.0, -0.15),
+                    euler_offset=(0.0, 90.0, 0.0),
+                    range_sigma=0.0,
+                    velocity_sigma=0.0,
+                    azimuth_sigma_deg=0.0,
+                    elevation_sigma_deg=0.0,
+                ),
+                attach_entity_name="robot",
+            ),
+            lidar=SensorOptions(
+                sensor=LidarOptions(
+                    fov=(10.0, 10.0),
+                    n_points=(4, 4),
+                    pos_offset=(0.0, 0.0, -0.15),
+                    euler_offset=(0.0, 90.0, 0.0),
+                    rolling_shutter=True,
+                    return_points=False,
+                    return_intensity=False,
+                ),
+                attach_entity_name="robot",
+            ),
+        ),
+        observation_options=ObservationManagerOptions(
+            policy=ObservationGroupOptions(
+                target_pos=ObservationTermOptions(name="base_pos", params={"entity_name": "target"})
+            )
+        ),
+        termination_options=TerminationManagerOptions(
+            time_out=TerminationTermOptions(name="time_out", time_out=True),
+        ),
+    )
+    built = build_env(config, reset=True)
+    try:
+        radar = built.sensors["radar"]
+        lidar = built.sensors["lidar"]
+
+        # Two steps establish a nonzero falling Doppler velocity in both envs and populate shutter history.
+        built.step()
+        baseline = radar.read()
+        assert baseline.valid.all()
+        torch.testing.assert_close(
+            baseline.doppler_vel.cpu(), torch.zeros_like(baseline.doppler_vel.cpu()), atol=1e-4, rtol=0
+        )
+        lidar.read()
+
+        built.step()
+        moving = radar.read()
+        assert moving.valid.all()
+        assert moving.doppler_vel[0].abs().mean().item() > 0.05
+        assert moving.doppler_vel[1].abs().mean().item() > 0.05
+        lidar.read()
+
+        # Explicit partial reset on env 0: clears env 0 Doppler while keeping env 1 continuous.
+        built.reset(envs_idx=[0])
+        built.step()
+        after_reset_0 = radar.read()
+        assert after_reset_0.valid.all()
+        torch.testing.assert_close(
+            after_reset_0.doppler_vel[0].cpu(), torch.zeros_like(after_reset_0.doppler_vel[0].cpu()), atol=1e-4, rtol=0
+        )
+        assert after_reset_0.doppler_vel[1].abs().mean().item() > 0.05
+        assert torch.isfinite(lidar.read().ranges).all()
+
+        # Empty boolean mask reset is a no-op for both Radar and Lidar.
+        empty_mask = torch.tensor([False, False], device=built.device)
+        radar.reset(envs_idx=empty_mask)
+        lidar.reset(envs_idx=empty_mask)
+
+        # Bool-mask partial reset on env 1: clears env 1 while env 0 now reports nonzero Doppler.
+        mask_1 = torch.tensor([False, True], device=built.device)
+        built.reset(envs_idx=mask_1)
+        built.step()
+        after_reset_1 = radar.read()
+        assert after_reset_1.valid.all()
+        assert after_reset_1.doppler_vel[0].abs().mean().item() > 0.05
+        torch.testing.assert_close(
+            after_reset_1.doppler_vel[1].cpu(), torch.zeros_like(after_reset_1.doppler_vel[1].cpu()), atol=1e-4, rtol=0
+        )
+
+        # RLEnvBase.step() auto-reset: force env 0 to time out while env 1 keeps running.
+        built.episode_length_buf[0] = built.max_episode_length - 1
+        built.step()
+        after_auto_reset = radar.read()
+        assert after_auto_reset.valid.all()
+        torch.testing.assert_close(
+            after_auto_reset.doppler_vel[0].cpu(),
+            torch.zeros_like(after_auto_reset.doppler_vel[0].cpu()),
+            atol=1e-4,
+            rtol=0,
+        )
+        assert after_auto_reset.doppler_vel[1].abs().mean().item() > 0.05
+    finally:
+        built.destroy()

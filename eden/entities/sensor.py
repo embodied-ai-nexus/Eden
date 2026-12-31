@@ -14,7 +14,7 @@ from genesis.utils.misc import qd_to_torch
 from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, UltrasonicOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.geom import quat_mul
-from eden.utils.misc import resolve_named_entity, sanitize_envs_idx
+from eden.utils.misc import env_indices, resolve_named_entity, sanitize_envs_idx
 
 if TYPE_CHECKING:
     from eden.envs.base import EnvBase
@@ -342,15 +342,12 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         """Reset stateful sensor history (e.g. Lux Radar Doppler / rolling shutter poses)."""
         if not (self._is_lux and self._sensor is not None and hasattr(self._sensor, "reset")):
             return
-        if envs_idx is None or (isinstance(envs_idx, slice) and envs_idx == slice(None)):
+        if envs_idx is None or (
+            isinstance(envs_idx, slice) and envs_idx.indices(self._env.num_envs) == (0, self._env.num_envs, 1)
+        ):
             self._sensor.reset()
             return
-        rows = self._lux_rows(envs_idx)
-        try:
-            self._sensor.reset(envs_idx=rows)
-        except TypeError:
-            # Older eden-lux wheels without per-env RadarSensor.reset(envs_idx=...) only support full reset.
-            return
+        self._sensor.reset(envs_idx=self._lux_rows(envs_idx))
 
     def _apply_track_link_indices_from_names(self, sensor_opts: gs.sensors.SensorOptions | None) -> None:
         """Set ``sensor.track_link_idx`` from link names when the Genesis sensor model defines that field."""
@@ -460,9 +457,7 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         if envs_idx is None:
             return slice(None)
         rows = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
-        if isinstance(rows, torch.Tensor) and rows.dtype == torch.bool:
-            rows = rows.nonzero().squeeze(-1)
-        return rows
+        return env_indices(rows)
 
     def _lux_frame_quat(self, like: torch.Tensor) -> torch.Tensor:
         q = _LUX_FRAME_FROM_ROBOTICS_QUAT if self._lux_align_frame else _IDENTITY_QUAT
