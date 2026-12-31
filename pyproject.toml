@@ -177,6 +177,13 @@ metaquest = [
   "params_proto<3",
   "pyzmq>=25.1.1"
 ]
+# Optional CUDA cloth graph. Linux CUDA PyTorch provides the matching Triton build.
+# Genesis pins Quadrants. The CUDA adapter checks its launch ABI.
+# Retain the original extra name for existing launch scripts.
+nedo-warp = [
+  "cuda-bindings>=13,<14; sys_platform == 'linux'",
+  "nvidia-cuda-nvrtc>=13,<14; sys_platform == 'linux'"
+]
 # ONNX Runtime for the frozen ONNX policies (sonic, omnixtreme, ...). The CPU
 # (`onnxruntime`) and GPU (`onnxruntime-gpu`) wheels are mutually exclusive — pick
 # ONE. `onnx-gpu` requires a matching CUDA/cuDNN; if the runtime falls back to CPU
@@ -304,6 +311,7 @@ eden = "eden.__main__:main"
 [project.urls]
 Documentation = "https://embodied-ai-nexus.github.io/Eden"
 Homepage = "https://github.com/embodied-ai-nexus/Eden"
+Source = "https://github.com/embodied-ai-nexus/Eden"
 Issues = "https://github.com/embodied-ai-nexus/Eden/issues"
 Repository = "https://github.com/embodied-ai-nexus/Eden"
 
@@ -345,6 +353,7 @@ build_py = "eden_build.build_skills.BuildPy"
 [tool.setuptools.package-data]
 # Vendored code ships with its license: MIT and Apache-2.0 both require the notice in every copy.
 "eden.extensions.retargeting.flashdexretarget" = ["LICENSE"]
+"eden.engine.solvers.nedo.garment" = ["compat.cpp", "grid.cu"]
 
 # Give the build hook an importable name without shipping .github as a package.
 [tool.setuptools.package-dir]
@@ -363,6 +372,7 @@ allowed-unresolved-imports = [
   "av.**",
   "cma.**",
   "cuacd.**",
+  "cuda.bindings.**",
   "cvxpy.**",
   "dynamixel_sdk.**",
   "grasp_gen.**",
@@ -398,6 +408,7 @@ allowed-unresolved-imports = [
   "televuer.**",
   "tensorboard.compat.proto.summary_pb2.Summary",
   "threadpoolctl.**",
+  "triton.**",
   "unitree_sdk2py.**",
   "viser.**",
   "warp.**",
@@ -447,12 +458,23 @@ include = [
   "eden/engine/sensors/contact_audio.py",
   "eden/engine/solvers/aero/_kernels.py",
   "eden/engine/solvers/mochi/**",
+  "eden/engine/solvers/nedo/**",
   "eden/entities/support_mixin.py",
   "eden/extensions/retargeting/flashdexretarget/_sdf_kernel.py"
 ]
 
 [tool.ty.overrides.rules]
 invalid-type-form = "ignore"
+
+[[tool.ty.overrides]]
+# Triton consumes launch options separately from the kernel signature.
+include = [
+  "eden/engine/solvers/nedo/network/garment_triton.py",
+  "eden/engine/solvers/nedo/network/triton.py"
+]
+
+[tool.ty.overrides.rules]
+unknown-argument = "ignore"
 
 [[tool.ty.overrides]]
 # Genesis's @assert_built descriptor (_BuildGuard) looks like a non-method attribute to static overrides.
