@@ -125,5 +125,6 @@ def test_config_round_trips_through_eden_serialization(tmp_path):
 
     assert type(loaded) is LiberoConfig
     assert loaded.env_options.num_envs == 2
+    assert len(loaded.env_options.lights) >= 2
     assert loaded.event_options.libero_fixed_state.init_ids == [3, 9]
     assert loaded.metric_options.goal.task_name == TASK_NAME

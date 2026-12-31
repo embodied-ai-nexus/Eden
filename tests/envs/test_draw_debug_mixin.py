@@ -78,3 +78,30 @@ def test_draw_debug_mixin_creates_and_clears_markers_including_circular_arrows()
         env.clear_debug_objects()
     finally:
         env.destroy()
+
+
+def test_draw_debug_particles_tracks_eden_particle_entity():
+    """``draw_debug_particles`` unwraps Eden's ``ParticleEntity`` wrapper and returns a clearable ``Points`` marker."""
+    from eden.options.materials import PBDParticleMaterialOptions
+
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=2),
+            scene_options=SceneOptions(
+                floor=PlaneOptions(),
+                particles=BoxOptions(
+                    size=(0.05, 0.05, 0.05),
+                    default_root_pos=(0.0, 0.0, 0.2),
+                    material=PBDParticleMaterialOptions(sampler="regular"),
+                ),
+            ),
+        )
+    )
+    try:
+        marker = env.draw_debug_particles(
+            env.entities["particles"], particles_idx_local=[0], color=(0.2, 0.8, 0.1, 1.0)
+        )
+        assert isinstance(marker, Points)
+        env.clear_debug_object(marker)
+    finally:
+        env.destroy()

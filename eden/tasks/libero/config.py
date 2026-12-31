@@ -7,6 +7,7 @@ from typing import Annotated
 
 import numpy as np
 from genesis.options.renderers import Rasterizer
+import genesis as gs
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils.geom import trans_quat_to_T
 from pydantic import Field
@@ -189,29 +190,15 @@ class LiberoTaskMod(TaskMod):
         config.scene_options = make_libero_scene_options(task_spec, **indicators)
         family_spec = _get_libero_family_spec(task_spec.problem_name)
         lights = [
-            {
-                "type": "point",
-                "pos": (1.0, 1.0, 4.0),
-                "color": (0.8, 0.8, 0.8),
-                "intensity": 1.0,
-            },
-            {
-                "type": "point",
-                "pos": (-3.0, -3.0, 4.0),
-                "color": (0.8, 0.8, 0.8),
-                "intensity": 1.0,
-            },
+            gs.lights.PointLight(pos=(1.0, 1.0, 4.0), color=(0.8, 0.8, 0.8), intensity=1.0),
+            gs.lights.PointLight(pos=(-3.0, -3.0, 4.0), color=(0.8, 0.8, 0.8), intensity=1.0),
         ]
         if family_spec.has_directional_light:
             lights.insert(
                 0,
-                {
-                    "type": "directional",
-                    "dir": (0.0, 0.0, -1.0),
-                    "color": (0.8, 0.8, 0.8),
-                    "intensity": 1.0,
-                },
+                gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(0.8, 0.8, 0.8), intensity=1.0),
             )
+        config.env_options.lights = lights
         camera_to_world = trans_quat_to_T(
             np.asarray(family_spec.agentview_pos_w),
             np.asarray(family_spec.agentview_quat_w),
@@ -222,7 +209,7 @@ class LiberoTaskMod(TaskMod):
                 cam_extrinsic=np.linalg.inv(camera_to_world),
                 cam_resolution=image_resolution,
                 cam_fov=45.0,
-                sensor_options=RasterizerCameraOptions(lights=lights),
+                sensor_options=RasterizerCameraOptions(),
             ),
             eye_in_hand=CameraOptions(
                 cam_resolution=image_resolution,

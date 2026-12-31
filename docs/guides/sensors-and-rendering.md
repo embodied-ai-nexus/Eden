@@ -114,12 +114,13 @@ A camera is built one of two ways:
 - **The default backend** (`sensor_options=None`) calls Genesis' `scene.add_camera()`. It renders RGB, depth,
   segmentation, normals and point clouds, through the scene's renderer.
 - **The sensor backend** (`sensor_options=<Genesis camera sensor options>`) calls `scene.add_sensor()`. Use it for
-  Nyx (`NyxCameraOptions`) or for a camera with its own lights (`RasterizerCameraOptions(lights=...)`, as the LIBERO
-  port does). It renders **RGB only**: `render_depth()`, `render_segm()`, `render_normal()`,
-  `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis' `CameraData`, whose
-  `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel. The sensor's `pos`,
-  `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the sensor options.
-  `cam_near` / `cam_far` are passed on too; setting a different plane on both raises rather than letting one win.
+  Nyx (`NyxCameraOptions`) or rasterizer camera sensors (`RasterizerCameraOptions`, which share the scene's
+  `EnvOptions.lights`, as the LIBERO port does). It renders **RGB only**: `render_depth()`, `render_segm()`,
+  `render_normal()`, `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis'
+  `CameraData`, whose `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel.
+  The sensor's `pos`, `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the
+  sensor options. `cam_near` / `cam_far` are passed on too; setting a different plane on both raises rather than
+  letting one win.
 
 An overlay that reads segmentation or a point cloud cannot run on the sensor backend and is refused when the env
 is constructed.
@@ -139,7 +140,36 @@ is constructed.
 
 The rasterizer draws shadows when `EnvOptions.rasterizer_shadows` is on (the default); Eden applies the switch to
 rasterizer camera sensors too. `EnvOptions.background_color` (default `(0.04, 0.08, 0.12)`) is the empty-space
-colour. Shadows need a GPU-backed OpenGL context: a software renderer (llvmpipe) draws none.
+colour, and `EnvOptions.ambient_light` sets the scene's ambient light. Shadows need a GPU-backed OpenGL context: a
+software renderer (llvmpipe) draws none.
+
+Scene lights for the interactive viewer, scene cameras and `RasterizerCameraOptions` sensors use Genesis's
+`gs.lights` types (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) with physical intensity units
+(`Lux`, `Lumen`, `Candela`, `Nit`, `EV100`) and color temperatures (`Kelvin`). Declare them on `EnvOptions.lights`
+(handles are exposed on `env.lights`) or add them before `env.build()` with `env.add_light(...)`, and customize
+color or dimmer per environment before build:
+
+```python
+import genesis as gs
+from eden.envs.base import EnvBase
+from eden.options import EnvOptions
+
+env = EnvBase(
+    env_options=EnvOptions(
+        num_envs=4,
+        lights=[
+            gs.lights.AreaLight(
+                pos=(0.6, -0.8, 1.8),
+                shape=gs.lights.Rectangle(width=0.8, height=0.4),
+                intensity=gs.lights.Lumen(90.0),
+            ),
+        ],
+    ),
+)
+env.lights[0].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+env.lights[0].set_dimmer(0.15, envs_idx=3)
+env.build()
+```
 
 ### Batch renderer
 

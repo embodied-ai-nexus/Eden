@@ -533,7 +533,24 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     (old / "utils").mkdir(parents=True)
     assets_py = old / "utils" / "assets.py"
     assets_py.touch()
+    # A commit with `genesis.utils.assets` but without `genesis.options.lights` (PR #4193) is still rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_lights:
+        en._require_genesis_api()
+    assert "genesis.options.lights" in str(raised_lights.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_lights.value)
+    (old / "options").mkdir(parents=True)
+    lights_py = old / "options" / "lights.py"
+    lights_py.touch()
     en._require_genesis_api()
+    lights_py.unlink()
+    lights_pyc = old / "options" / "lights.pyc"
+    lights_pyc.touch()
+    en._require_genesis_api()
+    lights_pyc.unlink()
+    (old / "options" / "lights").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "options" / "lights").rmdir()
+    lights_py.touch()
     assets_py.unlink()
     assets_pyc = old / "utils" / "assets.pyc"
     assets_pyc.touch()

@@ -343,7 +343,7 @@ def test_a_mark_keeps_the_shadow_the_scene_casts_on_its_surface():
     across the square, the marks darken exactly as the floor does, rather than covering the shadow in flat colour.
     """
     # The rasterizer lights the scene with Genesis' default light (an Eden config does not set it).
-    cube = _shadowing_cube(gs.options.VisOptions().lights[0].dir)
+    cube = _shadowing_cube(gs.options.lights.DEFAULT_LIGHT.dir)
     config = _config(shadows=True, cube_pos=cube, plain=CameraOptions(**LOOK, debug=True), square=_paint_square())
     env = _build_or_skip(config)
     try:

@@ -582,16 +582,17 @@ required-environments = [
   "sys_platform == 'win32' and platform_machine == 'AMD64'"
 ]
 
-# genesis-world at an unreleased commit of its main branch, 41 commits past v1.7.0 (commit 1b0fa634): includes
-# non-convex mesh collision and edge-contact fixes (#4158, #4171, #4181), SPH containment/buoyancy fixes (#4174),
-# trajectory/reset state restoration fixes (#4169, #4204, #4205, #4211), differentiable-sim speedups (#4208-#4210),
-# Quadrants compatibility (#4194), and on-demand Hugging Face asset resolution (`genesis.utils.assets`, #4213). The
-# commit still calls itself 1.7.0, which satisfies the requirement above. GitHub's archive of the commit rather than a
-# `git` source: uv clones a git source with every submodule, recursively, which for genesis-world is LuisaRender and
-# its dependencies, none of which the Python package holds.
+# genesis-world at an unreleased commit of its main branch, 54 commits past v1.7.0 (commit 1b0fa634): includes
+# non-convex mesh collision and edge-contact fixes (#4158, #4171, #4181, #4230), SPH containment/buoyancy (#4174),
+# smooth liquid surface reconstruction and particle debug tracking (#4216, #4219), batched lights in physical units
+# (#4193), ball-joint fixes (#4224), trajectory/reset state restoration (#4169, #4204, #4205, #4211),
+# differentiable-sim speedups (#4208-#4210), Quadrants compatibility (#4194), and on-demand Hugging Face asset
+# resolution (`genesis.utils.assets`, #4213). The commit still calls itself 1.7.0, which satisfies the requirement
+# above. GitHub's archive of the commit rather than a `git` source: uv clones a git source with every submodule,
+# recursively, which for genesis-world is LuisaRender and its dependencies, none of which the Python package holds.
 # uv applies a source wherever it builds Eden from source (`uv sync`, `uv pip install -e .`, a path or git dependency
 # of another project); pip ignores it, and a built wheel's metadata keeps `genesis-world==1.7.0` above, which installs
 # the 1.7.0 release, so .github/workflows/release.yml refuses to publish while this table names genesis-world. Once a
 # genesis-world release holds this commit, pin it above and drop the table.
 [tool.uv.sources]
-genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/4b748cb9e11c58b78cb13c3e822d987aba575b4f.tar.gz"}
+genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/5e9602987537795ec631205d992fd0e41eb3b5e0.tar.gz"}

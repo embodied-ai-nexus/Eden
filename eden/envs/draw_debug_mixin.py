@@ -337,6 +337,37 @@ class DrawDebugMixin:
         )
 
     @assert_built
+    def draw_debug_particles(self, entity, particles_idx_local, radius=None, color=(1.0, 0.0, 0.0, 1.0)):
+        """Follow a group of particles with colored spheres in the interactive viewer and debug cameras.
+
+        Each sphere follows the same particle in every environment and disappears while that particle is inactive.
+        Call once per color to track several groups together.
+
+        Parameters
+        ----------
+        entity : ParticleEntity | gs.engine.entities.ParticleEntity
+            The particle entity (Eden wrapper or raw Genesis entity) whose particles to follow.
+        particles_idx_local : int or array_like
+            Indices of the particles within the entity.
+        radius : float | None, optional
+            Radius of each sphere. Defaults to the solver's particle radius.
+        color : array_like, shape (4,), optional
+            Red, green, blue, and opacity of the group. Defaults to opaque red.
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.Points
+            The marker to pass to ``clear_debug_object`` to stop following the group.
+        """
+        entity = getattr(entity, "_entity", entity)
+        return self.scene.draw_debug_particles(
+            entity=entity,
+            particles_idx_local=particles_idx_local,
+            radius=radius,
+            color=color,
+        )
+
+    @assert_built
     def clear_debug_object(self, node):
         """Remove a single debug marker previously returned by a ``draw_debug_*`` call.
 

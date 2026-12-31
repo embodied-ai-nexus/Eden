@@ -34,6 +34,7 @@ import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
 from genesis.repr_base import RBC
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
+from genesis.engine.light import Light
 from genesis.engine.solvers.base_solver import _or_errno
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE
 from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE
@@ -80,6 +81,7 @@ from eden.options import (
     TerrainOptions,
 )
 from eden.options._metadata import OPTION_METADATA_KEYS
+from eden.options.envs import LightOption
 from eden.types import VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
@@ -487,6 +489,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 show_cameras=self.env_options.show_camera_frustums,
                 segmentation_level=self.env_options.segmentation_level,
                 background_color=self.env_options.background_color,
+                **(
+                    {"ambient_light": self.env_options.ambient_light}
+                    if self.env_options.ambient_light is not None
+                    else {}
+                ),
                 shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
@@ -546,6 +553,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         scene_kwargs.update(kwargs)
 
         self.scene = gs.Scene(**scene_kwargs)
+        # Rasterizer lights declared on EnvOptions.lights or added via env.add_light(...) before build().
+        self.lights: list[Light] = []
+        for light_options in self.env_options.lights:
+            self.add_light(light_options)
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
         # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
@@ -765,6 +776,29 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             sensor_options: SensorOptions = getattr(self.sensors_options, sensor_name)
             sensor = Sensor(env=self, options=sensor_options)
             self.sensors[sensor_name] = sensor
+
+    @assert_unbuilt
+    def add_light(self, options: LightOption) -> Light:
+        """Add a physical-unit light to the scene before :meth:`build` and return its handle.
+
+        The returned :class:`genesis.engine.light.Light` handle supports per-environment
+        ``set_color(color, envs_idx=...)`` and ``set_dimmer(dimmer, envs_idx=...)`` before
+        :meth:`build`, and is also appended to :attr:`lights`.
+
+        Parameters
+        ----------
+        options : gs.lights.DirectionalLight | PointLight | SpotLight | AreaLight
+            Concrete light options from ``gs.lights``.
+
+        Returns
+        -------
+        Light
+            The created Genesis light handle.
+        """
+        light = self.scene.add_light(options)
+        assert light is not None
+        self.lights.append(light)
+        return light
 
     @assert_unbuilt
     def register_pre_build_hook(self, hook: Callable[[], None]) -> None:

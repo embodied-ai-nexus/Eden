@@ -131,6 +131,8 @@ def main():
         },
     ]
 
+    scene.add_light(gs.lights.PointLight(pos=(2.0, 2.0, 5.0), color=(1.0, 1.0, 1.0), intensity=1.0))
+
     backends = [
         ("raster", RasterizerCameraOptions),
         ("nyx", NyxCameraOptions),
@@ -146,7 +148,6 @@ def main():
                 lookat=spec["lookat"],
                 up=CAMERA_COMMON["up"],
                 fov=spec["fov"],
-                lights=spec["lights"],
             )
 
             attachment = spec["attachment"]
@@ -164,10 +165,9 @@ def main():
                 kwargs["render_mode"] = npr.ERenderMode.FastPathTracer
                 # Nyx uses physically-based lighting in lumens — boost
                 # rasterizer-tuned intensities so the scene isn't pitch-black.
-                if spec["lights"]:
-                    kwargs["lights"] = [
-                        {**light, "intensity": light.get("intensity", 1.0) * 50} for light in spec["lights"]
-                    ]
+                kwargs["lights"] = [
+                    {**light, "intensity": light.get("intensity", 1.0) * 50} for light in spec["lights"]
+                ]
 
             name = f"{backend_name}_{spec['name']}"
             # An attached camera is added through the entity it rides (its base link), a static one through the scene

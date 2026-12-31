@@ -1,13 +1,15 @@
 """Top-level environment configuration options (sim, solvers, batching)."""
 
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, TypeAlias
 
 import genesis as gs
-from genesis.typing import Vec2FType, Vec3FType
-from pydantic import NonNegativeInt, PositiveFloat, PositiveInt
+from genesis.typing import UnitIntervalVec3Type, Vec2FType, Vec3FType
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
 
 from eden.engine.solvers.mochi.options import MochiOptions
 from eden.options.options import ConfigurableOptions
+
+LightOption: TypeAlias = gs.lights.DirectionalLight | gs.lights.PointLight | gs.lights.SpotLight | gs.lights.AreaLight
 
 
 class CudaGraphOptions(ConfigurableOptions):
@@ -190,6 +192,15 @@ class EnvOptions(ConfigurableOptions):
         Whether to enable the default viewer keyboard shortcuts. Defaults to True.
     background_color: array-like[float, float, float]
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
+    ambient_light: array-like[float, float, float] | None
+        RGB ambient light color (each component in [0, 1]) for the rasterizer. ``None`` uses Genesis's default
+        ``(0.1, 0.1, 0.1)``.
+    lights: list[DirectionalLight | PointLight | SpotLight | AreaLight]
+        Scene lights registered via ``scene.add_light`` before ``scene.build()`` and stored as handles on
+        ``env.lights`` (supporting per-environment ``set_color`` / ``set_dimmer`` before ``env.build()`` and
+        physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). Used by the interactive
+        viewer, scene cameras, and rasterizer camera sensors. Empty (default) lets Genesis use its default
+        directional light.
     rasterizer_shadows: bool
         Whether Rasterizer viewers and camera sensors render shadows. Defaults to True.
     update_sensors_every_substep: bool
@@ -321,6 +332,8 @@ class EnvOptions(ConfigurableOptions):
     show_FPS: bool = False
     enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
+    ambient_light: UnitIntervalVec3Type | None = None
+    lights: list[LightOption] = Field(default_factory=list)
     rasterizer_shadows: bool = True
 
     record_final_observations: bool = False

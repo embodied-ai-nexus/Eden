@@ -2003,3 +2003,60 @@ def test_env_base_constructs_with_default_none_options():
         assert env.scene is not None
     finally:
         env.destroy()
+
+
+def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
+    """Genesis PR #4193 batched lights: ``EnvOptions.lights``, ``env.add_light``, per-env patches, and JSON round-trip."""
+    from genesis.engine.light import Light
+    import numpy as np
+    from pydantic import ValidationError
+
+    # Base light classes are rejected at config validation time.
+    with pytest.raises(ValidationError):
+        EnvOptions(lights=[gs.lights.LightOptions()])
+
+    cfg = EdenConfig(
+        env_options=EnvOptions(
+            num_envs=3,
+            ambient_light=(0.2, 0.2, 0.25),
+            lights=[
+                gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=gs.lights.Lux(4.0)),
+                gs.lights.AreaLight(
+                    pos=(0.6, -0.8, 1.8),
+                    shape=gs.lights.Rectangle(width=0.8, height=0.4),
+                    intensity=gs.lights.Lumen(90.0),
+                ),
+            ],
+        ),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+    )
+    path = tmp_path / "lights_config.json"
+    cfg.save_as_json(str(path), lock_config=False)
+    loaded = EdenConfig.load_from_file(str(path))
+    assert len(loaded.env_options.lights) == 2
+    assert isinstance(loaded.env_options.lights[0], gs.lights.DirectionalLight)
+    assert isinstance(loaded.env_options.lights[1], gs.lights.AreaLight)
+    assert loaded.env_options.ambient_light == (0.2, 0.2, 0.25)
+
+    env = EnvBase.from_config(loaded)
+    try:
+        assert len(env.lights) == 2
+        assert all(isinstance(light, Light) for light in env.lights)
+        extra = env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0), intensity=gs.lights.Candela(20.0)))
+        assert len(env.lights) == 3 and env.lights[-1] is extra
+
+        env.lights[1].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        env.lights[1].set_dimmer(0.15, envs_idx=2)
+        env.build()
+
+        # Adding a light after build() is refused by @assert_unbuilt.
+        with pytest.raises(Exception):
+            env.add_light(gs.lights.DirectionalLight())
+
+        built_lights = env.scene._lights_data
+        assert built_lights.dimmer.shape == (3, 3)
+        np.testing.assert_allclose(built_lights.dimmer[:, 1], [1.0, 1.0, 0.15])
+        np.testing.assert_allclose(built_lights.color[1, 1], gs.lights.Kelvin(2700.0).rgb, atol=1e-6)
+        assert env.scene.options.vis.ambient_light == (0.2, 0.2, 0.25)
+    finally:
+        env.destroy()

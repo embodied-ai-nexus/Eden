@@ -148,19 +148,22 @@ def main():
         body.default_dofs_pos.update(left_shoulder_roll_joint=0.91, right_shoulder_roll_joint=-0.91)
     rig = OliWuji(robot=body)
     env = EnvBase(
-        env_options=EnvOptions(num_envs=1, sim_dt=1 / HZ, decimation=1, enable_self_collision=False),
-        scene_options=SceneOptions(robot=rig),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(-1.9, -1.45, 1.25), camera_lookat=(0, 0, 0.96), camera_fov=46
-        ),
-        vis_options=gs.options.VisOptions(
+        env_options=EnvOptions(
+            num_envs=1,
+            sim_dt=1 / HZ,
+            decimation=1,
+            enable_self_collision=False,
             show_world_frame=False,
             background_color=(0.09, 0.13, 0.18),
             ambient_light=(0.3, 0.3, 0.34),
             lights=[
-                {"type": "directional", "dir": (1, 0.55, -1), "color": (1.0, 0.94, 0.88), "intensity": 3.5},
-                {"type": "directional", "dir": (-1, -1, -0.6), "color": (0.72, 0.85, 1.0), "intensity": 3.0},
+                gs.lights.DirectionalLight(dir=(1, 0.55, -1), color=(1.0, 0.94, 0.88), intensity=3.5),
+                gs.lights.DirectionalLight(dir=(-1, -1, -0.6), color=(0.72, 0.85, 1.0), intensity=3.0),
             ],
+        ),
+        scene_options=SceneOptions(robot=rig),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-1.9, -1.45, 1.25), camera_lookat=(0, 0, 0.96), camera_fov=46
         ),
         show_viewer=args.vis and not en.is_smoke(),
     )
