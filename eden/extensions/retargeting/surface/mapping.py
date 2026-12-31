@@ -240,12 +240,26 @@ class SurfaceMap:
         self.standing_height = float(np.ptp(height))
         # A T-pose gives an arm-specific, grounded wrist height. Keep the
         # hand length as reserve for wrapping the fingers around the shaft.
+        self.wrist_branches = None
         self.tool_reach = None
         self.arm_span = None
         self.scale_arms = None
         shoulders = ("left_shoulder_pitch_link", "right_shoulder_pitch_link")
         wrists = ("l_wrist", "r_wrist")
         if rig.floating and all(n in names for n in shoulders + wrists):
+            parts = (
+                "shoulder_pitch",
+                "shoulder_roll",
+                "shoulder_yaw",
+                "elbow",
+                "wrist_roll",
+                "wrist_pitch",
+                "wrist_yaw",
+            )
+            arms = [[f"{side}_{part}_joint" for part in parts] for side in ("left", "right")]
+            if all(w in self.link_names for w in wrists) and all(j in rig.joints for arm in arms for j in arm):
+                cols = [[rig.offset + rig.joints.index(j) for j in arm] for arm in arms]
+                self.wrist_branches = rig.index(cols), rig.index([self.link_names.index(w) for w in wrists])
             reach = []
             lengths = []
             for shoulder, wrist in zip(shoulders, wrists, strict=True):
@@ -328,6 +342,7 @@ class SurfaceMap:
         adapt_lift=True,
         fit_tool_height=False,
         scale_object_motion=False,
+        preserve_pickup=False,
         object_motion=None,
         priority=None,
         smooth_grasps=True,
@@ -371,6 +386,8 @@ class SurfaceMap:
         Set scale_object_motion="optimize" to score five clip-wide factors
         with coarse arm IK, grip placement, clearance and motion costs.
         Scaling never enlarges motion or resizes meshes.
+        Use preserve_pickup=True to keep a supported prop at its demonstrated
+        starting location while the robot approaches the grasp.
         Disable all three to allow only support correction in source mode.
         With movable props, floating rigs with two Wuji wrists default to
         v4 and priority="object_hand_body". Explicit adaptive motion selects
@@ -484,6 +501,8 @@ class SurfaceMap:
             raise ValueError(
                 "scale_object_motion requires a floating rig, a finite floor and source or bounded motion."
             )
+        if preserve_pickup and moving_prop and not prescribed:
+            raise ValueError("Use preserve_pickup with source or bounded object motion.")
         if fit_tool_height and (not prescribed or floor is None or repair_passes != 2):
             raise ValueError("Use fit_tool_height with source or bounded motion, a floor and repair_passes=2.")
         if prescribed and objects:
@@ -531,6 +550,7 @@ class SurfaceMap:
                         adapt_lift=adapt_lift,
                         fit_tool_height=fit_tool_height,
                         scale_object_motion=scale_object_motion,
+                        preserve_pickup=preserve_pickup,
                         object_motion=object_motion,
                         priority=priority,
                         smooth_grasps=smooth_grasps,
@@ -775,6 +795,7 @@ class SurfaceMap:
                         obj.poses,
                         scale=motion_scale,
                         adaptive=motion_scale is not None,
+                        preserve_pickup=preserve_pickup,
                     )
                     support_gaps[name] = gap
                     if object_motion == "bounded" and max_object_shift > 0:
@@ -872,7 +893,17 @@ class SurfaceMap:
 
             grid = TrajectoryGrid(self.rig, [h.num_frames for h in clips], keyframe_stride, width=valid.shape[1])
             result = grid.solve(
-                self.solver, goal, q, tracks, graphs, pairs, config, fit, refine, seed_clearance=_seed_clearance
+                self.solver,
+                goal,
+                q,
+                tracks,
+                graphs,
+                pairs,
+                config,
+                fit,
+                refine,
+                seed_clearance=_seed_clearance,
+                wrists=self.wrist_branches if acceleration and moving_prop else None,
             )
         else:
             first = self.solver.retarget_motion(goal, q, **fit, **config)

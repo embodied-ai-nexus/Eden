@@ -951,6 +951,17 @@ This assumes a single support at the lowest pose. It can lift a prop
 early and does not guarantee a stable grasp or keep fingers clear of
 the slab.
 
+Set `preserve_pickup=True` with source or bounded motion to keep a prop
+at its demonstrated starting location on the floor or a fixed `table`.
+The first rotated mesh must be within 15 mm of the support plane and,
+for a table, its origin must project inside the slab. A clip that moves over
+5 mm in its first 0.1 seconds keeps its fitted path. The solver seats
+the mesh vertically, preserves horizontal placement and follows the
+demonstration through the first 5 mm of travel. It blends back to the
+fitted path over the next 60 cm of excursion from the starting point.
+A later return does not reactivate this initial constraint. A short robot
+may need to reach farther during pickup. The option is off by default.
+
 The solver measures contact on the unmodified demonstration, then scales
 the path before face and overhead adaptation. Set `adapt_lift=False`
 and leave `fit_tool_height=False` to isolate scaling and support correction.
@@ -958,6 +969,18 @@ The option requires a floating rig and a finite floor. It selects source
 motion if no policy is specified. It preserves object orientations, timing
 and fixed obstacle poses. In bounded mode the translation budget applies
 after scaling and support correction.
+
+#### Wrist continuity at clip boundaries
+
+With temporal smoothing and a moving prop, the v4 knot solver checks
+both ends of the clip on G1 and Oli with Wuji hands. A nearly aligned
+wrist with large yaw can unwind abruptly even when the demonstrated
+palm barely turns. When that happens in the first or last second, the
+solver retries the contact fit from a nearby, better conditioned arm
+pose. It accepts the entire alternate fit only if peak world wrist turn
+and arm joint motion both improve at the knots for each flagged arm.
+The dense pass still uses the original surface and grasp targets.
+This check does not cover mid-clip flips or full-rate solves.
 
 #### Bounded adjustments during grasp
 

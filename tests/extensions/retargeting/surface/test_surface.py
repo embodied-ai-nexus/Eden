@@ -2805,6 +2805,57 @@ def test_grounded_reach_follows_a_walk_and_stops_at_release():
     torch.testing.assert_close(other[..., :3] - shift, out[..., :3])
 
 
+def test_preserve_pickup_seats_supported_mesh_and_releases_once():
+    import trimesh
+
+    from eden.extensions.retargeting.surface.support import supported_poses
+    from eden.utils.geom import quat_from_axis_angle
+
+    # Tilt the table, offset the prop mesh from its origin, and include a
+    # nearby floor pickup and an airborne start in the same batch.
+    box = trimesh.creation.box([0.10, 0.10, 0.10])
+    box.apply_translation([0.0, 0.0, 0.02])
+    slab = trimesh.creation.box([0.8, 0.7, 0.04])
+    pose = torch.zeros((3, 8, 7), dtype=torch.float64)
+    pose[..., 3] = 1
+    fixed = pose.clone()
+    fixed[..., 2] = 0.7
+    angle = pose.new_tensor([0.0, 0.1, 0.0])
+    fixed[..., 3:] = quat_from_axis_angle(angle)
+    up = pose.new_tensor([np.sin(0.1), 0, np.cos(0.1)])
+    pose[0, :, 3:] = fixed[0, :, 3:]
+    pose[0, :, :3] = fixed[0, :, :3] + 0.052 * up
+    pose[1:, :, 0] = 1
+    pose[1, :, 2] = 0.028
+    pose[2, :, 2] = 0.4
+    pose[:, :, 2] += pose.new_tensor([0, 0, 0, 0.05, 0.10, 0.65, 0.10, 0])
+    fitted = pose.clone()
+    fitted[..., 0] -= 0.15
+    valid = torch.ones_like(pose[..., 0], dtype=torch.bool)
+    valid[1, -1] = False
+    tracks = {"box": (pose, None, False), "table": (fixed, None, True)}
+    meshes = {"box": [box] * 3, "table": [slab] * 3}
+    ordinary, _ = supported_poses("box", tracks, meshes, 0, valid, 30, fitted)
+    out, gap = supported_poses("box", tracks, meshes, 0, valid, 30, fitted, preserve_pickup=True)
+    torch.testing.assert_close(out[:2, :3, :2], pose[:2, :3, :2])
+    torch.testing.assert_close(out[1, :3, 2], pose.new_full((3,), 0.03))
+    torch.testing.assert_close(gap[0, :3], pose.new_zeros(3))
+    # Below the tabletop outside its footprint, the conservative margin
+    # can be negative but must never permit a bounded translation.
+    assert (gap[1, :3] <= 0).all()
+    torch.testing.assert_close(out[0, 0, 2], pose[0, 0, 2] - 0.002 / up[2])
+    assert pose[1, 4, 0] > out[1, 4, 0] > fitted[1, 4, 0]
+    torch.testing.assert_close(out[:, 5:, :2], fitted[:, 5:, :2])
+    torch.testing.assert_close(out[2], ordinary[2])
+    torch.testing.assert_close(out[..., 3:], pose[..., 3:])
+    torch.testing.assert_close(out[1, -1], fitted[1, -1])
+
+    # A cropped motion already departing the floor must remain airborne.
+    pose[1, 1, 2] += 0.01
+    moving, _ = supported_poses("box", tracks, meshes, 0, valid, 30, fitted, preserve_pickup=True)
+    torch.testing.assert_close(moving[1], ordinary[1])
+
+
 def test_scaled_reach_preserves_table_pickup_and_clears_floor():
     import trimesh
 
@@ -3041,3 +3092,33 @@ def test_guide_invariant_to_mixed_row_alignment(device, frames):
 
     actual = fit(6)
     assert torch.equal(actual, actual[:1].expand_as(actual))
+
+
+def test_wrist_branch_seed_respects_motion_padding_and_arm_independence():
+    from eden.extensions.retargeting.surface.trajectory import _branch_seed
+
+    # Leading left singularity, mirrored as a trailing right singularity
+    # for the shorter clip. Both arms move together in the last lane.
+    arm = torch.zeros(4, 18, 2, 7)
+    arm[:, :4, 0, 5] = -1.55
+    arm[:, :4, 0, 6] = 1.50
+    arm[1, :12] = arm[0, :12].flip((0, 1))
+    arm[1, 12:] = 10
+    arm[3, :, 1] = arm[3, :, 0]
+    valid = torch.ones(4, 18, dtype=torch.bool)
+    valid[1, 12:] = False
+    normals = torch.zeros(4, 18, 2, 3, 3)
+    normals[..., 0] = 1
+    # A large demonstrated turn is intentional. On the last lane only
+    # the left arm is near gimbal lock.
+    normals[2, :4] *= -1
+    arm[3, :4, 1, 5] = -0.2
+    arm[3, :4, 1, 0] = 1.6
+    expected = arm.clone()
+    expected[[0, 3], :4, 0] = 0
+    expected[1, 8:12, 1] = 0
+    out = _branch_seed(arm, normals, valid, 7.5, arm)
+    torch.testing.assert_close(out, expected)
+    single = _branch_seed(arm[1:2, :12], normals[1:2, :12], valid[1:2, :12], 7.5, arm[1:2, :12])
+    torch.testing.assert_close(single, out[1:2, :12])
+    assert torch.equal(_branch_seed(arm[:, :2], normals[:, :2], valid[:, :2], 7.5, arm[:, :2]), arm[:, :2])

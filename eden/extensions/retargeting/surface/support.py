@@ -121,31 +121,36 @@ def _vertices(mesh, poses):
     return torch.as_tensor(np.asarray(mesh.vertices), dtype=poses.dtype).to(poses.device, non_blocking=True)
 
 
-def _pickup_height(poses, meshes, table, valid, floor):
-    """Keep the lowest resting surface in place without shrinking the mesh."""
+def _support_gap(poses, meshes, table, floor, t):
+    """Signed mesh clearance and vertical projection at one frame per clip."""
     row = torch.arange(len(poses), device=poses.device)
-    t = poses[..., 2].masked_fill(~valid, torch.inf).argmin(1)
     p = poses[row, t]
     rot = quat_to_R(p[:, 3:])
-    # Probe the full-size prop at its lowest valid origin. A high fly-by
-    # above a table should still scale from the floor.
+    direction = rot[:, 2]
+    height = p[:, 2] - floor if floor is not None else p.new_full((len(p),), torch.inf)
+    vertical = torch.ones_like(height)
+    on_table = torch.zeros_like(height, dtype=torch.bool)
     if table is not None:
         origin, normal, basis, half = table
         offset = p[:, :3] - origin[row, t]
         up = normal[row, t]
         inside = ((offset[:, None] @ basis[row, t]).squeeze(1).abs() <= half).all(-1)
-        direction = (up[:, None] @ rot).squeeze(1)
-        height = (offset * up).sum(-1)
-        on_table = inside & (up[:, 2] > 0.9) & (height >= 0)
-        direction = torch.where(on_table[:, None], direction, rot[:, 2])
-        height = torch.where(on_table, height, p[:, 2] - floor)
-    else:
-        direction = rot[:, 2]
-        height = p[:, 2] - floor
-        on_table = torch.zeros_like(height, dtype=torch.bool)
+        above = (offset * up).sum(-1)
+        on_table = inside & (above >= 0) & (up[:, 2] > 0.9)
+        direction = torch.where(on_table[:, None], (up[:, None] @ rot).squeeze(1), direction)
+        height = torch.where(on_table, above, height)
+        vertical = torch.where(on_table, up[:, 2], vertical)
     low = torch.stack([(_vertices(m, poses) @ n).amin() for m, n in zip(meshes, direction, strict=True)])
-    resting = (height + low).abs() <= 0.015
-    return torch.where(resting, p[:, 2], floor)[:, None, None], resting & on_table
+    return height + low, vertical, on_table
+
+
+def _pickup_height(poses, meshes, table, valid, floor):
+    """Keep the lowest resting surface in place without shrinking the mesh."""
+    t = poses[..., 2].masked_fill(~valid, torch.inf).argmin(1)
+    gap, _, on_table = _support_gap(poses, meshes, table, floor, t)
+    resting = gap.abs() <= 0.015
+    z = poses[..., 2].gather(1, t[:, None])
+    return torch.where(resting[:, None], z, floor)[..., None], resting & on_table
 
 
 def _table_shift(pos, delta, table, resting, start):
@@ -230,8 +235,30 @@ def _anticipate(lift, valid, fps):
     return torch.maximum(x, value).masked_fill(~valid, 0)
 
 
-def supported_poses(name, objects, meshes, floor, valid, fps, poses=None, *, scale=None, adaptive=False):
-    """Only change height, by the clearance needed under the rotated mesh.
+def _pickup_path(source, fitted, meshes, floor, table, valid, fps):
+    """Follow a supported start, then release the anchor once as the source departs."""
+    first = torch.zeros(len(source), dtype=torch.long, device=source.device)
+    gap, vertical, _ = _support_gap(source, meshes, table, floor, first)
+    resting = (gap.abs() <= 0.015) & valid[:, 0]
+    # Ignore tracking noise at pickup. Use maximum excursion, not elapsed
+    # time or accumulated jitter, so a later return cannot snap back.
+    travel = (source[..., :3] - source[:, :1, :3]).norm(dim=-1).masked_fill(~valid, 0).cummax(1).values
+    # A cropped lift can begin just above the table, already moving.
+    # Require a quiet start before treating it as a pickup.
+    quiet = travel[:, : max(2, round(0.10 * fps))].amax(1) <= 0.005
+    resting &= quiet
+    weight = (1 - _smooth((travel - 0.005) / 0.60)) * (resting[:, None] & valid)
+    target = source[..., :3].clone()
+    target[..., 2] -= torch.where(resting, gap / vertical, 0)[:, None]
+    out = fitted.clone()
+    out[..., :3] = torch.lerp(fitted[..., :3], target, weight[..., None])
+    return out, weight
+
+
+def supported_poses(
+    name, objects, meshes, floor, valid, fps, poses=None, *, scale=None, adaptive=False, preserve_pickup=False
+):
+    """Optionally anchor the pickup, then lift the rotated mesh to clear its support.
 
     GRAB's fixed table is a finite, possibly tilted rectangular slab. Its thin
     local axis need not be z. Work in its coordinates to find the top plane.
@@ -242,9 +269,12 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None, *, sca
     on_table = table is not None and table[2]
     if floor is None and not on_table:
         return poses, torch.full_like(poses[..., 0], torch.inf)
+    slab = tabletop(table[0], meshes["table"]) if on_table else None
+    if preserve_pickup:
+        poses, anchor = _pickup_path(objects[name][0], poses, meshes[name], floor, slab, valid, fps)
     pos, rot = poses[..., :3], quat_to_R(poses[..., 3:])
     if on_table:
-        origin, normal, basis, half = tabletop(table[0], meshes["table"])
+        origin, normal, basis, half = slab
         offset = pos - origin
         local = (offset.unsqueeze(-2) @ basis).squeeze(-2)
         inside = (local.abs() <= half[:, None]).all(-1)
@@ -297,11 +327,16 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None, *, sca
     def average(x):
         return torch.nn.functional.avg_pool1d(x[:, None], 2 * radius + 1, 1, radius)[:, 0]
 
+    required = lift
     if scale is not None and on_table:
         lift = torch.where(protect[:, None], _anticipate(lift, valid, fps), lift)
     mean = average(lift) / average(valid.to(lift)).clamp_min(1e-6)
     result = poses.clone()
-    result[..., 2] += torch.maximum(lift, mean).masked_fill(~valid, 0)
+    lift = torch.maximum(lift, mean)
+    if preserve_pickup:
+        # Keep clearance mandatory, but do not pre-lift a resting object.
+        lift = torch.lerp(lift, required, anchor)
+    result[..., 2] += lift.masked_fill(~valid, 0)
     return result, torch.stack(gaps)
 
 

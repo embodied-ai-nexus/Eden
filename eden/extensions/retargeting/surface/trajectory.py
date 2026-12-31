@@ -24,6 +24,43 @@ def _interpolation(frames, stride):
     return knots, spline(np.arange(frames))
 
 
+def _branch_seed(arm, normals, valid, fps, initial):
+    """Select a continuous arm seed at a cropped boundary, independently for each wrist.
+
+    arm is [batch, time, hand, 7] with pitch between the two outer wrist axes.
+    For orthogonal wrists |sin(pitch)| is the absolute dot of those axes.
+    """
+    width = min(arm.shape[1], max(3, round(fps) + 1))
+    if width < 3:
+        return initial
+    # Look inwards from either end. Exclude padding and never cross the midpoint.
+    t = torch.arange(width, device=arm.device)
+    last = valid.sum(1)[:, None] - 1
+    idx = torch.stack((t.expand(len(arm), -1), (last - t).clamp_min(0)), 1)
+    rows = torch.arange(len(arm), device=arm.device)[:, None, None]
+    x = arm[rows, idx]
+    n = normals[rows, idx]
+    alignment = x[..., 5].sin().abs()
+    # A singular configuration alone is harmless. Require a coordinated
+    # branch change without a comparable turn of the demonstrated palm.
+    travel = (x - x[:, :, :1]).square().sum(-1)
+    turn = (n - n[:, :, :1]).square().sum(-1).mean(-1).cummax(2).values
+    candidate = (alignment[:, :, :1] > 0.95) & (alignment < 0.75) & (travel > 4.0) & (turn < 0.4)
+    candidate &= x[:, :, :1, :, 6].abs() > 1.4
+    candidate &= (2 * t <= last)[:, None, :, None]
+    # The first regular knot is the closest seed. Keep all original surface
+    # and contact targets for the subsequent constrained solve.
+    anchor = torch.where(candidate, t[:, None], width).amin(2)
+    anchor = torch.where(anchor < width, anchor, 0)
+    seed = initial[rows, idx].gather(2, anchor[:, :, None, :, None].expand(-1, -1, 1, -1, 7))
+    time = torch.arange(arm.shape[1], device=arm.device)
+    left = time[:, None] < anchor[:, 0, None]
+    right = (last - time)[..., None] < anchor[:, 1, None]
+    return torch.where(
+        (valid[..., None] & (left | right))[..., None], torch.where(left[..., None], seed[:, 0], seed[:, 1]), initial
+    )
+
+
 class TrajectoryGrid:
     """Select nearly uniform knots with both endpoints of each clip, including short prefixes."""
 
@@ -88,7 +125,9 @@ class TrajectoryGrid:
             return y.flatten(0, 1)
         return temporal.pose(y) if floating else temporal.apply(y).flatten(0, 1)
 
-    def solve(self, solver, target, seed, tracks, graphs, pairs, config, fit, refine, *, seed_clearance=None):
+    def solve(
+        self, solver, target, seed, tracks, graphs, pairs, config, fit, refine, *, seed_clearance=None, wrists=None
+    ):
         """Keep contact detection at native rate. Only the expensive nonlinear fit uses knots."""
         rig = solver.rig
         finger = config["finger_pose"]
@@ -104,9 +143,7 @@ class TrajectoryGrid:
         samples = Targets(self.take(target.points), self.take(target.normals))
         initial, _, failed, _ = solver.retarget_motion(samples, self.take(seed), _defer_repair=True, **fit, **opts)
         refine = dict(refine, polish=0)
-        coarse, props, error, overflow = solver.retarget_motion(
-            samples,
-            initial,
+        contact = dict(
             objects={k: self.track(o) for k, o in tracks.items()},
             graphs={k: self.graph(g) for k, g in graphs.items()},
             pairs=self.anchors(pairs),
@@ -114,6 +151,37 @@ class TrajectoryGrid:
             **(refine if seed_clearance is None else dict(refine, clearance=seed_clearance)),
             **opts,
         )
+        coarse, props, error, overflow = solver.retarget_motion(samples, initial, **contact)
+        if wrists is not None:
+            cols, patches = wrists
+            arm = coarse[..., cols]
+            start = initial[..., cols]
+            selected = _branch_seed(arm, samples.normals.index_select(2, patches), self.valid, opts["fps"], start)
+            retry = (selected != start).any(-1).any(1)
+            if retry.any():
+                alternate = initial.clone()
+                alternate[..., cols] = selected
+                trial, moved, bad, full = solver.retarget_motion(samples, alternate, **contact)
+
+                def peak(q):
+                    # Squared chord distance is monotone in wrist angle on
+                    # [0, pi]. Include the root and all upstream joints.
+                    _, rotation = rig.fk(q.flatten(0, 1), fused=True)
+                    wrist = rotation.index_select(1, solver.links[patches]).view(*self.valid.shape, 2, 3, 3)
+                    turn = wrist.diff(dim=1).square().sum((-1, -2))
+                    step = q[..., cols].diff(dim=1).square().sum(-1)
+                    mask = ~self.valid[:, 1:, None]
+                    return turn.masked_fill(mask, 0).amax(1), step.masked_fill(mask, 0).amax(1)
+
+                # Choose one complete solution per clip. Splicing arm joints
+                # alone would invalidate the base, other hand and prop fit.
+                old, step = peak(coarse)
+                new, change = peak(trial)
+                improved = (new < old * 0.8) & (change < step)
+                accept = retry.any(1) & (improved | ~retry).all(1)
+                accept &= ~(error | overflow | bad | full).any(1)
+                coarse = torch.where(accept[:, None, None], trial, coarse)
+                props = {k: torch.where(accept[:, None, None], moved[k], v) for k, v in props.items()}
         valid = config["valid"]
         temporal = (
             TemporalFilter(valid, rig.dtype, config["fps"], config["acceleration"] * 0.20, boost=config["boost"])
