@@ -2594,6 +2594,36 @@ def test_whole_body_refinement_holds_stance_and_skips_failed_lane(kin):
     assert torch.equal(projected.qpos[1], original[1])
 
 
+def test_grip_median_rank_matches_masked_lower_median():
+    from eden.extensions.retargeting.surface.whole_body import _median_improved
+
+    # Even counts, odd counts, ties, missing samples and empty lanes.
+    worst = torch.tensor([[1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 2.0, torch.nan], [1.0, 3.0, 2.0, 0.0], [1.0] * 4])
+    worst = worst.reshape(4, 2, 2)
+    mask = torch.ones_like(worst, dtype=torch.bool)
+    mask[2, 1, 1] = False
+    mask[3] = False
+    for threshold in (1.0, 2.0, 2.5, torch.nan):
+        typical = torch.full((4,), threshold)
+        reference = worst.masked_fill(~mask, torch.nan).flatten(1).nanmedian(1).values
+        torch.testing.assert_close(_median_improved(worst, mask, typical), reference < typical)
+
+
+def test_motion_guard_can_retry_smaller_steps_without_changing_the_reference():
+    from eden.extensions.retargeting.surface.constraints import _motion_guard
+
+    valid = torch.ones((2, 6), dtype=torch.bool)
+    valid[1, 4:] = False
+    old = torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 1.0]).expand(2, -1).unsqueeze(-1)
+    guard = _motion_guard(old, valid, check_peak=True)
+    trial = old.clone()
+    trial[:, -1] = 3
+    assert guard(trial).tolist() == [False, True]
+    assert guard(old * 0.5).all()
+    assert guard(old).all()
+    assert guard(trial).tolist() == [False, True]
+
+
 def test_sliding_contacts_require_motion_across_a_continuous_hold():
     from eden.extensions.retargeting.surface.whole_body import _sliding_contacts
 

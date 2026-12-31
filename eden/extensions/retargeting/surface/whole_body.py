@@ -7,7 +7,7 @@ from dataclasses import replace
 import torch
 
 from eden.extensions.retargeting.surface.adjust import _safe, project
-from eden.extensions.retargeting.surface.constraints import _motion_safe, link_confidence
+from eden.extensions.retargeting.surface.constraints import _motion_guard, _motion_safe, link_confidence
 from eden.extensions.retargeting.surface.priority import _clearance, _travel, _witnesses
 from eden.extensions.retargeting.surface.rig import mv
 from eden.extensions.retargeting.surface.solver import _solve
@@ -558,6 +558,15 @@ def _sliding_contacts(pairs, travel, fps):
     return sustained.any(-1).sum(1) >= max(2, round(0.15 * fps))
 
 
+def _median_improved(worst, contacts, typical):
+    """Compare the lower median with a known threshold without selecting it again."""
+    # For even counts, exactly half below the threshold is sufficient.
+    # Exclude NaNs just as nanmedian does, and reject empty samples.
+    samples = contacts & ~worst.isnan()
+    below = (samples & (worst < typical[:, None, None])).sum((1, 2))
+    return (below > 0) & (2 * below >= samples.sum((1, 2)))
+
+
 def _project_contacts(
     *,
     solver,
@@ -583,11 +592,8 @@ def _project_contacts(
     pose, field = transforms[key], tracks[key].field
     B, T = valid.shape
 
-    def project_step(repair):
+    def project_step(repair, Q, rows, free):
         smooth, polish, taper = (f.mT for f in filters)
-        Q = quat_to_R(pose[:, 3:])
-        rows = torch.arange(len(links), device=q.device)
-        free = 1 - rig.moves[links[feet]].amax(0)
         joints = q[..., 7:]
 
         def measure(x, lanes=None, depth_only=False):
@@ -619,9 +625,9 @@ def _project_contacts(
 
         original = travel(offset, rotation, witness)
         prior = original.sum((1, 2))
-        severe = before.amax(1) > 0.010
+        max_depth = before.amax(1)
         if repair:
-            pending = eligible & severe
+            pending = eligible & (max_depth > 0.010)
             # The nearest guard may switch sides at the medial axis. Estimate
             # a consistent escape direction from nearby link center normals
             # in object space, independent of how the prop rotates in world space.
@@ -702,12 +708,19 @@ def _project_contacts(
             return d.unsqueeze(-2).masked_fill(~digits, -torch.inf).amax(-1)
 
         near = nearest(depth)
+        motion_ok = _motion_guard(joints, valid, step_slack=0.0008, check_peak=True)
+        deep_before = (before > 0.010).sum(1)
+        extreme_before = (before > 0.020).sum(1)
+        energy = before.square().sum(1)
+        gap_limit = gap.clamp_max(0) - (0.0006 if repair else 0.00042)
         for scale in (1.0, 0.6, 0.3) if repair else (1.0, 0.5, 0.3, 0.2, 0.08):
             trial = candidate(step * scale)
-            _, _, _, _, x, r, d, i, _, g = measure(trial, pending)
+            # An inadmissible step cannot win this trial. Keep the lane
+            # pending for smaller scales, but skip its CUDA field queries.
+            viable = pending & motion_ok(trial[..., 7:])
+            _, _, _, _, x, r, d, i, _, g = measure(trial, viable)
             after = peak(d)
-            motion = _motion_safe(joints, trial[..., 7:], valid, step_slack=0.0008, check_peak=True)
-            unsafe = (g < gap.clamp_max(0) - (0.0006 if repair else 0.00042)).any(-1).view(B, T)
+            unsafe = (g < gap_limit).any(-1).view(B, T)
             if any(obj.tabletop is not None for obj in tracks.values()):
                 # Leave a margin for differences in surface sampling near
                 # shallow support contacts.
@@ -721,15 +734,15 @@ def _project_contacts(
             fixed = travel(x, r, witness)
             reselected = travel(x, r, guards[rows, i])
             slip = torch.maximum(fixed.sum((1, 2)), reselected.sum((1, 2)))
-            deep = (before > 0.010).sum(1) - (after > 0.010).sum(1)
-            extreme = (before > 0.020).sum(1) - (after > 0.020).sum(1)
-            take = pending & motion & safe & (deep >= 0) & (extreme >= 0)
+            deep = deep_before - (after > 0.010).sum(1)
+            extreme = extreme_before - (after > 0.020).sum(1)
+            take = viable & safe & (deep >= 0) & (extreme >= 0)
             if repair:
                 # Only trade a small amount of travel for a measurable
                 # reduction in deep events, not a marginal threshold crossing.
-                take &= (deep >= 2) | (extreme > 0) | ((deep > 0) & (after.amax(1) < before.amax(1) - 0.0005))
-                take &= after.amax(1) <= before.amax(1) + 0.0005
-                take &= after.square().sum(1) <= before.square().sum(1)
+                take &= (deep >= 2) | (extreme > 0) | ((deep > 0) & (after.amax(1) < max_depth - 0.0005))
+                take &= after.amax(1) <= max_depth + 0.0005
+                take &= after.square().sum(1) <= energy
                 take &= slip <= prior * 1.045 + 0.003
             else:
                 # Grip stabilization may not consume the collision recovery.
@@ -737,17 +750,21 @@ def _project_contacts(
                 if scale in (0.3, 0.08):
                     # The extra partial steps must improve typical finger motion,
                     # even if the nearest contact vertex changes.
-                    worst = torch.maximum(fixed, reselected).masked_fill(~contacts, torch.nan)
-                    take &= worst.flatten(1).nanmedian(1).values < typical
-                take &= after.amax(1) <= before.amax(1) + 0.00035
-                take &= after.square().sum(1) <= before.square().sum(1) * 1.015 + 1e-6
+                    take &= _median_improved(torch.maximum(fixed, reselected), contacts, typical)
+                take &= after.amax(1) <= max_depth + 0.00035
+                take &= after.square().sum(1) <= energy * 1.015 + 1e-6
             best = torch.where(take[:, None, None], trial, best)
             checked.copy_(torch.where(take[:, None], after, checked))
             pending = pending & ~take
         q.copy_(best)
 
     def advance(_):
-        project_step(True)
-        project_step(False)
+        # Compute shared geometry inside capture so replay reads each
+        # batch's prop poses and rig from the current graph inputs.
+        Q = quat_to_R(pose[:, 3:])
+        rows = torch.arange(len(links), device=q.device)
+        free = 1 - rig.moves[links[feet]].amax(0)
+        project_step(True, Q, rows, free)
+        project_step(False, Q, rows, free)
 
     return advance

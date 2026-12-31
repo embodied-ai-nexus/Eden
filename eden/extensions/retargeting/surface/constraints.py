@@ -86,10 +86,10 @@ def accept(old, new, valid, tolerance):
     return safe & (trial.square().sum(-1) < prior.square().sum(-1))
 
 
-def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False, peak_rtol=0.0):
-    """Bound the extra pass's peak step and joint jerk on each valid prefix."""
+def _motion_guard(old, valid, *, step_slack=0.003, check_peak=False, peak_rtol=0.0):
+    """Prepare step and jerk bounds once for all trials against the same motion."""
     if valid.shape[1] < 2:
-        return torch.ones(len(valid), dtype=torch.bool, device=valid.device)
+        return lambda new: torch.ones(len(valid), dtype=torch.bool, device=valid.device)
 
     def metrics(q):
         x = q.reshape(*valid.shape, -1)
@@ -100,13 +100,25 @@ def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False, peak_rt
         return speed.abs().amax((1, 2)), energy.sum((1, 2)), peak
 
     step, jerk, peak = metrics(old)
-    new_step, new_jerk, new_peak = metrics(new)
-    keep = (new_step <= step + step_slack) & (new_jerk <= jerk + 1e-10)
-    if peak is not None:
-        # Squared joint norms can differ by a few ulps when the other
-        # arm receives a filtered correction.
-        keep &= new_peak <= peak * (1 + peak_rtol) + 1e-10
-    return keep
+    step_limit = step + step_slack
+    jerk_limit = jerk + 1e-10
+    # Squared joint norms can differ by a few ulps when the other
+    # arm receives a filtered correction.
+    peak_limit = None if peak is None else peak * (1 + peak_rtol) + 1e-10
+
+    def accept(new):
+        new_step, new_jerk, new_peak = metrics(new)
+        keep = (new_step <= step_limit) & (new_jerk <= jerk_limit)
+        if peak_limit is not None:
+            keep &= new_peak <= peak_limit
+        return keep
+
+    return accept
+
+
+def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False, peak_rtol=0.0):
+    """Bound the extra pass's peak step and joint jerk on each valid prefix."""
+    return _motion_guard(old, valid, step_slack=step_slack, check_peak=check_peak, peak_rtol=peak_rtol)(new)
 
 
 def _correction(J, error, active, damping, limit, *, bounds=None):
