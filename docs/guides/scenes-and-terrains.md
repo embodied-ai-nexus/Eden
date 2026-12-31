@@ -424,7 +424,7 @@ Scene-wide splat rendering knobs live on `LuxRendererOptions`:
 - `splat_cache` (default `True`): cache sorted splat ordering across frames; set `False` for splats whose Gaussian
   buffers update every frame.
 
-Camera overlays and the renderers are covered on [Sensors and rendering](sensors-and-rendering.md).
+Dynamic textures and the Lux renderer are covered on [Sensors and rendering](sensors-and-rendering.md).
 
 To inspect a capture on its own, `eden view path/to/splat.ply` (or `.spz`) opens it in Lux. The PolaRiS tasks are
 described on [PolaRiS](../tasks/polaris.md).

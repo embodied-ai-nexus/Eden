@@ -1,7 +1,7 @@
 # Sensors and rendering
 
 This page covers everything an Eden environment can observe besides its own state: cameras and the renderers behind
-them, Gaussian-splat backgrounds, camera overlays, video recording, and the Genesis sensors (IMU, contact, lidar,
+them, Gaussian-splat backgrounds, dynamic textures, video recording, and the Genesis sensors (IMU, contact, lidar,
 depth, tactile and the rest). Read it when you give a policy pixels, record a rollout, or attach a sensor to a robot.
 
 Cameras are declared in a config's `cameras_options`, sensors in its `sensors_options`, and the renderer in its
@@ -43,7 +43,6 @@ cameras_options = CamerasOptions(
 | `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. `cam_pos` / `cam_lookat` are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves. |
 | `attach_entity_name`, `attach_link_name`, `attach_offset`, `attach_quat` | `""`, `""`, `None`, `None` | Mount the camera on a link. All four go together; the quaternion is wxyz. |
 | `debug` | `False` | Draw scene debug markers (lines, arrows, spheres, frames) in this camera's frames. |
-| `overlays` | `[]` | What is painted onto every RGB frame (see [Camera overlays](#camera-overlays)). |
 | `renderer_options` | `None` | Per-camera `LuxRendererOptions` (look, lights, samples); `None` inherits the scene's `renderer_options`. |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
@@ -55,12 +54,12 @@ On a built env, a camera renders on demand:
 
 | Method | Returns |
 |---|---|
-| `render_rgb()` | The RGB frame, with the camera's overlays painted on. Recorded when the camera is recording. |
+| `render_rgb()` | The RGB frame. Recorded when the camera is recording. |
 | `render_depth()` | Depth. |
 | `render_segm()` | Segmentation ids. |
 | `render_normal()` | Surface normals. |
 | `render_pointcloud(world_frame=True)` | `(points, valid_mask)`, one 3D point per pixel. |
-| `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | The raw multi-output pass, `(rgb, depth, segmentation, normal)`. No overlays. |
+| `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | Multi-output pass, `(rgb, depth, segmentation, normal)`. |
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
 Every Eden camera renders every environment in one batched Lux launch and returns torch tensors on the env's device
@@ -272,9 +271,8 @@ The contract:
 
 `eden inference --rec` records a run without any code: it calls `config.add_recording_camera()`, which adds
 `config.recording_camera()` as a camera named `rec`, and records it every step to the run's log directory. The default
-recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere, or that paints state
-through an overlay, overrides `recording_camera()`. A `rec` camera the config already declares is kept; if it lacks
-the overlays of the task's own recording camera, Eden warns and names them. The recording camera is a method rather
+recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere overrides
+`recording_camera()`. A `rec` camera the config already declares is kept. The recording camera is a method rather
 than a `cameras_options` entry so that training runs never pay for it.
 
 ## Sensors
@@ -442,5 +440,5 @@ finally:
 - [Scenes and terrains](scenes-and-terrains.md): splat scenes and real-to-sim assets.
 - [Engine add-ons](engine-addons.md): Eden's audio sensors and how out-of-tree sensors are hosted.
 - API: [camera and sensor options](../api/options/sensors.md), [splat options](../api/options/splat.md),
-  [`Camera` and overlays](../api/entities.md), [engine sensors](../api/engine.md),
+  [`Camera` and `Sensor`](../api/entities.md), [engine sensors](../api/engine.md),
   [visualization](../api/extensions/visualization.md).

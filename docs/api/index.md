@@ -21,7 +21,7 @@ en.init(backend=gs.gpu)  # once per process, before building a scene; the defaul
 |---|---|---|
 | [Configs and task registry](configs.md) | `eden.utils.configs`, `eden.tasks` | `EdenConfig` / `EdenRLConfig` / `EdenMimicConfig`, serialization, `TASK_REGISTRY`, `TaskMod` |
 | [Environments](envs.md) | `eden.envs` | `EnvBase`, `RLEnvBase`, `MimicRLEnvBase`, RL-library wrappers |
-| [Entities](entities.md) | `eden.entities` | rigid, terrain, deformable and Mochi entities; cameras, overlays, sensors |
+| [Entities](entities.md) | `eden.entities` | rigid, terrain, deformable and Mochi entities; cameras, sensors |
 | [Managers](managers.md) | `eden.managers` | every manager, its term base classes, the term registries |
 | [Constants and types](constants.md) | `eden.constants`, `eden.types` | `EventMode`, `MetricDirection`, `MetricMode`, `ReferenceSource`, ... |
 
