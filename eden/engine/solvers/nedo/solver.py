@@ -39,7 +39,7 @@ build, in every environment.
 """
 
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from enum import auto
 from typing import TYPE_CHECKING, ClassVar
 
@@ -177,6 +177,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         self._stepper: NedoStepper | None = None
         # The NeDO steps left in the current scene step, the running one included (see `pin_steps_left`)
         self._pin_steps_left = 1
+        self._pin_target_callbacks: list[Callable[[], None]] = []
         # Set at build
         self.nedo_state: NedoState | None = None
         self.nedo_info: NedoInfo | None = None
@@ -213,6 +214,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         if self._destroyed:
             return
         self._destroyed = True
+        self._pin_target_callbacks.clear()
         super().destroy()
         garment_graph = getattr(self._stepper, "garment_graph", None)
         if garment_graph is not None:
@@ -774,6 +776,11 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                 meshes = self.nedo_info.collider_meshes
                 put(meshes.verts, np.concatenate(verts), np.float32)
                 put(meshes.faces, np.concatenate(faces), np.int32)
+                if model is not None:
+                    # Adjacent threads visit similar meshes. Only reorder queries, keeping particle IDs and sums intact.
+                    from scipy.spatial import cKDTree
+
+                    put(meshes.query_order, cKDTree(model.particle_q).indices, np.int32)
 
         subcycles = self._options.subcycles
         bounds = np.arange(subcycles + 1, dtype=np.float64) / subcycles
@@ -822,9 +829,19 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
                 self._sim.rigid_solver.dyn_state.geoms,
             )
 
+    def register_pin_target_callback(self, callback: Callable[[], None]) -> None:
+        """Update pin targets after the rigid solver moves and before NeDO advances each Genesis substep.
+
+        Callbacks can read the new link poses and call `set_pin_targets`. Targets are still reached at
+        the end of the scene step, as for targets set before stepping.
+        """
+        self._pin_target_callbacks.append(callback)
+
     def substep_post_coupling(self) -> None:
         if not self.is_active:
             return
+        for callback in self._pin_target_callbacks:
+            callback()
         subcycles, substeps = self._options.subcycles, self._sim.substeps
         i_substep = self._sim.cur_substep_global % substeps
         for i_subcycle in range(subcycles):

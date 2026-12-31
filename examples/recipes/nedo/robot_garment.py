@@ -7,12 +7,11 @@ hardware: gpu
 run: uv run python examples/recipes/nedo/robot_garment.py
 ---
 
-The shirt rests on the shoulders through contact alone. Use --garment cape
+The Mochi T-shirt rests on the shoulders through contact alone. Use --garment cape
 for a pinned collar. Neither garment pushes back on the robot.
 """
 
 import argparse
-import itertools
 import math
 from pathlib import Path
 
@@ -20,6 +19,7 @@ import eden as en  # isort: skip
 import genesis as gs  # isort: skip
 import numpy as np
 import torch
+import trimesh
 
 from eden.engine.solvers.nedo import (
     ClothMesh,
@@ -33,50 +33,24 @@ from eden.engine.solvers.nedo import (
 from eden.envs.base import EnvBase
 from eden.options import EnvOptions, SceneOptions
 from eden.options.robots import OliNoHands, OliWuji
+from eden.utils.assets import get_asset_path
 from eden.utils.geom import transform_points
 
 HZ = 300
+SHIRT_ASSET = "objects/mochi/tshirt_3593.obj"
 
 
 def shirt_mesh() -> ClothMesh:
-    """Sleeveless shirt in the torso frame. Dimensions are in meters."""
-    # Elliptical cross sections (height, depth radius, half width) from hem to neck.
-    profile = np.array(
-        [
-            (-0.145, 0.167, 0.188),
-            (0.03, 0.14, 0.162),
-            (0.22, 0.16, 0.19),
-            (0.32, 0.16, 0.196),
-            (0.36, 0.151, 0.195),
-            (0.375, 0.137, 0.19),
-            (0.385, 0.121, 0.176),
-            (0.39, 0.105, 0.154),
-            (0.39, 0.09, 0.13),
-            (0.39, 0.075, 0.105),
-        ]
-    )
-    rings = []
-    for start, end in itertools.pairwise(profile):
-        count = math.ceil(np.linalg.norm(end - start) / 0.02)
-        rings.extend(np.linspace(start, end, count, endpoint=False))
-    rings.append(profile[-1])
-    n = 56
-    angles = np.arange(n) * (2 * math.pi / n)
-    vertices, faces = [], []
-    for row, (z, rx, ry) in enumerate(rings):
-        for j, angle in enumerate(angles):
-            vertices.append((rx * math.cos(angle) - 0.017, ry * math.sin(angle), z))
-            # Omit side panels at shoulder height to leave an opening for each arm.
-            if row == len(rings) - 1 or (((z - 0.255) / 0.115) ** 2 + (math.cos(angle + math.pi / n) / 0.52) ** 2 < 1):
-                continue
-            p = row * n + j
-            q = row * n + (j + 1) % n
-            faces.extend(((p, q, q + n), (p, q + n, p + n)))
-    # Drop unused vertices inside the armholes.
-    used, indices = np.unique(faces, return_inverse=True)
+    """Fit the shared Mochi T-shirt in Oli's waist_pitch_link frame."""
+    mesh = trimesh.load(get_asset_path(SHIRT_ASSET), process=False)
+    # The asset is Z-up with sleeves along X. Align the collar with Oli's neck.
+    mesh.apply_translation((-0.5, 0.17, -mesh.bounds[1, 2]))
+    mesh.apply_scale(0.9)
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, (0, 0, 1)))
+    mesh.apply_translation((-0.013, 0, 0.44))
     return ClothMesh(
-        positions=np.asarray(vertices, dtype=np.float32)[used],
-        faces=indices.reshape(-1, 3).astype(np.int32),
+        positions=np.asarray(mesh.vertices, dtype=np.float32),
+        faces=np.asarray(mesh.faces, dtype=np.int32),
         density=0.2,
         tri_ke=280,
         tri_ka=280,
@@ -86,9 +60,8 @@ def shirt_mesh() -> ClothMesh:
     )
 
 
-def add_shirt(env: EnvBase, mesh: ClothMesh, *, robot_name: str, link_name: str) -> NedoEntity:
+def add_shirt(env: EnvBase, mesh: ClothMesh, *, robot_name: str, link_name: str | None = None) -> NedoEntity:
     """Place the shirt once at build time. All particles remain free."""
-    install_nedo_solver(env.scene, NedoOptions(colliders=(robot_name,), iterations=5))
     cloth = env.scene.add_entity(
         NedoMesh(mesh=mesh),
         material=NedoCloth(),
@@ -97,7 +70,8 @@ def add_shirt(env: EnvBase, mesh: ClothMesh, *, robot_name: str, link_name: str)
     )
 
     def bind():
-        link = env.entities[robot_name].get_link(link_name)
+        robot = env.entities[robot_name]
+        link = robot.get_link(link_name or robot.base_link_name)
         cloth.set_particles_pos(transform_points(cloth.get_particles_pos(), link.get_pos(), link.get_quat()))
 
     env.register_post_build_hook(bind)
@@ -114,7 +88,6 @@ def add_cape(
     length: float,
 ) -> NedoEntity:
     """Add before env.build(). The collar center is in the link frame (+X forward, +Z up)."""
-    install_nedo_solver(env.scene, NedoOptions(colliders=(robot_name,), iterations=5))
     x, y, z = collar
     rows, cols = 36, 20
     fabric_width = 1.25 * width
@@ -150,7 +123,7 @@ def add_cape(
         def follow():
             cloth.set_pin_targets(transform_points(anchors, link.get_pos(), link.get_quat()), particle_idx=pins)
 
-        env.register_substep_callback(follow, before=True)
+        env.scene.nedo_solver.register_pin_target_callback(follow)
 
     env.register_post_build_hook(bind)
     return cloth
@@ -169,7 +142,11 @@ def main():
         parser.error("--steps must be positive")
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu)
-    rig = OliWuji(robot=OliNoHands(is_fixed_base=True))
+    # Start each arm inside its sleeve, then let the position controller lower it.
+    body = OliNoHands(is_fixed_base=True)
+    if args.garment == "shirt":
+        body.default_dofs_pos.update(left_shoulder_roll_joint=0.91, right_shoulder_roll_joint=-0.91)
+    rig = OliWuji(robot=body)
     env = EnvBase(
         env_options=EnvOptions(num_envs=1, sim_dt=1 / HZ, decimation=1, enable_self_collision=False),
         scene_options=SceneOptions(robot=rig),
@@ -188,6 +165,7 @@ def main():
         show_viewer=args.vis and not en.is_smoke(),
     )
     try:
+        install_nedo_solver(env.scene, NedoOptions(colliders=(rig.robot_name,), iterations=5))
         if args.garment == "shirt":
             cloth = add_shirt(env, shirt_mesh(), robot_name=rig.robot_name, link_name="waist_pitch_link")
         else:
@@ -215,19 +193,26 @@ def main():
             )
         ]
         steps = min(args.steps, 3) if en.is_smoke() else args.steps
+        # Batch the position commands to avoid small GPU writes in every simulation step.
+        phases = math.pi * torch.arange(steps, dtype=torch.float64, device="cpu") / HZ
+        targets = home.cpu().expand(steps, -1, -1).clone()
+        swing = 1 - phases.cos()
+        targets[:, :, yaw] += (0.62 * phases.sin()).float()[:, None]
+        targets[:, :, pitch] += (0.12 * swing).float()[:, None]
+        targets[:, :, left] -= (0.55 * swing).float()[:, None]
+        targets[:, :, right] -= (0.38 * (1 - (2 * phases).cos())).float()[:, None]
+        if args.garment == "shirt":
+            rolls = [robot.dofs_name.index(f"{side}_shoulder_roll_joint") for side in ("left", "right")]
+            targets[:, :, rolls] *= (0.65 + 0.35 * phases.cos()).float()[:, None, None]
+        targets = targets.to(home.device)
         if args.record:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             camera.start_recording(save_to_filename=str(args.output), fps=30)
         for i in range(steps):
-            phase = math.pi * i / HZ
-            target = home.clone()
-            target[:, yaw] += 0.62 * math.sin(phase)
-            target[:, pitch] += 0.12 * (1 - math.cos(phase))
-            target[:, left] -= 0.55 * (1 - math.cos(phase))
-            target[:, right] -= 0.38 * (1 - math.cos(2 * phase))
-            robot.control_dofs_pos(target)
+            robot.control_dofs_pos(targets[i])
             env.step()
             if args.record and i % (HZ // 30) == 0:
+                phase = math.pi * i / HZ
                 angle = 0.45 + phase / 3 if args.garment == "shirt" else math.pi + 0.95 * math.cos(phase / 3)
                 camera.set_pose(
                     pos=(radius * math.cos(angle), radius * math.sin(angle), 1.2), lookat=(0, 0, focus), up=(0, 0, 1)

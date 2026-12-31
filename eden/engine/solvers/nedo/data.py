@@ -136,11 +136,12 @@ class NedoCollidersInfo(Data, kind=DataKind.CONSTANT, shape=(COLLIDERS,)):
 class NedoColliderMeshes(Data, kind=DataKind.CONSTANT):
     """
     The collision meshes of the MESH colliders (Genesis' ``RigidGeom.init_verts`` / ``init_faces``), in float32 and in
-    the frame of their geom. `faces` index `verts` directly.
+    the frame of their geom. `faces` index `verts` directly. `query_order` maps a detection thread to a particle.
     """
 
     verts: qd.Tensor = field((qd.f32, 3), shape=(COLLIDER_VERTS,))
     faces: qd.Tensor = field((qd.i32, 3), shape=(COLLIDER_FACES,))
+    query_order: qd.Tensor = field(qd.i32, shape=(PARTICLES,))
 
 
 class NedoColliders(Data, kind=DataKind.SCRATCH, shape=(COLLIDERS, ENVS)):
