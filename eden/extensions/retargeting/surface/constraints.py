@@ -86,7 +86,7 @@ def accept(old, new, valid, tolerance):
     return safe & (trial.square().sum(-1) < prior.square().sum(-1))
 
 
-def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False):
+def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False, peak_rtol=0.0):
     """Bound the extra pass's peak step and joint jerk on each valid prefix."""
     if valid.shape[1] < 2:
         return torch.ones(len(valid), dtype=torch.bool, device=valid.device)
@@ -103,7 +103,9 @@ def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False):
     new_step, new_jerk, new_peak = metrics(new)
     keep = (new_step <= step + step_slack) & (new_jerk <= jerk + 1e-10)
     if peak is not None:
-        keep &= new_peak <= peak + 1e-10
+        # Squared joint norms can differ by a few ulps when the other
+        # arm receives a filtered correction.
+        keep &= new_peak <= peak * (1 + peak_rtol) + 1e-10
     return keep
 
 

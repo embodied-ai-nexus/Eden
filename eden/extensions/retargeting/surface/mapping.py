@@ -934,6 +934,7 @@ class SurfaceMap:
                     persistent=persistent_grasps,
                     approach=grasp_approach,
                     cuda_graphs=cuda_graphs and persistent_grasps,
+                    support=next(iter(support_gaps.values())) if len(support_gaps) == 1 else None,
                     tool=(stroke, support_gaps[moving[0]]) if persistent_grasps and stroke is not None else None,
                 )
         return result

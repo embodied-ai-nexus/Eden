@@ -139,8 +139,6 @@ class SurfacePipeline:
 
     @staticmethod
     def _schedule(items, mode, batch_size):
-        groups = {}
-
         def describe(item):
             i, (h, objects) = item
             objects = tuple(objects)
@@ -163,6 +161,12 @@ class SurfacePipeline:
                 records = list(pool.map(describe, enumerate(items)))
         else:
             records = map(describe, enumerate(items))
+        yield from SurfacePipeline._tiles(records, mode, batch_size)
+
+    @staticmethod
+    def _tiles(records, mode, batch_size):
+        """Tile validated inputs, including collision retries from this same call."""
+        groups = {}
         for i, h, objects, template, signature in records:
             if mode == "mixed":
                 # Same kinematic layout and grid dimensions, different material
@@ -254,7 +258,8 @@ class SurfacePipeline:
         # lane's collision trigger a change to a successful clip.
         flags = torch.stack([f for _, f in risks]).tolist()
         groups = {}
-        for ((i, h, objects, *_), _), (peak, broad, thin) in zip(risks, flags, strict=True):
+        for (record, _), (peak, broad, thin) in zip(risks, flags, strict=True):
+            _, h, objects, _, _ = record
             if h.num_frames < 4 or peak < 0.005:
                 continue
             prop = next(o for o in objects if not o.fixed)
@@ -272,7 +277,7 @@ class SurfacePipeline:
                 approach = "release"
             else:
                 continue
-            groups.setdefault(approach, []).append((i, h, objects, prop))
+            groups.setdefault(approach, []).append(record)
         for approach, selected in groups.items():
             opts = dict(kwargs)
             if approach != "release":
@@ -292,14 +297,15 @@ class SurfacePipeline:
                 # Release only the extra face lock used by adaptive fits.
                 # Source mode already uses the demonstrated hand frame.
                 opts.update(_face_lock=False)
-            work = [(h, obs) for _, h, obs, _ in selected]
+            # Keep the original input index, template digest and mesh keys.
+            # No source buffer changed while selecting the retry branch.
+            props = {i: next(o for o in obs if not o.fixed) for i, _, obs, _, _ in selected}
             choices = []
             trials = {} if sources is not None else None
-            for batch in self._schedule(work, mode, size):
-                for j, trial in self._solve_batch(batch, mode, interactions, sources=trials, **opts):
-                    i, _, _, prop = selected[j]
-                    old, new = (sources[i], trials[j]) if sources is not None else (results[i], trial)
-                    choices.append((i, trial, _prefer_retry(old, new, prop, self.kin.n_base_q)))
+            for batch in self._tiles(selected, mode, size):
+                for i, trial in self._solve_batch(batch, mode, interactions, sources=trials, **opts):
+                    old, new = (sources[i], trials[i]) if sources is not None else (results[i], trial)
+                    choices.append((i, trial, _prefer_retry(old, new, props[i], self.kin.n_base_q)))
             for (i, trial, _), keep in zip(choices, torch.stack([x[2] for x in choices]).tolist(), strict=True):
                 if keep:
                     results[i] = trial

@@ -1129,6 +1129,23 @@ attached points. It keeps the first acceptable step size. The previous
 whole-body result is the fallback. Each pass permits a small joint-step
 and clearance tolerance, so always inspect the motion on the target rig.
 
+Clips eligible for the compact approach pass or an active tool stroke
+keep their specialized solver inputs. The other clips get a final
+upper-body pass. It estimates sliding along the surface over a
+local window of up to 0.75 seconds on either side of each frame. It
+tracks the same link-local vertex through that window, even if the
+nearest vertex changes. It stops at a release or a gap of 20 mm and
+reduces the weight if the demonstrated hand moves relative to the prop.
+The normal constraints handle penetration separately. After smoothing
+and clipping to joint limits, the solver predicts which contact is
+still deepest and redistributes its correction over available joints.
+
+The solver accepts a complete clip only after rechecking joint motion,
+stance, active contacts, clearance and sampled penetration. It compares
+travel using the original vertices and the new nearest vertices. These
+checks bound aggregate motion at solver samples. An individual digit
+can still slip and a denser mesh can reveal deeper intersections.
+
 With a prescribed source or bounded path and two repair passes, persistent
 grasps also recover a slipping tool. The detector looks for a narrow
 shaft, a transverse head and repeated strokes during one demonstrated
@@ -1146,7 +1163,24 @@ step and joint jerk. The limits permit up to 0.003 rad of additional
 peak step, 0.2 mm of peak clearance loss and 0.05 mm of RMS clearance
 loss. The previous trajectory is used if the checks fail.
 
-Both passes share a CUDA graph on supported float32 workloads. Inputs are
+With both persistent grasps and grasp approach enabled, a second check
+can use the torso or the free arm for a difficult lift from a table.
+For a compact prop with one continuous lift, the solver detects fast
+finger motion relative to the surface and poor opposition at lift-off.
+It transports the last airborne grip back through the lift and fades
+out by set-down. A release or second lift disables this proposal.
+
+For a striking tool held throughout the window, the check looks for
+more than 10 mm of early overlap with the surroundings. It raises the
+hands clear of the support and can use the spine to follow a slipping
+overhead stroke. The solver keeps the prop and floating base fixed.
+Table recovery must reduce peak overlap by more than 3 mm. It allows
+up to 4 mm of extra summed finger travel, capped by the clearance
+improvement. Joint jerk energy must not increase. The squared peak
+jerk comparison allows two parts per million for numerical roundoff.
+These checks use sampled geometry and do not guarantee force closure.
+
+The whole-body passes share a CUDA graph on supported float32 workloads. Inputs are
 refreshed for every batch. Set `cuda_graphs=False` to use eager execution.
 The additional hold is a kinematic constraint. It does not enforce force
 closure or perform a dynamics rollout.

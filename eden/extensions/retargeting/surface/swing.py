@@ -261,6 +261,8 @@ def _wrist_step(rig, q, reference, wrist, select, weight, free, moving, lever, t
         J = torch.cat((jv, weight * jw), 2)[rows, select, :, 6:] * free
         joints = q[:, 7:]
         step = _wrist_update(rig, J, error, joints, 0.003)
+        if free.dtype != torch.bool:
+            step *= free
         updated = (joints + step.clamp(-0.28, 0.28)).clamp(rig.lower, rig.upper)
         if isinstance(temporal, torch.Tensor):
             filtered = (temporal.mT @ updated.view(*temporal.shape[:2], -1)).flatten(0, 1)
@@ -289,6 +291,7 @@ def _fit_wrist(
     offset=None,
     cuda_graphs=False,
     preserve_layout=False,
+    torso=0.0,
 ):
     """Keep the fitted wrist-to-handle transform through the striking interval."""
     B, T = valid.shape
@@ -310,6 +313,10 @@ def _fit_wrist(
     candidate = q.clone()
     free = rig.moves[wrist].sum(0) == 1
     moving = (rig.moves[idx[1]] != 0) & free
+    if torso:
+        shared = rig.moves[wrist].sum(0) == 2
+        free = free.to(q) + shared.to(q) * torso
+        moving = moving | shared
 
     state = {
         "rig": rig,
@@ -344,6 +351,8 @@ def _fit_wrist(
     jv, _ = rig.jacobian(candidate, p, R, wrist, xyz[:, None].expand(-1, 2, 3))
     joints = candidate[:, 7:]
     step = _wrist_update(rig, jv[rows, select, :, 6:] * free, desired - xyz, joints, 0.012)
+    if torso:
+        step *= free
     corrected = joints + polish.apply(step).flatten(0, 1).clamp(-0.1, 0.1)
     candidate[:, 7:] = torch.where(moving, corrected.clamp(rig.lower, rig.upper), joints)
 

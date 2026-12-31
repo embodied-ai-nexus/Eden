@@ -57,11 +57,16 @@ def _pack(args, lanes):
     args["tracks"] = {i: obstacle(i, obj) for i, obj in args["tracks"].items()}
 
 
-def refine_approach(state, names, *, cuda_graphs):
+def _compact(field):
+    span = field.surface_spans()
+    return (span.amax(-1) <= 0.14) & (span.amin(-1) >= 0.035)
+
+
+def refine_approach(state, names, *, cuda_graphs, compact=None):
     rig = state["solver"].rig
     obj = next(x for x in state["tracks"].values() if not x.fixed)
-    span = obj.field.surface_spans()
-    compact = (span.amax(-1) <= 0.14) & (span.amin(-1) >= 0.035)
+    if compact is None:
+        compact = _compact(obj.field)
     lanes = (state["eligible"] & compact).nonzero().flatten()
     if not len(lanes):
         return

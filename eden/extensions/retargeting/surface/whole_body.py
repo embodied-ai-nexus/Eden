@@ -41,7 +41,33 @@ def _locks(offset, rotation, witness, normal, depth, confidence, valid, demo):
     return locked, project(anchor - location, 0.012), strength
 
 
-def _joint_step(rig, q, p, R, links, points, normal, depth, held, target, feet, *, lever=None):
+def _settle_target(offset, rotation, witness, normal, depth, confidence, valid, fps, demo):
+    """Move a material point toward its local mean, without bridging a release.
+
+    Each side of the time window uses the *current* link-local witness. Averaging
+    the nearest vertices directly would turn a change in witness into slip.
+    """
+    active = (confidence > 0) & (depth >= -0.020) & valid[..., None]
+    interval = depth.masked_fill(~active, -torch.inf)
+    # Apply the same weighted projection to position, rotation and human
+    # motion. The mean rotation is only used as a linear map on the witness.
+    parts = [offset, rotation.flatten(-2)]
+    if demo is not None:
+        parts.append(demo)
+    state = torch.cat(parts, -1)
+    mean, weight = contact_centers(state, interval, valid, fps)
+    delta = mean - state
+    shift = delta[..., :3] + mv(delta[..., 3:12].view_as(rotation), witness)
+    if demo is not None:
+        # A large deliberate change of grip should not be cancelled.
+        weight = weight * ((0.040 - delta[..., 12:].norm(dim=-1)) / 0.030).clamp(0, 1)
+    # Use tangential freedom to reduce drift. The normal rows of the IK
+    # solve own collision recovery and clearance at the contact.
+    tangent = shift - (shift * normal).sum(-1, True) * normal
+    return project(tangent, 0.018), weight * confidence.sqrt()
+
+
+def _joint_step(rig, q, p, R, links, points, normal, depth, held, target, feet, *, lever=None, settle=False):
     """One linearization with two six-axis foot locks and a fixed pelvis orientation."""
     linear, angular = rig.jacobian(q, p, R, links, points)
     # Translations are in metres. All articulation variables are in radians.
@@ -49,22 +75,27 @@ def _joint_step(rig, q, p, R, links, points, normal, depth, held, target, feet, 
     # feet off the ground when a knee reaches its extension limit.
     linear[..., 2:6] = 0
     row = (normal.unsqueeze(-2) @ linear).squeeze(-2)
-    if lever is not None:
+    if lever is not None or settle:
         # The normal is evaluated at the deepest point. The no-slip rows
         # act at the original grasp point, which has a different moment arm.
-        linear = linear - skew(lever) @ angular
+        if lever is not None:
+            linear = linear - skew(lever) @ angular
         free = 1 - rig.moves[links[feet]].amax(0)
         linear = linear[..., 6:] * free
         row = row[..., 6:] * free
         push = (depth + 0.0006).clamp(0, 0.032)
         strength = ((depth + 0.002) * 400).clamp(0, 6)
+        if settle:
+            push = (depth + 0.0002).clamp(0, 0.025)
+            strength = ((depth + 0.004) * 600).clamp(0, 8)
         A = torch.cat(((linear * held[..., None, None]).flatten(1, 2), row * strength[..., None]), 1)
         b = torch.cat(((target * held[..., None]).flatten(1), push * strength), 1)
         gram = A.mT @ A
-        gram.diagonal(dim1=-2, dim2=-1).add_(0.024)
+        gram.diagonal(dim1=-2, dim2=-1).add_(0.008 if settle else 0.024)
         delta, info = _solve(gram, mv(A.mT, b), True)
         ok = (info == 0) & delta.isfinite().all(1)
-        return torch.nn.functional.pad(torch.where(ok[:, None], delta, 0.0) * free, (6, 0))
+        step = torch.nn.functional.pad(torch.where(ok[:, None], delta, 0.0) * free, (6, 0))
+        return step, row
     angular = angular[:, feet].clone()
     angular[..., :6] = 0
     push = (depth + 0.001).clamp(0, 0.020)
@@ -86,11 +117,36 @@ def _joint_step(rig, q, p, R, links, points, normal, depth, held, target, feet, 
     diagonal[:, :6] += 0.7
     delta, info = _solve(gram, mv(A.mT, b), True)
     ok = (info == 0) & delta.isfinite().all(1)
-    return torch.where(ok[:, None], delta, 0.0)
+    return torch.where(ok[:, None], delta, 0.0), None
+
+
+def _residual_push(rig, joints, proposal, depth, row):
+    """Push out the deepest remaining point after smoothing and joint clipping."""
+    applied = (joints + proposal).clamp(rig.lower, rig.upper) - joints
+    predicted = depth - (row @ applied.flatten(0, 1).unsqueeze(-1)).squeeze(-1)
+    low, index = predicted.max(1)
+    direction = row[torch.arange(len(row), device=row.device), index]
+    # Suppress saturated axes before normalizing the damped correction.
+    q = joints.flatten(0, 1)
+    room = torch.where(direction > 0, rig.upper - q, q - rig.lower)
+    direction *= (room * 35).clamp(0, 1)
+    distance = (low - 0.001).clamp(0, 0.014)
+    gain = distance / (direction.square().sum(-1) + 0.003)
+    return (direction * gain[:, None]).view_as(proposal)
 
 
 def _refine(
-    mapping, result, tracks, fps, floor, self_collision, *, persistent=False, approach=False, cuda_graphs=False
+    mapping,
+    result,
+    tracks,
+    fps,
+    floor,
+    self_collision,
+    *,
+    persistent=False,
+    approach=False,
+    cuda_graphs=False,
+    stroke_gain=None,
 ):
     solver, rig = mapping.solver, mapping.rig
     valid = result.valid
@@ -143,6 +199,17 @@ def _refine(
         "filters": tuple(f.matrix.mT for f in filters),
         "persistent": persistent,
     }
+    # Preserve the input of the downstream grasp solvers. A tiny change in
+    # the seed can select a different pickup or a different closure frame.
+    settle_mask = state["eligible"]
+    if stroke_gain is not None:
+        settle_mask = settle_mask & ~(stroke_gain > 0).any(1)
+    if approach and demo is not None:
+        from eden.extensions.retargeting.surface.approach import _compact, refine_approach
+
+        compact = _compact(obj.field)
+        settle_mask = settle_mask & ~compact
+    state["settle_mask"] = settle_mask
     if cuda_graphs and result.qpos.is_cuda and result.qpos.dtype == torch.float32:
         from eden.extensions.retargeting.surface.replay import run
 
@@ -150,17 +217,17 @@ def _refine(
     else:
         _program(**state)(0)
     if approach and demo is not None:
-        from eden.extensions.retargeting.surface.approach import refine_approach
-
-        refine_approach(state, names, cuda_graphs=cuda_graphs)
+        state.pop("settle_mask")
+        refine_approach(state, names, cuda_graphs=cuda_graphs, compact=compact)
     return state["q"], state["checked"]
 
 
-def _program(*, q, checked, persistent, **kwargs):
+def _program(*, q, checked, persistent, settle_mask, **kwargs):
     def advance(_):
         pose, depth = _step(q, checked, recover=False, **kwargs)
         if persistent:
             pose, depth = _step(pose, depth, recover=True, **kwargs)
+            pose, depth = _step(pose, depth, recover=True, settle=True, **{**kwargs, "eligible": settle_mask})
         q.copy_(pose)
         checked.copy_(depth)
 
@@ -185,6 +252,7 @@ def _step(
     self_collision,
     filters,
     recover,
+    settle=False,
 ):
     rig = solver.rig
     links = solver.links
@@ -198,11 +266,11 @@ def _step(
     rows = torch.arange(len(links), device=valid.device)
     q = base.flatten(0, 1)
 
-    def measure(x):
+    def measure(x, *, depth_only=False):
         p, R = rig.fk(x, fused=True)
         rot = R.index_select(1, links)
         c = p.index_select(1, links) + mv(rot, solver.center)
-        depth, index, n = _witnesses(c, rot, guards, pose, obj.field)
+        depth, index, n = _witnesses(c, rot, guards, pose, obj.field, depth_only=depth_only)
         gap = _clearance(solver, c, rot, guards, tracks, poses, floor, self_collision)
         return p, R, c, rot, depth, index, n, gap
 
@@ -216,7 +284,24 @@ def _step(
 
     offset, rotation = local(c, rot)
     lever = None
-    if recover:
+    if settle:
+        correction, grip = _settle_target(
+            offset,
+            rotation,
+            witness.view_as(offset),
+            normal.view_as(offset),
+            depth.view(B, T, -1),
+            confidence.view(B, T, -1),
+            valid,
+            fps,
+            demo,
+        )
+        # Close small gaps gently while keeping normal recovery dominant
+        # for embedded fingers. Confidence vanishes on release.
+        gap_pull = (-depth.view(B, T, -1) - 0.003).clamp(0, 0.004)
+        target = (correction - normal.view_as(offset) * (0.8 * gap_pull[..., None])).flatten(0, 1) @ Q.mT
+        held = grip.flatten(0, 1)
+    elif recover:
         locked, error, grip = _locks(
             offset,
             rotation,
@@ -240,23 +325,38 @@ def _step(
         mean, weight = contact_centers(offset, grasp, valid, fps)
         target = project((mean - offset).flatten(0, 1) @ Q.mT, 0.006)
         held = weight.flatten(0, 1) * confidence
-    step = _joint_step(rig, q, p, R, links, point, normal @ Q.mT, depth, held, target, feet, lever=lever)
+    step, row = _joint_step(
+        rig, q, p, R, links, point, normal @ Q.mT, depth, held, target, feet, lever=lever, settle=settle
+    )
     step = step.view(B, T, -1)
     step[..., :3] = project(step[..., :3], 0.005)
-    step[..., 6:].clamp_(-0.045, 0.045)
+    if settle:
+        # Preserve the coordinated direction of the torso and hand solve.
+        step *= (0.035 / step.abs().amax(-1, True).clamp_min(1e-7)).clamp_max(1)
+    else:
+        step[..., 6:].clamp_(-0.045, 0.045)
     # Bias the displacement toward trapped poses before temporal filtering.
     # On a clip with severe contact, retain a smaller background grip term.
     peak = depth.amax(1).view(B, T, 1).clamp_min(0).masked_fill(~valid[..., None], 0)
     severe = peak.amax(1, True) > 0.008
     bias = 0.35 + 0.65 * ((peak - 0.004) * 250).clamp(0, 1)
-    step *= (1 + (peak * 150).clamp(0, 3)) * torch.where(severe, bias, 1)
+    if settle:
+        step *= 1 + ((peak - 0.004) * 120).clamp(0, 1.5)
+    else:
+        step *= (1 + (peak * 150).clamp(0, 3)) * torch.where(severe, bias, 1)
     step = smooth @ step
     joints = base[..., 7:]
     # Reserve the leg joints for compensating horizontal pelvis travel.
     arm = 1 - rig.moves[links[feet]].amax(0)
     damping = polish @ joints - joints
-    step *= 0.40 if recover else 0.5
-    step[..., 6:] += (1.18 if recover else 0.65) * damping.clamp(-0.007, 0.007) * arm
+    if settle:
+        step *= 0.70
+        proposal = step[..., 6:]
+        proposal += 1.8 * damping.clamp(-0.007, 0.007) * arm
+        proposal += 0.30 * (smooth @ _residual_push(rig, joints, proposal, depth, row))
+    else:
+        step *= 0.40 if recover else 0.5
+        step[..., 6:] += (1.18 if recover else 0.65) * damping.clamp(-0.007, 0.007) * arm
     before = peak.squeeze(-1)
     pairs = active.view(B, T, -1)
     pairs = pairs[:, 1:] & pairs[:, :-1]
@@ -269,7 +369,7 @@ def _step(
     seed = base.clone()
     seed[..., :3] += step[..., :3]
     seed[..., 7:] = (joints + step[..., 6:]).clamp(rig.lower, rig.upper)
-    _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1))
+    _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1), depth_only=True)
 
     def ratio(budget, change):
         # Guards outside the narrow band have infinite clearance. Entering
@@ -292,7 +392,8 @@ def _step(
     t = torch.arange(T, device=q.device, dtype=q.dtype)
     # Every tight frame limits its neighbours too. Use a quadratic taper in
     # seconds, then remeasure the assembled trajectory before acceptance.
-    envelope = (radius[:, :, None] + (t - t[:, None]).square() * (0.03 * (30.0 / fps) ** 2)).amin(1)
+    rate = (0.004 if settle else 0.03) * (30.0 / fps) ** 2
+    envelope = (radius[:, :, None] + (t - t[:, None]).square() * rate).amin(1)
     envelope = (taper @ envelope[..., None]).squeeze(-1).clamp(0, 1)
     if recover:
         # A convolution alone can overshoot at an isolated tight frame.
@@ -300,7 +401,7 @@ def _step(
     step *= envelope[..., None]
     step[..., :3] = project(step[..., :3], 0.005)
     best = base
-    for scale in (1.0, 0.45, 0.18):
+    for scale in (1.0, 0.45, 0.16) if settle else (1.0, 0.45, 0.18):
         trial = base.clone()
         trial[..., :3] += scale * step[..., :3]
         trial[..., 7:] = (joints + scale * step[..., 6:]).clamp(rig.lower, rig.upper)
@@ -321,6 +422,11 @@ def _step(
         take = eligible & motion & safe & _safe(before, after) & (travel <= prior) & better
         if recover:
             take &= (after > 0.020).sum(1) <= (before > 0.020).sum(1)
+        if settle:
+            change = to - offset + mv(rt - rotation, witness.view_as(offset))
+            cost = (change.square().sum(-1) - 2 * (change * correction).sum(-1)) * grip
+            take &= (cost.sum((1, 2)) <= 0) | ((after > 0.010).sum(1) < (before > 0.010).sum(1))
+        elif recover:
             # Keep the onset witness attached in object space after solving.
             displacement = to - offset + mv(rt - rotation, locked)
             anchor_cost = (error - displacement).square().sum(-1)
@@ -344,6 +450,7 @@ def refine_contacts(
     approach=False,
     cuda_graphs=False,
     tool=None,
+    support=None,
 ):
     """Accept or reject each corrected clip as a unit, leaving props unchanged."""
     q, checked = _refine(
@@ -356,6 +463,7 @@ def refine_contacts(
         persistent=persistent,
         approach=approach,
         cuda_graphs=cuda_graphs,
+        stroke_gain=tool[0][2] if tool is not None else None,
     )
     if tool is not None and checked is not None:
         from eden.extensions.retargeting.surface.tool_grasp import stabilize
@@ -378,6 +486,12 @@ def refine_contacts(
             support,
             (arm, side, gain * eligible[:, None], held),
             cuda_graphs=cuda_graphs,
+        )
+    if persistent and approach and support is not None and checked is not None:
+        from eden.extensions.retargeting.surface.tool_grasp import recover
+
+        q, checked = recover(
+            mapping, result, tracks, q, checked, support, tool, fps, floor, self_collision, cuda_graphs
         )
     if q is result.qpos:
         return result

@@ -1662,6 +1662,25 @@ def test_offline_filter_reuse_is_scoped_to_matching_prefixes():
     torch.testing.assert_close(d.matrix, a.matrix)
 
 
+def test_single_lift_excludes_releases_second_lifts_and_truncation():
+    from eden.extensions.retargeting.surface.tool_grasp import _single_lift
+
+    support = torch.zeros(6, 90)
+    support[:, 20:61] = 0.3
+    valid = torch.ones_like(support, dtype=torch.bool)
+    held = valid.clone()
+    held[1, 43] = False
+    support[2, 47] = 0
+    valid[3, 61:] = False
+    support[4, :] = 0
+    support[5, 70:] = 1  # Padding must not create a second lift.
+    valid[5, 70:] = False
+    first, last, ok = _single_lift(support, valid, held, 30)
+    assert ok.tolist() == [True, False, False, False, False, True]
+    assert first[ok].flatten().tolist() == [20, 20]
+    assert last[ok].flatten().tolist() == [60, 60]
+
+
 def test_tool_grasp_never_bridges_a_release_or_switches_hands():
     from eden.extensions.retargeting.surface.swing import _grasp_segment
     from eden.extensions.retargeting.surface.tool_grasp import _carry
@@ -1715,6 +1734,25 @@ def test_tool_grasp_rejects_extra_slip_collision_or_jerk():
     candidate[4][5] += 0.1
     ok = _accept(baseline, candidate, valid, q, proposal)
     assert ok.tolist() == [True, False, False, False, False, False]
+
+
+def test_table_recovery_requires_clearance_gain_and_bounded_travel():
+    from eden.extensions.retargeting.surface.tool_grasp import _accept
+
+    q = torch.zeros(5, 20, 9)
+    valid = torch.ones(q.shape[:2], dtype=torch.bool)
+    zero = torch.zeros_like(valid, dtype=q.dtype)
+    gap = zero.clone()
+    gap[:, 2] = 0.012
+    loss = torch.ones(len(q))
+    old = (loss, zero, gap, loss, loss)
+    proposal = (0.9 * loss, zero.clone(), zero.clone(), loss + 0.002, loss.clone())
+    proposal[2][1, 2] = 0.011
+    proposal[3][2] += 0.003
+    proposal[4][3] += 0.002
+    proposal[1][4, 3] = 0.006
+    assert not _accept(old, proposal, valid, q, q).any()
+    assert _accept(old, proposal, valid, q, q, clear_table=True).tolist() == [True, False, False, False, False]
 
 
 def test_collision_retry_guards_motion_and_depth():
@@ -2490,6 +2528,35 @@ def test_persistent_material_witness_releases_and_resets():
     torch.testing.assert_close(locked[:, 5], witness[:, 4])
     torch.testing.assert_close(correction[0, 1, 0], torch.tensor([0.0, -0.004, -0.005]))
     assert weight.flatten().tolist() == [1, 1, 0, 0, 1, 1, 0, 0, 0]
+
+
+def test_settle_uses_same_material_vertex_and_respects_release():
+    from eden.extensions.retargeting.surface.whole_body import _settle_target
+
+    valid = torch.tensor([[True] * 6 + [False]])
+    depth = torch.zeros(1, 7, 1)
+    confidence = torch.ones_like(depth)
+    confidence[:, 2] = 0
+    offset = torch.zeros(1, 7, 1, 3)
+    offset[:, 1] = torch.tensor([0.010, 0.0, 0.003])
+    offset[:, 3:6] = 0.4
+    normal = torch.zeros_like(offset)
+    normal[..., 2] = 1
+    rotation = torch.eye(3).expand(1, 7, 1, 3, 3).clone()
+    rotation[:, 1, :, :2, :2] *= -1
+    witness = torch.zeros_like(offset)
+    witness[:, 0, :, 0] = 0.005
+    witness[:, 1, :, 0] = 0.002
+    demo = torch.zeros_like(offset)
+    demo[:, 4, :, 0] = 0.15
+    shift, weight = _settle_target(offset, rotation, witness, normal, depth, confidence, valid, 30, demo)
+    # At t=0 the material point remains fixed while the closest vertex
+    # changes. At t=1 the other witness has moved by 6 mm tangentially.
+    torch.testing.assert_close(shift[0, 0, 0], torch.zeros(3))
+    torch.testing.assert_close(shift[0, 1, 0], torch.tensor([-0.003, 0.0, 0.0]))
+    torch.testing.assert_close(shift[:, 3:6], torch.zeros_like(offset[:, 3:6]))
+    assert weight[0, :2].min() > 0
+    assert not weight[0, [2, 4, 6]].any()
 
 
 @pytest.mark.parametrize("fps", [30, 60])

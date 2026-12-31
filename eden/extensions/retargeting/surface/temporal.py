@@ -89,7 +89,7 @@ class TemporalFilter:
 
 
 def contact_centers(points, depth, valid, fps, *, steady_grip=False):
-    """Average fitted patch centers in object space over a bounded contact interval.
+    """Average per-link channels in object space over a bounded contact interval.
 
     Each link gets its own interval. Prefix sums keep memory linear in frames and
     link count. Distant contacts, padding and separate grasps never share a mean.
@@ -110,7 +110,7 @@ def contact_centers(points, depth, valid, fps, *, steady_grip=False):
         samples = torch.cat((mean * weight[..., None], weight[..., None]), -1)
         prefix = torch.nn.functional.pad(samples.cumsum(1), (0, 0, 0, 0, 1, 0))
         sums = prefix.gather(1, hi[..., None].expand_as(samples)) - prefix.gather(1, lo[..., None].expand_as(samples))
-        filtered = sums[..., :3] / sums[..., 3:].clamp_min(1.0e-5)
+        filtered = sums[..., :-1] / sums[..., -1:].clamp_min(1.0e-5)
         mean = torch.where(active[..., None], filtered, points)
     return mean, weight
 
