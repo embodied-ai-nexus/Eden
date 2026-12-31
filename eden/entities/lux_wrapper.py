@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from eden.entities.camera import Camera
     from eden.envs.base import EnvBase
-    from eden.options.renderer import LuxRendererOptions
+    from eden.options.renderer import LuxRendererOptions, LuxViewerOptions
 
 IMAGE_KINDS = ("rgb", "depth", "segmentation", "normal")
 # Exposure EV matching f/4, 1/24 s, ISO 100 (calibration constant 1.2) for the studio "demo" look.
@@ -315,19 +315,20 @@ class LuxWrapper:
             camera._build_lux_camera()
         self._built = True
 
-    def open_viewer(self, viewer_options, *, headless: bool = False) -> Viewer:
+    def open_viewer(self, viewer_options: LuxViewerOptions | None = None, *, headless: bool = False) -> Viewer:
         """Open ``lux.Viewer`` on the built scene.
 
-        Shows one environment through an orbit camera at ``viewer_options``' pose, in the scene's look with debug
-        markers and runtime debug-view switching enabled (key S switches to Lux's headlight look). Updates on
-        ``scene.step()``, on solver setters (``update_on_setters``), and, for kinematic replay loops, on
-        ``scene.visualizer.update()``. Holds stepping to ``viewer_options.realtime_factor`` times real time and
-        supports plugins via ``viewer.add_plugin(...)``.
+        Shows one environment through an orbit camera configured by ``viewer_options`` (defaults to
+        ``self.options.viewer``), in the scene's look with debug markers and runtime debug-view switching enabled
+        (key ``S`` switches to Lux's headlight look). Updates on ``scene.step()``, on solver setters
+        (``update_on_setters``), and, for kinematic replay loops, on ``scene.visualizer.update()``. Holds stepping to
+        ``viewer_options.realtime_factor`` times real time and supports plugins via ``viewer.add_plugin(...)``.
         """
         import lux
 
         scene = self._env.scene
-        res = tuple(viewer_options.res) if viewer_options.res is not None else (1280, 720)
+        vopts = self.options.viewer if viewer_options is None else viewer_options
+        res = tuple(vopts.res) if vopts.res is not None else (1280, 720)
         viewer_accumulate = True if self.options.look in ("demo", "pathtracer") else None
         has_splats = bool(self.splats)
         looks = {
@@ -351,10 +352,10 @@ class LuxWrapper:
             rt_cores=self.options.rt_cores,
             splat_cache=self.options.splat_cache,
         )
-        raw_rate = getattr(viewer_options, "refresh_rate", None)
-        refresh_rate = min(float(raw_rate), 60.0) if raw_rate is not None and float(raw_rate) > 0.0 else 60.0
+        raw_rate = vopts.refresh_rate if vopts.refresh_rate is not None else (1.0 / self._env.sim_dt)
+        refresh_rate = min(float(raw_rate), 60.0) if float(raw_rate) > 0.0 else 60.0
         plugins = []
-        if getattr(viewer_options, "enable_gui", False):
+        if vopts.enable_gui:
             from lux.viewer import ControlPanelPlugin
 
             plugins.append(ControlPanelPlugin())
@@ -362,19 +363,23 @@ class LuxWrapper:
             scene,
             res=res,
             outputs=looks,
-            pos=tuple(viewer_options.camera_pos),
-            lookat=tuple(viewer_options.camera_lookat),
-            up=tuple(viewer_options.camera_up),
-            fov=float(viewer_options.camera_fov),
+            pos=tuple(vopts.pos),
+            lookat=tuple(vopts.lookat),
+            up=tuple(vopts.up),
+            fov=float(vopts.fov),
             settings=settings,
             tuning=tuning,
             refresh_rate=refresh_rate,
             title="Eden (Lux)",
             plugins=plugins,
-            realtime_factor=viewer_options.realtime_factor,
+            realtime_factor=vopts.realtime_factor,
             splats=self.splats,
-            update_on_setters=bool(getattr(viewer_options, "update_on_setters", True)),
+            update_on_setters=bool(vopts.update_on_setters),
             headless=headless,
+            drag_direction=vopts.drag_direction,
+            scroll_direction=vopts.scroll_direction,
+            drag_sensitivity=vopts.drag_sensitivity,
+            enable_default_keybinds=bool(vopts.enable_default_keybinds),
         )
         if self._orig_visualizer_update is None:
             self._orig_visualizer_update = scene.visualizer.update

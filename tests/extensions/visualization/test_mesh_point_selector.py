@@ -26,7 +26,7 @@ def _build_scene_with_headless_viewer(num_envs: int = 1):
     env.build()
     env.reset()
     assert env.lux_wrapper is not None
-    viewer = env.lux_wrapper.open_viewer(env.scene.options.viewer, headless=True)
+    viewer = env.lux_wrapper.open_viewer(headless=True)
     return env, viewer
 
 
@@ -77,7 +77,7 @@ def test_mesh_point_selector_click_drag_deselect_and_csv_export(tmp_path: Path):
         assert int(rows[0]["link_idx"]) == selected.link.idx
 
         # Re-open a fresh plugin to confirm clicking the exact same point twice toggles it off.
-        viewer = env.lux_wrapper.open_viewer(env.scene.options.viewer, headless=True)
+        viewer = env.lux_wrapper.open_viewer(headless=True)
         viewer.set_camera_pose(pos=(0.0, -1.5, 0.3), lookat=(0.0, 0.0, 0.3))
         viewer.update(force=True)
         plugin2 = viewer.add_plugin(MeshPointSelectorPlugin(output_file=str(tmp_path / "empty.csv")))

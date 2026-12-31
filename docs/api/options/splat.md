@@ -2,8 +2,9 @@
 
 Options for photorealistic Gaussian-splat scene assets and the Lux renderer. `SplatOptions` places a `.ply` or `.spz`
 Gaussian splat directly inside `SceneOptions` (rendered natively inside Lux on any `EdenConfig`, `EdenRLConfig`, or
-`EdenMimicConfig`). `LuxRendererOptions` and `LuxLightOptions` configure the scene's renderer, lighting, and splat
-rendering/tuning knobs (`splat_ray_traced`, `splat_shadows`, `splat_cache`, `env_map="splats"`). The
+`EdenMimicConfig`). `LuxRendererOptions`, `LuxLightOptions`, and `LuxViewerOptions` configure the scene's renderer,
+lighting, interactive viewer, and splat rendering/tuning knobs (`splat_ray_traced`, `splat_shadows`, `splat_cache`,
+`env_map="splats"`). The
 [sensors and rendering guide](../../guides/sensors-and-rendering.md) explains Lux's looks and options, and the
 [scenes guide](../../guides/scenes-and-terrains.md) covers real-to-sim splat scenes.
 

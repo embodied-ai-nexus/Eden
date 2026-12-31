@@ -403,11 +403,15 @@ sensors advance their per-step state outside this loop, so they keep time either
 
 ## The viewer and browser recordings
 
-`show_viewer=True` (on `EnvBase` or `from_config`) opens Lux's interactive viewer (`lux.Viewer`). Lux's viewer renders
-the task's look with FXAA, Gaussian splats, debug markers, and runtime debug-view switching (`S` switches to a
-headlight look, `]` and `[` cycle environments, `O` toggles orthographic projection), refreshes on every
-`scene.step()`, solver setter, and `scene.visualizer.update()`, and holds stepping to `ViewerOptions.realtime_factor`
-times real time. `env.viewer` is the open viewer (`scene.viewer` is `None`); it exposes `camera_pose`,
+`show_viewer=True` (on `EnvBase` or `from_config`) opens Lux's interactive viewer (`lux.Viewer`), configured by
+`LuxRendererOptions.viewer` (`LuxViewerOptions`). Lux's viewer renders the task's look with FXAA, Gaussian splats,
+debug markers, and runtime debug-view switching (`S` switches to a headlight look, `]` and `[` cycle environments,
+`R` toggles MP4 video recording, `O` toggles orthographic projection), refreshes on every `scene.step()`, solver
+setter, and `scene.visualizer.update()`, and holds stepping to `LuxViewerOptions.realtime_factor` times real time.
+Navigation defaults to `"natural"` drag/scroll and can be tuned via `LuxViewerOptions` (`drag_direction`,
+`scroll_direction`, `drag_sensitivity`) or process-wide via `LUX_DRAG_DIRECTION`, `LUX_SCROLL_DIRECTION`, and
+`LUX_DRAG_SENSITIVITY`; set `enable_default_keybinds=False` to suppress built-in hotkeys for keyboard teleoperation or
+custom plugins. `env.viewer` is the open viewer (`scene.viewer` is `None`); it exposes `camera_pose`,
 `set_camera_pose()`, `is_alive()`, `screen_ray()`, `pick()`, and `add_plugin()` for Lux `ViewerPlugin`s (including
 `eden show`, `eden arrange`, `SliderGUI`, `MeshPointSelectorPlugin`, `lux.viewer.ControlPanelPlugin`, and
 `lux.viewer.MouseInteractionPlugin`). These `EnvOptions` fields change what the viewer draws: `show_link_frame`,

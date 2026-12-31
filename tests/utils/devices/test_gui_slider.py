@@ -138,7 +138,7 @@ def test_slider_gui_attaches_lux_imgui_overlay_and_reuses_it():
         env.build()
         env.reset()
         assert env.lux_wrapper is not None
-        viewer = env.lux_wrapper.open_viewer(env.scene.options.viewer, headless=True)
+        viewer = env.lux_wrapper.open_viewer(headless=True)
         assert viewer.renderer.settings.debug is True
 
         s1 = SliderGUI(viewer=viewer, dofs_name=["j0", "j1"], dofs_pos_limits=torch.tensor([[-1.0, 1.0], [-2.0, 2.0]]))

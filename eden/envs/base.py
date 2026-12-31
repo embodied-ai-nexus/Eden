@@ -481,12 +481,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 substeps=self.env_options.sim_substeps,
                 requires_grad=self.env_options.requires_grad,
             ),
-            viewer_options=gs.options.ViewerOptions(
-                refresh_rate=int(1 / self.env_options.sim_dt),
-                camera_pos=(2.0, 0.0, 2.5),
-                camera_lookat=(0.0, 0.0, 0.5),
-                camera_fov=40,
-            ),
             vis_options=gs.options.VisOptions(
                 show_world_frame=self.env_options.show_world_frame,
                 show_cameras=self.env_options.show_camera_frustums,
@@ -1022,7 +1016,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.reset_state = self.scene.get_state()
 
         if not self.headless:
-            self._viewer = self.lux_wrapper.open_viewer(self.scene.options.viewer)
+            self._viewer = self.lux_wrapper.open_viewer()
 
     @assert_built
     def _verify_build(self):

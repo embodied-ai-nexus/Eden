@@ -3,10 +3,76 @@
 import math
 from typing import Literal
 
-from genesis.typing import Vec3FType
+from genesis.typing import Vec2IType, Vec3FType
 from pydantic import Field, model_validator
 
 from eden.options.options import ConfigurableOptions
+
+InteractionDirection = Literal["natural", "traditional"]
+
+
+class LuxViewerOptions(ConfigurableOptions):
+    """Interactive ``lux.Viewer`` settings (``LuxRendererOptions.viewer``).
+
+    Parameters
+    ----------
+    res : tuple[int, int] | None
+        Window resolution ``(width, height)`` in pixels. ``None`` uses ``(1280, 720)``.
+    pos, lookat, up : array-like[float, float, float]
+        Initial orbit camera position, look-at target, and up axis in world coordinates.
+    fov : float
+        Vertical field of view in degrees, in ``(0, 180)``.
+    refresh_rate : float | None
+        Viewer redraw cap in Hz. ``None`` follows ``min(1 / sim_dt, 60.0)``.
+    realtime_factor : float | None
+        Optional simulation pacing factor relative to wall-clock time (``None`` disables pacing).
+    enable_gui : bool
+        Whether to attach Lux's built-in ``ControlPanelPlugin`` overlay on open.
+    update_on_setters : bool
+        Whether solver state setters trigger an immediate viewer refresh.
+    drag_direction, scroll_direction : {"natural", "traditional"} | None
+        Orbit/pan drag and scroll-zoom direction. ``None`` defers to ``LUX_DRAG_DIRECTION`` /
+        ``LUX_SCROLL_DIRECTION`` (defaulting to ``"natural"``).
+    drag_sensitivity : float | None
+        Positive multiplier scaling drag motions. ``None`` defers to ``LUX_DRAG_SENSITIVITY`` (default ``1.0``).
+    enable_default_keybinds : bool
+        Whether built-in viewer shortcuts (``1``-``4``, ``[``/``]``, ``.``/``,``, ``S``, ``Space``, ``N``, ``R``,
+        ``O``, ``Z``, ``Esc``) are active. Set ``False`` when a keyboard teleop device or custom plugin owns keys.
+    """
+
+    res: Vec2IType | None = None
+    pos: Vec3FType = (2.0, 0.0, 2.5)
+    lookat: Vec3FType = (0.0, 0.0, 0.5)
+    up: Vec3FType = (0.0, 0.0, 1.0)
+    fov: float = 40.0
+    refresh_rate: float | None = None
+    realtime_factor: float | None = None
+    enable_gui: bool = False
+    update_on_setters: bool = True
+    drag_direction: InteractionDirection | None = None
+    scroll_direction: InteractionDirection | None = None
+    drag_sensitivity: float | None = None
+    enable_default_keybinds: bool = True
+
+    @model_validator(mode="after")
+    def _validate_viewer_options(self):
+        if self.res is not None and (self.res[0] <= 0 or self.res[1] <= 0):
+            raise ValueError(f"LuxViewerOptions.res must be positive (width, height), got {tuple(self.res)!r}.")
+        if not (math.isfinite(self.fov) and 0.0 < self.fov < 180.0):
+            raise ValueError(f"LuxViewerOptions.fov must be in (0, 180), got {self.fov!r}.")
+        if self.refresh_rate is not None and not (math.isfinite(self.refresh_rate) and self.refresh_rate > 0.0):
+            raise ValueError(f"LuxViewerOptions.refresh_rate must be finite and > 0, got {self.refresh_rate!r}.")
+        if self.realtime_factor is not None and not (
+            math.isfinite(self.realtime_factor) and self.realtime_factor > 0.0
+        ):
+            raise ValueError(f"LuxViewerOptions.realtime_factor must be finite and > 0, got {self.realtime_factor!r}.")
+        if self.drag_sensitivity is not None and not (
+            math.isfinite(self.drag_sensitivity) and self.drag_sensitivity > 0.0
+        ):
+            raise ValueError(
+                f"LuxViewerOptions.drag_sensitivity must be finite and > 0, got {self.drag_sensitivity!r}."
+            )
+        return self
 
 
 class LuxLightOptions(ConfigurableOptions):
@@ -150,6 +216,9 @@ class LuxRendererOptions(ConfigurableOptions):
         Enable Lux's tiled splat layer cache (``lux.Tuning(splat_cache=...)``). Keep ``True`` for static
         backgrounds; set ``False`` when updating Gaussian buffers every frame via
         ``lux.Renderer.set_splat_gaussians``.
+    viewer : LuxViewerOptions
+        Interactive ``lux.Viewer`` settings used when ``show_viewer=True`` (camera pose, resolution, navigation
+        direction/sensitivity, built-in keybinds, and GUI overlay).
     """
 
     look: LuxLook = "rasterizer"
@@ -170,6 +239,7 @@ class LuxRendererOptions(ConfigurableOptions):
     splat_ray_traced: bool = False
     splat_shadows: bool = True
     splat_cache: bool = True
+    viewer: LuxViewerOptions = Field(default_factory=LuxViewerOptions)
 
     @model_validator(mode="after")
     def _validate_look(self):

@@ -551,6 +551,6 @@ required-environments = [
 
 [tool.uv.sources]
 # eden-lux is not on PyPI yet: a checkout installs it from the Lux repository at this commit (its 0.1.0, main at
-# 0da2b48). A release refuses a swapped source (.github/scripts/swapped_requirements.py), so drop this table once
+# 3aebc62). A release refuses a swapped source (.github/scripts/swapped_requirements.py), so drop this table once
 # eden-lux 0.1.0 is published.
-eden-lux = {git = "https://github.com/embodied-ai-nexus/Lux.git", rev = "0da2b48c20fd19102a2d4dee46974ec3f4d60022"}
+eden-lux = {git = "https://github.com/embodied-ai-nexus/Lux.git", rev = "3aebc62216f3e6169063095ebf38aca3e4d4e7fc"}

@@ -393,8 +393,6 @@ def test_a_thin_lens_camera_blurs_what_lies_off_its_focus_and_keeps_the_floor_sh
         env.destroy()
 
 
-# ======================================= background shadows =======================================
-
 # ========================================== recording ==========================================
 
 
@@ -606,4 +604,83 @@ def test_show_world_frame_and_runtime_set_lights_refresh_lux_cameras():
         bright = lit.render_rgb().clone()
         assert float(bright.float().mean()) > float(dim.float().mean()) + 20.0
     finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"res": (0, 720)}, r"LuxViewerOptions\.res must be positive"),
+        ({"fov": 0.0}, r"LuxViewerOptions\.fov must be in \(0, 180\)"),
+        ({"fov": 180.0}, r"LuxViewerOptions\.fov must be in \(0, 180\)"),
+        ({"refresh_rate": 0.0}, r"LuxViewerOptions\.refresh_rate must be finite and > 0"),
+        ({"realtime_factor": -1.0}, r"LuxViewerOptions\.realtime_factor must be finite and > 0"),
+        ({"drag_sensitivity": 0.0}, r"LuxViewerOptions\.drag_sensitivity must be finite and > 0"),
+    ],
+)
+def test_lux_viewer_options_rejects_invalid_values(kwargs, match):
+    from eden.options.renderer import LuxViewerOptions
+
+    with pytest.raises(ValueError, match=match):
+        LuxViewerOptions(**kwargs)
+
+
+def test_open_viewer_applies_lux_viewer_options_and_env_defaults(monkeypatch, tmp_path):
+    """``LuxViewerOptions`` forwards navigation direction/sensitivity and ``enable_default_keybinds`` to
+    ``lux.Viewer``, deferring unset navigation fields to ``LUX_*`` environment variables.
+    """
+    from eden.options.renderer import LuxViewerOptions
+
+    monkeypatch.setenv("LUX_DRAG_DIRECTION", "traditional")
+    monkeypatch.setenv("LUX_SCROLL_DIRECTION", "traditional")
+    monkeypatch.setenv("LUX_DRAG_SENSITIVITY", "2.5")
+
+    cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        renderer_options=LuxRendererOptions(
+            viewer=LuxViewerOptions(
+                res=(160, 120),
+                enable_default_keybinds=False,
+            )
+        ),
+    )
+    # Survives Eden's JSON save/load round-trip cleanly.
+    saved = tmp_path / "cfg.json"
+    cfg.save_as_json(str(saved))
+    restored = EdenConfig.load_from_file(str(saved))
+    assert restored.renderer_options.viewer == cfg.renderer_options.viewer
+
+    env = EnvBase.from_config(restored, show_viewer=False)
+    viewer = None
+    explicit_viewer = None
+    try:
+        env.build()
+        viewer = env.lux_wrapper.open_viewer(headless=True)
+        assert viewer.res == (160, 120)
+        assert viewer.drag_direction == "traditional"
+        assert viewer.scroll_direction == "traditional"
+        assert viewer.drag_sensitivity == pytest.approx(2.5)
+        assert viewer.enable_default_keybinds is False
+
+        explicit_viewer = env.lux_wrapper.open_viewer(
+            LuxViewerOptions(
+                res=(128, 96),
+                drag_direction="natural",
+                scroll_direction="natural",
+                drag_sensitivity=0.75,
+                enable_default_keybinds=True,
+            ),
+            headless=True,
+        )
+        assert explicit_viewer.res == (128, 96)
+        assert explicit_viewer.drag_direction == "natural"
+        assert explicit_viewer.scroll_direction == "natural"
+        assert explicit_viewer.drag_sensitivity == pytest.approx(0.75)
+        assert explicit_viewer.enable_default_keybinds is True
+    finally:
+        if explicit_viewer is not None:
+            explicit_viewer.close()
+        if viewer is not None:
+            viewer.close()
         env.destroy()
