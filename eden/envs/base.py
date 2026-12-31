@@ -67,6 +67,8 @@ from eden.options import (
     CurriculumManagerOptions,
     EnvOptions,
     EventManagerOptions,
+    GroupedEntityOptions,
+    GroupedSceneOptions,
     MetricManagerOptions,
     MotionManagerOptions,
     ObservationManagerOptions,
@@ -414,6 +416,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._source_config: EdenConfig | None = None
 
         # Handling of default arguments
+        if isinstance(scene_options, GroupedSceneOptions):
+            raise TypeError("EnvBase owns one SceneOptions. Pass GroupedSceneOptions to eden.envs.grouped.GroupedEnv.")
         self.env_options = env_options or EnvOptions()
         self.scene_options = scene_options or SceneOptions()
         self.observation_options = observation_options or ObservationManagerOptions()
@@ -630,6 +634,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.entities: dict[str, Entity] = {}
         for entity_name in ordered_keys:
             entity_options: EntityOptionsLike = entity_data[entity_name]
+            if entity_name in self.scene_options._variant_slots:
+                if not isinstance(entity_options, GroupedEntityOptions):
+                    raise ValueError(f"Scene plan expects a GroupedEntityOptions at {entity_name!r}.")
+                # Two names may refer to the same authored bank but require different native slots.
+                entity_options = entity_options.updated()
+                entity_options._native_slots = self.scene_options._variant_slots[entity_name]
             entity_cls = _entity_class_for_options(entity_options)
             entity = entity_cls(env=self, options=entity_options)
             entity._name = entity_name

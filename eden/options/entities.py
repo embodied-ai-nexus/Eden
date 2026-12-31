@@ -31,7 +31,7 @@ from genesis.typing import (
     Vec2FType,
     Vec3FType,
 )
-from pydantic import AfterValidator, BeforeValidator, Field, field_validator
+from pydantic import AfterValidator, BeforeValidator, Field, PrivateAttr, field_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -1333,6 +1333,8 @@ class GroupedEntityOptions(BaseEntityOptions):
 
     # TODO: add TerrainOptions support
     grouped_entities: list[EntityOptions | PrimitiveOptions] = Field(default_factory=list)
+    # A compiled child may repeat or reorder morphs. The original bank remains the source of authored values.
+    _native_slots: tuple[int, ...] | None = PrivateAttr(default=None)
 
     def model_post_init(self, context):
         super().model_post_init(context)
@@ -1898,6 +1900,7 @@ class SceneOptions(DynamicConfigurableOptions):
     """
 
     attachments_dict: dict[str, AttachmentSpec] = {}
+    _variant_slots: dict[str, tuple[int, ...]] = PrivateAttr(default_factory=dict)
 
     if TYPE_CHECKING:
         # Unpacking ``dict[str, EntityOptions]`` (``SceneOptions(**scene_kwargs)``) cannot match a

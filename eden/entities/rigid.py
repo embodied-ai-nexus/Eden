@@ -1726,6 +1726,8 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             return
         for variant, (material, morph) in enumerate(zip(self._variant_materials, self.morph)):
             if material.rho != self.material.rho and not isinstance(morph, (gs.morphs.Mesh, gs.morphs.Primitive)):
+                if self._options._native_slots is not None:
+                    variant = self._options._native_slots[variant]
                 options = self._options.grouped_entities[variant]
                 raise ValueError(
                     f"scene_options.{self.name}.grouped_entities[{variant}] ({type(options).__name__}) has its own "

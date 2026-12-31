@@ -869,6 +869,18 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/heterogeneous/grouped_scenes",
+    "path": "examples/recipes/heterogeneous/grouped_scenes.py",
+    "tier": "recipe",
+    "purpose": "Plan and simulate every left and right object pair in two different layouts.",
+    "capabilities": [
+      "scene.heterogeneous"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/heterogeneous/grouped_scenes.py --cpu",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/heterogeneous/heterogeneous_articulated",
     "path": "examples/recipes/heterogeneous/heterogeneous_articulated.py",
     "tier": "recipe",

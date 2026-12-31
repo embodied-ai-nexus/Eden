@@ -166,6 +166,7 @@ nav:
           - Entities: guides/entities.md
           - Robots: guides/robots.md
           - Scenes, Objects and Terrains: guides/scenes-and-terrains.md
+          - Grouped Scenes: guides/grouped-scenes.md
           - Physics and Solvers: guides/physics.md
           - Standalone NeDO Inference: guides/nedo.md
           - Recorded Garment Graph: guides/nedo-garment-graph.md

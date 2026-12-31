@@ -30,6 +30,14 @@ training wrappers (below) build and reset inside their own `from_config`.
 
 ::: eden.envs.base.env_class_for_config
 
+## Grouped scenes
+
+See [Grouped scenes](../guides/grouped-scenes.md) for planning, replay and global row order.
+
+::: eden.envs.scene_plan.ScenePlan
+
+::: eden.envs.grouped.GroupedEnv
+
 ## Gaussian-splat environments
 
 Environments that composite a Gaussian-splat background behind the simulated scene, with the gsplat backend
