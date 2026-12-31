@@ -32,6 +32,7 @@ from tensordict import TensorDict
 
 import eden as en
 from eden.envs.base import MimicRLEnvBase
+from eden.envs.grouped import GroupedEnv
 from eden.envs.wrappers.core import EnvWrapperMixin, action_space, observation_space, time_outs
 from eden.envs.wrappers.rsl_rl_compat import (
     FINAL_OBS_KEY,
@@ -361,17 +362,23 @@ class MotionWeightCurriculumMixin:
     hook is reversible — the original ``alg.update`` is restored in a
     ``finally`` block so the runner is unmodified after ``learn`` returns.
 
-    The mixin no-ops when the env is not a ``MimicRLEnvBase`` or its motion
-    manager has no adaptive motion terms, so applying it unconditionally
-    adds zero overhead to non-mimic tasks.
+    Each physical scene owns its own motion outcomes. Drain each enabled manager once per
+    update and keep the same group prefixes as the step logs. Tasks without an adaptive
+    manager run the original training loop.
     """
 
     def learn(self, *args, **kwargs):  # type: ignore[no-untyped-def]
         env_unwrapped = self.env.unwrapped
-        if not isinstance(env_unwrapped, MimicRLEnvBase):
-            return super().learn(*args, **kwargs)
-        mm = env_unwrapped.motion_manager
-        if not mm.has_adaptive_motion_weights:
+        if isinstance(env_unwrapped, GroupedEnv):
+            scenes = [(f"group_{i}/", group.env) for i, group in enumerate(env_unwrapped.groups)]
+        else:
+            scenes = [("", env_unwrapped)]
+        managers = [
+            (prefix, scene.motion_manager)
+            for prefix, scene in scenes
+            if isinstance(scene, MimicRLEnvBase) and scene.motion_manager.has_adaptive_motion_weights
+        ]
+        if not managers:
             return super().learn(*args, **kwargs)
 
         original_update = self.alg.update
@@ -383,15 +390,16 @@ class MotionWeightCurriculumMixin:
 
         def update_with_curriculum(*update_args, **update_kwargs):
             result = original_update(*update_args, **update_kwargs)
-            mm.update_motion_weight_curriculum()
+            for _, manager in managers:
+                manager.update_motion_weight_curriculum()
             if _wandb is not None and _wandb.run is not None:
-                summary = mm._collect_log_extras()
-                # Per-motion histograms are emitted on the wandb-direct path
-                # ONLY (never through ``extras["log"]`` / rsl_rl's per-step
-                # Logger), so the 9k-motion fan-out can't reach the rsl-rl
-                # print loop or inflate ``ep_extras``. See
-                # ``MotionManager.collect_per_motion_distributions``.
-                summary.update(mm.collect_per_motion_distributions(_wandb))
+                # Histograms go directly to wandb, avoiding per-step logger overhead.
+                # One log call per iteration keeps all scenes on the same wandb step.
+                summary = {}
+                for prefix, manager in managers:
+                    metrics = manager._collect_log_extras()
+                    metrics.update(manager.collect_per_motion_distributions(_wandb))
+                    summary.update({prefix + key: value for key, value in metrics.items()})
                 if summary:
                     _wandb.log(summary, step=iter_count[0])
             iter_count[0] += 1

@@ -79,6 +79,20 @@ def test_native_scene_budget_counts_splits_before_build():
 
 
 @pytest.mark.requires_genesis
+@pytest.mark.parametrize("partial", [False, True])
+def test_first_physics_step_without_a_full_reset(partial):
+    with GroupedEnv(
+        env_options=EnvOptions(num_envs=4), scene_options=GroupedSceneOptions(grouped_scenes=_scenes())
+    ) as batch:
+        if partial:
+            batch.reset(torch.tensor([0]))
+        _, _, _, _, extras = batch.step()
+        assert batch.is_built
+        assert extras["groups"][1]["log"] is None
+        assert extras["log"] == {}
+
+
+@pytest.mark.requires_genesis
 def test_nested_variants_follow_local_geometry_and_global_resets():
     assignment = [1, 0, 0, 1, 0, 1, 1, 0]
     batch = GroupedEnv(

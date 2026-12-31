@@ -86,6 +86,28 @@ def pendulum_file(tmp_path_factory) -> str:
     return str(path)
 
 
+def test_grouped_flashsac_steps_and_bootstraps_timeout_rows(pendulum_file):
+    from eden.envs.grouped import GroupedRLConfig
+    from eden.learning.wrappers.rsl_rl.flashsac.runner import FlashSacVecEnvWrapper
+
+    first = gym_pendulum_config(pendulum_file, num_envs=4)
+    first.runner_options = RslRlFlashSacRunnerOptions(device="cpu", max_iterations=3)
+    cfg = GroupedRLConfig.from_configs([first, first.updated()], num_envs=4, env_variant_idx=[1, 0, 1, 0])
+    with pytest.raises(ValueError, match="record_final_observations"):
+        FlashSacVecEnvWrapper.from_config(cfg)
+    cfg.env_options.record_final_observations = True
+    wrapper = FlashSacVecEnvWrapper.from_config(cfg)
+    try:
+        wrapper.reset()
+        wrapper.episode_length_buf.copy_(torch.tensor([0, 9, 3, 1]))
+        _, rewards, _, extras = wrapper.step(torch.ones(4, 1))
+        assert rewards.shape == (4,)
+        assert extras["time_outs"].tolist() == [False, True, False, False]
+        torch.testing.assert_close(extras["time_outs_obs"]["policy"], extras["final_observations"]["policy"])
+    finally:
+        wrapper.close()
+
+
 def test_an_env_that_failed_on_the_step_it_timed_out_is_stored_as_terminated_not_truncated(pendulum_file, tmp_path):
     """FlashSAC stores ``terminated = dones - time_outs`` and bootstraps a truncated transition from its final
     observation, so an env the wrapper also reported as timed out would have its failure valued as if the episode
@@ -234,6 +256,31 @@ def test_training_on_motions_mined_by_a_curriculum_is_refused_before_the_env_is_
     monkeypatch.setattr(base, "env_class_for_config", lambda cfg: pytest.fail("an env was made before the refusal"))
     with pytest.raises(ValueError, match=r"Set `motion_options\.default\.adaptive_motion_weights=False`"):
         FlashSacVecEnvWrapper.from_config(_mimic_config(mining_library))
+
+
+def test_grouped_binding_checks_see_the_effective_runner_and_recording_settings():
+    from eden.envs.grouped import GroupedRLConfig
+    from eden.tasks.flashdexretarget.config import FlashDexRetargetConfig
+
+    task = FlashDexRetargetConfig()
+    cfg = GroupedRLConfig.from_configs([task], num_envs=4)
+    cfg.runner_options = RslRlFlashSacRunnerOptions(device="cpu")
+    with pytest.raises(ValueError, match="--learner flashsac"):
+        cfg.check_bindings()
+    cfg.env_options.record_final_observations = True
+    cfg.check_bindings()
+    assert not task.env_options.record_final_observations
+
+
+def test_grouped_flashsac_checks_adaptive_terms_in_every_task(mining_library):
+    from eden.envs.grouped import GroupedRLConfig
+    from eden.learning.wrappers.rsl_rl.flashsac.runner import FlashSacVecEnvWrapper
+
+    first = _mimic_config(mining_library)
+    first.motion_options.default.adaptive_motion_weights = False
+    cfg = GroupedRLConfig.from_configs([first, _mimic_config(mining_library)], num_envs=4)
+    with pytest.raises(ValueError, match=r"tasks\[1\].motion_options.default.adaptive_motion_weights=False"):
+        FlashSacVecEnvWrapper.from_config(cfg)
 
 
 def test_inference_runs_a_config_whose_motions_were_mined(mining_library):

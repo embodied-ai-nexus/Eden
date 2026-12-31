@@ -90,6 +90,28 @@ class GroupedRLConfig(ConfigurableOptions):
     def observation_options(self):
         return self.tasks[0].observation_options
 
+    def _resolved_tasks(self) -> list[EdenRLConfig]:
+        """Check bindings and build from the same effective runner and recording settings."""
+        _check_recording(self.tasks)
+        return [
+            task.updated(
+                env_options=task.env_options.updated(
+                    record_final_observations=self.env_options.record_final_observations,
+                ),
+                runner_options=self.runner_options,
+            )
+            for task in self.tasks
+        ]
+
+    def check_bindings(self) -> None:
+        """Run each task's own binding checks before a learner allocates any scenes."""
+        for index, task in enumerate(self._resolved_tasks()):
+            try:
+                task.check_bindings()
+            except Exception as exc:
+                exc.add_note(f"While checking GroupedRLConfig.tasks[{index}].")
+                raise
+
     @classmethod
     def from_configs(cls, tasks: Sequence[EdenRLConfig], *, num_envs: int, **grouping) -> Self:
         """Group compatible RL tasks using the same selectors as GroupedEnv.from_configs."""
@@ -177,7 +199,9 @@ def _extras(infos):
     return {
         "groups": tuple(infos),
         "log": {
-            f"group_{i}/{name}": value for i, info in enumerate(infos) for name, value in info.get("log", {}).items()
+            f"group_{i}/{name}": value
+            for i, info in enumerate(infos)
+            for name, value in (info.get("log") or {}).items()
         },
     }
 
@@ -277,23 +301,29 @@ class GroupedEnv:
     def from_config(cls, cfg: GroupedRLConfig, *, show_viewer: bool = False, eval_mode: bool = False) -> Self:
         if show_viewer:
             raise ValueError("Grouped tasks use headless operation. Use show_viewer=False.")
-        _check_recording(cfg.tasks)  # A task may have been edited since GroupedRLConfig.from_configs.
-        tasks = [
-            task.updated(
-                env_options=task.env_options.updated(
-                    record_final_observations=cfg.env_options.record_final_observations,
-                ),
-                runner_options=cfg.runner_options,
-            )
-            for task in cfg.tasks
-        ]
-        return cls.from_configs(tasks, num_envs=cfg.env_options.num_envs, eval_mode=eval_mode, **cfg.grouping)
+        return cls.from_configs(
+            cfg._resolved_tasks(), num_envs=cfg.env_options.num_envs, eval_mode=eval_mode, **cfg.grouping
+        )
+
+    def _task_env_options(self, task: EdenConfig, num_envs: int) -> EnvOptions:
+        """Apply the shared clock and recording settings without replacing scene-specific options."""
+        return task.env_options.updated(
+            num_envs=num_envs,
+            sim_dt=self.env_options.sim_dt,
+            decimation=self.env_options.decimation,
+            episode_length_s=self.env_options.episode_length_s,
+            record_final_observations=self.env_options.record_final_observations,
+        )
 
     @property
     def config(self) -> GroupedRLConfig:
+        """An editable snapshot. Its tasks and selectors cannot mutate the validated batch."""
         if not self.is_rl:
             raise TypeError("Training requires a batch of EdenRLConfig tasks.")
-        return GroupedRLConfig.from_configs(self._configs, num_envs=self.num_envs, **self._grouping)
+        tasks = [
+            task.updated(env_options=self._task_env_options(task, task.env_options.num_envs)) for task in self._configs
+        ]
+        return GroupedRLConfig.from_configs(tasks, num_envs=self.num_envs, **deepcopy(self._grouping))
 
     @property
     def is_rl(self) -> bool:
@@ -307,6 +337,7 @@ class GroupedEnv:
 
     @property
     def env_options(self) -> EnvOptions:
+        """Set the shared clock and final-observation flag before build. The plan fixes the row count."""
         return self._env_options
 
     @property
@@ -444,6 +475,11 @@ class GroupedEnv:
         """Validate the complete assignment before allocating scenes. Roll back a failed build."""
         if self.is_built:
             raise RuntimeError("GroupedEnv is already built. Call destroy() before rebuilding.")
+        if self.env_options.num_envs != self.num_envs:
+            raise ValueError(
+                f"env_options.num_envs={self.env_options.num_envs} differs from the planned {self.num_envs} rows. "
+                "Create a new GroupedEnv to change the batch size."
+            )
         self.plan.validate_for(self._scene_options, self.num_envs)
         groups = []
         signature = None
@@ -456,7 +492,7 @@ class GroupedEnv:
                 try:
                     if self._configs:
                         cfg = self._configs[variant]
-                        cfg = cfg.updated(env_options=cfg.env_options.updated(num_envs=count), scene_options=scene)
+                        cfg = cfg.updated(env_options=self._task_env_options(cfg, count), scene_options=scene)
                         child = env_class_for_config(cfg).from_config(cfg, eval_mode=not self.training)
                     else:
                         child = EnvBase(env_options=self._env_options.updated(num_envs=count), scene_options=scene)
@@ -481,6 +517,9 @@ class GroupedEnv:
                 self._physical[child_group._rows] = index
                 self._local[child_group._rows] = torch.arange(child_group.env.num_envs, device=device)
             self._clocks: torch.Tensor | None = None
+            # Wrappers query this same object after build. Keep it consistent with the live children.
+            self._env_options.lock()
+            stack.callback(self._env_options.unlock)
             self._resources = stack.pop_all()
             self._groups = tuple(groups)
 

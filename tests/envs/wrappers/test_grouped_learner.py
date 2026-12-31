@@ -87,6 +87,57 @@ def test_same_rollout_and_timeout_at_each_global_row(tasks, name):
 
 
 @pytest.mark.requires_genesis
+def test_grouped_config_snapshot_cannot_desynchronize_clocks(tasks):
+    batch = GroupedEnv.from_config(grouped(tasks))
+    snapshot = batch.config
+    snapshot.tasks[1].env_options.decimation *= 2
+    assert batch.config.tasks[1].env_options.decimation == tasks[1].env_options.decimation
+    with pytest.raises(ValueError, match="decimation"):
+        GroupedEnv.from_config(snapshot)
+    snapshot.grouping["env_variant_idx"][0] = 0
+    assert batch.config.grouping["env_variant_idx"] == [1, 0, 1, 0]
+    with batch:
+        assert [group.env.dt for group in batch.groups] == [batch.dt, batch.dt]
+        assert [group.env.max_episode_length for group in batch.groups] == [batch.max_episode_length] * 2
+        batch.reset()
+        for _ in range(5):
+            _, _, _, timeout, _ = batch.step(torch.ones(4, 1))
+        assert not timeout.any()
+
+
+@pytest.mark.requires_genesis
+def test_grouped_recording_override_reaches_wrapper_and_children(tasks):
+    batch = GroupedEnv.from_configs(tasks, num_envs=4)
+    batch.env_options.record_final_observations = True
+    batch.env_options.decimation *= 2
+    with batch:
+        assert all(group.env.dt == batch.dt == 0.02 for group in batch.groups)
+        with pytest.raises(RuntimeError, match="locked"):
+            batch.env_options.record_final_observations = False
+        assert all(group.env.env_options.record_final_observations for group in batch.groups)
+        assert batch.config.env_options.record_final_observations
+        wrapper = GymnasiumVecEnvWrapper(batch, final_observations=True)
+        try:
+            wrapper.reset()
+            batch.episode_length_buf.fill_(batch.max_episode_length - 1)
+            _, _, _, timed_out, info = wrapper.step(torch.ones(4, 1))
+            assert timed_out.all() and info["_final_obs"].all()
+            assert info["final_obs"]["policy"].shape[0] == 4
+        finally:
+            wrapper.close()
+    assert not any(task.env_options.record_final_observations for task in tasks)
+    batch.env_options.record_final_observations = False
+
+
+def test_grouped_batch_size_cannot_change_after_planning(tasks):
+    batch = GroupedEnv.from_config(grouped(tasks))
+    batch.env_options.num_envs += 1
+    with pytest.raises(ValueError, match="planned 4 rows"):
+        batch.build()
+    assert not batch.is_built
+
+
+@pytest.mark.requires_genesis
 def test_grouped_clocks_and_final_observation_validity(tasks):
     learner = GymnasiumVecEnvWrapper.from_config(grouped(tasks), random_episode_starts=True)
     try:

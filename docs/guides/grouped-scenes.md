@@ -201,11 +201,23 @@ options. Each task can include its own `GroupedEntityOptions` banks. Use the sam
 assignment arguments as `GroupedEnv.from_configs`, including `plan` for replay
 and `max_groups` to cap the number of native scenes.
 
+`batch.config` returns an independent snapshot. To change a task, edit the
+snapshot and construct a new batch. For a shared clock or terminal-observation
+override, set `batch.env_options` before `build()`. Each child receives the
+same control interval, episode horizon and recording flag. These options stay
+locked until `destroy()`. Changing the number of rows requires a new plan.
+
 For custom learners, type the built environment as `LearnerEnv` from
 `eden.envs.wrappers.core`. Observations, dense actions, solver errors and writable
 episode counters use global row order. Child log keys have a `group_0/`,
 `group_1/`, … prefix in `extras["log"]`. A grouped training checkpoint
 restores schedule counters for the same task classes and scene plan.
+
+With adaptive motion sampling, rsl_rl PPO updates each physical scene's
+curriculum after each policy update. Motion metrics use the same group prefixes.
+Use the same scene plan and motion settings on every distributed rank so the
+curriculum reductions run in the same order. FlashSAC needs final observations
+for timeouts and rejects adaptive motion training in any child.
 
 This path supports headless Python training. Access entities, cameras and
 task-specific managers through `batch.groups[i].env`. Callbacks that assume one
