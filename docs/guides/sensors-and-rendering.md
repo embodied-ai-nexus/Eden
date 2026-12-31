@@ -39,12 +39,12 @@ cameras_options = CamerasOptions(
 | `cam_intrinsic` | `None` | A 3x3 intrinsic matrix. When set, it overrides `cam_fov` and `cam_resolution` (with a warning). |
 | `cam_extrinsic` | `None` | A 4x4 world-to-camera matrix. When set, it overrides `cam_pos`, `cam_lookat` and `cam_up`. |
 | `cam_near`, `cam_far` | `None` | Clipping planes in meters; `None` keeps the renderer's default. |
-| `model`, `lens`, `cam_aperture` | `"pinhole"`, `None`, `2.0` | Camera model (`"pinhole"`, `"fisheye"`, or deprecated `"thinlens"`), optional Genesis lens (`gs.options.ThinLens` or calibrated Kannala-Brandt `gs.options.FisheyeLens`), and aperture (for `"thinlens"`). Passing `lens=FisheyeLens(...)` selects `"fisheye"` and derives the field of view from the lens. |
+| `model`, `lens` | `"pinhole"`, `None` | Camera model (`"pinhole"` or `"fisheye"`) and optional lens (`gs.options.ThinLens` for depth of field or calibrated Kannala-Brandt `gs.options.FisheyeLens`). Passing `lens=FisheyeLens(...)` selects `"fisheye"` and derives the field of view from the lens. |
 | `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. `cam_pos` / `cam_lookat` are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves. |
 | `attach_entity_name`, `attach_link_name`, `attach_offset`, `attach_quat` | `""`, `""`, `None`, `None` | Mount the camera on a link. All four go together; the quaternion is wxyz. |
 | `debug` | `False` | Draw scene debug markers (lines, arrows, spheres, frames) in this camera's frames. |
 | `overlays` | `[]` | What is painted onto every RGB frame (see [Camera overlays](#camera-overlays)). |
-| `lux_options` | `None` | Per-camera `LuxRendererOptions` (look, lights, samples); `None` inherits the scene's `renderer_options`. |
+| `renderer_options` | `None` | Per-camera `LuxRendererOptions` (look, lights, samples); `None` inherits the scene's `renderer_options`. |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
 and lists the scene's entities.
@@ -136,7 +136,7 @@ renderer_options = LuxRendererOptions(
 Every Eden camera supports RGB, depth (planar for pinhole/thin-lens, radial for fisheye; `cam_far` where nothing is
 hit), segmentation, normals and point clouds, with free poses, link attachments, and `follow_entity_name`. Pinhole
 cameras (including arbitrary `cam_intrinsic` with `fx != fy` and off-center principal points), thin-lens cameras
-(`lens=ThinLens(...)` or legacy `model="thinlens"`), and fisheye cameras (`model="fisheye"` or `lens=FisheyeLens(...)`)
+(`lens=ThinLens(...)`), and fisheye cameras (`model="fisheye"` or `lens=FisheyeLens(...)`)
 are supported. Cameras with the same resolution, depth convention, debug-marker flag, and look share one
 `lux.Renderer`, which renders once per change of the scene however many of its outputs are read. Each camera renders
 every environment, so a recording writes one video per environment.
@@ -145,7 +145,7 @@ Particle-based entities (SPH, MPM, PBD liquids) render automatically via `LuxRen
 `"surface"` for reconstructed continuum meshes, or `"particles"` for fast GPU sphere clouds) and `surface_backend`
 (`"gpu"` or `"cpu"`).
 
-A camera can take its own look or lights through `CameraOptions.lux_options`. A recording camera can then render
+A camera can take its own look or lights through `CameraOptions.renderer_options`. A recording camera can then render
 `"demo"` or `"pathtracer"` frames while observation cameras stay on a fast look, or one camera (such as LIBERO's
 `agentview`) can carry its own light rig; `eden inference --rec --rec_look demo` (or `--rec_look pathtracer`) sets it
 on the `rec` camera. A `"demo"` or `"pathtracer"` frame costs `samples` renders.
@@ -195,7 +195,7 @@ Lux depth-composites the splat directly against the simulated meshes in every ca
   hidden from rendering so the splat shows in their place while physics collisions remain active.
 - `SplatOptions.composite` selects `"depth"` (default: 3D depth-interleaved against simulated meshes) or `"background"`
   (always behind visible non-hidden meshes — ideal for uncalibrated real-to-sim background captures).
-- `SplatOptions.attach_entity` / `attach_link` bind a splat to an entity or link so it tracks each environment's
+- `SplatOptions.attach_entity_name` / `attach_link_name` bind a splat to an entity or link so it tracks each environment's
   simulated pose automatically.
 - `SplatOptions.shadow_strength` (with `shadow_radius`, `shadow_samples`, `shadow_smooth`) casts soft shadows from
   simulated meshes onto the splat surface.
@@ -426,7 +426,7 @@ times real time. `env.viewer` is the open viewer (`scene.viewer` is `None`); it 
 `set_camera_pose()`, `is_alive()`, `screen_ray()`, `pick()`, and `add_plugin()` for Lux `ViewerPlugin`s (including
 `eden show`, `eden arrange`, `SliderGUI`, `MeshPointSelectorPlugin`, `lux.viewer.ControlPanelPlugin`, and
 `lux.viewer.MouseInteractionPlugin`). These `EnvOptions` fields change what the viewer draws: `show_link_frame`,
-`show_world_frame`, `show_camera_frustums`, `show_FPS` (all `False`), `enable_default_keybinds` (`True`), and
+`show_world_frame`, `show_camera_frustums`, `show_FPS` (all `False`), and
 `background_color`.
 
 `eden.extensions.visualization.viser.ViserViewer` shows a running scene in the browser through

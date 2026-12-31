@@ -49,7 +49,6 @@ def main():
     # The --task choices are the registry names, so the registry is the lookup: it imports only
     # the chosen task's module, the same laziness the old per-case imports bought by hand.
     cfg = TASK_REGISTRY.build(args.task)
-    cfg.env_options.enable_default_keybinds = False
 
     env = env_class_for_config(cfg).from_config(cfg, show_viewer=args.vis, eval_mode=True)
     env.build()

@@ -236,8 +236,8 @@ def test_clipping_planes_inverted_against_defaults_fail_at_build():
         env.destroy()
 
 
-def test_retired_sensor_options_field_is_refused_with_migration_note():
-    with pytest.raises(pydantic.ValidationError, match="Retired.*sensor_options.*render with Lux"):
+def test_unknown_sensor_options_field_is_refused():
+    with pytest.raises(pydantic.ValidationError, match="sensor_options"):
         CameraOptions(sensor_options=object())  # type: ignore[call-arg]
 
 
@@ -731,15 +731,12 @@ def test_fisheye_and_thin_lens_camera_options_validate_fast():
         CameraOptions(cam_intrinsic=np.eye(3), lens=fisheye_lens)
     with pytest.raises(ValueError, match="ThinLens applies to model='pinhole'"):
         CameraOptions(model="fisheye", lens=thin_lens)
-    with pytest.raises(ValueError, match="deprecated model='thinlens'"):
-        CameraOptions(model="thinlens", lens=thin_lens)
-    with pytest.raises(ValueError, match="cam_aperture cannot be combined"):
-        CameraOptions(cam_aperture=4.0, lens=thin_lens)
 
 
 def test_fisheye_and_thinlens_cameras_build_and_render(tmp_path):
-    """Equidistant fisheye, calibrated ``FisheyeLens``, and thin-lens cameras build, render, and survive JSON round-trip."""
+    """Equidistant fisheye, calibrated ``FisheyeLens``, and ``ThinLens`` cameras build, render, and round-trip."""
     lens = gs.options.FisheyeLens.equidistant(RES, 180.0)
+    thin_lens = gs.options.ThinLens(aperture=4.0)
     config = EdenConfig(
         env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
         scene_options=SceneOptions(
@@ -749,7 +746,7 @@ def test_fisheye_and_thinlens_cameras_build_and_render(tmp_path):
         cameras_options=CamerasOptions(
             equidistant=CameraOptions(**LOOK, model="fisheye", cam_fov=200.0, debug=True),
             calibrated=CameraOptions(**LOOK, lens=lens, debug=True),
-            thinlens=CameraOptions(**LOOK, model="thinlens", cam_aperture=4.0),
+            thinlens=CameraOptions(**LOOK, lens=thin_lens),
         ),
     )
     env = _build_or_skip(config)

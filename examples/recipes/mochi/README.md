@@ -167,7 +167,7 @@ enough to settle a draped cloth into a different fold (`cloth_p1q6.py`'s box-edg
   `EnvOptions.batch_dofs_info` (which configures the rigid solver).
 - **A close camera needs `cam_near`.** Genesis' default near plane is sized for a robot, not for a 25 mm
   connector: any camera closer than ~0.1 m renders an empty frame, with no error. `CameraOptions` takes
-  `cam_near` / `cam_far` (Lux, rasterizer, and batch renderer).
+  `cam_near` / `cam_far`.
 - **A rod collides through its centerline.** Rod contact samples sit on the polyline with no
   cross-section offset (the rod radius is only what *other* point-cloud bodies feel, through its node
   spheres), so a cable laid on the ground rests with its tube half buried. The threshold of a contact pair

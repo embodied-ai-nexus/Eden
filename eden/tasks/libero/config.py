@@ -222,7 +222,7 @@ class LiberoTaskMod(TaskMod):
                 cam_extrinsic=np.linalg.inv(camera_to_world),
                 cam_resolution=image_resolution,
                 cam_fov=45.0,
-                lux_options=LuxRendererOptions(look="lights", lights=agentview_lights),
+                renderer_options=LuxRendererOptions(look="lights", lights=agentview_lights),
             ),
             eye_in_hand=CameraOptions(
                 cam_resolution=image_resolution,

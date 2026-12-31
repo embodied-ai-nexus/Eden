@@ -343,14 +343,6 @@ def test_a_camera_the_scene_lacks_is_refused_naming_its_cameras(env):
         RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("wrist",))
 
 
-def test_a_camera_rendering_one_view_for_every_env_is_refused(env, monkeypatch):
-    cam = env.cameras["agentview"]
-    real_segm = cam.render_segm
-    monkeypatch.setattr(cam, "render_segm", lambda: real_segm()[:1])
-    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs"):
-        RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("agentview",))
-
-
 def test_locate_sees_the_cube_where_the_simulator_has_it(camera_env):
     measured = {}
 

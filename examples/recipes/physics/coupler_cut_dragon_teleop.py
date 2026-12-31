@@ -46,7 +46,6 @@ def main():
             sim_dt=4e-3,
             sim_substeps=10,
             decimation=1,  # teleop drives the env with env.step(action), so decimation is live
-            enable_default_keybinds=False,
             mpm_options=gs.options.MPMOptions(
                 lower_bound=(0.05, -0.25, -0.05),
                 upper_bound=(0.6, 0.25, 0.5),

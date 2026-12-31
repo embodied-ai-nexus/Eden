@@ -12,7 +12,7 @@ Eden port of Genesis' ``examples/rendering/speed_test.py``.
 
 A minimal plane + box scene with one camera. It times a tight loop of
 ``render(rgb=True, depth=True)`` calls (no physics stepping) and reports the
-achieved rendering FPS — a quick throughput sanity check for the rasterizer
+achieved rendering FPS — a quick throughput sanity check for Lux camera rendering
 backend on the current GPU.
 
     uv run python examples/recipes/rendering/speed_test.py

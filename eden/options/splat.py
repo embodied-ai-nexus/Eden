@@ -40,18 +40,18 @@ class SplatOptions(ConfigurableOptions):
     scale : float
         Uniform scale factor (> 0).
     pos : array-like[float, float, float]
-        Translation in the world frame (or the attached link's frame when ``attach_entity`` is set).
+        Translation in the world frame (or the attached link's frame when ``attach_entity_name`` is set).
     quat : array-like[float, float, float, float]
         Rotation as a w-first unit quaternion ``(w, x, y, z)``.
     multiplier : float
         Per-splat linear radiance multiplier (>= 0). ``1.0`` leaves the splat unchanged.
     tint : array-like[float, float, float]
         Per-channel multiplicative RGB tint (>= 0), applied on top of ``multiplier``.
-    attach_entity : str | None
+    attach_entity_name : str | None
         Name of the scene entity whose pose drives this splat per environment. ``None`` marks a
         static world-frame splat.
-    attach_link : str | None
-        Optional link name on ``attach_entity`` to bind to (defaults to the entity's base link).
+    attach_link_name : str | None
+        Optional link name on ``attach_entity_name`` to bind to (defaults to the entity's base link).
     hides : list[str]
         Scene entity names hidden from rendering where this splat is drawn (for example ``["plane"]``
         when a splat table stands in for the collision floor). Hidden entities still collide.
@@ -83,8 +83,8 @@ class SplatOptions(ConfigurableOptions):
     quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
     multiplier: float = 1.0
     tint: Vec3FType = (1.0, 1.0, 1.0)
-    attach_entity: str | None = None
-    attach_link: str | None = None
+    attach_entity_name: str | None = None
+    attach_link_name: str | None = None
     hides: list[str] = Field(default_factory=list)
     shadow_strength: float = 0.5
     shadow_radius: float = 0.0
@@ -108,8 +108,10 @@ class SplatOptions(ConfigurableOptions):
             raise ValueError(f"SplatOptions.shadow_samples must be >= 1, got {self.shadow_samples!r}.")
         if not 0 <= self.shadow_smooth <= 8:
             raise ValueError(f"SplatOptions.shadow_smooth must be in [0, 8], got {self.shadow_smooth!r}.")
-        if self.attach_link is not None and self.attach_entity is None:
-            raise ValueError(f"SplatOptions.attach_link={self.attach_link!r} requires `attach_entity` to be set.")
+        if self.attach_link_name is not None and self.attach_entity_name is None:
+            raise ValueError(
+                f"SplatOptions.attach_link_name={self.attach_link_name!r} requires `attach_entity_name` to be set."
+            )
         return self
 
     def resolve_local_dir(self) -> str:

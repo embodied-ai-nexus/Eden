@@ -16,12 +16,14 @@ def test_splat_options_lives_in_scene_options_for_ply_and_spz(tmp_path):
     scene = SceneOptions(
         plane=PlaneOptions(),
         bg=SplatOptions(path=str(ply), hides=["plane"], shadow_strength=0.4, shadow_radius=5.0, shadow_smooth=2),
-        prop=SplatOptions(path=str(spz), attach_entity="cube", attach_link="base", scale=0.5, tint=(0.9, 1.0, 0.9)),
+        prop=SplatOptions(
+            path=str(spz), attach_entity_name="cube", attach_link_name="base", scale=0.5, tint=(0.9, 1.0, 0.9)
+        ),
     )
     assert set(scene.named_entities()) == {"plane"}
     assert set(scene.named_splats()) == {"bg", "prop"}
     assert scene.named_splats()["bg"].hides == ["plane"]
-    assert scene.named_splats()["prop"].attach_entity == "cube"
+    assert scene.named_splats()["prop"].attach_entity_name == "cube"
 
 
 @pytest.mark.parametrize(
@@ -36,7 +38,7 @@ def test_splat_options_lives_in_scene_options_for_ply_and_spz(tmp_path):
         ({"shadow_radius": 95.0}, "shadow_radius"),
         ({"shadow_samples": 0}, "shadow_samples"),
         ({"shadow_smooth": 9}, "shadow_smooth"),
-        ({"attach_link": "base"}, "attach_entity"),
+        ({"attach_link_name": "base"}, "attach_entity_name"),
         ({"composite": "invalid"}, "composite"),
     ],
 )

@@ -88,7 +88,6 @@ def main():
             num_envs=1,
             sim_dt=control_dt,
             decimation=1,
-            enable_default_keybinds=False,
             show_world_frame=True,
         ),
         scene_options=EmptySceneOptions(

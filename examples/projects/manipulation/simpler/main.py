@@ -44,7 +44,6 @@ def main():
     en.init(backend=gs.cpu if args.cpu else gs.gpu, debug=True)
 
     cfg = TASK_REGISTRY.build(args.task)
-    cfg.env_options.enable_default_keybinds = False
 
     env = RLEnvBase.from_config(cfg, show_viewer=args.vis, eval_mode=True)
     env.build()

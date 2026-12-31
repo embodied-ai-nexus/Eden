@@ -98,7 +98,6 @@ def main():
             sim_dt=0.02,
             sim_substeps=1,
             decimation=1,  # teleop drives the env with env.step(action), so decimation is live
-            enable_default_keybinds=False,
             batch_dofs_info=False,
             coupler_options=gs.options.IPCCouplerOptions(
                 constraint_strength_translation=100.0,

@@ -338,10 +338,19 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         pos, lookat, up = _static_pose_from_matrix(mat)
         return {"pos": pos, "lookat": lookat, "up": up}
 
-    def reset(self) -> None:
-        """Reset stateful sensor history (e.g. Lux Radar Doppler previous-frame poses)."""
-        if self._is_lux and self._sensor is not None and hasattr(self._sensor, "reset"):
+    def reset(self, envs_idx=None) -> None:
+        """Reset stateful sensor history (e.g. Lux Radar Doppler / rolling shutter poses)."""
+        if not (self._is_lux and self._sensor is not None and hasattr(self._sensor, "reset")):
+            return
+        if envs_idx is None or (isinstance(envs_idx, slice) and envs_idx == slice(None)):
             self._sensor.reset()
+            return
+        rows = self._lux_rows(envs_idx)
+        try:
+            self._sensor.reset(envs_idx=rows)
+        except TypeError:
+            # Older eden-lux wheels without per-env RadarSensor.reset(envs_idx=...) only support full reset.
+            return
 
     def _apply_track_link_indices_from_names(self, sensor_opts: gs.sensors.SensorOptions | None) -> None:
         """Set ``sensor.track_link_idx`` from link names when the Genesis sensor model defines that field."""

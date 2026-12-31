@@ -289,18 +289,7 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
                 f"camera_name='{self.camera_name}' is not a camera of this env; it has {sorted(self.env.cameras)}. "
                 f"Fix: pass camera_name= one of those, or add a CameraOptions under that key in cameras_options."
             )
-        camera = self.env.cameras[self.camera_name]
-        if self.env.num_envs > 1:
-            views = tensor_to_array(camera.render_segm())
-            num_views = views.shape[0] if views.ndim == 3 else 1
-            if num_views != self.env.num_envs:
-                raise ValueError(
-                    f"Camera '{self.camera_name}' renders {num_views} view(s) for {self.env.num_envs} envs: a shared view "
-                    f"holds every env's copy of the target under one segmentation id, so their points would mix into "
-                    f"one cloud. Fix: render every env, or configure object_cloud='surface' (with "
-                    f"filter_collisions=False), which reads no camera."
-                )
-        return camera
+        return self.env.cameras[self.camera_name]
 
     def sample_grasps(self, entity_name: str, env_idx: int = 0) -> GraspResult:
         """Sample grasps of entity ``entity_name`` in its current pose, in env ``env_idx``.

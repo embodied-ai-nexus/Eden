@@ -679,7 +679,7 @@ def _set_rec_look(config, look: str) -> None:
     options = (
         LuxRendererOptions(look=look, samples=16) if look in ("demo", "pathtracer") else LuxRendererOptions(look=look)
     )
-    config.cameras_options.rec = config.cameras_options.rec.model_copy(update={"lux_options": options})
+    config.cameras_options.rec = config.cameras_options.rec.model_copy(update={"renderer_options": options})
 
 
 def _no_active_reward_terms(config) -> str | None:

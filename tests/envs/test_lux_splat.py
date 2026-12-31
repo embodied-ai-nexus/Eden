@@ -141,14 +141,14 @@ def test_unified_lux_splat_renders_and_hides_plane(tmp_path, config_cls, env_cls
 
 
 def test_entity_attached_splat_follows_per_env_pose(tmp_path):
-    """A splat with ``attach_entity`` follows that entity's per-env link pose natively in Lux."""
+    """A splat with ``attach_entity_name`` follows that entity's per-env link pose natively in Lux."""
     ply = _write_ply(tmp_path / "prop.ply", np.array([[0.0, 0.0, 0.0]], dtype=np.float32), (0.1, 0.95, 0.2), scale=0.18)
     cfg = EdenConfig(
         env_options=EnvOptions(num_envs=2),
         scene_options=SceneOptions(
             plane=PlaneOptions(),
             cube=BoxOptions(size=(0.05, 0.05, 0.05), default_root_pos=(0.0, 0.0, 0.25)),
-            prop=SplatOptions(path=str(ply), attach_entity="cube", hides=["cube"], shadow_strength=0.0),
+            prop=SplatOptions(path=str(ply), attach_entity_name="cube", hides=["cube"], shadow_strength=0.0),
         ),
         cameras_options=CamerasOptions(main=CameraOptions(**LOOK)),
     )
@@ -170,9 +170,9 @@ def test_entity_attached_splat_follows_per_env_pose(tmp_path):
 
 
 def test_missing_splat_attach_or_hide_entity_fails_fast_at_build(tmp_path):
-    """Bad ``attach_entity`` or ``hides`` names raise ``KeyError`` during ``build()``."""
+    """Bad ``attach_entity_name`` or ``hides`` names raise ``KeyError`` during ``build()``."""
     ply = _write_ply(tmp_path / "bg.ply", np.zeros((1, 3), dtype=np.float32), (1.0, 0.0, 0.0))
-    for splat_kwargs, missing in (({"attach_entity": "ghost"}, "ghost"), ({"hides": ["ghost"]}, "ghost")):
+    for splat_kwargs, missing in (({"attach_entity_name": "ghost"}, "ghost"), ({"hides": ["ghost"]}, "ghost")):
         cfg = EdenConfig(
             env_options=EnvOptions(num_envs=1),
             scene_options=SceneOptions(

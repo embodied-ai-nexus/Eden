@@ -48,12 +48,8 @@ this happens when `eden` is imported, which is why `eden` must be imported befor
 
 ## Rendering
 
-These are read by Genesis' renderer.
-
-| Variable | Effect |
-|---|---|
-| `PYOPENGL_PLATFORM` | The OpenGL platform for offscreen rendering: `egl` (the default on Linux), `osmesa` (software rendering), `cgl` (macOS) or `pyglet`. Must be set before `genesis` is imported. When it is unset on a Linux machine with no display and no EGL library, Genesis selects `osmesa` if it is installed. |
-| `EGL_DEVICE_ID` | The GPU that EGL renders on. |
+Eden's cameras render through Lux directly on CUDA, Metal, or CPU without OpenGL/EGL. For MuJoCo sim-to-sim video
+recording (`eden deploy --mujoco`), MuJoCo reads `MUJOCO_GL` (`egl` or `osmesa` on headless Linux).
 
 ## Training and logging
 

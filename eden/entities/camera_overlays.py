@@ -439,7 +439,7 @@ class PlanePaintOverlay(CameraOverlay):
                 f"PlanePaintOverlay on camera {self._camera.display_name}, whose frames come from Lux with "
                 f"look={options.look!r}. The overlay shades marks by how the renderer turns a surface's colour into "
                 "pixels, which is measured for Lux's 'unlit', 'rasterizer' and 'lights' looks only. Record this camera "
-                "with one of those (a camera takes its own look through CameraOptions.lux_options)."
+                "with one of those (a camera takes its own look through CameraOptions.renderer_options)."
             )
         self._srgb = encoding == "srgb"
         surface = _plain_surface_rgb(self._env, plane.entity_name, subject=f"{subject} on entity")

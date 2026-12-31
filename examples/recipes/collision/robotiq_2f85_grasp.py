@@ -162,7 +162,6 @@ def main():
     en.init(backend=gs.cpu if args.cpu else gs.gpu, debug=True)
 
     cfg = build_cfg(args.robot, args.object)
-    cfg.env_options.enable_default_keybinds = False
     env = RLEnvBase.from_config(cfg, show_viewer=args.vis, eval_mode=True)
     env.build()
     env.reset()

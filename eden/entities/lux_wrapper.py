@@ -221,7 +221,7 @@ class LuxWrapper:
         if self._built:
             raise RuntimeError(f"Camera {camera.display_name} was registered with Lux after the scene was built.")
         res = (int(camera.cam_resolution[0]), int(camera.cam_resolution[1]))
-        options = camera._options.lux_options or self.options
+        options = camera._options.renderer_options or self.options
         convention = "radial" if camera.model == "fisheye" or isinstance(camera.lens, FisheyeLens) else "planar"
         key = (res, bool(camera.debug), convention, options.model_dump_json())
         group = self._groups.setdefault(
@@ -248,17 +248,17 @@ class LuxWrapper:
             self.splat_assets[name] = asset
             entity = None
             link = None
-            if splat.attach_entity is not None:
+            if splat.attach_entity_name is not None:
                 ent = resolve_named_entity(
                     self._env.entities,
-                    splat.attach_entity,
-                    hint=f"Splat '{name}' attaches to it via `attach_entity`.",
+                    splat.attach_entity_name,
+                    hint=f"Splat '{name}' attaches to it via `attach_entity_name`.",
                 )
                 entity = ent.entity
-                if splat.attach_link is not None:
+                if splat.attach_link_name is not None:
                     # Validate the link name eagerly at build time rather than letting Lux raise later.
-                    ent.get_link(splat.attach_link)
-                    link = splat.attach_link
+                    ent.get_link(splat.attach_link_name)
+                    link = splat.attach_link_name
             hidden = []
             for hidden_name in splat.hides:
                 hidden_ent = resolve_named_entity(

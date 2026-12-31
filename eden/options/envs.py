@@ -186,8 +186,6 @@ class EnvOptions(ConfigurableOptions):
         Level of segmentation. Defaults to "entity".
     show_FPS: bool
         Whether to show FPS for profiling. Defaults to False.
-    enable_default_keybinds: bool
-        Whether to enable the default viewer keyboard shortcuts. Defaults to True.
     background_color: array-like[float, float, float]
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
     update_sensors_every_substep: bool
@@ -316,7 +314,6 @@ class EnvOptions(ConfigurableOptions):
     segmentation_level: Literal["entity", "link", "geom"] = "entity"
 
     show_FPS: bool = False
-    enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
 
     record_final_observations: bool = False

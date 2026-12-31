@@ -395,7 +395,7 @@ def test_on_lux_the_demo_look_is_refused_naming_the_look(look):
     config = _config(cam=_paint_square())
     config.renderer_options = LuxRendererOptions(look=look)
     with pytest.raises(
-        ValueError, match=rf"camera 'cam', whose frames come from Lux with look={look!r}\..*lux_options"
+        ValueError, match=rf"camera 'cam', whose frames come from Lux with look={look!r}\..*renderer_options"
     ):
         build_env(config)
 

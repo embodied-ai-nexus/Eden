@@ -156,7 +156,6 @@ def main():
             # the sim preview's clock tracking the wall clock.
             sim_dt=RENDER_EVERY / CONTROL_FREQ,
             decimation=1,
-            enable_default_keybinds=False,
             show_world_frame=True,
         ),
         scene_options=EmptySceneOptions(

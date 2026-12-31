@@ -112,8 +112,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     Parameters
     ----------
-    model: Literal["pinhole", "thinlens", "fisheye"]
+    model: Literal["pinhole", "fisheye"]
         Camera model.
+    lens: ThinLens | FisheyeLens | None
+        Optional optical lens (``gs.options.ThinLens`` or ``gs.options.FisheyeLens``).
     cam_pos: array-like[float, float, float]
         Camera position in world frame.
     cam_lookat: array-like[float, float, float]
@@ -122,8 +124,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         Camera resolution in (width, height).
     cam_up: array-like[float, float, float]
         Camera up vector.
-    cam_aperture: float
-        Camera aperture.
     cam_fov: float
         The vertical field of view of the camera in degrees.
     cam_near: float | None
@@ -142,14 +142,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
         What :meth:`render_rgb` paints onto every frame, in order (:mod:`eden.entities.camera_overlays`).
     """
 
-    model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    model: Literal["pinhole", "fisheye"] = "pinhole"
     lens: ThinLens | FisheyeLens | None = None
-    cam_pos: Vec3FType = (5.0, 0.0, 1.8)
+    cam_pos: Vec3FType = (1.5, 0.0, 1.0)
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
-    cam_resolution: Vec2IType = (1280, 720)
+    cam_resolution: Vec2IType = (720, 480)
     cam_up: Vec3FType = (0.0, 0.0, 1.0)
-    cam_aperture: float = 2.0
-    cam_fov: float = 55.0
+    cam_fov: float = 80.0
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
@@ -305,12 +304,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 focus = float(np.linalg.norm(np.subtract(self.cam_lookat, self.cam_pos)))
                 lens = lux.ThinLens(aperture=float(lens.aperture), focal_len=float(lens.focal_len), focus_dist=focus)
             kw["lens"] = lens
-        elif self.model == "thinlens":
-            # Thin lens: a 0.05 m focal length, in focus at the distance from cam_pos to cam_lookat (also for
-            # an attached camera, whose lookat the link pose replaces). Each render draws one point of the lens per
-            # pixel; the "demo" look's mean of `samples` renders blurs smoothly.
-            focus = float(np.linalg.norm(np.subtract(self.cam_lookat, self.cam_pos)))
-            kw["lens"] = lux.ThinLens(aperture=float(self.cam_aperture), focus_dist=focus)
         if self._options.cam_intrinsic is not None:
             kw["intrinsics"] = np.asarray(self._options.cam_intrinsic, dtype=np.float64)
             kw["fov"] = None

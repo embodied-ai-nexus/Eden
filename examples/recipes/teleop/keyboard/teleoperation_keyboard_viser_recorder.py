@@ -64,7 +64,7 @@ def main():
     en.init(backend=gs.cpu if args.cpu else gs.gpu, debug=True)
 
     env = EnvBase(
-        env_options=EnvOptions(num_envs=6, env_spacing=(1.5, 1.5), enable_default_keybinds=False),
+        env_options=EnvOptions(num_envs=6, env_spacing=(1.5, 1.5)),
         scene_options=SceneOptions(
             table=EntityOptions(
                 file="objects/tables/work_table/work_table.obj", is_fixed_base=True, is_support_enabled=True

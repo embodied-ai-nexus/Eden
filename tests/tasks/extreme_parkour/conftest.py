@@ -25,8 +25,8 @@ GRID_ROWS, GRID_COLS = 2, 2
 class CountingDepthImage(ParkourDepthImage):
     """``ParkourDepthImage`` whose render is a counter: render #k is a frame filled with k.
 
-    The renderer is the one boundary stubbed here: the student's gs-madrona batch renderer compiles for
-    minutes, and the rasterizer renders one env. Everything else (cadence, slots, reset) is the real term.
+    The renderer is the one boundary stubbed here so the unit test stays fast and focuses on the term's
+    cadence, slots, and reset logic. Everything else (cadence, slots, reset) is the real term.
     """
 
     def build(self) -> None:

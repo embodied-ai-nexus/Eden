@@ -13,7 +13,7 @@ Eden port of Genesis' ``examples/rendering/moving_camera.py``.
 A plane and a Franka Emika Panda sit in the scene while a single camera slides
 along +x, one small step per frame, re-rendering RGB from the new pose. It shows
 the imperative camera API on the Eden ``Camera`` wrapper: ``set_pose(pos=...)``
-to reposition a (legacy/rasterizer-backed) camera between steps, then ``render``.
+to reposition a camera between steps, then ``render``.
 
 Cameras are declared up front via ``cameras_options`` on the env constructor and
 reached through ``env.cameras["cam"]``.

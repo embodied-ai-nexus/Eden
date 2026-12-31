@@ -247,7 +247,7 @@ def arrange(
         # Default keybinds are disabled because the ImGui overlay supersedes them, and their
         # re-registration breaks the overlay's Rebuild Scene (genesis forces the same combination
         # for its enable_gui flow).
-        env_options=EnvOptions(num_envs=1, show_world_frame=True, enable_default_keybinds=False),
+        env_options=EnvOptions(num_envs=1, show_world_frame=True),
         scene_options=SceneOptions(
             plane=PlaneOptions(),
             **{key: opts for key, (_, opts) in entities_options.items()},

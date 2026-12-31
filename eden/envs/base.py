@@ -486,7 +486,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 camera_pos=(2.0, 0.0, 2.5),
                 camera_lookat=(0.0, 0.0, 0.5),
                 camera_fov=40,
-                enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
             vis_options=gs.options.VisOptions(
                 show_world_frame=self.env_options.show_world_frame,
@@ -1629,9 +1628,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_manager._on_reset_finished(envs_idx=envs_idx)
         self.clear_debug_objects()
 
-        if isinstance(envs_idx, slice) and envs_idx == slice(None):
-            for sensor in self.sensors.values():
-                sensor.reset()
+        for sensor in self.sensors.values():
+            sensor.reset(envs_idx=envs_idx)
 
         self.obs_buf = self.observation_manager.compute(update_history=True)
 

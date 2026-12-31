@@ -55,7 +55,6 @@ def main():
         env_options=EnvOptions(
             num_envs=1,
             env_spacing=(1.5, 1.5),
-            enable_default_keybinds=False,
             sim_dt=0.005,
         ),
         scene_options=SceneOptions(

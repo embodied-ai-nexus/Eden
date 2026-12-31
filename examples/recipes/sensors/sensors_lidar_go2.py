@@ -140,7 +140,6 @@ def main():
         env_options=EnvOptions(
             num_envs=4,
             env_spacing=(12.0, 12.0),
-            enable_default_keybinds=False,
             show_FPS=False,
         ),
         scene_options=SceneOptions(

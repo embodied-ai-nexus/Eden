@@ -239,25 +239,15 @@ eden inference --task reacher --checkpoint <path/to/model.pt> --rec    # writes 
 
 A viewer opened without a display fails with `No display detected`.
 
-Cameras render offscreen through EGL on Linux. When the EGL library is missing and OSMesa is installed, Genesis
-falls back to OSMesa, a software rasterizer that is much slower. Install EGL (Debian and Ubuntu shown) and select it
-explicitly:
-
-```bash
-sudo apt-get install -y libegl1
-export PYOPENGL_PLATFORM=egl
-```
-
-Over SSH with X forwarding, a `DISPLAY` that points at a forwarded or dead X server makes the viewer and offscreen
-rendering fail or crawl. Unset it for headless runs:
+Eden's cameras render offscreen directly through Lux on CUDA, Metal, or CPU without OpenGL, EGL, or OSMesa. Over SSH
+with X forwarding, a stale `DISPLAY` can still interfere with GUI/viewer startup; unset it for headless runs:
 
 ```bash
 unset DISPLAY
-export PYOPENGL_PLATFORM=egl
 ```
 
-`PYOPENGL_PLATFORM` must be set before `genesis` is imported, so export it in the shell rather than setting it
-inside a script after its imports. On a machine with several GPUs, `EGL_DEVICE_ID` picks the one EGL renders on.
+For MuJoCo deployment video recording (`eden deploy --mujoco --record`), set `MUJOCO_GL=egl` (or `osmesa`) on headless
+Linux machines.
 
 ## Still stuck?
 

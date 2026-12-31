@@ -410,7 +410,7 @@ scene_options = SceneOptions(
 `pos`, `quat` (wxyz), `hides` (entity names hidden from rendering where the splat replaces them, e.g. `["plane"]`),
 `composite` (`"depth"` for 3D depth-interleaved compositing or `"background"` to always keep visible meshes in front
 of uncalibrated splat tables), `shadow_strength` / `shadow_radius` / `shadow_samples` / `shadow_smooth` (mesh-to-splat
-shadow casting), `tint`, `multiplier`, and `attach_entity` / `attach_link`, which make the splat follow an entity's
+shadow casting), `tint`, `multiplier`, and `attach_entity_name` / `attach_link_name`, which make the splat follow an entity's
 pose per environment.
 
 Scene-wide splat rendering knobs live on `LuxRendererOptions`:

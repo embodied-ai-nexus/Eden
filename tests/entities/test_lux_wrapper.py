@@ -13,6 +13,7 @@ import av
 import numpy as np
 import pytest
 import torch
+from genesis.options.vis import ThinLens
 from genesis.utils.geom import quat_to_R, trans_quat_to_T
 from PIL import Image
 
@@ -398,7 +399,7 @@ def test_a_thin_lens_camera_blurs_what_lies_off_its_focus_and_keeps_the_floor_sh
             ),
             cameras_options=CamerasOptions(
                 pinhole=CameraOptions(**DOWN, cam_resolution=res),
-                thin=CameraOptions(**DOWN, cam_resolution=res, model="thinlens", cam_aperture=0.2),
+                thin=CameraOptions(**DOWN, cam_resolution=res, lens=ThinLens(aperture=0.2)),
             ),
             renderer_options=LuxRendererOptions(look="lights", lights=[LuxLightOptions(shadow=False)]),
         ),

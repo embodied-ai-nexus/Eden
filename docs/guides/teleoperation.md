@@ -61,10 +61,6 @@ In that recipe `ee_controller` is a `DifferentialIKController` (or `OperationalS
     come from the task-space controller's `position_scale` / `orientation_scale`. Lowering `pos_max` clamps the
     device below full deflection; the physical step is then the product of the two.
 
-!!! tip "Turn off the viewer's own key bindings"
-    The keyboard recipes build the env with `EnvOptions(enable_default_keybinds=False)`, so the Genesis
-    viewer's built-in shortcuts do not fire on the same keys the teleop device listens to.
-
 ### Keyboard
 
 `SE3Keyboard` (`eden/utils/devices/keyboard.py`) has two layouts: `SE3Keyboard.default_key_bindings()` (the
