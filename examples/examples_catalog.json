@@ -1247,6 +1247,19 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/nedo/robot_garment",
+    "path": "examples/recipes/nedo/robot_garment.py",
+    "tier": "recipe",
+    "purpose": "Drape a NeDO shirt or cape on a moving humanoid controlled by the Genesis rigid solver.",
+    "capabilities": [
+      "solver.nedo",
+      "robot.oli_wuji"
+    ],
+    "hardware": "gpu",
+    "run": "uv run python examples/recipes/nedo/robot_garment.py",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/nedo/standalone",
     "path": "examples/recipes/nedo/standalone.py",
     "tier": "recipe",

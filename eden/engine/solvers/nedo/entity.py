@@ -9,8 +9,7 @@ network's rest frames use Newton's default up axis, z): nothing is converted at 
 reads and writes float32, of shape ``(n_particles, 3)`` in a scene without parallel environments and
 ``(n_envs, n_particles, 3)`` otherwise; a setter also takes ``(n_particles, 3)`` for every selected environment.
 
-Fixed particles are Newton's: their ``ACTIVE`` flag is clear, so they keep their position. Moving them along targets
-set per step (``set_pin_targets``) is planned after the stepper, on the reserved array ``NedoParticles.pin_target``.
+Fixed particles have their ``ACTIVE`` flag cleared. They stay in place until ``set_pin_targets`` moves them.
 """
 
 import dataclasses
@@ -174,9 +173,8 @@ class NedoEntity(Entity):
 
     @gs.assert_built
     def set_pin_targets(self, positions, particle_idx=None, envs_idx=None) -> None:
-        """Move pinned particles: each is on its target at the end of the next ``scene.step``, having moved there in
-        a straight line at constant speed, and stays on it until the target is set again
-        (``NedoSolver.set_pin_targets``).
+        """Move pins linearly to their targets by the end of the next ``scene.step`` or, inside a pin target
+        callback, by the end of the current rigid substep. Each target holds until it is set again.
 
         Parameters
         ----------

@@ -237,7 +237,7 @@ def func_nedo_pin(
             truncation.refresh_b[i_b] = 0
         # Bit 1 of the flags is `data.PARTICLE_FLAG_ACTIVE`; free is ACTIVE and of positive mass
         if not ((particles_info.flags[i_p] & 1) != 0 and particles_info.mass[i_p] > qd.f32(0.0)):
-            pinned = func_nedo_pinned_position(particles.pos_prev[i_p, i_b], particles.pin_target[i_p, i_b], steps_left)
+            pinned = func_nedo_pinned_position(particles, i_p, i_b, steps_left)
             particles.pos[i_p, i_b] = pinned
             inertia[i_p, i_b] = pinned
             truncation.ref_pos[i_p, i_b] = pinned

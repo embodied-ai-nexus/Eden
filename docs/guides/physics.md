@@ -12,6 +12,27 @@ Almost everything here is a field of [`EnvOptions`](../api/options/envs.md), whi
 
 To run the standalone cloth and solid examples on Quadrants, see [Standalone NeDO inference](nedo.md).
 
+## NeDO garments on a rigid robot
+
+Run `uv run python examples/recipes/nedo/robot_garment.py --record` to save a six-second clip to
+`robot_garment.mp4`, or use `--vis` for the viewer. The recipe uses Eden's robot assets and default NeDO
+checkpoint. It needs no separate NeDO checkout.
+
+Genesis drives the waist and shoulders of a fixed-base OliWuji. NeDO simulates the 3,593-vertex Mochi
+T-shirt from `objects/mochi/tshirt_3593.obj` in `Kashu7100/eden_assets` at 90% scale. Oli starts
+with both arms inside the sleeves. The shirt is placed once and all its vertices remain free.
+
+Call `install_nedo_solver` once before adding garments and include the robot body in its colliders.
+For another robot, pass a fitted `ClothMesh` to `add_shirt` with
+the body entity name and torso link. Both garments use one-way contact with the robot body. The
+cloth exerts no force on the robot, and the separately mounted hands are excluded from cloth contact.
+
+Pass `--garment cape` for a cape. After Genesis moves the torso, NeDO updates the collar targets
+from its new pose before advancing the cloth.
+To fit a cape to another robot, call `add_cape` before `env.build()` with the body entity name, a link name
+(defaults to the base), the collar center in that link's frame, the shoulder width and the cape length
+in meters. The link frame assumes +X forward and +Z up. Supply your own joint controls in the step loop.
+
 ## Time stepping
 
 Three fields decide how simulated time advances:

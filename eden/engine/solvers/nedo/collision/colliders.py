@@ -496,7 +496,10 @@ def func_nedo_detect_body_contacts(
     graph=True kernel can hold it next to other loops. The scalars are template parameters: a plain scalar
     parameter of a func is copied in a statement outside the loop, which would be a one-thread launch of its own.
     """
-    for i_p, i_b in qd.ndrange(cfg.particles, cfg.envs):
+    for row, i_b in qd.ndrange(cfg.particles, cfg.envs):
+        i_p = row
+        if qd.static(cfg.has_mesh):
+            i_p = meshes.query_order[row]
         count = 0
         if (particles_info.flags[i_p] & cfg.active_flag) != 0:
             x = pos[i_p, i_b]
