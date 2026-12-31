@@ -18,7 +18,7 @@ from eden.envs.scene_plan import ScenePlan
 from eden.options import EnvOptions, GroupedSceneOptions
 from eden.options.options import ConfigurableOptions
 from eden.types import VecEnvReset, VecEnvStep
-from eden.utils.configs import EdenConfig, EdenRLConfig, config_qualname, serialize_obj_with_metadata
+from eden.utils.configs import EdenConfig, EdenRLConfig, config_qualname, same_config_class, serialize_obj_with_metadata
 from eden.utils.misc import sanitize_envs_idx
 
 
@@ -62,6 +62,13 @@ def _built_contract(env: EnvBase) -> tuple:
     )
 
 
+def _check_recording(configs: Sequence[EdenConfig]) -> None:
+    """Check the task settings before a wrapper can override them for the entire batch."""
+    for i, cfg in enumerate(configs):
+        if cfg.env_options.record_final_observations != configs[0].env_options.record_final_observations:
+            raise ValueError(f"configs[{i}] must use the same record_final_observations as configs[0].")
+
+
 class _BatchOptions(ConfigurableOptions):
     num_envs: int = Field(strict=True, gt=0)
     record_final_observations: bool
@@ -94,6 +101,7 @@ class GroupedRLConfig(ConfigurableOptions):
                     f"tasks[{i}] is a {type(task).__name__}. Use EdenRLConfig tasks for learning "
                     "or GroupedEnv.from_configs for physics-only scenes."
                 )
+        _check_recording(tasks)
         return cls(
             tasks=tuple(tasks),
             env_options=_BatchOptions(
@@ -237,6 +245,7 @@ class GroupedEnv:
         """
         if not configs:
             raise ValueError("Supply at least one EdenConfig.")
+        _check_recording(configs)
         first = configs[0]
         contract = _task_contract(first)
         for i, cfg in enumerate(configs):
@@ -246,8 +255,6 @@ class GroupedEnv:
                 raise ValueError(f"configs[{i}] must use the same sim_dt and decimation as configs[0].")
             if isinstance(cfg, EdenRLConfig) and settings.episode_length_s != first.env_options.episode_length_s:
                 raise ValueError(f"configs[{i}] must use the same episode_length_s as configs[0].")
-            if settings.record_final_observations != first.env_options.record_final_observations:
-                raise ValueError(f"configs[{i}] must use the same record_final_observations as configs[0].")
             if env_class_for_config(cfg) is not env_class_for_config(first):
                 raise ValueError(f"configs[{i}] requires a different environment class from configs[0].")
             if _task_contract(cfg) != contract:
@@ -270,6 +277,7 @@ class GroupedEnv:
     def from_config(cls, cfg: GroupedRLConfig, *, show_viewer: bool = False, eval_mode: bool = False) -> Self:
         if show_viewer:
             raise ValueError("Grouped tasks use headless operation. Use show_viewer=False.")
+        _check_recording(cfg.tasks)  # A task may have been edited since GroupedRLConfig.from_configs.
         tasks = [
             task.updated(
                 env_options=task.env_options.updated(
@@ -366,14 +374,31 @@ class GroupedEnv:
         }
 
     def load_state_dict(self, state: dict) -> None:
+        """Validate every child before restoring any schedule counters."""
+        if state.get("scene_plan") != self.plan.fingerprint:
+            raise ValueError("Checkpoint scene plan does not match this batch. Restore with the original plan.")
+        tasks = state.get("task_classes")
         if (
-            state.get("scene_plan") != self.plan.fingerprint
-            or state.get("task_classes") != [config_qualname(task) for task in self._configs]
-            or len(state["children"]) != len(self.groups)
-            or any(child["common_step_counter"] != state["common_step_counter"] for child in state["children"])
+            not isinstance(tasks, list)
+            or len(tasks) != len(self._configs)
+            or not all(
+                isinstance(saved, str) and same_config_class(saved, config_qualname(task))
+                for saved, task in zip(tasks, self._configs, strict=True)
+            )
         ):
-            raise ValueError("Checkpoint task, scene plan or step counters do not match this batch.")
-        for group, saved in zip(self.groups, state["children"], strict=True):
+            raise ValueError("Checkpoint tasks do not match this batch. Use the original task classes in order.")
+        children = state.get("children")
+        step = state.get("common_step_counter")
+        if (
+            type(step) is not int
+            or not isinstance(children, list)
+            or len(children) != len(self.groups)
+            or any(not isinstance(child, dict) or child.get("common_step_counter") != step for child in children)
+        ):
+            raise ValueError(
+                "Checkpoint needs one matching step counter per physical scene. Use a complete checkpoint."
+            )
+        for group, saved in zip(self.groups, children, strict=True):
             group.env.load_state_dict(saved)
 
     def __enter__(self) -> Self:
@@ -528,6 +553,8 @@ class GroupedEnv:
 
     def gather(self, read: Callable[[EnvBase], torch.Tensor]) -> torch.Tensor:
         """Collect a per-row tensor from every child in global environment order."""
+        self._require_built()
+        self._write_clocks()  # The callback can read a clock that the learner just modified in place.
         return self._gather([read(group.env) for group in self.groups])
 
     def _gather(self, values):

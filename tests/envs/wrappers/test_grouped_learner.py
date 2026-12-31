@@ -94,6 +94,7 @@ def test_grouped_clocks_and_final_observation_validity(tasks):
         learner.reset(seed=123)
         torch.testing.assert_close(env.episode_length_buf, env.gather(lambda c: c.episode_length_buf))
         env.episode_length_buf.copy_(torch.tensor([0, 9, 3, 1]))
+        assert env.gather(lambda child: child.episode_length_buf).tolist() == [0, 9, 3, 1]
         _, _, terminated, truncated, info = learner.step(torch.ones(4, 1))
         assert not terminated.any()
         assert truncated.tolist() == [False, True, False, False]
@@ -137,6 +138,33 @@ def test_reject_mismatched_horizons(tasks):
     tasks[1].env_options.episode_length_s *= 2
     with pytest.raises(ValueError, match="episode_length_s"):
         GroupedEnv.from_config(grouped(tasks))
+
+
+@pytest.mark.parametrize("enabled", [0, 1])
+def test_mixed_final_observation_settings_are_order_independent(tasks, enabled):
+    tasks[enabled].env_options.record_final_observations = True
+    with pytest.raises(ValueError, match="record_final_observations"):
+        grouped(tasks)
+
+
+@pytest.mark.requires_genesis
+def test_checkpoint_recognizes_script_tasks_and_checks_all_children_before_restore(tasks):
+    with GroupedEnv.from_config(grouped(tasks)) as env:
+        env.common_step_counter = 17
+        saved = env.state_dict()
+        env.common_step_counter = 0
+        script = {**saved, "task_classes": ["__main__.EdenRLConfig", saved["task_classes"][1]]}
+        env.load_state_dict(script)
+        assert [group.env.common_step_counter for group in env.groups] == [17, 17]
+        env.common_step_counter = 3
+        for change in (
+            {"task_classes": [saved["task_classes"][0], "other.Task"]},
+            {"children": [saved["children"][0], {}]},
+            {"children": [saved["children"][0], {"common_step_counter": 18}]},
+        ):
+            with pytest.raises(ValueError, match="Checkpoint"):
+                env.load_state_dict({**saved, **change})
+            assert [group.env.common_step_counter for group in env.groups] == [3, 3]
 
 
 @pytest.mark.requires_genesis
