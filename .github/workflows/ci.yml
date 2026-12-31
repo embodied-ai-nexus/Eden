@@ -125,4 +125,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 libegl1 libegl-mesa0 libgl1-mesa-dri
       - name: Run the rsl_rl tests
         run: >-
-          uv run --no-sync pytest -q tests/envs/wrappers/test_rsl_rl_compat.py tests/options/learning/rsl_rl/test_translate.py tests/options/learning/rsl_rl/test_rl.py tests/learning/wrappers/rsl_rl tests/envs/wrappers/test_rsl_rl_env.py tests/tasks/extreme_parkour/test_training.py
+          uv run --no-sync pytest -q tests/envs/wrappers/test_rsl_rl_compat.py tests/options/learning/rsl_rl/test_translate.py tests/options/learning/rsl_rl/test_rl.py tests/learning/wrappers/rsl_rl tests/envs/wrappers/test_rsl_rl_env.py tests/tasks/extreme_parkour/test_training.py tests/envs/test_scene_plan.py tests/envs/test_grouped.py tests/envs/wrappers/test_grouped_learner.py
