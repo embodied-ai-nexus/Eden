@@ -25,15 +25,16 @@ from eden.utils.mesh import get_link_mesh
 
 def _object_policy(interactions, priority, object_motion, *, whole_body, scale_object_motion=False):
     """Resolve implicit defaults before building support meshes or scheduling retries."""
-    if scale_object_motion and object_motion is None:
-        object_motion = "source"
     if interactions is None:
         interactions = "v4" if whole_body else "v2"
     if priority is None:
         ordered = whole_body and interactions == "v4" and object_motion != "adaptive"
         priority = "object_hand_body" if ordered else "balanced"
     if object_motion is None:
-        object_motion = "source" if priority == "object_hand_body" else "adaptive"
+        if priority == "object_hand_body":
+            object_motion = "bounded"
+        else:
+            object_motion = "source" if scale_object_motion else "adaptive"
     return interactions, priority, object_motion
 
 
@@ -363,7 +364,7 @@ class SurfaceMap:
         With movable props, floating rigs with two Wuji wrists default to
         v4 and priority="object_hand_body". Explicit adaptive motion selects
         balanced priority. Other direct calls default to v2. Ordered priority
-        defaults to source motion. It fixes the selected prop path before
+        defaults to bounded motion. It fixes the selected prop path before
         restoring lost grips. Arm tracking may yield to hand contact
         during a demonstrated grasp.
         V4 object_motion="bounded" permits additional translations during

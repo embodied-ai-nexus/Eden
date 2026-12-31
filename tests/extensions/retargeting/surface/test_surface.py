@@ -2370,7 +2370,7 @@ def _check_lift_transitions(mapping, q, pose, demo, field, valid, arm):
 @pytest.mark.parametrize(
     "whole_body, version, priority, motion, expected",
     [
-        (True, None, None, None, ("v4", "object_hand_body", "source")),
+        (True, None, None, None, ("v4", "object_hand_body", "bounded")),
         (True, "v4", None, "bounded", ("v4", "object_hand_body", "bounded")),
         (True, "v4", None, "source", ("v4", "object_hand_body", "source")),
         (True, "v4", None, "adaptive", ("v4", "balanced", "adaptive")),
@@ -2386,6 +2386,16 @@ def test_surface_priority_defaults(whole_body, version, priority, motion, expect
     from eden.extensions.retargeting.surface.mapping import _object_policy
 
     assert _object_policy(version, priority, motion, whole_body=whole_body) == expected
+
+
+@pytest.mark.parametrize("scale", [True, "reach", "optimize"])
+def test_scaling_respects_ordered_motion_default_and_explicit_source(scale):
+    from eden.extensions.retargeting.surface.mapping import _object_policy
+
+    options = {"whole_body": True, "scale_object_motion": scale}
+    assert _object_policy("v4", None, None, **options) == ("v4", "object_hand_body", "bounded")
+    assert _object_policy("v4", None, "source", **options) == ("v4", "object_hand_body", "source")
+    assert _object_policy("v4", "balanced", None, **options) == ("v4", "balanced", "source")
 
 
 def test_ordered_grasp_defaults_to_two_knot_passes_only():

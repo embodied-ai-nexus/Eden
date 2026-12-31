@@ -838,9 +838,10 @@ results = pipeline.retarget_many(
 
 The CLI equivalent adds `--object-motion source` to
 `eden retarget surface --interactions v4 --repair-passes 2`.
-With both Wuji hands on a floating robot, source motion is the v4
-default for movable props. Select `object_motion="adaptive"` for a
-joint prop and robot fit with balanced priority.
+With both Wuji hands on a floating robot, ordered v4 grasps default to
+bounded motion for movable props, including when scaling is enabled.
+Select `object_motion="adaptive"` for a joint prop and robot fit with
+balanced priority.
 
 Source mode removes the prop's six optimization variables. Both the
 coarse fit and full-rate contact refinement use the demonstrated
@@ -1001,7 +1002,7 @@ results = pipeline.retarget_many(
 ```
 
 1. **Object.** Establish the path with the source and support rules above.
-   To explicitly allow a small translation, add `object_motion="bounded"`.
+   To disable the default grasp translation, set `object_motion="source"`.
    The grasp correction takes the resulting prop poses as fixed inputs.
    Jointly optimized `adaptive` motion is incompatible with this order.
 2. **Hand.** For each hand, use demonstrated thumb and finger contacts to
@@ -1163,7 +1164,9 @@ step and joint jerk. The limits permit up to 0.003 rad of additional
 peak step, 0.2 mm of peak clearance loss and 0.05 mm of RMS clearance
 loss. The previous trajectory is used if the checks fail.
 
-With both persistent grasps and grasp approach enabled, a second check
+The extra grasp refinement is opt-in. Set `grasp_approach=True` or
+`--grasp-approach` to include persistent grasps and whole-body refinement.
+Bounded motion alone does not enable these passes. A second check
 can use the torso or the free arm for a difficult lift from a table.
 For a compact prop with one continuous lift, the solver detects fast
 finger motion relative to the surface and poor opposition at lift-off.
@@ -1257,6 +1260,10 @@ results = pipeline.retarget_many(
     max_object_shift=0.020,
 )
 ```
+
+To reproduce the bounded grasp benchmark, add `grasp_approach=True` and
+`scale_object_motion="optimize"` to the call above. All three options
+for approach, scaling and height fitting are opt-in.
 
 The CLI switch is `--fit-tool-height`. Use a floor and a single moving
 tool. The solver estimates the raised wrist height from the standing

@@ -864,7 +864,7 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument(
         "--object-motion",
         choices=("adaptive", "source", "bounded"),
-        help="Fit props jointly, follow the supported source path, or allow small translations during grasps",
+        help="Default to bounded translations for ordered v4 grasps. Use source to disable grasp translations.",
     )
     p.add_argument(
         "--max-object-shift",

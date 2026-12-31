@@ -316,7 +316,7 @@ class SurfacePipeline:
         """Retarget a bounded list of loaded clips and return results in input order.
 
         With movable props, floating rigs with two Wuji hands default to
-        object_hand_body priority, source motion and two passes for knot fits.
+        object_hand_body priority, bounded motion and two passes for knot fits.
         Set scale_object_motion=True to scale a prescribed reach per source
         template, "reach" to limit the change to demanding grasps, or
         "optimize" to select one factor per object with subsampled arm IK.
