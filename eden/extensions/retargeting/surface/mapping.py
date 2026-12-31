@@ -38,6 +38,17 @@ def _object_policy(interactions, priority, object_motion, *, whole_body, scale_o
     return interactions, priority, object_motion
 
 
+def _default_grasp_approach(priority, motion, moving_count, acceleration, contact_stability):
+    """Automatic refinement is limited to ordered, bounded single-prop fits."""
+    return (
+        priority == "object_hand_body"
+        and motion == "bounded"
+        and moving_count == 1
+        and acceleration > 0
+        and contact_stability > 0
+    )
+
+
 def _default_passes(priority, fps, stride, acceleration):
     """Use the full grasp recovery schedule only when the solver has knots."""
     if priority != "object_hand_body":
@@ -320,9 +331,9 @@ class SurfaceMap:
         object_motion=None,
         priority=None,
         smooth_grasps=True,
-        whole_body_refinement=False,
-        persistent_grasps=False,
-        grasp_approach=False,
+        whole_body_refinement=None,
+        persistent_grasps=None,
+        grasp_approach=None,
         max_object_shift=0.020,
         object_meshes=None,
         clearance=0.002,
@@ -396,20 +407,21 @@ class SurfaceMap:
         to skip the extra clearance and grasp recovery work. With temporal
         filtering enabled, smooth_grasps also penalizes jerk in recovered
         grasps while checking slip against the accepted trajectory.
-        Set whole_body_refinement=True to also redistribute single-prop
-        contact errors across the pelvis, legs, torso, arms and hands.
-        Set grasp_approach=True to include persistent grasps and refine
-        the reach and finger placement for compact handheld objects.
-        Set persistent_grasps=True to include this pass and then lock
-        material witnesses over each demonstrated hold while resolving
-        residual deep collisions. On a repeated single-hand strike this also
-        carries the fitted wrist transform and finger closure in tool coordinates.
-        Both require ordered priority and temporal filtering.
+        Ordered bounded fits with one moving prop, a floating two-hand rig
+        and positive acceleration and contact stability use all three passes
+        by default. Set grasp_approach=False to skip final refinement.
+        Set whole_body_refinement=True alone to redistribute contact errors
+        across the body, or persistent_grasps=True to also lock material
+        witnesses during holds and carry the wrist and fingers with tools.
+        Set grasp_approach=True for both passes plus finger placement on
+        compact props. Explicit refinement requires ordered grasps and
+        temporal filtering.
         """
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
 
-        moving_prop = any(not fixed for _, _, fixed in (objects or {}).values())
+        moving_count = sum(not fixed for _, _, fixed in (objects or {}).values())
+        moving_prop = moving_count > 0
         interactions, priority, object_motion = _object_policy(
             interactions,
             priority,
@@ -430,6 +442,14 @@ class SurfaceMap:
             raise ValueError("Use a finite, nonnegative max_object_shift in metres.")
         if object_motion == "bounded" and interactions != "v4":
             raise ValueError("Use interactions='v4' for bounded object motion.")
+        if grasp_approach is None:
+            # Explicit lower tiers retain their original scope.
+            grasp_approach = (
+                whole_body_refinement is None
+                and persistent_grasps is None
+                and _has_hands(self.rig.floating, self.rig.names)
+                and _default_grasp_approach(priority, object_motion, moving_count, acceleration, contact_stability)
+            )
         persistent_grasps = persistent_grasps or grasp_approach
         whole_body_refinement = whole_body_refinement or persistent_grasps
         if whole_body_refinement and moving_prop and (not ordered or acceleration <= 0 or contact_stability <= 0):

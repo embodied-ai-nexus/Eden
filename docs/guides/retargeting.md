@@ -1062,10 +1062,16 @@ To compare against wrist recovery alone, use `smooth_grasps=False` or
 
 #### Whole-body contact refinement
 
-For an ordered fit with one moving object, try `whole_body_refinement=True`
-or `eden retarget surface --whole-body-refinement`. This extra pass is off
-by default. It works on the final robot motion after the arm and finger
-recovery above. The object trajectory is fixed throughout the pass.
+Ordered v4 fits use all three refinement passes by default with bounded
+object motion, one moving prop, a floating robot with both wrists, and
+positive acceleration and contact stability. Use `grasp_approach=False`
+or `--no-grasp-approach` to disable final refinement. Object scaling and
+tool-height fitting remain independent options.
+
+The passes keep the object trajectory fixed. Each candidate must pass
+the existing motion and contact checks. CUDA skips distance queries for
+clips that are ineligible or already accepted a step in the current pass.
+To run just the first pass, use `--whole-body-refinement` or the following call.
 
 ```python
 results = pipeline.retarget_many(
@@ -1102,7 +1108,7 @@ contacts on the actual mesh before using a motion for control.
 This option requires ordered priority, positive temporal filtering and
 positive contact stability. It skips multiple moving props, short clips
 under four frames, rigs without both tracked ankle rolls and failed or
-overflowing trajectories. Use the default setting for a baseline. With
+overflowing trajectories. Use `grasp_approach=False` alone for a baseline. With
 bounded object motion, the pass preserves the already adjusted path.
 
 #### Persistent grasp constraints and collision recovery
@@ -1164,9 +1170,7 @@ step and joint jerk. The limits permit up to 0.003 rad of additional
 peak step, 0.2 mm of peak clearance loss and 0.05 mm of RMS clearance
 loss. The previous trajectory is used if the checks fail.
 
-The extra grasp refinement is opt-in. Set `grasp_approach=True` or
-`--grasp-approach` to include persistent grasps and whole-body refinement.
-Bounded motion alone does not enable these passes. A second check
+With all three passes enabled, a second check
 can use the torso or the free arm for a difficult lift from a table.
 For a compact prop with one continuous lift, the solver detects fast
 finger motion relative to the surface and poor opposition at lift-off.
@@ -1198,8 +1202,8 @@ defaults.
 
 Set `grasp_approach=True` or pass `--grasp-approach` to include both
 of the preceding passes and then refine the reaching arm and fingers.
-For a comparison, run `persistent_grasps=True` with and without
-`grasp_approach`. The default remains off.
+To isolate finger placement, set `persistent_grasps=True` and toggle
+`grasp_approach` between `True` and `False`.
 
 This pass targets one moving object with estimated local spans from
 35 to 140 mm on all three axes. It selects the hand with the longest
@@ -1261,9 +1265,9 @@ results = pipeline.retarget_many(
 )
 ```
 
-To reproduce the bounded grasp benchmark, add `grasp_approach=True` and
-`scale_object_motion="optimize"` to the call above. All three options
-for approach, scaling and height fitting are opt-in.
+To reproduce the bounded grasp benchmark, add
+`scale_object_motion="optimize"` to the call above. Scaling and height
+fitting are opt-in.
 
 The CLI switch is `--fit-tool-height`. Use a floor and a single moving
 tool. The solver estimates the raised wrist height from the standing

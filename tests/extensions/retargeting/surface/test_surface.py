@@ -1048,7 +1048,7 @@ def test_trajectory_prefixes_and_rotations(kin):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_fused_trajectory_kernels():
-    from eden.extensions.retargeting.surface._cuda import normal_rows, pair_rows, spd
+    from eden.extensions.retargeting.surface._cuda import add_gram, anchor_rows, normal_rows, pair_rows, rig_rows, spd
     from eden.utils.geom import skew
 
     gen = torch.Generator(device="cuda").manual_seed(671)
@@ -1066,8 +1066,33 @@ def test_fused_trajectory_kernels():
             torch.testing.assert_close(x, torch.linalg.solve(H.double(), b.double()).float(), atol=8e-6, rtol=1e-4)
             _, info = spd(H.zero_(), b)
             assert (info > 0).all()
+        left, right = rand(3, 47, n), rand(3, 47, n)
+        matrix = rand(3, n, n)
+        expected = matrix + left.mT @ right
+        add_gram(matrix, left, right)
+        torch.testing.assert_close(matrix, expected, atol=1e-5, rtol=1e-5)
         v, w = rand(3, 11, 3, n), rand(3, 11, 3, n)
         r, axis = rand(3, 11, 3), rand(3, 11, 3)
+        links = torch.tensor([0, 4, 10, 4], device="cuda")
+        sites = rand(3, 4, 5, 3)
+        for offsets in (sites, sites[:, :, 0]):
+            linear, angular = v[:, links], w[:, links]
+            if offsets.ndim == 4:
+                linear, angular = linear.unsqueeze(2), angular.unsqueeze(2)
+            expected = linear - skew(offsets) @ angular
+            torch.testing.assert_close(anchor_rows(v, w, links, offsets), expected, atol=2e-6, rtol=1e-5)
+
+        moves = (rand(11, 1, n - 6) > 0).float()
+        base = rand(3, 3)
+        lin, ang = rand(3, n - 6, 3), rand(3, n - 6, 3)
+        actual_v, actual_w = rig_rows(lin, ang, moves, r, base)
+        jw = ang.mT[:, None] * moves
+        jv = lin.mT[:, None] * moves - skew(r) @ jw
+        eye = torch.eye(3, device="cuda", dtype=r.dtype).expand(*r.shape, 3)
+        expected_v = torch.cat((eye, -skew(r - base[:, None]), jv), -1)
+        expected_w = torch.cat((torch.zeros_like(eye), eye, jw), -1)
+        torch.testing.assert_close(actual_v, expected_v, atol=2e-6, rtol=1e-5)
+        torch.testing.assert_close(actual_w, expected_w)
         J = normal_rows(v, w, r, axis, n + 6)
         ref = (axis.unsqueeze(-2) @ (v - skew(r) @ w)).squeeze(-2)
         torch.testing.assert_close(J[..., :n], ref, atol=4e-6, rtol=1e-5)
@@ -1317,6 +1342,32 @@ def test_guard_block_outside_grid():
     assert not i[missing].any()
     expected = torch.eye(3, device="cuda")[clips]
     torch.testing.assert_close(n, expected[:, None].expand_as(n))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("count", [24, 128, 178])
+def test_selective_guard_trials(count):
+    from eden.extensions.retargeting.surface._cuda import deepest
+    from eden.extensions.retargeting.surface.field import ObjectField
+
+    grid = torch.rand(3, 4, 5, 5, 5, device="cuda")
+    fields = ObjectField(grid, torch.zeros(3, 3, device="cuda"), torch.ones(3, 3, device="cuda"))
+    points = torch.rand(6, 2, count, 3, device="cuda")
+    points[0, 0] = 2.0
+    points[-1, 1] = 0.5
+    depth, index, _ = deepest(points, fields)
+    lanes = torch.tensor([True, False, True], device="cuda")
+    active = lanes.repeat_interleave(2)
+    for depth_only in (True, False):
+        d, i, n = deepest(points, fields, trial_lanes=lanes, depth_only=depth_only)
+        assert n is None and torch.equal(d[active], depth[active])
+        assert d[~active].isneginf().all()
+        if depth_only:
+            assert i is None
+        else:
+            assert torch.equal(i[active], index[active]) and not i[~active].any()
+    with pytest.raises(ValueError, match="Trial lanes"):
+        deepest(points, fields, trial_lanes=lanes[:1].expand(4))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -2396,6 +2447,19 @@ def test_scaling_respects_ordered_motion_default_and_explicit_source(scale):
     assert _object_policy("v4", None, None, **options) == ("v4", "object_hand_body", "bounded")
     assert _object_policy("v4", None, "source", **options) == ("v4", "object_hand_body", "source")
     assert _object_policy("v4", "balanced", None, **options) == ("v4", "balanced", "source")
+
+
+def test_grasp_approach_defaults_to_bounded_single_prop_with_temporal_filtering():
+    from eden.extensions.retargeting.surface.mapping import _default_grasp_approach
+
+    ordered = "object_hand_body"
+    assert _default_grasp_approach(ordered, "bounded", 1, 64, 20)
+    assert not _default_grasp_approach(ordered, "source", 1, 64, 20)
+    assert not _default_grasp_approach("balanced", "bounded", 1, 64, 20)
+    assert not _default_grasp_approach(ordered, "bounded", 0, 64, 20)
+    assert not _default_grasp_approach(ordered, "bounded", 2, 64, 20)
+    assert not _default_grasp_approach(ordered, "bounded", 1, 0, 20)
+    assert not _default_grasp_approach(ordered, "bounded", 1, 64, 0)
 
 
 def test_ordered_grasp_defaults_to_two_knot_passes_only():

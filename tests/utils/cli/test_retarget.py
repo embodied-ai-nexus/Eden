@@ -293,6 +293,7 @@ def test_surface_repair_requires_knot_solver(capsys, options):
         (["--no-smooth-grasps"], "Expected a raw GRAB"),
         (["--whole-body-refinement"], "Expected a raw GRAB"),
         (["--grasp-approach"], "Expected a raw GRAB"),
+        (["--no-grasp-approach"], "Expected a raw GRAB"),
         (["--grasp-approach", "--priority", "balanced"], "--grasp-approach requires"),
         (["--persistent-grasps"], "Expected a raw GRAB"),
         (["--persistent-grasps", "--priority", "balanced"], "--persistent-grasps requires"),

@@ -266,12 +266,30 @@ def _step(
     rows = torch.arange(len(links), device=valid.device)
     q = base.flatten(0, 1)
 
-    def measure(x, *, depth_only=False):
+    def measure(x, *, depth_only=False, trial_lanes=None):
         p, R = rig.fk(x, fused=True)
         rot = R.index_select(1, links)
         c = p.index_select(1, links) + mv(rot, solver.center)
-        depth, index, n = _witnesses(c, rot, guards, pose, obj.field, depth_only=depth_only)
-        gap = _clearance(solver, c, rot, guards, tracks, poses, floor, self_collision)
+        depth, index, n = _witnesses(
+            c,
+            rot,
+            guards,
+            pose,
+            obj.field,
+            depth_only=depth_only,
+            trial_lanes=trial_lanes,
+        )
+        gap = _clearance(
+            solver,
+            c,
+            rot,
+            guards,
+            tracks,
+            poses,
+            floor,
+            self_collision,
+            trial_lanes=trial_lanes,
+        )
         return p, R, c, rot, depth, index, n, gap
 
     p, R, c, rot, depth, index, normal, gap = measure(q)
@@ -369,7 +387,7 @@ def _step(
     seed = base.clone()
     seed[..., :3] += step[..., :3]
     seed[..., 7:] = (joints + step[..., 6:]).clamp(rig.lower, rig.upper)
-    _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1), depth_only=True)
+    _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1), depth_only=True, trial_lanes=eligible)
 
     def ratio(budget, change):
         # Guards outside the narrow band have infinite clearance. Entering
@@ -406,7 +424,7 @@ def _step(
         trial[..., :3] += scale * step[..., :3]
         trial[..., 7:] = (joints + scale * step[..., 6:]).clamp(rig.lower, rig.upper)
         trial = torch.where(valid[..., None], trial, base)
-        _, _, tc, tr, td, ti, _, tg = measure(trial.flatten(0, 1))
+        _, _, tc, tr, td, ti, _, tg = measure(trial.flatten(0, 1), trial_lanes=eligible)
         after = td.amax(1).clamp_min(0).view(B, T).masked_fill(~valid, 0)
         # Evaluate the same material points and their new nearest neighbours.
         to, rt = local(tc, tr)

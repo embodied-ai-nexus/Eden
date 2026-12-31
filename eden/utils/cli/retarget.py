@@ -943,16 +943,19 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument(
         "--whole-body-refinement",
         action="store_true",
+        default=None,
         help="Refine ordered grasps with stance-constrained whole-body motion",
     )
     p.add_argument(
         "--grasp-approach",
-        action="store_true",
-        help="Include persistent grasps and refine approach and digit placement around compact props",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use all grasp passes (default for ordered bounded single-prop fits with temporal filtering)",
     )
     p.add_argument(
         "--persistent-grasps",
         action="store_true",
+        default=None,
         help="Include whole-body refinement and retain object-relative grips during collision recovery",
     )
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")

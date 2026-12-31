@@ -38,13 +38,19 @@ def _interval(held, valid, miss, fps):
     return same, x.square() * (3 - 2 * x)
 
 
-def _witnesses(centers, rot, guards, pose, field, *, depth_only=False):
+def _witnesses(centers, rot, guards, pose, field, *, depth_only=False, trial_lanes=None):
     Q = quat_to_R(pose[:, 3:])
     origin = pose[:, None, :3]
     if centers.is_cuda and centers.dtype == torch.float32:
         from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
 
-        return reduce_guards(guards, field, (centers, rot, origin, Q), depth_only=depth_only)
+        return reduce_guards(
+            guards,
+            field,
+            (centers, rot, origin, Q),
+            depth_only=depth_only,
+            trial_lanes=trial_lanes,
+        )
     points = centers[:, :, None] + guards @ rot.mT
     return deepest((points - origin[:, :, None]) @ Q[:, None], field)
 
@@ -54,7 +60,18 @@ def _surface(centers, rot, guards, pose, field):
     return depth, normal
 
 
-def _clearance(solver, centers, rot, guards, tracks, poses, floor, self_collision):
+def _clearance(
+    solver,
+    centers,
+    rot,
+    guards,
+    tracks,
+    poses,
+    floor,
+    self_collision,
+    *,
+    trial_lanes=None,
+):
     """Check static obstacles, support planes and enabled self collisions."""
     gaps = []
     if floor is not None:
@@ -64,7 +81,17 @@ def _clearance(solver, centers, rot, guards, tracks, poses, floor, self_collisio
             continue
         # A clearance check needs only the distance, not the contact
         # Jacobian. Skip the argmin and gradient fetches in the CUDA kernel.
-        gaps.append(-_witnesses(centers, rot, guards, poses[name], obj.field, depth_only=True)[0])
+        gaps.append(
+            -_witnesses(
+                centers,
+                rot,
+                guards,
+                poses[name],
+                obj.field,
+                depth_only=True,
+                trial_lanes=trial_lanes,
+            )[0]
+        )
         if obj.tabletop is not None:
             origin, up, active = (v.flatten(0, 1) for v in obj.tabletop)
             axis = up[:, None].expand_as(centers)

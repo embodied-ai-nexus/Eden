@@ -93,7 +93,23 @@ def _check_pose(pose):
 
 def _accumulate(H, g, J, residual, weight):
     weighted = J * weight[..., None]
-    H.add_(weighted.mT @ J)
+    if (
+        J.is_cuda
+        and J.dtype == torch.float32
+        and not torch.is_grad_enabled()
+        and J.ndim == 3
+        and 64 <= J.shape[2] <= 96
+        and 0 < J.shape[1] <= 160
+        and J.is_contiguous()
+        and weighted.is_contiguous()
+        and H.is_contiguous()
+        and H.shape == (len(J), J.shape[2], J.shape[2])
+    ):
+        from eden.extensions.retargeting.surface._cuda import add_gram
+
+        add_gram(H, weighted, J)
+    else:
+        H.add_(weighted.mT @ J)
     g.add_(mv(weighted.mT, residual))
 
 
@@ -219,7 +235,12 @@ class SurfaceRetargeter:
         )
         d = mv(R.index_select(1, i), local)
         x = c.index_select(1, i) + d
-        J = jv.index_select(1, i) - skew(d) @ jw.index_select(1, i)
+        if d.is_cuda and d.dtype == torch.float32 and not torch.is_grad_enabled():
+            from eden.extensions.retargeting.surface._cuda import anchor_rows
+
+            J = anchor_rows(jv, jw, i, d)
+        else:
+            J = jv.index_select(1, i) - skew(d) @ jw.index_select(1, i)
         if anchors.relative_to is not None:
             other = anchors.relative_to
             b = other // self.k
@@ -407,7 +428,7 @@ class SurfaceRetargeter:
         c, _, jv, _ = geom
         target, confidence = track
         r = target @ quat_to_R(pose[:, 3:]).mT
-        J = torch.nn.functional.pad(jv, (0, H.shape[-1] - self.rig.nv))
+        J = jv if H.shape[-1] == self.rig.nv else torch.nn.functional.pad(jv, (0, H.shape[-1] - self.rig.nv))
         if start is not None:
             J[..., start : start + 3] = -self.rig.eye
             J[..., start + 3 : start + 6] = skew(r)
@@ -420,8 +441,14 @@ class SurfaceRetargeter:
         i = graph.patches
         d = graph.offsets @ R.index_select(1, i).mT
         p = c.index_select(1, i).unsqueeze(2) + d
-        J = jv.index_select(1, i).unsqueeze(2) - skew(d) @ jw.index_select(1, i).unsqueeze(2)
-        J = torch.nn.functional.pad(J, (0, H.shape[-1] - self.rig.nv))
+        if d.is_cuda and d.dtype == torch.float32 and not torch.is_grad_enabled():
+            from eden.extensions.retargeting.surface._cuda import anchor_rows
+
+            J = anchor_rows(jv, jw, i, d)
+        else:
+            J = jv.index_select(1, i).unsqueeze(2) - skew(d) @ jw.index_select(1, i).unsqueeze(2)
+        if H.shape[-1] > self.rig.nv:
+            J = torch.nn.functional.pad(J, (0, H.shape[-1] - self.rig.nv))
         r = graph.target.flatten(0, 1) @ quat_to_R(pose[:, 3:])[:, None].mT
         residual = p - pose[:, None, None, :3] - r
         if start is not None:

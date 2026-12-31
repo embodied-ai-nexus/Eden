@@ -61,6 +61,7 @@ def support(guards, direction, z=None, floor=0.0):
             links,
             k,
             triton.next_power_of_2(k),
+            num_warps=2,
         )
     return value, which
 
@@ -79,6 +80,8 @@ def _deepest(
     O,
     Q,
     CLIPS,
+    ACTIVE,
+    ROWS_PER_LANE: tl.constexpr,
     ROWS_PER_CLIP: tl.constexpr,
     ROWS_PER_FRAME: tl.constexpr,
     L: tl.constexpr,
@@ -89,6 +92,13 @@ def _deepest(
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
+    if ACTIVE is not None:  # noqa: SIM102 - specialize away the pointer before the runtime load
+        # A lane that has accepted its step cannot accept a later trial.
+        if tl.load(ACTIVE + row // ROWS_PER_LANE) == 0:
+            tl.store(D + row, -float("inf"))
+            if I is not None:
+                tl.store(I + row, 0)
+            return
     if ROWS_PER_CLIP:
         if CLIPS is None:
             clip = row // ROWS_PER_CLIP
@@ -126,8 +136,9 @@ def _deepest(
     # interpolating hundreds of masked samples.
     if tl.max(valid.to(tl.int32), axis=0) == 0:
         tl.store(D + row, -float("inf"))
-        if N is not None:
+        if I is not None:
             tl.store(I + row, 0)
+        if N is not None:
             for channel in tl.static_range(3):
                 tl.store(N + row * 3 + channel, tl.load(G + (channel + 1) * X * Y * Z))
         return
@@ -135,12 +146,13 @@ def _deepest(
     y = tl.minimum(tl.maximum(tl.where(valid, v, 0.0) * (Y - 1), 0.0), Y - 1.0001)
     z = tl.minimum(tl.maximum(tl.where(valid, w, 0.0) * (Z - 1), 0.0), Z - 1.0001)
     d = tl.where(valid, _value(G, x, y, z, Y, Z), float("inf"))
-    if N is None:
+    if I is None:
         tl.store(D + row, -tl.min(d, axis=0))
     else:
         minimum, idx = tl.min(d, axis=0, return_indices=True)
         tl.store(D + row, -minimum)
         tl.store(I + row, idx)
+    if N is not None:
         sx = tl.sum(tl.where(i == idx, x, 0.0), 0)
         sy = tl.sum(tl.where(i == idx, y, 0.0), 0)
         sz = tl.sum(tl.where(i == idx, z, 0.0), 0)
@@ -149,7 +161,7 @@ def _deepest(
             tl.store(N + row * 3 + channel, g)
 
 
-def deepest(points, field, transform=None, *, clips=None, depth_only=False):
+def deepest(points, field, transform=None, *, clips=None, depth_only=False, trial_lanes=None):
     if transform is None:
         shape = points.shape[:-2]
         transforms = (None,) * 4
@@ -161,7 +173,15 @@ def deepest(points, field, transform=None, *, clips=None, depth_only=False):
     k = points.shape[-2]
     d = points.new_empty(shape)
     idx = None if depth_only else torch.empty_like(d, dtype=torch.long)
-    n = None if depth_only else points.new_empty((*shape, 3))
+    if trial_lanes is not None and (
+        trial_lanes.ndim != 1
+        or not len(trial_lanes)
+        or shape[0] % len(trial_lanes)
+        or trial_lanes.dtype != torch.bool
+        or trial_lanes.device != points.device
+    ):
+        raise ValueError("Trial lanes require one boolean per equal-length clip on the same device.")
+    n = None if depth_only or trial_lanes is not None else points.new_empty((*shape, 3))
     batched = field.grid.ndim == 5
     if (
         batched
@@ -182,6 +202,8 @@ def deepest(points, field, transform=None, *, clips=None, depth_only=False):
             n,
             *transforms,
             clips.contiguous() if batched and clips is not None else None,
+            None if trial_lanes is None else trial_lanes.contiguous(),
+            0 if trial_lanes is None else d.numel() // len(trial_lanes),
             (d.numel() // len(field.grid) if clips is None else 1) if batched else 0,
             d.numel() // shape[0],
             links,
@@ -189,7 +211,7 @@ def deepest(points, field, transform=None, *, clips=None, depth_only=False):
             *field.grid.shape[-3:],
             triton.next_power_of_2(k),
         )
-    return d, idx, None if depth_only else torch.nn.functional.normalize(n, dim=-1)
+    return d, idx, None if n is None else torch.nn.functional.normalize(n, dim=-1)
 
 
 @triton.jit
@@ -259,8 +281,11 @@ _SOLVE = r"""
 // Damped normal equations are positive definite. One block owns an
 // augmented matrix. Pivot rows remain immutable while the trailing
 // submatrix and the right hand side are updated together.
-extern "C" __global__ void solve_spd(const float* A, const float* b, float* out, int* info, int n) {
-    __shared__ float a[96][97];
+extern "C" __global__ void solve_spd(const float* A, const float* b, float* out, int* info) {
+    // Fit more independent systems per SM. Odd row strides avoid bank
+    // conflicts when the backward solve reads a single column.
+    constexpr int n = SYSTEM_SIZE;
+    __shared__ float a[n][(n + 1) | 1];
     const int t = threadIdx.x, lane=t%32, warp=t/32;
     const int base = blockIdx.x*n;
     for (int i = warp; i<n; i+=blockDim.x/32) {
@@ -269,6 +294,7 @@ extern "C" __global__ void solve_spd(const float* A, const float* b, float* out,
     if(t<n) a[t][n] = b[base+t];
     if(t==0) info[blockIdx.x]=0;
     __syncthreads();
+    #pragma unroll 1
     for(int k=0;k<n;k++){
         const float pivot=a[k][k];
         if(t==0 && !(pivot>0.f)) info[blockIdx.x]=k+1;
@@ -279,6 +305,7 @@ extern "C" __global__ void solve_spd(const float* A, const float* b, float* out,
         }
         __syncthreads();
     }
+    #pragma unroll 1
     for(int k=n-1;k>=0;k--){
         const float v=a[k][n]/a[k][k];
         if(t==k) out[base+t]=v;
@@ -290,8 +317,8 @@ extern "C" __global__ void solve_spd(const float* A, const float* b, float* out,
 
 
 @lru_cache
-def _spd_kernel(device):
-    return torch.cuda._compile_kernel(_SOLVE, "solve_spd")
+def _spd_kernel(device, n):
+    return torch.cuda._compile_kernel(f"#define SYSTEM_SIZE {n}\n" + _SOLVE, "solve_spd")
 
 
 def spd(A, b):
@@ -309,7 +336,7 @@ def spd(A, b):
     x = A.new_empty((len(A), n))
     info = torch.empty(len(A), device=A.device, dtype=torch.int32)
     with torch.cuda.device(A.device):
-        _spd_kernel(A.device)(grid=(len(A), 1, 1), block=(512, 1, 1), args=[A.contiguous(), b.contiguous(), x, info, n])
+        _spd_kernel(A.device, n)(grid=(len(A), 1, 1), block=(256, 1, 1), args=[A.contiguous(), b.contiguous(), x, info])
     return x, info
 
 
@@ -468,6 +495,149 @@ def normal_rows(jv, jw, offset, normal, width, *, head=None):
             rows,
             head,
             num_warps=2,
+        )
+    return out
+
+
+@triton.jit
+def _add_gram(A, B, H, D: tl.constexpr, K: tl.constexpr, TILE: tl.constexpr, STEP: tl.constexpr):
+    i = tl.program_id(0) * TILE + tl.arange(0, TILE)
+    j = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    batch = tl.program_id(2)
+    acc = tl.full((TILE, TILE), 0.0, tl.float32)
+    for step in range(tl.cdiv(K, STEP)):
+        r = step * STEP + tl.arange(0, STEP)
+        a = tl.load(A + batch * K * D + r[None, :] * D + i[:, None], (r[None, :] < K) & (i[:, None] < D), 0.0)
+        b = tl.load(B + batch * K * D + r[:, None] * D + j[None, :], (r[:, None] < K) & (j[None, :] < D), 0.0)
+        acc = tl.dot(a, b, acc, input_precision="ieee")
+    p = H + batch * D * D + i[:, None] * D + j[None, :]
+    valid = (i[:, None] < D) & (j[None, :] < D)
+    tl.store(p, tl.load(p, valid, 0.0) + acc, valid)
+
+
+def add_gram(H, weighted, J):
+    """Accumulate small full-precision normal matrices without a temporary per frame."""
+    n, rows, dim = J.shape
+    tiles = triton.cdiv(dim, 32)
+    with torch.cuda.device(H.device):
+        _add_gram[(tiles, tiles, n)](weighted, J, H, dim, rows, 32, 16, num_warps=1)
+
+
+@triton.jit
+def _rig_rows(
+    V,
+    W,
+    MOVES,
+    X,
+    BASE,
+    JV,
+    JW,
+    L: tl.constexpr,
+    D: tl.constexpr,
+    WIDTH: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0)
+    t = row // L
+    col = tl.arange(0, BLOCK)
+    j = col - 6
+    joint = (j >= 0) & (j < D)
+    factor = tl.load(MOVES + row % L * D + j, joint, 0.0)
+    k = 3 * (t * D + j)
+    x = tl.load(X + 3 * row)
+    y = tl.load(X + 3 * row + 1)
+    z = tl.load(X + 3 * row + 2)
+    wx = tl.load(W + k, joint, 0.0) * factor
+    wy = tl.load(W + k + 1, joint, 0.0) * factor
+    wz = tl.load(W + k + 2, joint, 0.0) * factor
+    # The reference product uses a transposed angular Jacobian. Its
+    # three dot products round each multiplication before summation.
+    vx = tl.load(V + k, joint, 0.0) * factor - (y * wz - z * wy)
+    vy = tl.load(V + k + 1, joint, 0.0) * factor - (z * wx - x * wz)
+    vz = tl.load(V + k + 2, joint, 0.0) * factor - (x * wy - y * wx)
+    x -= tl.load(BASE + 3 * t)
+    y -= tl.load(BASE + 3 * t + 1)
+    z -= tl.load(BASE + 3 * t + 2)
+    vx = tl.where(col < 6, tl.where(col == 4, z, tl.where(col == 5, -y, (col == 0).to(tl.float32))), vx)
+    vy = tl.where(col < 6, tl.where(col == 3, -z, tl.where(col == 5, x, (col == 1).to(tl.float32))), vy)
+    vz = tl.where(col < 6, tl.where(col == 3, y, tl.where(col == 4, -x, (col == 2).to(tl.float32))), vz)
+    o = row * 3 * WIDTH + col
+    tl.store(JV + o, vx, col < WIDTH)
+    tl.store(JV + o + WIDTH, vy, col < WIDTH)
+    tl.store(JV + o + 2 * WIDTH, vz, col < WIDTH)
+    tl.store(JW + o, tl.where(col == 3, 1.0, wx), col < WIDTH)
+    tl.store(JW + o + WIDTH, tl.where(col == 4, 1.0, wy), col < WIDTH)
+    tl.store(JW + o + 2 * WIDTH, tl.where(col == 5, 1.0, wz), col < WIDTH)
+
+
+def rig_rows(v, w, moves, x, base):
+    """Materialize the two floating-base Jacobians directly in their final layouts."""
+    n, links = x.shape[:2]
+    dim = w.shape[1]
+    jv = v.new_empty((*x.shape, dim + 6))
+    jw = torch.empty_like(jv)
+    with torch.cuda.device(v.device):
+        _rig_rows[(n * links,)](
+            v.contiguous(),
+            w.contiguous(),
+            moves.contiguous(),
+            x.contiguous(),
+            base.contiguous(),
+            jv,
+            jw,
+            links,
+            dim,
+            dim + 6,
+            triton.next_power_of_2(dim + 6),
+            num_warps=2,
+            enable_fp_fusion=False,
+        )
+    return jv, jw
+
+
+@triton.jit
+def _anchor_rows(
+    V, W, OFFSET, INDEX, OUT, L: tl.constexpr, K: tl.constexpr, S: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr
+):
+    row = tl.program_id(0)
+    col = tl.arange(0, BLOCK)
+    source = (row // (K * S)) * L + tl.load(INDEX + (row // S) % K)
+    j = source * 3 * D + col
+    x = tl.load(OFFSET + 3 * row)
+    y = tl.load(OFFSET + 3 * row + 1)
+    z = tl.load(OFFSET + 3 * row + 2)
+    wx = tl.load(W + j, col < D, 0.0)
+    wy = tl.load(W + j + D, col < D, 0.0)
+    wz = tl.load(W + j + 2 * D, col < D, 0.0)
+    # Match the three-term skew matrix product before subtracting from V.
+    a = y * wz - z * wy
+    b = z * wx - x * wz
+    c = tl.fma(x, wy, -y * wx)
+    dst = OUT + row * 3 * D + col
+    tl.store(dst, tl.load(V + j, col < D, 0.0) - a, col < D)
+    tl.store(dst + D, tl.load(V + j + D, col < D, 0.0) - b, col < D)
+    tl.store(dst + 2 * D, tl.load(V + j + 2 * D, col < D, 0.0) - c, col < D)
+
+
+def anchor_rows(jv, jw, links, offset):
+    """Gather and shift Jacobians without replicating them for every anchor."""
+    n, count, _, dim = jv.shape
+    sites = offset.shape[2] if offset.ndim == 4 else 1
+    out = jv.new_empty((*offset.shape, dim))
+    with torch.cuda.device(jv.device):
+        _anchor_rows[(n * len(links) * sites,)](
+            jv.contiguous(),
+            jw.contiguous(),
+            offset.contiguous(),
+            links.contiguous(),
+            out,
+            count,
+            len(links),
+            sites,
+            dim,
+            triton.next_power_of_2(dim),
+            num_warps=2,
+            enable_fp_fusion=False,
         )
     return out
 

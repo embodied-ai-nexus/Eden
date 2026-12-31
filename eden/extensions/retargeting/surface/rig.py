@@ -124,6 +124,10 @@ class SurfaceRig:
         w = axis * self.rev
         v = axis * (1 - self.rev) - torch.linalg.cross(w, anchor)
         moves = self.moves.index_select(0, links)[:, None, :]
+        if self.floating and v.is_cuda and v.dtype == torch.float32 and not torch.is_grad_enabled() and len(links) >= 8:
+            from eden.extensions.retargeting.surface._cuda import rig_rows
+
+            return rig_rows(v, w, moves, x, q[:, :3])
         jw = w.mT[:, None] * moves
         jv = v.mT[:, None] * moves - skew(x) @ jw
         if self.floating:
