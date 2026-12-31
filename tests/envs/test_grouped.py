@@ -265,3 +265,32 @@ def test_incompatible_tasks_are_rejected_before_build(pendulum_file, tmp_path):
     other.action_options.pd.entity_name = "other"
     with pytest.raises(ValueError, match="incompatible action"):
         GroupedEnv.from_configs([cfg, other], num_envs=8)
+
+
+@pytest.mark.requires_genesis
+def test_partial_reset_reads_fresh_observations_and_advances_all_children_together(pendulum_file, tmp_path):
+    configs = [trace_config(pendulum_file, str(tmp_path / str(i))) for i in range(2)]
+    with GroupedEnv.from_configs(configs, num_envs=4, env_variant_idx=[0, 1, 0, 1]) as batch:
+        batch.reset()
+        for angle in (0.25, 0.5):
+            for group in batch.groups:
+                robot = group.env.entities["robot"]
+                robot.set_dofs_pos(torch.full((2, 1), angle, device=group.env.device))
+            # EnvBase.reset pushes an observation for every row, even for a single-row reset.
+            obs, _ = batch.reset(torch.tensor([0]))
+            positions = obs["critic"]["dofs_pos"].flatten()
+            torch.testing.assert_close(positions, positions.new_tensor([0.0, angle, angle, angle]))
+            torch.testing.assert_close(obs["policy"][1], obs["policy"][2])
+            torch.testing.assert_close(obs["policy"][3], obs["policy"][2])
+        torch.testing.assert_close(obs["policy"][1, 1::2], positions.new_tensor([0, 0.25, 0.5]))
+
+
+@pytest.mark.requires_genesis
+def test_empty_forward_and_backward_slices_skip_reset():
+    options = GroupedSceneOptions(grouped_scenes=_scenes())
+    with GroupedEnv(env_options=EnvOptions(num_envs=4), scene_options=options) as batch:
+        batch.reset()
+        batch.step()
+        for selector in (slice(3, 1), slice(0, 2, -1)):
+            batch.reset(selector)
+            assert batch.gather(lambda env: env.episode_length_buf).tolist() == [1] * 4

@@ -358,6 +358,10 @@ def _device_arange(start: int, stop: int, step: int) -> torch.Tensor:
     """
     import genesis as gs
 
+    # Empty Python slices can have bounds opposite to the stride. arange rejects
+    # those bounds, so represent an empty selection with matching endpoints.
+    if not range(start, stop, step):
+        stop = start
     return torch.arange(start, stop, step, dtype=gs.tc_int, device=gs.device)
 
 

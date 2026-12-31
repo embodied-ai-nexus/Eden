@@ -181,3 +181,22 @@ def test_edited_options_are_revalidated_at_planning_time():
         rule = VariantSamplingOptions().updated(**{field: value})
         with pytest.raises(ValueError, match=field):
             _options().updated(sampling=[rule]).plan(4)
+
+
+def test_equal_fractional_remainders_use_declaration_order_at_both_levels():
+    # 8 * (4, 1, 1) / 6 = (5 + 1/3, 1 + 1/3, 1 + 1/3). The first wins the tie.
+    layouts = GroupedSceneOptions(grouped_scenes=[SceneOptions() for _ in range(3)], weights=[4, 1, 1])
+    assert layouts.plan(8).env_variant_idx == (0,) * 6 + (1, 2)
+    options = _options(
+        combinations=[{"robot": 0, "tool": i} for i in range(3)],
+        weights=[4, 1, 1],
+    )
+    assert options.plan(8).coverage()[0]["counts"]["tool"] == [6, 1, 1, 0]
+
+
+def test_edited_sampling_mappings_are_resolved_before_use():
+    rule = {"mode": "paired"}
+    edited = _options().updated(sampling=[rule])
+    plan = edited.plan(8)
+    assert plan == _options(mode="paired").plan(8)
+    ScenePlan.model_validate_json(plan.model_dump_json()).validate_for(edited, 8)

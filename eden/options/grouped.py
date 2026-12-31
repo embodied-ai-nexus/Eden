@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, StrictInt
 
@@ -46,6 +46,23 @@ class GroupedSceneOptions(ConfigurableOptions):
     seed: StrictInt = Field(default=0, ge=0)
     sampling: list[VariantSamplingOptions] | None = None
     asset_revision: str = ""
+
+    def _validated(self) -> Self:
+        """Validate edits without dumping concrete entities through their base schemas."""
+        # updated() checks field names only. Keep unset None fields absent, as in Eden's
+        # config serialization, so revalidation preserves the replay fingerprint.
+        fields = {
+            name: getattr(self, name)
+            for name in self.keys()
+            if name in self.model_fields_set or getattr(self, name) is not None
+        }
+        if isinstance(self.sampling, list):
+            # Parse mapping edits through the same path as an authored options instance.
+            fields["sampling"] = [
+                VariantSamplingOptions.model_validate(rule, strict=True) if isinstance(rule, dict) else rule
+                for rule in self.sampling
+            ]
+        return type(self).model_validate(fields, strict=True)
 
     def plan(self, num_envs: int) -> ScenePlan:
         """Resolve scene and entity choices without constructing any simulation resources."""

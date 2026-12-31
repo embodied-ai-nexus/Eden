@@ -78,7 +78,7 @@ class GroupedEnv:
             raise TypeError("Pass GroupedSceneOptions to GroupedEnv. Use EnvBase for a single SceneOptions.")
         self.num_envs = env_options.num_envs
         self._env_options = env_options.updated()
-        self._scene_options = scene_options.updated()
+        self._scene_options = scene_options._validated().updated()
         self._configs: tuple[EdenConfig, ...] = ()
         self.plan = plan if plan is not None else self._scene_options.plan(self.num_envs)
         if plan is not None:
@@ -258,20 +258,24 @@ class GroupedEnv:
     def reset(self, envs_idx: slice | torch.Tensor | None = None) -> VecEnvReset:
         """Reset selected global rows once each without changing assignments."""
         groups = self.groups
-        selected = None
+        local_ids = [None] * len(groups)
+        advance = True
         if envs_idx is not None:
             selected = torch.zeros(self.num_envs, dtype=torch.bool, device=self._variants.device)
             selected[sanitize_envs_idx(envs_idx, self.num_envs, prefer_slice=False)] = True
+            local_ids = [selected[group._rows].nonzero().flatten() for group in groups]
+            advance = any(ids.numel() for ids in local_ids)
         observations, extras = [], []
         try:
-            for group in groups:
-                ids = selected[group._rows].nonzero().flatten() if selected is not None else None
+            for group, ids in zip(groups, local_ids, strict=True):
                 if ids is None or ids.numel():
                     obs, info = group.env.reset(ids)
                 else:
+                    # EnvBase.reset pushes one frame for every row. Keep histories and
+                    # modifiers on that same clock without resetting an untouched child.
+                    if advance or group.env.obs_buf is None:
+                        group.env.obs_buf = group.env.observation_manager.compute(update_history=advance)
                     obs, info = group.env.obs_buf, {}
-                    if obs is None:
-                        obs = group.env.observation_manager.compute()
                 observations.append(obs)
                 extras.append(info)
             return self._gather(observations), {"groups": tuple(extras)}

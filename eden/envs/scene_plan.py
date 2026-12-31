@@ -8,6 +8,7 @@ import math
 import random
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from fractions import Fraction
 from itertools import combinations, groupby
 from typing import Literal
 
@@ -37,10 +38,13 @@ def _allocate(n: int, count: int, weights: list[float] | None = None, rng: rando
     if weights is None:
         size, extra = divmod(n, count)
         return [i for i in range(count) for _ in range(size + (i < extra))]
-    total = sum(weights)
-    quotas = [w / total * n for w in weights]
-    sizes = [math.floor(q) for q in quotas]
-    for i in sorted(range(count), key=lambda i: sizes[i] - quotas[i])[: n - sum(sizes)]:
+    # Compare exact remainders of the declared decimal weights. Subtracting the integer
+    # part of a float quota can make 5 + 1/3 lose a tie with 1 + 1/3.
+    masses = [Fraction(str(w)) for w in weights]
+    total = sum(masses)
+    sizes, remainders = zip(*(divmod(w * n, total) for w in masses), strict=True)
+    sizes = list(sizes)
+    for i in sorted(range(count), key=remainders.__getitem__, reverse=True)[: n - sum(sizes)]:
         sizes[i] += 1
     return [i for i, size in enumerate(sizes) for _ in range(size)]
 
@@ -311,10 +315,7 @@ class ScenePlan(_Record):
         """Resolve complete layouts first, then assign variants only within their own rows."""
         if type(num_envs) is not int or num_envs <= 0:
             raise ValueError(f"num_envs must be a positive integer, got {num_envs!r}.")
-        # ConfigurableOptions.updated checks field names only. Validate the edited selectors
-        # without serializing the concrete scene and entity subclasses through base schemas.
-        # Keep the original options for fingerprinting, including the caller's unset fields.
-        GroupedSceneOptions.model_validate({k: getattr(options, k) for k in options.keys()}, strict=True)
+        options = options._validated()
         count = len(options.grouped_scenes)
         if not count or (options.sampling is not None and len(options.sampling) != count):
             raise ValueError(f"Supply one sampling rule per scene and at least one scene. Got {count} scenes.")
@@ -359,6 +360,7 @@ class ScenePlan(_Record):
 
     def validate_for(self, options: GroupedSceneOptions, num_envs: int) -> None:
         """Reject a stale or edited assignment before any simulation state is touched."""
+        options = options._validated()
         if len(self.env_variant_idx) != num_envs or self.fingerprint != self._fingerprint(
             options, self.layouts, self.env_variant_idx
         ):

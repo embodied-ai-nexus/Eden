@@ -146,9 +146,11 @@ fingerprint covering options, declaration order and realized assignments. Bump
 `asset_revision` when replacing asset contents at the same path. Save the task
 configuration and any physics or training state separately.
 
-A partial reset accepts global row indices, a boolean mask or a slice. Resets and
-RL auto-resets preserve layout and entity IDs. To change membership, destroy the
-batch and build a new plan.
+A partial reset accepts global row indices, a boolean mask or a slice. Only selected
+rows restart their episodes. As in `EnvBase.reset`, a nonempty reset pushes one
+observation frame for every row, including rows in untouched children. An empty
+selection skips the reset. Resets and RL auto-resets preserve layout and entity IDs.
+To change membership, destroy the batch and build a new plan.
 
 ## Use task configurations
 
