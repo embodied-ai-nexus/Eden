@@ -168,5 +168,45 @@ flags and timeouts in global order. Recorded terminal observations appear in
 `extras["groups"]` in physical order. A child failure during build, step or reset
 tears down the batch to avoid continuing with different simulation clocks.
 
-Use separate batches for incompatible policy interfaces. This API provides no
-automatic action remapping, padding, or training-wrapper integration.
+Use separate batches for incompatible policy interfaces. Eden does not pad
+observations or remap actions across scenes.
+
+## Switch a learner between one scene and many
+
+The Python wrappers for rsl_rl, rl_games, Gymnasium, Stable-Baselines3 and skrl
+accept either a single `EdenRLConfig` or a `GroupedRLConfig`. For example, given
+two compatible RL tasks with rsl_rl runner options and the same episode horizon,
+choose the configuration before building the wrapper.
+
+```python
+from eden.envs.grouped import GroupedRLConfig
+from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
+
+cfg = open_cfg
+if use_groups:
+    cfg = GroupedRLConfig.from_configs(
+        [open_cfg, walled_cfg], num_envs=10, weights=[2, 3]
+    )
+
+env = RslRlVecEnvWrapper.from_config(cfg)
+try:
+    runner = make_rsl_rl_runner(env)
+    runner.learn(num_learning_iterations=2)
+finally:
+    env.close()
+```
+
+The batch size counts global rows. The first task supplies the default runner
+options. Each task can include its own `GroupedEntityOptions` banks. Use the same
+assignment arguments as `GroupedEnv.from_configs`, including `plan` for replay
+and `max_groups` to cap the number of native scenes.
+
+For custom learners, type the built environment as `LearnerEnv` from
+`eden.envs.wrappers.core`. Observations, dense actions, solver errors and writable
+episode counters use global row order. Child log keys have a `group_0/`,
+`group_1/`, … prefix in `extras["log"]`. A grouped training checkpoint
+restores schedule counters for the same task classes and scene plan.
+
+This path supports headless Python training. Access entities, cameras and
+task-specific managers through `batch.groups[i].env`. Callbacks that assume one
+physical scene need to select a child or run once per group.

@@ -1,0 +1,162 @@
+"""Switch the same learner between ordinary and interleaved Eden tasks."""
+
+import pytest
+import torch
+
+from eden.envs.grouped import GroupedEnv, GroupedRLConfig
+from eden.envs.wrappers.gymnasium_env import GymnasiumVecEnvWrapper
+from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
+from eden.options import BoxOptions, GroupedEntityOptions, GroupedSceneOptions, SphereOptions
+from tests.envs.wrappers.conftest import gym_pendulum_config, rsl_rl_runner_options
+
+
+@pytest.fixture
+def tasks(pendulum_file):
+    cfg = gym_pendulum_config(pendulum_file, num_envs=4)
+    cfg.runner_options = rsl_rl_runner_options()
+    cfg.scene_options.item = GroupedEntityOptions(
+        default_root_pos=(1.0, 0.0, 0.5), grouped_entities=[BoxOptions(), SphereOptions(radius=0.08)]
+    )
+    other = cfg.updated()
+    other.scene_options.wall = BoxOptions(is_fixed_base=True, default_root_pos=(3.0, 0.0, 0.5))
+    return [cfg, other]
+
+
+def grouped(tasks):
+    return GroupedRLConfig.from_configs(tasks, num_envs=4, env_variant_idx=[1, 0, 1, 0])
+
+
+def _wrapper(name):
+    if name == "rsl_rl":
+        return RslRlVecEnvWrapper, {}
+    if name == "gym":
+        return GymnasiumVecEnvWrapper, {}
+    if name == "sb3":
+        pytest.importorskip("stable_baselines3")
+        from eden.envs.wrappers.sb3_env import Sb3VecEnvWrapper
+
+        return Sb3VecEnvWrapper, {"clip_actions": 1.0}
+    if name == "skrl":
+        pytest.importorskip("skrl")
+        from eden.envs.wrappers.skrl_env import SkrlVecEnvWrapper
+
+        return SkrlVecEnvWrapper, {"final_observations": True}
+    pytest.importorskip("rl_games")
+    from eden.envs.wrappers.rl_games_env import RlGamesVecEnvWrapper
+
+    return RlGamesVecEnvWrapper, {}
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("name", ["rsl_rl", "gym", "sb3", "skrl", "rl_games"])
+def test_same_rollout_and_timeout_at_each_global_row(tasks, name):
+    wrapper, kwargs = _wrapper(name)
+    if name == "rl_games":
+        from eden.options.learning.rl_games import RlGamesPpoRunnerOptions
+
+        for task in tasks:
+            task.runner_options = RlGamesPpoRunnerOptions(device="cpu")
+    action = torch.tensor([[0.11], [0.22], [0.33], [0.44]])
+
+    def rollout(cfg):
+        learner = wrapper.from_config(cfg, **kwargs)
+        try:
+            learner.reset()
+            env = learner.env
+            outputs = []
+            for _ in range(11):
+                result = learner.step(action.numpy() if name == "sb3" else action)
+                obs, rewards, done = result[:3]
+                if name in ("gym", "rsl_rl"):
+                    obs = obs["policy"]
+                if name in ("gym", "skrl"):
+                    done = done | result[3]
+                outputs.append(tuple(torch.as_tensor(item).clone() for item in (obs, rewards, done)))
+            assert outputs[9][2].all() and not outputs[10][2].any()
+            assert env.episode_length_buf.tolist() == [1] * 4
+            return outputs
+        finally:
+            learner.close()
+            assert not learner.env.is_built
+
+    normal = rollout(tasks[0])
+    interleaved = rollout(grouped(tasks))
+    for one, many in zip(normal, interleaved, strict=True):
+        for expected, actual in zip(one, many, strict=True):
+            torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.requires_genesis
+def test_grouped_clocks_and_final_observation_validity(tasks):
+    learner = GymnasiumVecEnvWrapper.from_config(grouped(tasks), random_episode_starts=True)
+    try:
+        env = learner.env
+        learner.reset(seed=123)
+        torch.testing.assert_close(env.episode_length_buf, env.gather(lambda c: c.episode_length_buf))
+        env.episode_length_buf.copy_(torch.tensor([0, 9, 3, 1]))
+        _, _, terminated, truncated, info = learner.step(torch.ones(4, 1))
+        assert not terminated.any()
+        assert truncated.tolist() == [False, True, False, False]
+        assert info["_final_obs"].tolist() == truncated.tolist()
+        assert info["final_obs"]["critic"]["dofs_pos"].shape == (4, 1)
+        assert env.episode_length_buf.tolist() == [1, 0, 4, 2]
+        assert "log" in info
+        assert not tasks[0].env_options.record_final_observations
+    finally:
+        learner.close()
+
+
+@pytest.mark.requires_genesis
+def test_ppo_training_and_resume(tasks, tmp_path):
+    cfg = grouped(tasks)
+    learner = RslRlVecEnvWrapper.from_config(cfg)
+    checkpoint = str(tmp_path / "model_1.pt")
+    try:
+        with torch.inference_mode():
+            learner.episode_length_buf = torch.tensor([0, 3, 2, 1])
+        learner.get_observations()
+        torch.testing.assert_close(learner.unwrapped.gather(lambda c: c.episode_length_buf), learner.episode_length_buf)
+        runner = make_rsl_rl_runner(learner, log_dir=str(tmp_path / "first"))
+        runner.learn(num_learning_iterations=2, init_at_random_ep_len=True)
+        runner.save(checkpoint)
+        assert learner.unwrapped.common_step_counter == 8
+    finally:
+        learner.close()
+    resumed = RslRlVecEnvWrapper.from_config(cfg)
+    try:
+        make_rsl_rl_runner(resumed, checkpoint=checkpoint, log_dir=str(tmp_path / "second"))
+        assert [g.env.common_step_counter for g in resumed.unwrapped.groups] == [8, 8]
+        saved = resumed.unwrapped.state_dict()
+        with pytest.raises(ValueError, match="scene plan"):
+            resumed.unwrapped.load_state_dict({**saved, "scene_plan": "wrong-plan"})
+    finally:
+        resumed.close()
+
+
+def test_reject_mismatched_horizons(tasks):
+    tasks[1].env_options.episode_length_s *= 2
+    with pytest.raises(ValueError, match="episode_length_s"):
+        GroupedEnv.from_config(grouped(tasks))
+
+
+@pytest.mark.requires_genesis
+def test_grouped_evaluation_mode_reaches_all_scenes(tasks):
+    learner = GymnasiumVecEnvWrapper.from_config(grouped(tasks), eval_mode=True)
+    try:
+        assert not learner.env.training
+        assert all(not child.env.training for child in learner.env.groups)
+    finally:
+        learner.close()
+
+
+def test_physics_only_group_does_not_qualify_as_an_rl_task(tasks):
+    from eden.utils.configs import EdenConfig
+
+    with pytest.raises(TypeError, match=r"tasks\[0\].*EdenRLConfig"):
+        GroupedRLConfig.from_configs([EdenConfig()], num_envs=4)
+    env = GroupedEnv(
+        env_options=tasks[0].env_options,
+        scene_options=GroupedSceneOptions(grouped_scenes=[task.scene_options for task in tasks]),
+    )
+    with pytest.raises(TypeError, match="EdenRLConfig"):
+        GymnasiumVecEnvWrapper(env)

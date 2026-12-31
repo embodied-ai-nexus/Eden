@@ -1,6 +1,6 @@
 """Gymnasium vector-env wrapper for Eden: the entry point for RL loops Eden does not drive itself.
 
-:class:`GymnasiumVecEnvWrapper` presents an :class:`RLEnvBase` as a batched
+:class:`GymnasiumVecEnvWrapper` presents a :class:`LearnerEnv` as a batched
 :class:`gymnasium.vector.VectorEnv` whose observations, rewards and dones stay torch tensors on the
 env's device. CleanRL-style training loops use it directly. Its core — spaces, action clamping, final
 observations, episode statistics — is :class:`~eden.envs.wrappers.vec_env_mixin.VecEnvMixin`, which the
@@ -35,15 +35,14 @@ from gymnasium.vector.utils import batch_space
 from eden.envs.wrappers.vec_env_mixin import VecEnvMixin
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
 
 #: The gymnasium namespace every Eden task is registered under: ``gym.make_vec("Eden/<task>")``.
 GYM_NAMESPACE = "Eden"
 
 
 class GymnasiumVecEnvWrapper(VecEnvMixin, VectorEnv):
-    """An :class:`RLEnvBase` as a batched :class:`gymnasium.vector.VectorEnv` of torch tensors.
+    """A :class:`LearnerEnv` as a batched :class:`gymnasium.vector.VectorEnv` of torch tensors.
 
     ``step`` takes a ``(num_envs, action_dim)`` tensor (a numpy array is moved to the env's device)
     and returns ``(obs, reward, terminated, truncated, info)`` as :class:`VecEnvMixin` describes them:
@@ -67,7 +66,7 @@ class GymnasiumVecEnvWrapper(VecEnvMixin, VectorEnv):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         clip_actions: float | None = None,
         *,
         final_observations: bool = True,
@@ -89,7 +88,7 @@ class GymnasiumVecEnvWrapper(VecEnvMixin, VectorEnv):
     @classmethod
     def from_config(
         cls,
-        cfg: EdenRLConfig,
+        cfg: LearnerConfig,
         *,
         clip_actions: float | None = None,
         final_observations: bool = True,
@@ -98,7 +97,7 @@ class GymnasiumVecEnvWrapper(VecEnvMixin, VectorEnv):
         show_viewer: bool = False,
         eval_mode: bool = False,
     ) -> GymnasiumVecEnvWrapper:
-        """Construct and **build** the env ``cfg`` (any :class:`EdenRLConfig`) describes, and wrap it.
+        """Construct and **build** the env ``cfg`` (:class:`EdenRLConfig` or :class:`GroupedRLConfig`) describes, and wrap it.
 
         The env records final observations as ``final_observations`` says, on a copy of ``cfg``;
         ``seed`` seeds every RNG before the build (``None`` leaves them alone); ``show_viewer`` and

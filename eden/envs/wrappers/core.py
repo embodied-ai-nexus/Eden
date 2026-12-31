@@ -1,6 +1,6 @@
 """What every Eden env wrapper shares, whichever RL library it serves.
 
-Five wrappers present an :class:`RLEnvBase` to an RL library: ``RslRlVecEnvWrapper`` and
+Five wrappers present a :class:`LearnerEnv` to an RL library: ``RslRlVecEnvWrapper`` and
 ``RlGamesVecEnvWrapper``, which ``eden train`` drives, and the gymnasium, stable-baselines3 and skrl
 wrappers, which share :class:`~eden.envs.wrappers.vec_env_mixin.VecEnvMixin` on top of this module.
 :class:`EnvWrapperMixin` gives all five the same ``from_config`` build, env ownership and action clamp;
@@ -14,7 +14,7 @@ at once. Copies, final observations and episode statistics, which only the outsi
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 import gymnasium as gym
 import numpy as np
@@ -23,8 +23,104 @@ import torch
 import eden as en
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.grouped import GroupedRLConfig
+    from eden.options import EnvOptions
+    from eden.types import VecEnvReset, VecEnvStep
+    from eden.utils.configs import EdenConfig, EdenRLConfig
+
+    LearnerConfig = EdenRLConfig | GroupedRLConfig
+
+
+class _ActionView(Protocol):
+    @property
+    def total_action_dim(self) -> int: ...
+
+    @property
+    def action_term_dim(self) -> list[int]: ...
+
+    @property
+    def active_terms(self) -> list[str]: ...
+
+    @property
+    def action(self) -> torch.Tensor: ...
+
+
+class _ObservationView(Protocol):
+    @property
+    def group_term_names(self) -> dict[str, list[str]]: ...
+
+    @property
+    def group_obs_dim(self) -> dict[str, tuple[int, ...] | list[tuple[int, ...]]]: ...
+
+    def compute(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]: ...
+
+
+class _TerminationView(Protocol):
+    @property
+    def solver_errors(self) -> torch.Tensor: ...
+
+
+class _RewardView(Protocol):
+    @property
+    def group_term_names(self) -> dict[str, list[str]]: ...
+
+    def get_group_reward(self, group: str, /) -> torch.Tensor: ...
+
+
+class LearnerEnv(Protocol):
+    """The built, vectorized surface shared by Eden's learning wrappers.
+
+    One row per global environment. Simulation handles and arbitrary manager methods
+    stay with the individual scenes. A physics-only batch cannot supply rewards.
+    """
+
+    num_envs: int
+    episode_length_buf: torch.Tensor
+    common_step_counter: int
+
+    @property
+    def unwrapped(self) -> LearnerEnv: ...
+
+    @property
+    def is_built(self) -> bool: ...
+
+    @property
+    def device(self) -> torch.device: ...
+
+    @property
+    def dt(self) -> float: ...
+
+    @property
+    def training(self) -> bool: ...
+
+    @property
+    def max_episode_length(self) -> int: ...
+
+    @property
+    def env_options(self) -> EnvOptions: ...
+
+    @property
+    def config(self) -> EdenConfig | GroupedRLConfig: ...
+
+    @property
+    def action_manager(self) -> _ActionView: ...
+
+    @property
+    def observation_manager(self) -> _ObservationView: ...
+
+    @property
+    def termination_manager(self) -> _TerminationView: ...
+
+    @property
+    def reward_manager(self) -> _RewardView: ...
+
+    def reset(self, envs_idx: slice | torch.Tensor | None = None, *, seed: int | None = None) -> VecEnvReset: ...
+    def step(self, action: torch.Tensor | None = None) -> VecEnvStep: ...
+    def seed(self, seed: int) -> int: ...
+    def state_dict(self) -> dict[str, Any]: ...
+    def load_state_dict(self, state: dict[str, Any]) -> None: ...
+    def summary(self) -> str: ...
+    def destroy(self) -> None: ...
 
 
 class EnvWrapperMixin:
@@ -48,7 +144,7 @@ class EnvWrapperMixin:
     # default, so a wrapper whose __init__ raised still closes (as a no-op).
     _owns_env: bool = False
 
-    env: RLEnvBase
+    env: LearnerEnv
     clip_actions: float | None
 
     @classmethod
@@ -67,7 +163,7 @@ class EnvWrapperMixin:
 
     @classmethod
     def _build_and_wrap(
-        cls, cfg: EdenRLConfig, *, seed: int | None, show_viewer: bool, eval_mode: bool, **init_kwargs: Any
+        cls, cfg: LearnerConfig, *, seed: int | None, show_viewer: bool, eval_mode: bool, **init_kwargs: Any
     ) -> Self:
         """Build the env ``cfg`` describes and wrap it as ``cls(env, **init_kwargs)``, owning the env.
 
@@ -78,11 +174,15 @@ class EnvWrapperMixin:
         error propagates.
         """
         from eden.envs.base import env_class_for_config
+        from eden.envs.grouped import GroupedEnv, GroupedRLConfig
         from eden.utils.random import apply_run_seed
 
         if seed is not None:
             apply_run_seed(seed)
-        env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
+        if isinstance(cfg, GroupedRLConfig):
+            env = GroupedEnv.from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
+        else:
+            env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
         try:
             env.build()
             en.logger.info(env.summary())

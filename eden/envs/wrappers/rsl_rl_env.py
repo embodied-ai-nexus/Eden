@@ -60,7 +60,7 @@ except ImportError:
     _wandb = None
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
     from eden.options.learning.rsl_rl.rl import RslRlBaseRunnerOptions
 
 
@@ -73,7 +73,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     Parameters
     ----------
-    env: RLEnvBase
+    env: LearnerEnv
         The environment to wrap, already built.
     options: RslRlBaseRunnerOptions
         The runner options; their ``clip_actions`` clamps the actions.
@@ -81,7 +81,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         options: RslRlBaseRunnerOptions | None,
     ):
         # Optional in the signature only so a task with no `runner_options` reaches this
@@ -111,13 +111,13 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     @classmethod
     def from_config(
-        cls, cfg, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
+        cls, cfg: LearnerConfig, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
     ) -> "RslRlVecEnvWrapper":
         """Create a wrapper from a configuration object.
 
         Parameters
         ----------
-        cfg: EdenRLConfig
+        cfg: LearnerConfig
             The configuration object.
         show_viewer: bool
             Whether to show the viewer.
@@ -222,7 +222,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
         return cls.__name__
 
     @property
-    def unwrapped(self) -> RLEnvBase:  # ty: ignore[incompatible-property-override]
+    def unwrapped(self) -> LearnerEnv:  # ty: ignore[incompatible-property-override]
         """Returns the base environment of the wrapper."""
         return self.env.unwrapped
 

@@ -1,6 +1,6 @@
 """skrl environment wrapper for Eden.
 
-Presents an :class:`RLEnvBase` as an skrl (torch) :class:`~skrl.envs.wrappers.torch.Wrapper`:
+Presents a :class:`LearnerEnv` as an skrl (torch) :class:`~skrl.envs.wrappers.torch.Wrapper`:
 observations, rewards and dones stay torch tensors on the env's device, so an skrl agent trains without
 a host round-trip. The shared core (spaces, action clamping, episode statistics) is
 :class:`~eden.envs.wrappers.vec_env_mixin.VecEnvMixin`.
@@ -31,12 +31,11 @@ from eden.envs.wrappers.vec_env_mixin import VecEnvMixin
 if TYPE_CHECKING:
     import gymnasium as gym
 
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
 
 
 class SkrlVecEnvWrapper(VecEnvMixin, Wrapper):
-    """An :class:`RLEnvBase` as skrl's single-agent torch :class:`Wrapper`.
+    """A :class:`LearnerEnv` as skrl's single-agent torch :class:`Wrapper`.
 
     The policy observes ``obs_group``; ``state_group``, when given, is the state skrl hands an
     asymmetric critic (:meth:`state`, :attr:`state_space`). Both are flattened to ``(num_envs, D)``
@@ -51,7 +50,7 @@ class SkrlVecEnvWrapper(VecEnvMixin, Wrapper):
     :meth:`close` destroys the env only when :meth:`from_config` built it.
 
     skrl's :class:`Wrapper` answers any attribute this class lacks from the wrapped env, so
-    ``wrapper.episode_length_buf`` reads the :class:`RLEnvBase`'s, where the gymnasium and SB3 wrappers
+    ``wrapper.episode_length_buf`` reads the :class:`LearnerEnv`'s, where the gymnasium and SB3 wrappers
     raise ``AttributeError``. Reach the env through :attr:`env` to keep code portable between them.
 
     Parameters
@@ -68,7 +67,7 @@ class SkrlVecEnvWrapper(VecEnvMixin, Wrapper):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         obs_group: str = "policy",
         state_group: str | None = None,
         *,
@@ -94,7 +93,7 @@ class SkrlVecEnvWrapper(VecEnvMixin, Wrapper):
     @classmethod
     def from_config(
         cls,
-        cfg: EdenRLConfig,
+        cfg: LearnerConfig,
         *,
         obs_group: str = "policy",
         state_group: str | None = None,
@@ -105,7 +104,7 @@ class SkrlVecEnvWrapper(VecEnvMixin, Wrapper):
         show_viewer: bool = False,
         eval_mode: bool = False,
     ) -> SkrlVecEnvWrapper:
-        """Construct and **build** the env ``cfg`` (any :class:`EdenRLConfig`) describes, and wrap it.
+        """Construct and **build** the env ``cfg`` (:class:`EdenRLConfig` or :class:`GroupedRLConfig`) describes, and wrap it.
 
         The env records final observations as ``final_observations`` says, on a copy of ``cfg``;
         ``seed`` seeds every RNG before the build (``None`` leaves them alone); ``show_viewer`` and

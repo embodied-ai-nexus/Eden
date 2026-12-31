@@ -101,7 +101,15 @@ if TYPE_CHECKING:
     from eden.engine.solvers.mochi.mochi_solver import MochiSolver
     from eden.entities.base import Entity
     from eden.entities.camera import Camera
-    from eden.managers import CommandManager, CurriculumManager, MetricManager
+    from eden.managers import (
+        ActionManager,
+        CommandManager,
+        CurriculumManager,
+        MetricManager,
+        ObservationManager,
+        RewardManager,
+        TerminationManager,
+    )
     from eden.options.entities import EntityOptionsLike
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
@@ -319,6 +327,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     #: reward/termination — are deliberately left undefaulted: none of them is ever ``None``, so
     #: reading one before build is a mistake that should still raise.
     metric_manager: MetricManager | None = None
+    # Installed by _load_managers from the factory table during build.
+    action_manager: ActionManager
+    observation_manager: ObservationManager
 
     #: The only config fields an env does not own; no env constructor takes them, so
     #: :attr:`config` carries them over from the source config rather than reading them live.
@@ -1975,6 +1986,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
     #: class-level ``None`` default so that idiom also holds *before* build.
     command_manager: CommandManager | None = None
     curriculum_manager: CurriculumManager | None = None
+    reward_manager: RewardManager
+    termination_manager: TerminationManager
 
     #: The CUDA graph :meth:`step` replays its graded phase from (``EnvOptions.cuda_graph_options``); ``None``
     #: runs it eagerly. Created in :meth:`post_build_setup`, once the managers exist.

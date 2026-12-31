@@ -1,6 +1,6 @@
 """What the gymnasium, SB3 and skrl wrappers add on top of :mod:`eden.envs.wrappers.core`.
 
-:class:`VecEnvMixin` turns an :class:`RLEnvBase` into what every such library needs. What the rsl_rl
+:class:`VecEnvMixin` turns a :class:`LearnerEnv` into what every such library needs. What the rsl_rl
 and rl_games wrappers need too — the build, env ownership, clamped actions, gymnasium spaces read off a
 real observation, the time-out split — is :mod:`eden.envs.wrappers.core`'s; the mixin adds what only
 these libraries need: final observations, per-episode statistics and copies of the env's reused
@@ -25,12 +25,11 @@ import torch
 from eden.envs.wrappers.core import EnvWrapperMixin, action_space, observation_space
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
 
 
 class VecEnvMixin(EnvWrapperMixin):
-    """The library-independent half of a vec-env wrapper around an :class:`RLEnvBase`.
+    """The library-independent half of a vec-env wrapper around a :class:`LearnerEnv`.
 
     A wrapper calls :meth:`_init_vec_env` from its ``__init__`` and builds its library's ``reset``,
     ``step`` and ``close`` on :meth:`_reset_env`, :meth:`_step_env` and :meth:`_close_env`; its
@@ -91,7 +90,7 @@ class VecEnvMixin(EnvWrapperMixin):
 
     def _init_vec_env(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         *,
         clip_actions: float | None,
         final_observations: bool,
@@ -104,13 +103,13 @@ class VecEnvMixin(EnvWrapperMixin):
         :meth:`_step_env` return; ``None`` reads them all.
         """
         from eden.envs.base import RLEnvBase
+        from eden.envs.grouped import GroupedEnv
 
         name = type(self).__name__
-        if not isinstance(env, RLEnvBase):
+        if not isinstance(env, RLEnvBase) and not (isinstance(env, GroupedEnv) and env.is_rl):
             raise TypeError(
-                f"{name} wraps an RLEnvBase, which has rewards and terminations, but got a {type(env).__name__}. "
-                "Fix: build the task from an `EdenRLConfig` (`env_class_for_config(cfg)` picks the env class from "
-                "the config)."
+                f"{name} requires rewards and terminations. Received a physics-only {type(env).__name__}. "
+                f"Use {name}.from_config(cfg) with an EdenRLConfig or GroupedRLConfig."
             )
         if final_observations and not env.env_options.record_final_observations:
             raise ValueError(
@@ -141,7 +140,7 @@ class VecEnvMixin(EnvWrapperMixin):
     @classmethod
     def _from_config(
         cls,
-        cfg: EdenRLConfig,
+        cfg: LearnerConfig,
         *,
         clip_actions: float | None,
         observation_groups: tuple[str, ...] | None,
@@ -160,9 +159,10 @@ class VecEnvMixin(EnvWrapperMixin):
         is left as it was. ``seed`` seeds every RNG before the build; ``None`` leaves the process RNG as
         it is (``cfg.runner_options.seed`` belongs to ``eden train``'s runners and is not read here).
         """
+        from eden.envs.grouped import GroupedRLConfig
         from eden.utils.configs import EdenRLConfig
 
-        if not isinstance(cfg, EdenRLConfig):
+        if not isinstance(cfg, (EdenRLConfig, GroupedRLConfig)):
             raise TypeError(
                 f"'{type(cfg).__name__}' is not an EdenRLConfig, so its env has no rewards or terminations to "
                 f"train on. {cls.__name__} needs an RL task; build this one with "

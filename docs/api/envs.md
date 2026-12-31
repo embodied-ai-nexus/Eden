@@ -38,6 +38,8 @@ See [Grouped scenes](../guides/grouped-scenes.md) for planning, replay and globa
 
 ::: eden.envs.grouped.GroupedEnv
 
+::: eden.envs.grouped.GroupedRLConfig
+
 ## Gaussian-splat environments
 
 Environments that composite a Gaussian-splat background behind the simulated scene, with the gsplat backend
@@ -80,8 +82,9 @@ when a term reads a value back to the host during capture.
 
 ## RL-library wrappers
 
-The wrappers adapt an `RLEnvBase` to an RL library's vectorized-env interface. They live in `eden/envs/wrappers/`,
-which has no `__init__.py`, so the API generator cannot render them here; read their docstrings in the source.
+The wrappers consume the `LearnerEnv` protocol in `eden.envs.wrappers.core`. An `RLEnvBase` and a
+[`GroupedEnv` built from RL tasks](../guides/grouped-scenes.md#switch-a-learner-between-one-scene-and-many)
+both supply this interface. See the wrapper docstrings in `eden/envs/wrappers/` for library-specific behavior.
 
 | Module | Classes and functions | Library |
 |---|---|---|

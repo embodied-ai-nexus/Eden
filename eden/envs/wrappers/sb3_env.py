@@ -1,6 +1,6 @@
 """stable-baselines3 environment wrapper for Eden.
 
-Presents an :class:`RLEnvBase` as an SB3 :class:`VecEnv`: one observation group, as numpy arrays on
+Presents a :class:`LearnerEnv` as an SB3 :class:`VecEnv`: one observation group, as numpy arrays on
 the CPU, which is what every SB3 algorithm consumes. The shared core (spaces, action clamping, final
 observations, episode statistics) is :class:`~eden.envs.wrappers.vec_env_mixin.VecEnvMixin`.
 
@@ -32,12 +32,11 @@ if TYPE_CHECKING:
     import gymnasium as gym
     from stable_baselines3.common.vec_env.base_vec_env import VecEnvIndices, VecEnvObs, VecEnvStepReturn
 
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
 
 
 class Sb3VecEnvWrapper(VecEnvMixin, VecEnv):
-    """An :class:`RLEnvBase` as a stable-baselines3 :class:`VecEnv`.
+    """A :class:`LearnerEnv` as a stable-baselines3 :class:`VecEnv`.
 
     The policy observes one observation group, ``obs_group``: a ``Box`` group trains with
     ``"MlpPolicy"``, a group that keeps its terms apart (``concatenate_terms=False``) is a ``Dict``
@@ -70,7 +69,7 @@ class Sb3VecEnvWrapper(VecEnvMixin, VecEnv):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         *,
         clip_actions: float,
         obs_group: str = "policy",
@@ -90,7 +89,7 @@ class Sb3VecEnvWrapper(VecEnvMixin, VecEnv):
     @classmethod
     def from_config(
         cls,
-        cfg: EdenRLConfig,
+        cfg: LearnerConfig,
         *,
         clip_actions: float,
         obs_group: str = "policy",
@@ -99,7 +98,7 @@ class Sb3VecEnvWrapper(VecEnvMixin, VecEnv):
         show_viewer: bool = False,
         eval_mode: bool = False,
     ) -> Sb3VecEnvWrapper:
-        """Construct and **build** the env ``cfg`` (any :class:`EdenRLConfig`) describes, and wrap it.
+        """Construct and **build** the env ``cfg`` (:class:`EdenRLConfig` or :class:`GroupedRLConfig`) describes, and wrap it.
 
         The env records final observations, on a copy of ``cfg``; ``seed`` seeds every RNG before the
         build (``None`` leaves them alone); ``show_viewer`` and ``eval_mode`` go to the env's

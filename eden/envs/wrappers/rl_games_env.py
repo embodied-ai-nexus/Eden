@@ -1,6 +1,6 @@
 """rl_games environment wrapper for Eden.
 
-Wraps :class:`RLEnvBase` as an :class:`IVecEnv` so that it can be consumed
+Wraps :class:`LearnerEnv` as an :class:`IVecEnv` so that it can be consumed
 directly by the rl_games ``Runner``.
 
 Usage::
@@ -38,7 +38,7 @@ from eden.options.learning.rl_games.translate import translate_runner_dict
 from eden.utils.configs import config_qualname, same_config_class
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
     from eden.options.learning.rl_games.rl import RlGamesPpoRunnerOptions
 
 
@@ -93,7 +93,7 @@ def _prune_checkpoints(saved: str, name: str, keep: int | None) -> None:
 
 
 class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
-    """Adapter between Eden's :class:`RLEnvBase` and rl_games' :class:`IVecEnv`.
+    """Adapter between Eden's :class:`LearnerEnv` and rl_games' :class:`IVecEnv`.
 
     Observations are returned as GPU tensors so that rl_games' auto-detection
     (``is_tensor_obses``) keeps the entire pipeline on-device.
@@ -121,7 +121,7 @@ class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         options: RlGamesPpoRunnerOptions | None,
     ):
         # Optional in the signature only so a task with no `runner_options` reaches this
@@ -181,9 +181,9 @@ class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
 
     @classmethod
     def from_config(
-        cls, cfg, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
+        cls, cfg: LearnerConfig, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
     ) -> "RlGamesVecEnvWrapper":
-        """Create a wrapper from an :class:`EdenRLConfig`.
+        """Create a wrapper from an :class:`EdenRLConfig` or :class:`GroupedRLConfig`.
 
         Unlike ``RLEnvBase.from_config``, this also **builds** the environment, and (unless
         ``apply_seed=False``) mutates **process-global** RNG state via
@@ -192,7 +192,7 @@ class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
 
         Parameters
         ----------
-        cfg: EdenRLConfig
+        cfg: LearnerConfig
             The configuration object.
         show_viewer: bool
             Whether to show the viewer.
@@ -232,7 +232,7 @@ class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
     # ------------------------------------------------------------------
 
     @property
-    def unwrapped(self) -> RLEnvBase:
+    def unwrapped(self) -> LearnerEnv:
         return self.env.unwrapped
 
     @property
