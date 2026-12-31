@@ -20,8 +20,9 @@ from :class:`ManipulationLiftBoxConfig` unchanged; the delta is perception:
 Madrona rendering gotchas this config codifies (either one leaves the actor
 effectively blind, with near-black or colorless frames):
 
-* Madrona renders **ambient-only until lights are added**, and bakes the light
-  count at build time — lights are declared on :class:`BatchRendererOptions`
+* Madrona bakes the light count at build time (falling back to Genesis's
+  default directional light if none are set). Twin shadow-free overhead lights
+  are declared on :class:`BatchRendererOptions` for even tabletop illumination
   and applied before ``scene.build()``.
 * ``BoxOptions`` defaults to a gray surface: a gray cube on a gray table is
   invisible to the camera. The cube is colored red and the table darkened,
@@ -97,9 +98,9 @@ def _rgb_lift_scene() -> SceneOptions:
     return scene
 
 
-# Two shadow-free directional lights over the workspace, so madrona doesn't render
-# ambient-only. Madrona bakes the light count at build time, so these are declared here and
-# applied before ``scene.build()``.
+# Two shadow-free directional lights over the workspace for balanced tabletop
+# illumination. Madrona bakes the light count at build time, so these are
+# declared here and applied before ``scene.build()``.
 _WORKSPACE_LIGHTS = BatchRendererOptions(
     lights=[
         {

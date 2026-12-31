@@ -2013,9 +2013,11 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
     import numpy as np
     from pydantic import ValidationError
 
-    # Base light classes are rejected at config validation time.
+    # Base light classes and out-of-range ambient_light are rejected at config validation time.
     with pytest.raises(ValidationError):
         EnvOptions(lights=[gs.lights.LightOptions()])
+    with pytest.raises(ValidationError):
+        EnvOptions(ambient_light=(1.5, 0.0, 0.0))
 
     lights = [
         gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=gs.lights.Lux(4.0)),
@@ -2080,6 +2082,8 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
         assert all(isinstance(light, Light) for light in env.lights)
         extra = env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0), intensity=gs.lights.Candela(20.0)))
         assert len(env.lights) == len(lights) + 1 and env.lights[-1] is extra
+        # Imperative lights added via add_light() are not written back to env.config.
+        assert env.config.env_options.lights == loaded.env_options.lights
 
         env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
         env.lights[4].set_dimmer(0.15, envs_idx=2)
@@ -2092,10 +2096,10 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
         assert build_pydantic_warnings == []
 
         # Adding a light after build() is refused by @assert_unbuilt.
-        with pytest.raises(Exception):
+        with pytest.raises(gs.GenesisException, match="before the scene is built"):
             env.add_light(gs.lights.DirectionalLight())
 
-        built_lights = env.scene._lights_data
+        built_lights = env.scene.get_lights()
         assert built_lights.dimmer.shape == (3, len(lights) + 1)
         np.testing.assert_allclose(built_lights.dimmer[:, 4], [1.0, 1.0, 0.15])
         np.testing.assert_allclose(built_lights.color[1, 4], gs.lights.Kelvin(2700.0).rgb, atol=1e-6)
@@ -2158,8 +2162,21 @@ def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
     finally:
         env_unified.destroy()
 
+    # Plain gs.renderers.BatchRenderer() with an imperative legacy Madrona light also refuses env.add_light(...).
+    env_plain_br = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=gs.renderers.BatchRenderer(),
+    )
+    try:
+        env_plain_br.scene.add_light(**br_light)
+        with pytest.raises(ValueError, match="Cannot call env\\.add_light"):
+            env_plain_br.add_light(gs.lights.DirectionalLight())
+    finally:
+        env_plain_br.destroy()
 
-def test_env_lights_stays_synced_with_deprecated_vis_options_lights():
+
+def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch, eden_caplog):
     """Lights passed via deprecated ``vis_options=VisOptions(lights=[...])`` populate ``env.lights``."""
     from eden.options import BatchRendererOptions
 
@@ -2175,6 +2192,30 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights():
     finally:
         env.destroy()
 
+    # BatchRenderer with vis_options.lights (and no BatchRendererOptions.lights) does not log the no-lights hint.
+    eden_caplog.clear()
+    env_br_vis = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[]),
+        vis_options=gs.options.VisOptions(lights=vis_lights),
+    )
+    try:
+        assert len(env_br_vis.lights) == 1
+        assert "No scene lights configured" not in eden_caplog.text
+    finally:
+        env_br_vis.destroy()
+
+    # Conflict between BatchRendererOptions.lights and vis_options.lights fails before constructing gs.Scene (no leak).
+    scene_created = False
+    orig_scene = gs.Scene
+
+    def _forbid_scene(*args, **kwargs):
+        nonlocal scene_created
+        scene_created = True
+        return orig_scene(*args, **kwargs)
+
+    monkeypatch.setattr(gs, "Scene", _forbid_scene)
     with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
         EnvBase(
             env_options=EnvOptions(num_envs=1),
@@ -2184,3 +2225,4 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights():
             ),
             vis_options=gs.options.VisOptions(lights=vis_lights),
         )
+    assert not scene_created

@@ -98,7 +98,7 @@ def test_draw_debug_particles_tracks_eden_particle_entity():
     )
     unbuilt = EnvBase.from_config(cfg)
     try:
-        with pytest.raises(Exception):
+        with pytest.raises(gs.GenesisException, match="needs a built scene"):
             unbuilt.draw_debug_particles(unbuilt.entities["particles"], particles_idx_local=0)
     finally:
         unbuilt.destroy()
@@ -112,17 +112,17 @@ def test_draw_debug_particles_tracks_eden_particle_entity():
         assert isinstance(marker, Points)
         env.clear_debug_object(marker)
 
-        # Raw Genesis ParticleEntity + scalar index + explicit radius
+        # Raw Genesis ParticleEntity + scalar index + explicit radius, cleared via clear_debug_objects()
         raw_marker = env.draw_debug_particles(
             env.entities["particles"]._entity, particles_idx_local=0, radius=0.02, color=(0.8, 0.2, 0.1, 1.0)
         )
         assert isinstance(raw_marker, Points)
-        env.clear_debug_object(raw_marker)
+        env.clear_debug_objects()
 
         # Invalid radius <= 0 and non-particle entity are rejected by Genesis.
-        with pytest.raises(gs.GenesisException):
+        with pytest.raises(gs.GenesisException, match="radius"):
             env.draw_debug_particles(env.entities["particles"], particles_idx_local=0, radius=0.0)
-        with pytest.raises(gs.GenesisException):
+        with pytest.raises(gs.GenesisException, match="particle"):
             env.draw_debug_particles(env.entities["floor"], particles_idx_local=0)
     finally:
         env.destroy()

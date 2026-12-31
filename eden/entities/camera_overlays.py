@@ -537,7 +537,8 @@ class BackgroundComposite(CameraOverlay):
     (:mod:`eden.utils.background_shadows`). The rasterizer renders the view a second time without shadows to measure
     them, which needs ``EnvOptions.rasterizer_shadows`` on and a GPU-backed OpenGL context. The batch renderer bakes
     shadows in, so it has them estimated, which is exact for flat, untextured entities under directional lights: an
-    image-textured entity is refused, and at least one ``BatchRendererOptions.lights`` entry needs ``castshadow=True``.
+    image-textured entity is refused, and at least one light must cast shadows (``enable_shadows=True`` on
+    ``EnvOptions.lights`` or ``castshadow=True`` on ``BatchRendererOptions.lights``).
     Shading holds about ``20 * N * H * W`` bytes of temporaries per frame (about 1 GB at 1024 envs of 224x224).
 
     Parameters
@@ -643,8 +644,8 @@ class BackgroundComposite(CameraOverlay):
         if camera.renderer_kind == "batch_renderer":
             if not camera.batch_renderer_casts_shadows:
                 raise ValueError(
-                    f"{name} no batch-renderer light casts shadows. Set castshadow=True on at least one entry of "
-                    "BatchRendererOptions.lights."
+                    f"{name} no batch-renderer light casts shadows. Set enable_shadows=True on at least one light in "
+                    "EnvOptions.lights (or castshadow=True on BatchRendererOptions.lights)."
                 )
             self._check_background_untextured(name)
             return

@@ -1059,3 +1059,144 @@ def test_a_declared_rec_camera_loaded_from_a_saved_config_keeps_the_tasks_overla
 )
 def test_same_config_class_matches_a_class_by_name_across_main_only(saved, current, same):
     assert same_config_class(saved, current) is same
+
+
+def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions():
+    """``_convert_value`` restores tuples for tuple-only annotations (including multi-tuple unions and ``Annotated``),
+    while leaving ``list`` / ``Sequence`` / mixed ``list | tuple`` annotations as lists and unwrapping ``Annotated``
+    consistently for enums, dicts, and ``Options``.
+    """
+    from collections.abc import Sequence
+    from typing import Annotated, Any, Literal, NamedTuple
+
+    class Row(NamedTuple):
+        a: int
+        b: float
+
+    unhashable_meta = {"tag": "meta"}
+    ann_float = Annotated[float, unhashable_meta]
+
+    # Single & nested tuple annotations
+    assert _convert_value([1.0, 2.0], tuple[float, float]) == (1.0, 2.0)
+    assert _convert_value([1, "x", [0.5, 1.5]], tuple[int, str, tuple[float, float]]) == (1, "x", (0.5, 1.5))
+    assert _convert_value([[1.0, 2.0], [3.0, 4.0]], tuple[tuple[ann_float, ann_float], ...]) == (
+        (1.0, 2.0),
+        (3.0, 4.0),
+    )
+    assert _convert_value([1, 2, 3], tuple[int, ...] | None) == (1, 2, 3)
+
+    # Multi-tuple union (like IMU.*_cross_axis_coupling and ProbeSensorOptionsMixin.probe_local_pos)
+    mat_or_vec = (
+        Annotated[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]], "mat"]
+        | Annotated[tuple[float, float, float], "vec"]
+        | float
+    )
+    assert _convert_value([[1.0, 0.01, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], mat_or_vec) == (
+        (1.0, 0.01, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    assert _convert_value([0.1, 0.2, 0.3], mat_or_vec) == (0.1, 0.2, 0.3)
+
+    # Non-tuple-only annotations stay lists
+    assert _convert_value([1, 2], list[int] | tuple[int, ...]) == [1, 2]
+    assert _convert_value([1, 2], Sequence[int]) == [1, 2]
+    assert _convert_value([1, 2], Any) == [1, 2]
+    assert _convert_value(["a", "b"], list[Literal["a", "b"]]) == ["a", "b"]
+
+    # Annotated NamedTuple, Enum, dict[int, V] | None, and Options
+    assert _convert_value([3, 4.5], Annotated[Row, unhashable_meta] | None) == Row(3, 4.5)
+    assert _convert_value("scale", Annotated[NoiseOperation, unhashable_meta]) is NoiseOperation.SCALE
+    assert _convert_value({"7": [1.0, 2.0]}, Annotated[dict[int, tuple[float, float]], unhashable_meta] | None) == {
+        7: (1.0, 2.0)
+    }
+    opt = _convert_value({"damping": 0.5}, Annotated[gs.options.FEMOptions, unhashable_meta] | None)
+    assert isinstance(opt, gs.options.FEMOptions) and opt.damping == 0.5
+
+
+def test_genesis_imu_cross_axis_coupling_round_trips_without_serializer_warnings(tmp_path):
+    """Multi-tuple union fields on Genesis options (e.g. ``IMU.acc_cross_axis_coupling``) round-trip as nested tuples."""
+    import warnings
+
+    coupling = ((1.0, 0.01, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    cfg = RoundtripConfig(
+        sensors_options=SensorsOptions(
+            imu=SensorOptions(
+                attach_entity_name="robot",
+                attach_link_name="base",
+                sensor=gs.sensors.IMU(acc_cross_axis_coupling=coupling),
+            )
+        )
+    )
+    path = tmp_path / "imu.json"
+    resaved = tmp_path / "imu_resaved.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        cfg.save_as_json(str(path), lock_config=False)
+        loaded = RoundtripConfig.load_from_file(str(path))
+        loaded.save_as_json(str(resaved), lock_config=False)
+
+    pydantic_warnings = [str(w.message) for w in caught if "PydanticSerializationUnexpectedValue" in str(w.message)]
+    assert pydantic_warnings == []
+    assert loaded.sensors_options.imu.sensor.acc_cross_axis_coupling == coupling
+
+
+def test_env_options_lights_overrides_coerce_normalize_and_validate():
+    """Hand-written JSON/YAML overrides targeting ``EnvOptions.lights`` run ``gs.lights`` validation on load."""
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1))
+    overridden = base.with_overrides_from_dict(
+        {
+            "env_options": {
+                "lights": [
+                    {
+                        "_option_module_": "genesis.options.lights",
+                        "_option_class_": "DirectionalLight",
+                        "dir": [1, 1, 1],
+                        "intensity": 5,
+                        "color": [1.0, 0.5, 0.0],
+                    },
+                    {
+                        "_option_module_": "genesis.options.lights",
+                        "_option_class_": "PointLight",
+                        "pos": [0, 1, 2],
+                        "quat": [2, 0, 0, 0],
+                        "intensity": 10,
+                    },
+                ]
+            }
+        }
+    )
+    directional, point = overridden.env_options.lights
+    assert isinstance(directional, gs.lights.DirectionalLight)
+    assert isinstance(directional.intensity, gs.lights.Lux) and directional.emission == pytest.approx(5.0)
+    assert np.linalg.norm(directional.dir) == pytest.approx(1.0)
+    assert isinstance(point, gs.lights.PointLight)
+    assert isinstance(point.intensity, gs.lights.Candela) and point.emission == pytest.approx(10.0)
+    assert point.quat == (1.0, 0.0, 0.0, 0.0)
+
+    # Out-of-range color, negative dimmer, invalid Kelvin, and invalid SpotLight angles all fail fast.
+    for bad_light in (
+        {
+            "_option_module_": "genesis.options.lights",
+            "_option_class_": "DirectionalLight",
+            "color": [2.0, 0.0, 0.0],
+        },
+        {
+            "_option_module_": "genesis.options.lights",
+            "_option_class_": "DirectionalLight",
+            "dimmer": -1.0,
+        },
+        {
+            "_option_module_": "genesis.options.lights",
+            "_option_class_": "DirectionalLight",
+            "color": {"_option_module_": "genesis.options.lights", "_option_class_": "Kelvin", "value": 100.0},
+        },
+        {
+            "_option_module_": "genesis.options.lights",
+            "_option_class_": "SpotLight",
+            "inner_angle": 50.0,
+            "outer_angle": 30.0,
+        },
+    ):
+        with pytest.raises((ValidationError, gs.GenesisException)):
+            base.with_overrides_from_dict({"env_options": {"lights": [bad_light]}})

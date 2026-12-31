@@ -492,6 +492,7 @@ def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object]
                 filename=rel_posix,
                 repo_type="dataset",
                 revision=revision,
+                cache_dir=os.environ.get("HF_HUB_CACHE"),
             )
             if isinstance(cached, str) and os.path.isfile(cached):
                 return {

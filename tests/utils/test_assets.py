@@ -834,12 +834,20 @@ def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, mon
     cached_file.write_text("v 0 0 0\n")
 
     legacy_path = str(gs_assets_dir / "meshes" / "cloth.obj")
-    monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: str(cached_file))
+    seen_cache_dirs: list[str | None] = []
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "custom_hf_cache"))
+
+    def _fake_cache_lookup(**kw):
+        seen_cache_dirs.append(kw.get("cache_dir"))
+        return str(cached_file)
+
+    monkeypatch.setattr(assets, "try_to_load_from_cache", _fake_cache_lookup)
     hit = assets.inspect_asset_cache(legacy_path)
     assert hit["status"] == "ok"
     assert hit["repo_id"] == "Genesis-Intelligence/assets"
     assert hit["expected_path"] == str(cached_file)
     assert hit["transitive_deps_status"] == "unknown"
+    assert seen_cache_dirs == [str(tmp_path / "custom_hf_cache")]
 
     monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: None)
     miss = assets.inspect_asset_cache(legacy_path)

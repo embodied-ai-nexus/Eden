@@ -336,11 +336,11 @@ class SPHLiquidMaterialOptions(MaterialOptions):
         at 20 degrees Celsius. Genesis solves SPH with DFSPH alone since genesis-world#3778, which dropped the
         equation-of-state ``stiffness`` and ``exponent``; this replaced the unitless ``gamma`` in genesis-world#3755.
     sampler: str, optional
-        Particle sampler ('pbs', 'regular', 'regular-min-volume', 'random'). 'pbs' is only supported on Linux x86.
-        Default is 'regular-min-volume' (matching Genesis PR #4174): SPH is sensitive to the initial particle
-        distribution, which sets the initial density and pressure fields. Irregular samplers ('pbs', 'random')
-        introduce local density fluctuations at initialization, which cause large spurious pressure forces and can
-        make the simulation unstable or diverge.
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). 'pbs' is only supported on
+        Linux x86. Default is 'regular-min-volume' (matching Genesis PR #4174): SPH is sensitive to the initial
+        particle distribution, which sets the initial density and pressure fields. Irregular samplers ('pbs',
+        'random') introduce local density fluctuations at initialization, which cause large spurious pressure forces
+        and can make the simulation unstable or diverge.
     """
 
     rho: float = 1000.0
@@ -380,7 +380,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     rho : float, optional
         Rest density of the fluid. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'pbs-<res>', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     density_relaxation : float, optional
         Relaxation factor for the density (incompressibility) constraint. Larger
@@ -500,7 +500,7 @@ class PBDParticleMaterialOptions(MaterialOptions):
     rho : float, optional
         Material density. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'pbs-<res>', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     """
 
