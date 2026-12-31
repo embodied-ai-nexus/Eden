@@ -28,6 +28,7 @@ from eden.managers.metric_manager import MetricTerm
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY, RewardTerm
 from eden.managers.terms.utils import resolve_metric_term
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 from eden.tasks.art import workcell
 from eden.utils.geom import transform_by_quat
 from eden.utils.string import term_subject
@@ -138,6 +139,7 @@ class CopyMetric(MetricTerm):
 
     tool_name: str = "tool"
     sheet_name: str = "sheet"
+    marks_entity_name: str = "sheet_marks"
     substeps: int = 1
     lift_height: float = 0.001
     guide_spacing: float = 0.002
@@ -236,6 +238,17 @@ class CopyMetric(MetricTerm):
             )
         self.resolve_entity(self.tool_name)
         self.resolve_entity(self.sheet_name)
+        self.resolve_entity(self.marks_entity_name)
+        marks_options = getattr(self._env.config.scene_options, self.marks_entity_name, None)
+        marks_surface = getattr(marks_options, "surface", None)
+        if isinstance(marks_surface, DynamicTextureSurfaceOptions) and hasattr(self, "grid"):
+            expected_res = (self.grid.cols + 2, self.grid.rows + 2)
+            if marks_surface.resolution != expected_res:
+                raise ValueError(
+                    f"{subject}: marks entity '{self.marks_entity_name}' has DynamicTexture resolution "
+                    f"{marks_surface.resolution}, but {self.work_label} uses padded grid resolution {expected_res}."
+                )
+        self._has_visual = bool(self._env.cameras) or not self._env.headless
         self._tip = vector((0.0, 0.0, workcell.TOOLS[self.tool_kind].tip), self.device)
         # Built once: a constant made from a Python value on every step is a blocking copy to the GPU each time.
         self._lateral_axis = vector(workcell.TOOL_LATERAL, self.device)
@@ -405,6 +418,9 @@ class CopyMetric(MetricTerm):
         for buffer in (self._last_uv, self._last_depth, self._last_lateral):
             buffer[envs_idx] = 0.0
         self.reset_work(envs_idx)
+        if self._has_visual:
+            target = None if isinstance(envs_idx, slice) and envs_idx == slice(None) else envs_idx
+            self.resolve_entity(self.marks_entity_name).entity.set_texture(variant="default", envs_idx=target)
 
 
 def _resolve(term: ObservationTerm | RewardTerm, name: str) -> CopyMetric:

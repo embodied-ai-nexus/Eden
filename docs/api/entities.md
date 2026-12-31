@@ -111,23 +111,6 @@ recorder.
       show_bases: true
       inherited_members: false
 
-### Camera overlays
-
-Overlays paint state the scene does not render (ink, marks) onto every RGB frame a camera produces. Declare them in
-`CameraOptions.overlays`.
-
-::: eden.entities.camera_overlays
-    options:
-      show_root_heading: false
-      members:
-        - CameraOverlay
-        - OverlayBuffers
-        - PlanePaintOverlay
-        - PaintedPlane
-        - PaintedPlaneSource
-        - build_camera_overlay
-        - CAMERA_OVERLAY_REGISTRY
-
 ## Sensors
 
 ::: eden.entities.sensor.Sensor

@@ -21,9 +21,8 @@ load, so it is left out of the job.
 The right arm acts through differential IK on its tool centre's position (its tilt held: the hand points down,
 jaws across the bench's x), and a binary gripper.
 
-The stripe is the metric's, not geometry in the scene: ``eden inference --rec`` records
-:meth:`MochiWipeTheBarConfig.recording_camera`, which paints it (``PlanePaintOverlay``). The training config
-declares no camera.
+The stripe is rendered natively onto the ``bar_stripe`` curved kinematic decal hugging the bar's crown via a Lux
+dynamic texture, so every camera and ``env.viewer`` shows it wearing off. The training config declares no camera.
 """
 
 from __future__ import annotations
@@ -35,10 +34,9 @@ import numpy as np
 
 from eden import observations, rewards, terminations
 from eden.engine.solvers.mochi.options import MochiOptions
-from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.managers.terms.actions.task_space_actions import DifferentialIKController
 from eden.options import CameraOptions, ObservationGroupOptions
-from eden.options.entities import BoxOptions, EntityOptions
+from eden.options.entities import BoxOptions, CylindricalPatchDecalOptions, EntityOptions
 from eden.options.learning.rsl_rl import (
     RslRlActorOptions,
     RslRlCriticOptions,
@@ -47,7 +45,9 @@ from eden.options.learning.rsl_rl import (
     RslRlPpoAlgorithmOptions,
 )
 from eden.options.materials import MochiElasticMaterialOptions, MochiRigidMaterialOptions
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 from eden.tasks.mochi import custom_terms
+from eden.tasks.mochi.custom_terms.wipe import STRIPE_COLOR
 from eden.tasks.mochi.common import (
     CONTACT_RAMP,
     CONTACT_STIFFNESS,
@@ -72,7 +72,7 @@ from eden.utils.configs import (
     SceneOptions,
     TerminationManagerOptions,
 )
-from eden.utils.procedural_meshes import box_tet_lattice_file, swept_tube_file
+from eden.utils.procedural_meshes import box_tet_lattice_file, padded_uv_range, swept_tube_file
 
 # ---- the layout: RoboSimStudio's ``bar.Layout``, measured off the clip against the mat's 25 mm grid ------------
 # The ground plane is the 10 mm mat's top; RoboSimStudio's numbers are from the bench under it. Its arms stand on
@@ -92,9 +92,11 @@ SPONGE_GAP = 0.070  # clear mat between the near block's outer face and the spon
 SPONGE_FORWARD = 0.035  # the sponge lies this far past the bar's line, away from the arms
 STRIPE_HALF = 0.100  # the marker line covers the middle 200 mm of the run
 STRIPE_HALF_ANGLE_DEG = 9.0
-#: The colour the recording camera paints the stripe's ink in: the near-black navy the README's wipe clip drew it in,
-#: not a measured marker colour. Rendering only; grading never reads it.
-STRIPE_COLOR = (0.02, 0.03, 0.10)
+STRIPE_PITCH = 0.0025
+#: Radial clearance (m) of the curved dynamic-texture stripe decal above the tube surface.
+STRIPE_DECAL_OFFSET = 0.0002
+_STRIPE_N_U = round(STRIPE_HALF / STRIPE_PITCH)
+_STRIPE_N_A = round(math.radians(STRIPE_HALF_ANGLE_DEG) * TUBE_RADIUS / STRIPE_PITCH)
 
 _LEG_U = STRAIGHT_HALF + BEND_RADIUS  # along the bar from its middle to a leg's axis
 _NEAR_BLOCK = (BAR_X + BLOCK_INSET[0], BAR_Y - (_LEG_U + BLOCK_INSET[1]), BLOCK_HALF[2])
@@ -197,6 +199,17 @@ class MochiWipeTheBarConfig(EdenRLConfig):
                 penalty_coefficient=CONTACT_STIFFNESS, friction=0.9, collider_type="sdf", sdf_cell_size=2e-3
             ),
             surface=gs.surfaces.Default(color=(0.8, 0.8, 0.8)),
+        ),
+        bar_stripe=CylindricalPatchDecalOptions(
+            length=(2 * _STRIPE_N_U + 1) * STRIPE_PITCH,
+            radius=TUBE_RADIUS + STRIPE_DECAL_OFFSET,
+            half_angle_rad=(_STRIPE_N_A + 0.5) * STRIPE_PITCH / TUBE_RADIUS,
+            uv_range=padded_uv_range(2 * _STRIPE_N_U + 1, 2 * _STRIPE_N_A + 1),
+            default_root_pos=(BAR_X, BAR_Y, BAR_Z),
+            surface=DynamicTextureSurfaceOptions(
+                resolution=(2 * _STRIPE_N_U + 3, 2 * _STRIPE_N_A + 3),
+                default_color=(*STRIPE_COLOR, 1.0),
+            ),
         ),
         block_near=BoxOptions(
             size=tuple(2 * h for h in BLOCK_HALF),
@@ -342,18 +355,10 @@ class MochiWipeTheBarConfig(EdenRLConfig):
     )
 
     def recording_camera(self) -> CameraOptions:
-        """In front of the bench, high on the right arm's side: the sponge, the bar and the stripe's ink painted on.
-
-        The README wipe clip's view. The stripe is the metric's (``BarStripeWipe``), not geometry, so the overlay is
-        what shows it wearing off; its 1 mm plane tolerance keeps the sponge's underside, pressed on the crown, clear.
-        That tolerance holds the tube's 0.6 mm sag over the cells plus the rasterizer's depth error at this distance
-        (checked); it is not checked against the batch renderer's depth. If the stripe's edges come and go there,
-        widen ``max_gap`` toward 2 mm, past which the sponge's underside starts to take ink.
-        """
+        """In front of the bench, high on the right arm's side: the sponge, the bar and the live stripe decal."""
         return CameraOptions(
             cam_pos=(0.45, -0.45, 0.70),
             cam_lookat=(-0.10, -0.05, 0.06),
             cam_fov=40.0,
             cam_resolution=(960, 540),
-            overlays=[PlanePaintOverlay.configure(metric_name="cleaned", color=STRIPE_COLOR, max_gap=0.001)],
         )

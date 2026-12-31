@@ -11,9 +11,8 @@ once per step: :class:`ToolMark`, :class:`TargetCoverageGain` and :class:`StrayS
 plan-following terms (``eden.tasks.art.terms``). The tool is welded in the hand by the scene
 (``eden.tasks.art.workcell``).
 
-The ink exists only here, not in the scene: a camera shows it through a
-:class:`~eden.entities.camera_overlays.PlanePaintOverlay`, which paints :meth:`CalligraphyWriting.painted_plane`
-onto its frames (the camera the tasks give ``eden inference --rec`` has one).
+The ink is mirrored onto the scene's ``sheet_marks`` dynamic-texture decal whenever a camera or viewer is active, so
+every camera and ``env.viewer`` renders it natively without per-camera overlays.
 """
 
 from __future__ import annotations
@@ -22,12 +21,11 @@ from typing import ClassVar, Literal
 
 import torch
 
-from eden.entities.camera_overlays import PaintedPlane
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY, RewardTerm
 from eden.managers.terms.utils import resolve_metric_term
-from eden.tasks.art.calligraphy.grading import SheetInk, WritingJudge, WritingRule
+from eden.tasks.art.calligraphy.grading import INK_COLOR, SheetInk, WritingJudge, WritingRule
 from eden.tasks.art.calligraphy.references import render_plan
 from eden.tasks.art.calligraphy.tools import TOOL_MODELS, Footprint, stack_footprints
 from eden.tasks.art.calligraphy.works import WORKS
@@ -105,6 +103,8 @@ class CalligraphyWriting(CopyMetric):
         self._below_iou = torch.nextafter(
             torch.tensor(self.iou, device=self.device), torch.tensor(0.0, device=self.device)
         )
+        self._ink_rgb = torch.tensor([round(c * 255) for c in INK_COLOR], dtype=torch.uint8, device=self.device)
+        self._rgba_buf: torch.Tensor | None = None
         #: The last tool-model sample's footprint, for the observations.
         self.last_footprint = Footprint(
             torch.zeros(n, 2, device=self.device),
@@ -121,18 +121,18 @@ class CalligraphyWriting(CopyMetric):
             sheet=work.sheet,
         )
 
-    def painted_plane(self, envs_idx: torch.Tensor) -> PaintedPlane:
-        """The ink of the envs ``envs_idx`` on the sheet, for a camera's
-        :class:`~eden.entities.camera_overlays.PlanePaintOverlay` (which paints it in its own ``color``).
-        """
-        return PaintedPlane(
-            origin=self.origin,
-            u_axis=self.u_axis,
-            v_axis=self.v_axis,
-            grid=self.grid,
-            weight=self.ink.inked[envs_idx],
-            entity_name=self.sheet_name,
-        )
+    def sync_texture(self) -> None:
+        """Write the current ink mask onto the scene's ``marks_entity_name`` dynamic texture."""
+        inked = self.ink.inked
+        rgba = self._rgba_buf
+        if rgba is None:
+            rgba = torch.zeros(
+                (inked.shape[0], inked.shape[1] + 2, inked.shape[2] + 2, 4), dtype=torch.uint8, device=self.device
+            )
+            rgba[:, 1:-1, 1:-1, :3] = self._ink_rgb
+            self._rgba_buf = rgba
+        rgba[:, 1:-1, 1:-1, 3].copy_(inked.to(torch.uint8).mul_(255))
+        self.resolve_entity(self.marks_entity_name).entity.set_texture(rgba)
 
     def advance(self, uv: torch.Tensor, depth: torch.Tensor, lateral: torch.Tensor) -> torch.Tensor:
         footprints = stack_footprints(
@@ -143,6 +143,8 @@ class CalligraphyWriting(CopyMetric):
         for f in Footprint.__dataclass_fields__:
             getattr(self.last_footprint, f).copy_(getattr(footprints, f)[:, -1])
         self.ink.deposit(footprints)
+        if self._has_visual:
+            self.sync_texture()
         self.count_hand(uv, depth, footprints.width)
         self._grade()
         return self.score

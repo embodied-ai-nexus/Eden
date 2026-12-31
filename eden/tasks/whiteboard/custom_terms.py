@@ -13,9 +13,8 @@ The observation and reward terms read it through the metric manager (resolved in
 integrated once per step. :class:`PlaceMarkerInGrasp` puts the marker between the Franka Hand's pads at every
 reset and commands the fingers shut; nothing holds the marker after that but the pads' friction.
 
-The ink exists only here, not in the scene: a camera shows it through a
-:class:`~eden.entities.camera_overlays.PlanePaintOverlay`, which paints :meth:`WhiteboardDrawing.painted_plane`
-onto its frames (the camera the tasks give ``eden inference --rec`` has one).
+The ink is mirrored onto the scene's ``board_ink`` dynamic-texture decal whenever a camera or viewer is active, so every
+camera and ``env.viewer`` renders it natively without per-camera overlays.
 """
 
 from __future__ import annotations
@@ -24,13 +23,13 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import torch
 
-from eden.entities.camera_overlays import PaintedPlane
 from eden.managers.event_manager import EVENT_TERM_REGISTRY, EventTerm
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY, MetricTerm
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY, RewardTerm
 from eden.managers.termination_manager import TERMINATION_TERM_REGISTRY, TerminationTerm
 from eden.managers.terms.utils import resolve_link_idx, resolve_metric_term
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 from eden.tasks.whiteboard import common
 from eden.tasks.whiteboard.grading import BoardGrid, InkLayer, StrokeGuide, TableJudge, TextJudge
 from eden.tasks.whiteboard.strokes import DRAWINGS
@@ -85,6 +84,8 @@ class WhiteboardDrawing(MetricTerm):
     drawing: DrawingName = "hello"
     marker_name: str = "marker"
     board_name: str = "board"
+    ink_entity_name: str = "board_ink"
+    ink_color: tuple[float, float, float] | None = None
     nib_link: str = "nib"
     nib_geom: str = "nib"
     nib_tip: tuple[float, float, float] = (0.0, 0.0, common.NIB_SIZE[2] / 2)
@@ -109,6 +110,22 @@ class WhiteboardDrawing(MetricTerm):
             )
         marker = cast("RigidEntity", self.resolve_entity(self.marker_name))
         self.resolve_entity(self.board_name)
+        self.resolve_entity(self.ink_entity_name)
+        if self.ink_color is not None:
+            ink_rgb = self.ink_color
+        else:
+            marker_options = getattr(self._env.config.scene_options, self.marker_name, None)
+            if not isinstance(marker_options, common.WhiteboardMarkerOptions):
+                raise ValueError(
+                    f"{term_subject(self, self.marker_name)}: ink colour is read from the marker entity "
+                    f"(marker_name={self.marker_name!r}), but that entity is "
+                    f"{type(marker_options).__name__ if marker_options is not None else 'missing'}. "
+                    "Use WhiteboardMarkerOptions or set ink_color=(r, g, b) explicitly."
+                )
+            ink_rgb = common.COLORS[marker_options.ink]
+        self._ink_rgb = torch.tensor([round(c * 255) for c in ink_rgb], dtype=torch.uint8, device=self.device)
+        self._has_visual = bool(self._env.cameras) or not self._env.headless
+        self._rgba_buf: torch.Tensor | None = None
         geoms = [geom for geom in marker.geoms if geom.metadata.get("name") == self.nib_geom]
         if len(geoms) != 1:
             names = sorted({str(geom.metadata.get("name")) for geom in marker.geoms})
@@ -128,6 +145,16 @@ class WhiteboardDrawing(MetricTerm):
         self.inward = torch.linalg.cross(self.v_axis, self.u_axis)
         strokes = DRAWINGS[self.drawing]
         self.grid = BoardGrid.around(strokes, margin=self.margin, cell=self.cell)
+        ink_options = getattr(self._env.config.scene_options, self.ink_entity_name, None)
+        ink_surface = getattr(ink_options, "surface", None)
+        if isinstance(ink_surface, DynamicTextureSurfaceOptions):
+            expected_res = (self.grid.cols + 2, self.grid.rows + 2)
+            if ink_surface.resolution != expected_res:
+                raise ValueError(
+                    f"{term_subject(self, self.marker_name)}: ink decal '{self.ink_entity_name}' has "
+                    f"DynamicTexture resolution {ink_surface.resolution}, but drawing={self.drawing!r} "
+                    f"uses padded grid resolution {expected_res}."
+                )
         if self.drawing == "table":
             self.judge = TableJudge(self.grid, strokes, self.device)
         else:
@@ -160,19 +187,18 @@ class WhiteboardDrawing(MetricTerm):
         self._axes = torch.eye(2, device=self.device).repeat(self.num_envs, steps, 1, 1)
         self._env.register_substep_callback(self._sample_nib)
 
-    def painted_plane(self, envs_idx: torch.Tensor) -> PaintedPlane:
-        """The visible ink of the envs ``envs_idx`` on the board, for a camera's
-        :class:`~eden.entities.camera_overlays.PlanePaintOverlay` (which paints it in its own ``color``). Ink off the
-        pigment grid is not kept, so not shown.
-        """
-        return PaintedPlane(
-            origin=self.origin,
-            u_axis=self.u_axis,
-            v_axis=self.v_axis,
-            grid=self.grid,
-            weight=self.ink.weight_of(envs_idx),
-            entity_name=self.board_name,
-        )
+    def sync_texture(self) -> None:
+        """Write the current visible ink weight onto the scene's ``ink_entity_name`` dynamic texture."""
+        weight = self.ink.weight
+        rgba = self._rgba_buf
+        if rgba is None:
+            rgba = torch.zeros(
+                (weight.shape[0], weight.shape[1] + 2, weight.shape[2] + 2, 4), dtype=torch.uint8, device=self.device
+            )
+            rgba[:, 1:-1, 1:-1, :3] = self._ink_rgb
+            self._rgba_buf = rgba
+        rgba[:, 1:-1, 1:-1, 3].copy_(weight.mul(255.0).clamp_(0.0, 255.0).round_().to(torch.uint8))
+        self.resolve_entity(self.ink_entity_name).entity.set_texture(rgba)
 
     def to_board(self, points: torch.Tensor) -> torch.Tensor:
         """``(u, v, gap)`` of world ``points (..., 3)``: in the drawing frame, ``gap`` the height off the face."""
@@ -239,6 +265,8 @@ class WhiteboardDrawing(MetricTerm):
         )
         stray_before = self.ink.stray_m2
         change = self.ink.deposit(uv, force, axes, self._sim_dt)
+        if self._has_visual:
+            self.sync_texture()
         self.new_stray_m2.copy_(self.ink.stray_m2 - stray_before)
         self.nib_force.copy_(press.mean(dim=1))
         self.guide.update(change)
@@ -258,6 +286,9 @@ class WhiteboardDrawing(MetricTerm):
         self.nib_force[envs_idx] = 0.0
         self.new_stray_m2[envs_idx] = 0.0
         self.score[envs_idx] = 0.0
+        if self._has_visual:
+            target = None if isinstance(envs_idx, slice) and envs_idx == slice(None) else envs_idx
+            self.resolve_entity(self.ink_entity_name).entity.set_texture(variant="default", envs_idx=target)
 
 
 @EVENT_TERM_REGISTRY.register()

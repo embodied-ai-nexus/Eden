@@ -21,20 +21,17 @@ left and the grade. Rewards pay for the target first inked (100 for all of it) a
 reached, charge stray ink, pull the tip toward the next plan point at its depth, and pay a bonus on success.
 
 ``eden inference --rec`` records :meth:`CalligraphyConfig.recording_camera`: the sheet, the tool and the hand from
-above the robot's right side, with the ink painted on the sheet (``PlanePaintOverlay``). The ink is the metric's,
-not geometry in the scene, so a camera without the overlay shows a blank sheet. The training config declares no
-camera.
+above the robot's right side. The ink is drawn directly onto the ``sheet_marks`` decal via a Lux dynamic texture, so
+every camera and ``env.viewer`` shows it natively. The training config declares no camera.
 """
 
 from __future__ import annotations
 
 from eden import observations, rewards, terminations
-from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.options import CameraOptions, ObservationGroupOptions
 from eden.options.learning.rsl_rl import RslRlOnPolicyRunnerOptions
 from eden.tasks.art import common, workcell
 from eden.tasks.art.calligraphy.custom_terms import CalligraphyWriting, StraySheetInkGain, TargetCoverageGain, ToolMark
-from eden.tasks.art.calligraphy.grading import INK_COLOR
 from eden.tasks.art.calligraphy.works import WORKS
 from eden.tasks.art.terms import CopyGrade, NextPlanPoints, StrokesLeft, TipPose
 from eden.tasks.registry import TASK_REGISTRY
@@ -58,7 +55,7 @@ RECORDING_OFFSET = (-0.15, -0.45, 0.50)
 
 def _scene(work: str) -> SceneOptions:
     spec = WORKS[work]
-    return SceneOptions(**workcell.scene(spec.plan.tool, spec.sheet))
+    return SceneOptions(**workcell.scene(spec.plan.tool, spec.sheet, cell=spec.cell))
 
 
 def _writing_metric(work: str) -> MetricManagerOptions:
@@ -115,19 +112,13 @@ class CalligraphyConfig(EdenRLConfig):
     runner_options: RslRlOnPolicyRunnerOptions = common.ppo_runner("calligraphy")
 
     def recording_camera(self) -> CameraOptions:
-        """From above the robot's right side: the sheet, the tool and the hand, with the ink painted on in
-        :data:`~eden.tasks.art.calligraphy.grading.INK_COLOR`, the ink of the config's
-        :class:`~eden.tasks.art.calligraphy.custom_terms.CalligraphyWriting` metric, found by its term, whatever its
-        key.
-        """
-        metric_name = common.copy_metric_key(self, CalligraphyWriting, "ink")
+        """From above the robot's right side: the sheet (with live ink on ``sheet_marks``), the tool and the hand."""
         sx, sy, sz = workcell.SHEET_CENTER
         return CameraOptions(
             cam_pos=(sx + RECORDING_OFFSET[0], sy + RECORDING_OFFSET[1], sz + RECORDING_OFFSET[2]),
             cam_lookat=(sx - 0.03, sy, sz + 0.06),
             cam_fov=40.0,
             cam_resolution=(960, 540),
-            overlays=[PlanePaintOverlay.configure(metric_name=metric_name, color=INK_COLOR)],
         )
 
 

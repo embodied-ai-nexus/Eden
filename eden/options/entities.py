@@ -906,6 +906,63 @@ class EntityOptions(BaseEntityOptions):
             _validate_mochi_visualize_contact(self)
 
 
+class PlanarDecalOptions(EntityOptions):
+    """Collision-free kinematic quad with UV coordinates for a :class:`~eden.options.surfaces.DynamicTextureSurfaceOptions`.
+
+    Lies in local ``z = 0`` spanning ``[-width / 2, width / 2]`` along local ``+x`` and
+    ``[-height / 2, height / 2]`` along local ``+y`` with outward normal ``+z``; place it with
+    ``default_root_pos`` and ``default_root_quat``. Its OBJ is generated lazily in
+    :meth:`resolve_runtime_file` so serialized configs stay portable.
+    """
+
+    width: float
+    height: float
+    uv_range: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
+    file: str = "planar_decal.obj"
+    material: MaterialLike = KinematicMaterialOptions()
+    is_fixed_base: bool = True
+    collision: bool = False
+    convexify: bool = False
+    decimate: bool = False
+
+    def resolve_runtime_file(self) -> str:
+        from eden.utils.procedural_meshes import uv_quad_file
+
+        return uv_quad_file(self.width, self.height, uv_range=self.uv_range)
+
+
+class CylindricalPatchDecalOptions(EntityOptions):
+    """Collision-free kinematic cylindrical crown patch with UV coordinates for a dynamic texture.
+
+    Centred at the local origin with axis along ``+y``, spanning ``[-length / 2, length / 2]``
+    and wrapping ``[-half_angle_rad, +half_angle_rad]`` from ``+z`` toward ``+x`` at ``radius``.
+    Its OBJ is generated lazily in :meth:`resolve_runtime_file` so serialized configs stay portable.
+    """
+
+    length: float
+    radius: float
+    half_angle_rad: float
+    arc_segments: int = 8
+    uv_range: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
+    file: str = "cylindrical_patch_decal.obj"
+    material: MaterialLike = KinematicMaterialOptions()
+    is_fixed_base: bool = True
+    collision: bool = False
+    convexify: bool = False
+    decimate: bool = False
+
+    def resolve_runtime_file(self) -> str:
+        from eden.utils.procedural_meshes import uv_cylindrical_patch_file
+
+        return uv_cylindrical_patch_file(
+            self.length,
+            self.radius,
+            self.half_angle_rad,
+            arc_segments=self.arc_segments,
+            uv_range=self.uv_range,
+        )
+
+
 class PrimitiveOptions(BaseEntityOptions):
     """
     Base options for primitive shapes.

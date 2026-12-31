@@ -15,9 +15,8 @@ once per step: :class:`BrushPaint`, :class:`NextPaint` and :class:`PaintingError
 plan-following terms (``eden.tasks.art.terms``). The brush is welded in the hand by the scene
 (``eden.tasks.art.workcell``).
 
-The paint exists only here, not in the scene: a camera shows it through a
-:class:`~eden.entities.camera_overlays.PlanePaintOverlay`, which paints :meth:`PaintingCopy.painted_plane` in the
-paint's own colours (the camera the tasks give ``eden inference --rec`` has one).
+The paint is mirrored onto the scene's ``sheet_marks`` dynamic-texture decal whenever a camera or viewer is active, so
+every camera and ``env.viewer`` renders it natively without per-camera overlays.
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ from typing import ClassVar
 
 import torch
 
-from eden.entities.camera_overlays import PaintedPlane
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY, RewardTerm
@@ -168,6 +166,7 @@ class PaintingCopy(CopyMetric):
             self._bare_measures["passed"][0], bare_ssim, torch.minimum(bare_ssim, self._below)
         )
         self.score = self._bare_score.expand(n).clone()
+        self._rgba_buf: torch.Tensor | None = None
         return WorkBrief(
             label=f"work={self.work!r}",
             tool="paintbrush",
@@ -213,19 +212,21 @@ class PaintingCopy(CopyMetric):
             "the scene does not show."
         )
 
-    def painted_plane(self, envs_idx: torch.Tensor) -> PaintedPlane:
-        """The paint of the envs ``envs_idx`` on the sheet, in its own colours, for a camera's
-        :class:`~eden.entities.camera_overlays.PlanePaintOverlay` (configured with no ``color``).
-        """
-        return PaintedPlane(
-            origin=self.origin,
-            u_axis=self.u_axis,
-            v_axis=self.v_axis,
-            grid=self.grid,
-            weight=self.canvas.painted_cells(envs_idx),
-            entity_name=self.sheet_name,
-            rgb=self.canvas.rgb(envs_idx),
-        )
+    def sync_texture(self) -> None:
+        """Write the current acrylic paint colours and mask onto ``marks_entity_name``."""
+        rgb = self.canvas.rgb()
+        painted = self.canvas.painted_cells()
+        rgba = self._rgba_buf
+        if rgba is None:
+            rgba = torch.zeros(
+                (painted.shape[0], painted.shape[1] + 2, painted.shape[2] + 2, 4),
+                dtype=torch.uint8,
+                device=self.device,
+            )
+            self._rgba_buf = rgba
+        rgba[:, 1:-1, 1:-1, :3].copy_(rgb.mul(255.0).clamp_(0.0, 255.0).round_().to(torch.uint8))
+        rgba[:, 1:-1, 1:-1, 3].copy_(painted.to(torch.uint8).mul_(255))
+        self.resolve_entity(self.marks_entity_name).entity.set_texture(rgba)
 
     def markable_points(self) -> torch.Tensor:
         """The plan points the brush can lay now, ``(B, n)``: those of the paint on it, while it lays that paint at
@@ -251,6 +252,8 @@ class PaintingCopy(CopyMetric):
         # the sheet) is not: it neither paints nor uses paint.
         near = (uv.abs() <= self.half_sheet + self.canvas.round_brush.reach).all(dim=-1)
         self.canvas.lay(uv, torch.where(near, depth, -1.0))
+        if self._has_visual:
+            self.sync_texture()
         self._track_strokes(uv, touching, starts, moved)
         self._dip(uv, depth)
         self._grade()

@@ -28,32 +28,38 @@ def _sponge_on_crown(env, u: torch.Tensor, lift: torch.Tensor) -> None:
 
 @pytest.mark.requires_genesis
 @pytest.mark.slow
-def test_the_recording_camera_paints_each_cell_s_ink_where_the_cell_lies_on_the_crown():
-    """The stripe is the metric's, not geometry: the overlay paints it, cell by cell, as dark as its ink.
+def test_the_recording_camera_renders_each_cell_s_ink_where_the_cell_lies_on_the_crown():
+    """``bar_stripe`` hugs the crown via a batched Lux dynamic texture, cell by cell, as dark as its ink.
 
-    Only the cells toward the near block (u < 0) and toward +x (angle > 0) keep their ink, so every painted pixel's world
-    point must lie on that quarter of the crown.
+    Only the cells toward the near block (u < 0) and toward +x (angle > 0) keep their ink in env 1 (env 0 stays
+    wiped), so every darkened pixel's world point must lie on that quarter of the crown.
     """
     env = build_task("mochi_wipe_the_bar", recording=True)
+    env.reset()
     wipe, rec = env.metric_manager.get_term("cleaned"), env.cameras["rec"]
     wipe.ink.zero_()
-    try:
-        clean = rec.render_rgb().astype(int)
-    except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
-        pytest.skip(f"offscreen rendering unavailable: {e}")
-    kept = (wipe.cells[:, 0] < 0) & (wipe.cells[:, 1] > 0)
-    wipe.ink[:, kept] = 1.0
-    painted = rec.render_rgb().astype(int)
+    wipe.sync_texture()
+    clean = rec.render_rgb().float()
 
-    changed = abs(painted - clean).sum(axis=-1) > 30
+    kept = (wipe.cells[:, 0] < 0) & (wipe.cells[:, 1] > 0)
+    wipe.ink[1, kept] = 1.0
+    wipe.sync_texture()
+    painted = rec.render_rgb().float()
+
+    assert torch.equal(painted[0], clean[0]), "env 0 stayed wiped clean"
+    changed = (painted[1] - clean[1]).abs().sum(dim=-1) > 30
     points, _ = rec.render_pointcloud(world_frame=True)
-    assert changed.sum() > 30, "test premise: the camera sees the stripe"
+    assert int(changed.sum()) > 30, "test premise: the camera sees the stripe"
     margin = wipe_config.STRIPE_HALF / 40  # a pixel's footprint at the stripe and more
-    assert (points[changed][:, 1] < wipe_config.BAR_Y + margin).all(), "painted beyond u < 0"
-    assert (points[changed][:, 0] > wipe_config.BAR_X - margin / 4).all(), "painted on the crown's -x side"
-    colour = torch.tensor(wipe_config.STRIPE_COLOR) * 255
-    darkest = painted[changed][(abs(painted[changed] - colour.numpy())).max(axis=-1).argmin()]
-    assert abs(darkest - colour.numpy()).max() <= 1, "a fully inked pixel is the stripe's colour"
+    pts = points[1][changed]
+    assert bool((pts[:, 1] < wipe_config.BAR_Y + margin).all()), "painted beyond u < 0"
+    assert bool((pts[:, 0] > wipe_config.BAR_X - margin / 4).all()), "painted on the crown's -x side"
+    assert float(painted[1][changed].mean()) < float(clean[1][changed].mean()) - 40.0
+
+    # Resetting env 0 restores its full stripe from the default variant.
+    wipe.reset(torch.tensor([0], device=env.device))
+    restored = rec.render_rgb().float()
+    assert int(((restored[0] - clean[0]).abs().sum(dim=-1) > 30).sum()) > 100
 
 
 @pytest.mark.requires_genesis

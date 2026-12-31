@@ -411,7 +411,7 @@ Classes that hold **dynamically named children** subclass `DynamicConfigurableOp
 | `ObservationGroupOptions` | named observation terms |
 | `CamerasOptions` / `SensorsOptions` | named cameras / sensors |
 | `ManagerTermOptions`, the base of every `*TermOptions` | the parameters `.configure()` passes to the term |
-| `CameraOverlayOptions`, `TerrainTermOptions`, `DatasetOptions`, `DatasetModifierOptions`, `FileHandlerOptions`, `MetadataOptions` | `.configure()` parameters |
+| `TerrainTermOptions`, `DatasetOptions`, `DatasetModifierOptions`, `FileHandlerOptions`, `MetadataOptions` | `.configure()` parameters |
 | extension options: `PolicyOptions`, `ClientOptions`, `RetargeterOptions`, `DeploymentOptions`, `TeleopOptions`, `PlannerOptions`, `PoseEstimatorOptions`, `GraspSamplerOptions`, `SystemIdentificationOptions` | `.configure()` parameters |
 
 `extra="allow"` does not mean unchecked. Term options validate their extras against the registered

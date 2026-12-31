@@ -207,53 +207,37 @@ Lux depth-composites the splat directly against the simulated meshes in every ca
 - `LuxRendererOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it when updating
   Gaussian buffers every frame.
 
-## Camera overlays
+## Dynamic textures
 
-Some task state is visible in the real world but has no geometry in the scene: ink on a whiteboard, strokes of a
-brush. A camera overlay paints that state onto every RGB frame the camera produces, after the renderer made it.
-Overlays apply in `render_rgb()`, so they reach the returned frame, the recording, `snapshot()` and any observation
-that reads the camera; `render()` stays the raw pass.
+Task state that changes on a surface — stove burner indicators, whiteboard ink, calligraphy strokes, acrylic paint, or
+a wiped marker stripe — renders natively through Genesis' `gs.textures.DynamicTexture` inside Lux (in every camera and
+in `env.viewer`, with full lighting, shadows, and per-environment isolation).
 
-An overlay is declared by registry key on `CameraOptions.overlays`, with the overlay class's `configure()`, so it
-survives a saved `config.json`. From the whiteboard task (`eden/tasks/whiteboard/config.py`):
+![Native Lux DynamicTexture across LIBERO, calligraphy, painting, whiteboard, and Mochi wipe-the-bar](../assets/rendering/lux-dynamic-textures.webp)
+
+Use `DynamicTextureSurfaceOptions` (`eden.options.surfaces`) with `PlanarDecalOptions` or
+`CylindricalPatchDecalOptions` (`eden.options.entities`) for collision-free kinematic decals that work identically in
+both rigid and Mochi scenes:
 
 ```python
-from eden.entities.camera_overlays import PlanePaintOverlay
+from eden.options.entities import PlanarDecalOptions
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 
-CameraOptions(
-    cam_pos=(-0.30, -1.05, 1.68),
-    cam_lookat=(0.45, 0.02, 1.18),
-    cam_fov=42.0,
-    cam_resolution=(960, 540),
-    overlays=[PlanePaintOverlay.configure(metric_name="drawing", color=ink)],
+decal = PlanarDecalOptions(
+    width=0.18,
+    height=0.18,
+    default_root_pos=(0.50, 0.0, 0.7532),
+    surface=DynamicTextureSurfaceOptions(resolution=(360, 360)),
 )
 ```
 
-Eden ships `PlanePaintOverlay` (`eden.entities.camera_overlays`):
-
-| Overlay | Paints |
-|---|---|
-| `PlanePaintOverlay(metric_name, color=None, max_gap=0.002, supersample=4)` | The marks a metric term returns (a `PaintedPlaneSource`, such as the whiteboard's drawing metric) where the camera sees the plane they lie on. Shaded like the surface, so marks keep its shadows. |
-
-Rules:
-
-- **Parameters are checked in the config.** An unknown parameter or a bad value raises when the
-  `CameraOverlayOptions` is constructed, naming the overlay and its parameters.
-- **A point-cloud overlay costs a second render.** `PlanePaintOverlay` needs each pixel's world point, so the camera
-  renders the view's depth once more per frame (once for all its overlays).
-- **`PlanePaintOverlay` needs a plain-coloured surface** under Lux's `"unlit"`, `"rasterizer"`, or `"lights"` look;
-  an image-textured surface and tone-mapped looks (`"demo"`, `"pathtracer"`) are refused at build.
-- **Frames rendered before the managers exist are not painted**, for instance the one the observation manager
-  renders while it loads to size its terms.
-
-### Writing an overlay
-
-Subclass `CameraOverlay`, declare its parameters as class attributes, register it with
-`@CAMERA_OVERLAY_REGISTRY.register()`, and implement `paint(rgb, buffers, envs_idx)`. `rgb` is `(N, H, W, 3)` on the
-env's device in the renderer's dtype; return the same shape and dtype, and never write into `rgb` (it may be the
-renderer's own buffer). Set `_needs_segmentation = True` or `_needs_pointcloud = True` to receive those in `buffers`.
-Resolve whatever the overlay reads in `build()`, which runs after the managers are built, and check parameter values in
-the classmethod `check_parameters(params)`.
+- **Switch variants** (e.g. an indicator light): call `entity.entity.set_texture(variant="on", envs_idx=mask)` with
+  `is_batched=False` (see `LiberoStoveBurnerVisualization`).
+- **Write per-env pixels** (e.g. ink, paint, wear): pass a batched RGBA `uint8` tensor of shape
+  `(num_envs, height, width, 4)` to `entity.entity.set_texture(rgba)` with `is_batched=True`, and reset envs cheaply
+  back to the initial variant via `entity.entity.set_texture(variant="default", envs_idx=envs_idx)`.
+- **Headless training overhead**: gate per-step `set_texture` writes on `bool(env.cameras) or not env.headless` so blind
+  headless RL training pays zero texture-upload cost.
 
 ## Recording video
 

@@ -2,7 +2,6 @@
 
 import math
 
-import numpy as np
 import pytest
 import torch
 
@@ -100,33 +99,28 @@ def recorded():
     return build_task("whiteboard_write_text", recording=True)
 
 
-def test_the_rec_camera_paints_the_ink_of_the_env_it_shows_in_the_markers_colour(recorded):
-    """The ink is the metric's, not geometry in the scene: the ``rec`` camera's overlay is what shows it."""
+def test_the_rec_camera_renders_each_envs_ink_on_the_board(recorded):
+    """``board_ink`` carries each env's visible ink via a batched Lux dynamic texture."""
     env = recorded
+    env.reset()
     drawing, rec = env.metric_manager.get_term("drawing"), env.cameras["rec"]
-    try:
-        clean = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
-        pytest.skip(f"offscreen rendering unavailable: {e}")
-    reference = torch.tensor(drawing.grid.raster(DRAWINGS[drawing.drawing]), dtype=torch.float32)
+    clean = rec.render_rgb().float()
+    reference = torch.tensor(drawing.grid.raster(DRAWINGS[drawing.drawing]), dtype=torch.float32, device=env.device)
 
+    # Ink only env 1: env 0 stays clean while env 1 shows HELLO on the board.
     drawing.ink.paint(torch.stack([torch.zeros_like(reference), reference]))
-    assert torch.equal(torch.tensor(rec.render_rgb(), dtype=torch.float32), clean), "rec shows env 0, which has no ink"
+    drawing.sync_texture()
+    inked = rec.render_rgb().float()
+    assert torch.equal(inked[0], clean[0]), "env 0 has no ink"
 
-    drawing.ink.paint(torch.stack([reference, reference]))
-    inked = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    changed = (inked - clean).abs().sum(dim=-1) > 30
+    changed = (inked[1] - clean[1]).abs().sum(dim=-1) > 30
     assert int(changed.sum()) > 300, "HELLO should cover hundreds of pixels of the board"
-    # The ink is shaded as the board is: a pixel a stroke covers whole is the clean board's pixel in the ink's colour,
-    # the board's rendered light (its shadows included) times ink / board colour.
-    # The colour the renderer draws the board in, read off the built entity as the overlay reads it.
-    board = torch.tensor(
-        np.asarray(env.entities["board"].entity.vgeoms[0].surface.get_rgba().color, dtype=np.float32)[:3]
-    )
-    shaded = clean[changed] * torch.tensor(common.COLORS["black"]) / board
-    # Every painted pixel moved toward that, and where a stroke covers the whole pixel it is that.
-    assert bool(((inked[changed] - shaded).norm(dim=-1) < (clean[changed] - shaded).norm(dim=-1)).all())
-    assert float((inked[changed] - shaded).abs().max(dim=-1).values.min()) <= 1.0
+    # Black marker ink is much darker than the white porcelain board.
+    assert float(inked[1][changed].mean()) < float(clean[1][changed].mean()) * 0.5
+
+    # Resetting env 1 restores its board to clean.
+    drawing.reset(torch.tensor([1], device=env.device))
+    assert torch.equal(rec.render_rgb()[1].float(), clean[1])
 
 
 def test_a_dropped_marker_ends_the_episode(env):

@@ -8,16 +8,18 @@ from ``__module__``/``__class__``, which is all the load path needs to recover t
 class.
 """
 
-from eden.options.camera import CameraOptions, CameraOverlayOptions, CamerasOptions
+from eden.options.camera import CameraOptions, CamerasOptions
 from eden.options.entities import (
     GHOST_DEFAULTS,
     BoxOptions,
     CapsuleOptions,
     CompositeEntityOptions,
     CylinderOptions,
+    CylindricalPatchDecalOptions,
     EllipsoidOptions,
     EntityOptions,
     GroupedEntityOptions,
+    PlanarDecalOptions,
     PlaneOptions,
     PrimitiveOptions,
     RodOptions,
@@ -65,13 +67,14 @@ __all__ = [
     "SplatOptions",
     "CameraOptions",
     "CamerasOptions",
-    "CameraOverlayOptions",
     "LidarOptions",
     "RadarOptions",
     "UltrasonicOptions",
     "SensorOptions",
     "SensorsOptions",
     "EntityOptions",
+    "PlanarDecalOptions",
+    "CylindricalPatchDecalOptions",
     "GroupedEntityOptions",
     "PlaneOptions",
     "BoxOptions",

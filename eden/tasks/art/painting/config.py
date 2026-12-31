@@ -24,16 +24,13 @@ its well, the next plan points, the strokes left and the grade. Rewards pay for 
 plan's points first reached, pull the tip toward the next plan point at its depth, and pay a bonus on success.
 
 ``eden inference --rec`` records :meth:`PaintingConfig.recording_camera`: the sheet, the palette, the brush and the
-hand from over the arm, the painting upright, with the paint painted on the sheet in its colours
-(``PlanePaintOverlay``).
-The paint is the metric's, not geometry in the scene, so a camera without the overlay shows a blank sheet. The
-training config declares no camera.
+hand from over the arm, the painting upright. The paint is drawn directly onto the ``sheet_marks`` decal via a Lux
+dynamic texture, so every camera and ``env.viewer`` shows it natively. The training config declares no camera.
 """
 
 from __future__ import annotations
 
 from eden import observations, rewards, terminations
-from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.options import CameraOptions, ObservationGroupOptions
 from eden.options.learning.rsl_rl import RslRlOnPolicyRunnerOptions
 from eden.tasks.art import common, workcell
@@ -62,7 +59,11 @@ RECORDING_LOOKAT = (0.02, 0.04, 0.0)
 
 
 def _scene(work: str) -> SceneOptions:
-    return SceneOptions(**workcell.scene("paintbrush", WORKS[work].sheet), palette=PaletteOptions(work=work))
+    spec = WORKS[work]
+    return SceneOptions(
+        **workcell.scene("paintbrush", spec.sheet, cell=spec.cell),
+        palette=PaletteOptions(work=work),
+    )
 
 
 def _painting_metric(work: str) -> MetricManagerOptions:
@@ -118,18 +119,13 @@ class PaintingConfig(EdenRLConfig):
     runner_options: RslRlOnPolicyRunnerOptions = common.ppo_runner("painting")
 
     def recording_camera(self) -> CameraOptions:
-        """From over the arm: the sheet (the painting upright), the palette, the brush and the hand, with the paint
-        painted on the sheet in its own colours: the paint of the config's
-        :class:`~eden.tasks.art.painting.custom_terms.PaintingCopy` metric, found by its term, whatever its key.
-        """
-        metric_name = common.copy_metric_key(self, PaintingCopy, "paint")
+        """From over the arm: the sheet (the painting upright on ``sheet_marks``), the palette, the brush and the hand."""
         sx, sy, sz = workcell.SHEET_CENTER
         return CameraOptions(
             cam_pos=(sx + RECORDING_OFFSET[0], sy + RECORDING_OFFSET[1], sz + RECORDING_OFFSET[2]),
             cam_lookat=(sx + RECORDING_LOOKAT[0], sy + RECORDING_LOOKAT[1], sz + RECORDING_LOOKAT[2]),
             cam_fov=34.0,
             cam_resolution=(960, 540),
-            overlays=[PlanePaintOverlay.configure(metric_name=metric_name)],
         )
 
 

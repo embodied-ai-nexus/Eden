@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 from dataclasses import dataclass, field
@@ -18,13 +17,8 @@ from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
 
 import eden as en
-from eden.entities.camera_overlays import (
-    CameraOverlay,
-    OverlayBuffers,
-    build_camera_overlay,
-)
 from eden.entities.lux_wrapper import IMAGE_KINDS, _CameraGroup
-from eden.options.camera import CameraOptions, CameraOverlayOptions
+from eden.options.camera import CameraOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.geom import R_to_quat, T_to_trans_quat, quat_to_R, transform_by_quat, transform_quat_by_quat
 from eden.utils.misc import env_indices, get_now, resolve_named_entity, sanitize_envs_idx
@@ -137,8 +131,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         Name of the entity to attach the camera to.
     attach_link_name: str
         Name of the link to attach the camera to.
-    overlays: list[CameraOverlayOptions]
-        What :meth:`render_rgb` paints onto every frame, in order (:mod:`eden.entities.camera_overlays`).
     """
 
     model: Literal["pinhole", "fisheye"] = "pinhole"
@@ -154,7 +146,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
     follow_entity_name: str = ""
     attach_entity_name: str = ""
     attach_link_name: str = ""
-    overlays: list[CameraOverlayOptions] = []
 
     if TYPE_CHECKING:
         # (4, 4) camera-to-link transform from attach_offset/attach_quat; a per-env
@@ -171,8 +162,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
         # CameraOptions declares every Camera parameter, so today this only ever takes the
         # options branch -- the class-default fallback is unreachable here. It is still routed
-        # through the shared helper so a parameter added to Camera but not to the
-        # options (``overlays`` is a mutable class default) cannot reintroduce the
+        # through the shared helper so a mutable class default added later cannot reintroduce
         # aliasing (see mirror_options_onto).
         mirror_options_onto(self, self._options)
 
@@ -253,14 +243,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Video recording is Eden-owned: one frame per render call, streamed to file (see start_recording).
         self._recording: _Recording | None = None
 
-        # Constructed now, so an unknown overlay or a misspelled parameter fails at env construction; built in a
-        # post-build hook, once the managers they read exist.
-        self._overlays: list[CameraOverlay] = [
-            build_camera_overlay(self, overlay_options, i) for i, overlay_options in enumerate(self.overlays)
-        ]
-        self._overlays_built = False
-        self._overlay_envs_idx: torch.Tensor | None = None
-
     # -- lifecycle
 
     def pre_build(self):
@@ -320,19 +302,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
         )
 
     def post_build(self):
-        if self._overlays:
-            self._env.register_post_build_hook(self._build_overlays)
         # Measure the follow offset here rather than during scene.build(): EnvBase.post_build_setup() runs every
         # entity's post_build() first, which writes the default root pose, so cam_pos / cam_lookat is measured while
         # the entity stands at its default root pose.
         if self.follow_entity_name != "":
             self._follow_entity = self._resolve_follow_entity()._entity
             self._follow_offset = self._pos - self._entity_pos()
-
-    def _build_overlays(self) -> None:
-        for overlay in self._overlays:
-            overlay.build()
-        self._overlays_built = True
 
     def _resolve_follow_entity(self):
         return resolve_named_entity(
@@ -684,65 +659,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
             # by the encoder when it happened.
             en.logger.warning(f"{e}")
 
-    # -- overlays & frame recording
-
-    @property
-    def _paints(self) -> bool:
-        """Whether :meth:`render_rgb` paints overlays: the camera has some, and they are built (the env is)."""
-        return self._overlays_built and bool(self._overlays)
-
-    def _finish_frame(self, rgb: torch.Tensor, *, segmentation: torch.Tensor | None = None) -> torch.Tensor:
-        """Paint the overlays onto a frame :meth:`render_rgb` produced, record it, and return it.
-
-        ``segmentation`` is the sim pass's, rendered with ``rgb`` when an overlay reads it.
-        """
-        if self._paints:
-            rgb = self._paint_overlays(rgb, segmentation)
-        self._record_frame(rgb)
-        return rgb
-
-    def _paint_overlays(self, rgb: torch.Tensor, segmentation: torch.Tensor | None = None) -> torch.Tensor:
-        """``rgb`` ``(N, H, W, 3)`` with every overlay painted on, in order.
-
-        Painting by the point cloud costs a second render of the view (its depth), once per frame however
-        many overlays read it.
-        """
-        device = self._env.device
-        if rgb.ndim != 4 or rgb.shape[0] != self._env.num_envs:
-            raise RuntimeError(
-                f"Camera {self.display_name}: expected an (num_envs, H, W, 3) frame with num_envs="
-                f"{self._env.num_envs}, got shape {tuple(rgb.shape)}."
-            )
-        if self._overlay_envs_idx is None:
-            self._overlay_envs_idx = torch.arange(self._env.num_envs, device=device)
-        envs_idx = self._overlay_envs_idx
-
-        painted = rgb.to(device=device)
-        buffers = OverlayBuffers(segmentation=None if segmentation is None else segmentation.to(device=device))
-        if any(overlay._needs_pointcloud for overlay in self._overlays):
-            pointcloud, valid = self.render_pointcloud(world_frame=True)
-            buffers = dataclasses.replace(
-                buffers, pointcloud=pointcloud.to(device=device, dtype=torch.float32), pointcloud_valid=valid.to(device)
-            )
-
-        for overlay in self._overlays:
-            before, painted = painted, overlay.paint(painted, buffers, envs_idx)
-            if (painted.shape, painted.dtype) != (before.shape, before.dtype):
-                raise TypeError(
-                    f"Camera {self.display_name}: {type(overlay).__name__}.paint() returned {tuple(painted.shape)} "
-                    f"{painted.dtype} for a {tuple(before.shape)} {before.dtype} frame. paint() returns the frame in "
-                    "its own shape and dtype: blend in float if it must, then round and cast back to rgb.dtype."
-                )
-
-        return painted.to(rgb.device)
+    # -- frame recording
 
     def _record_frame(self, rgb: torch.Tensor) -> None:
-        """Append one rendered RGB frame to the active recording, if any.
-
-        Called by every public entry point that produces a final RGB frame — exactly once
-        per call, so a composited frame (background overlay) is recorded instead of the raw
-        render it was built from.
-        """
+        """Append one rendered RGB frame to the active recording, if any."""
         recording = self._recording
         if recording is None:
             return
@@ -805,11 +725,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         colorize_seg: bool = False,
         normal: bool = False,
     ):
-        """Render without recording — the raw pass every public renderer builds on.
-
-        :meth:`render_rgb` paints any configured camera overlays onto this pass and records
-        the composited frame, so a recording never holds the raw pass.
-        """
+        """Render without recording — the raw pass every public renderer builds on."""
         kinds = frozenset(
             kind for kind, wanted in zip(IMAGE_KINDS, (rgb, depth, segmentation or colorize_seg, normal)) if wanted
         )
@@ -822,11 +738,9 @@ class Camera(ConfigurableMixin[CameraOptions]):
         return images.get("rgb"), images.get("depth"), seg, images.get("normal")
 
     def render_rgb(self):
-        """The camera's RGB frame, with its overlays painted on, recorded if recording."""
-        # The segmentation comes from the same render as the RGB, so an overlay that reads it costs no extra pass.
-        segmentation = self._paints and any(overlay._needs_segmentation for overlay in self._overlays)
-        rgb_out, _, segm, _ = self._render(rgb=True, segmentation=segmentation)
-        return self._finish_frame(rgb_out, segmentation=segm)
+        """The camera's RGB frame, recorded if recording."""
+        rgb_out, _, _, _ = self.render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)
+        return rgb_out
 
     def render_depth(self):
         _, depth_out, _, _ = self.render(rgb=False, depth=True, segmentation=False, colorize_seg=False, normal=False)

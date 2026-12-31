@@ -10,60 +10,6 @@ from pydantic import model_validator
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
 from eden.options.renderer import LuxRendererOptions
 from eden.utils.ndarray_field import FloatArray
-from eden.utils.params import invalid_parameters_message, unknown_parameter_names, validated_parameter_values
-
-
-class CameraOverlayOptions(DynamicConfigurableOptions):
-    """One overlay a camera paints onto its RGB frames (:mod:`eden.entities.camera_overlays`).
-
-    Built with the overlay class's ``configure()``, e.g.
-    ``PlanePaintOverlay.configure(metric_name="drawing", color=(0, 0, 0))``, which fills ``name`` with the overlay's
-    registry key and carries its parameters as extras. Those are checked here, when ``name`` resolves: their names
-    against the overlay's parameters, their types against the declared ones (converting as a declared field would, so
-    a list read back from JSON is the declared tuple again), and their values by the overlay's ``check_parameters()``.
-    A typo or a bad value in a config file therefore fails in that file. An overlay whose module is not imported yet is
-    checked when the camera is constructed.
-
-    Parameters
-    ----------
-    name: str | None
-        Registry key of the overlay in ``CAMERA_OVERLAY_REGISTRY``.
-    """
-
-    name: str | None = None
-
-    def model_post_init(self, context) -> None:
-        super().model_post_init(context)
-        self._validate_params()
-
-    def _validate_params(self) -> None:
-        """Refuse an extra the named overlay has no parameter for (``ManagerTermOptions``' check, for overlays), then a
-        value the overlay cannot work with.
-        """
-        if not self.name:
-            return
-        # Deferred: the overlays' module imports this one.
-        from eden.entities.camera_overlays import CAMERA_OVERLAY_REGISTRY
-
-        if self.name not in CAMERA_OVERLAY_REGISTRY:
-            return
-        overlay = CAMERA_OVERLAY_REGISTRY.get(self.name)
-        invalid = unknown_parameter_names(self.__pydantic_extra__ or {}, overlay)
-        if invalid:
-            raise ValueError(
-                invalid_parameters_message(
-                    f"overlay '{self.name}' ({overlay.__name__})",
-                    invalid,
-                    overlay.get_configure_specs(),
-                    overlay._retired_params,
-                )
-            )
-        # Extras are kept as written; give them their declared types, as a declared options field would get.
-        extras = validated_parameter_values(overlay, self.__pydantic_extra__ or {}, subject=overlay.__name__)
-        if extras and self.__pydantic_extra__ is not None:
-            self.__pydantic_extra__.update(extras)
-        defaults = {name: getattr(overlay, name) for name in overlay.get_parameter_names()}
-        overlay.check_parameters({**defaults, **extras})
 
 
 class CameraOptions(ConfigurableOptions):
@@ -111,11 +57,6 @@ class CameraOptions(ConfigurableOptions):
         Offset of the camera from the link.
     attach_quat: array-like[float, float, float, float] | None
         Quaternion of the camera from the link (w, x, y, z).
-    overlays: list[CameraOverlayOptions]
-        What :meth:`~eden.entities.camera.Camera.render_rgb` paints onto every frame after the renderer made it, in
-        order (for example task state such as ink on a whiteboard). Reaches the recording and anything else built on
-        ``render_rgb``. An overlay that reads the point cloud costs a second render of the view per frame. See
-        :mod:`eden.entities.camera_overlays`.
     renderer_options: LuxRendererOptions | None
         This camera's own Lux look; ``None`` inherits the scene's ``renderer_options``. A recording camera can render
         the ``"demo"`` or ``"pathtracer"`` look while the observation cameras stay fast: cameras of different looks
@@ -140,8 +81,6 @@ class CameraOptions(ConfigurableOptions):
     attach_link_name: str = ""
     attach_offset: Vec3FType | None = None
     attach_quat: UnitVec4FType | None = None
-
-    overlays: list[CameraOverlayOptions] = []
 
     renderer_options: LuxRendererOptions | None = None
 

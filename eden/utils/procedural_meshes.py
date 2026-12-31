@@ -197,3 +197,97 @@ def swept_tube_file(name: str, path: np.ndarray, radius: float, sides: int = 24)
         lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in faces]
         write_atomically(file, "\n".join(lines) + "\n")
     return file
+
+
+def padded_uv_range(cols: int, rows: int) -> tuple[float, float, float, float]:
+    """UV bounds ``(s0, s1, t0, t1)`` mapping a ``(cols, rows)`` grid into a ``(cols + 2, rows + 2)`` texture.
+
+    Leaves a 1-texel transparent gutter on every side so ``GL_REPEAT`` bilinear sampling never bleeds opposite
+    edges of a finite decal onto each other.
+    """
+    return (1.0 / (cols + 2), (cols + 1.0) / (cols + 2), 1.0 / (rows + 2), (rows + 1.0) / (rows + 2))
+
+
+def uv_quad_file(
+    width: float, height: float, *, uv_range: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0)
+) -> str:
+    """Path of a UV-mapped Wavefront OBJ quad in local ``z = 0``, outward normal ``+z``.
+
+    Spans ``x`` in ``[-width / 2, width / 2]`` and ``y`` in ``[-height / 2, height / 2]``.
+    Texture coordinates span ``uv_range = (s0, s1, t0, t1)`` matching image row/column order:
+    top-left maps to ``(s0, t1)`` and bottom-right to ``(s1, t0)``.
+    """
+    if width <= 0.0 or height <= 0.0:
+        raise ValueError(f"uv_quad_file needs positive width and height, got width={width}, height={height}.")
+    s0, s1, t0, t1 = uv_range
+    uv_tag = "" if uv_range == (0.0, 1.0, 0.0, 1.0) else f"_uv{s0:.6g}_{s1:.6g}_{t0:.6g}_{t1:.6g}"
+    path = os.path.join(get_cache_dir("procedural_meshes"), f"uv_quad_{width:.9g}x{height:.9g}{uv_tag}.obj")
+    if not os.path.exists(path):
+        hw, hh = 0.5 * width, 0.5 * height
+        lines = [
+            f"v {-hw:.9g} {-hh:.9g} 0",
+            f"v {hw:.9g} {-hh:.9g} 0",
+            f"v {hw:.9g} {hh:.9g} 0",
+            f"v {-hw:.9g} {hh:.9g} 0",
+            f"vt {s0:.9g} {t0:.9g}",
+            f"vt {s1:.9g} {t0:.9g}",
+            f"vt {s1:.9g} {t1:.9g}",
+            f"vt {s0:.9g} {t1:.9g}",
+            "vn 0 0 1",
+            "f 1/1/1 2/2/1 3/3/1",
+            "f 1/1/1 3/3/1 4/4/1",
+        ]
+        write_atomically(path, "\n".join(lines) + "\n")
+    return path
+
+
+def uv_cylindrical_patch_file(
+    length: float,
+    radius: float,
+    half_angle_rad: float,
+    *,
+    arc_segments: int = 8,
+    uv_range: tuple[float, float, float, float] = (0.0, 1.0, 0.0, 1.0),
+) -> str:
+    """Path of a UV-mapped Wavefront OBJ cylindrical crown patch centred at the origin, axis along ``+y``.
+
+    The patch spans ``y`` in ``[-length / 2, length / 2]`` and angle ``a`` in
+    ``[-half_angle_rad, +half_angle_rad]`` measured from the crown (``+z``) toward ``+x``:
+    ``(radius * sin(a), y, radius * cos(a))`` with outward normal ``(sin(a), 0, cos(a))``.
+    Texture coordinate ``s`` runs along ``+y`` (image columns) across ``[s0, s1]`` and ``t`` runs from
+    ``-half_angle_rad`` (``t0``, image bottom) to ``+half_angle_rad`` (``t1``, image top).
+    """
+    if length <= 0.0 or radius <= 0.0 or half_angle_rad <= 0.0 or arc_segments < 1:
+        raise ValueError(
+            f"uv_cylindrical_patch_file needs positive length/radius/half_angle_rad and arc_segments >= 1, "
+            f"got length={length}, radius={radius}, half_angle_rad={half_angle_rad}, arc_segments={arc_segments}."
+        )
+    s0, s1, t0, t1 = uv_range
+    uv_tag = "" if uv_range == (0.0, 1.0, 0.0, 1.0) else f"_uv{s0:.6g}_{s1:.6g}_{t0:.6g}_{t1:.6g}"
+    name = f"uv_cyl_patch_{length:.9g}_r{radius:.9g}_a{half_angle_rad:.9g}_{arc_segments}{uv_tag}.obj"
+    path = os.path.join(get_cache_dir("procedural_meshes"), name)
+    if not os.path.exists(path):
+        ys = (-0.5 * length, 0.5 * length)
+        ss = (s0, s1)
+        ts = np.linspace(0.0, 1.0, arc_segments + 1)
+        angles = (-1.0 + 2.0 * ts) * half_angle_rad
+        lines: list[str] = []
+        for s, y in zip(ss, ys):
+            for frac, a in zip(ts, angles):
+                sa, ca = float(np.sin(a)), float(np.cos(a))
+                t = t0 + float(frac) * (t1 - t0)
+                lines.append(f"v {radius * sa:.9g} {y:.9g} {radius * ca:.9g}")
+                lines.append(f"vt {s:.9g} {t:.9g}")
+                lines.append(f"vn {sa:.9g} 0 {ca:.9g}")
+        stride = arc_segments + 1
+        for k in range(arc_segments):
+            # Vertex indices (1-based): row 0 is s=s0 (-length/2), row 1 is s=s1 (+length/2).
+            a = k + 1
+            b = stride + k + 1
+            c = stride + k + 2
+            d = k + 2
+            # Outward normal is (d/dt) x (d/ds) = (+sin(a), 0, +cos(a)).
+            lines.append(f"f {a}/{a}/{a} {c}/{c}/{c} {b}/{b}/{b}")
+            lines.append(f"f {a}/{a}/{a} {d}/{d}/{d} {c}/{c}/{c}")
+        write_atomically(path, "\n".join(lines) + "\n")
+    return path

@@ -42,12 +42,13 @@ from typing import Literal
 import numpy as np
 from genesis.utils import geom as gu
 
-from eden.options.entities import BoxOptions, EntityOptions, PlaneOptions
+from eden.options.entities import BoxOptions, EntityOptions, PlanarDecalOptions, PlaneOptions
 from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import PandaFrankaHand
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 from eden.utils.misc import get_cache_dir
 from eden.utils.plane_grid import PlaneGrid
-from eden.utils.procedural_meshes import write_atomically
+from eden.utils.procedural_meshes import padded_uv_range, write_atomically
 
 ToolKind = Literal["brush", "pen", "paintbrush"]
 
@@ -63,6 +64,8 @@ SHEET_V = (1.0, 0.0, 0.0)
 PAPER_FRICTION = 0.5
 #: The paper's colour (RGB in ``[0, 1]``) as the scene draws it.
 PAPER_COLOR = (0.96, 0.94, 0.88)
+#: Vertical clearance (m) of the dynamic-texture marks decal above the sheet's top face.
+MARKS_DECAL_OFFSET = 0.0002
 
 
 def sheet_grid(size: tuple[float, float], cell: float) -> PlaneGrid:
@@ -309,12 +312,15 @@ def tool_tip_in_attachment(kind: ToolKind) -> tuple[float, float, float]:
     return (0.0, 0.0, PandaFrankaHand().tcp_offset[2] + TOOLS[kind].tip_ahead_of_grip)
 
 
-def scene(kind: ToolKind, sheet: tuple[float, float]) -> dict:
+def scene(kind: ToolKind, sheet: tuple[float, float], *, cell: float = 0.0005) -> dict:
     """The workcell's entities, keyed by scene name, with tool ``kind`` and a ``sheet = (width, height)`` sheet,
-    and the weld that mounts the tool in the hand: splat into ``SceneOptions``.
+    the ``sheet_marks`` dynamic-texture decal over the paper, and the weld that mounts the tool in the hand: splat
+    into ``SceneOptions``.
     """
     width, height = sheet
+    grid = sheet_grid(sheet, cell)
     rig = panda_rig(kind)
+    decal_quat = _quat_of_axes(np.asarray(SHEET_U), np.asarray(SHEET_V), np.array([0.0, 0.0, 1.0]))
     return {
         "plane": PlaneOptions(),
         "robot": rig,
@@ -331,6 +337,16 @@ def scene(kind: ToolKind, sheet: tuple[float, float]) -> dict:
             default_root_pos=(SHEET_CENTER[0], SHEET_CENTER[1], DESK_HEIGHT + PAPER_THICKNESS / 2),
             material=RigidMaterialOptions(friction=PAPER_FRICTION),
             color=(*PAPER_COLOR, 1.0),
+        ),
+        # Collision-free kinematic decal lying 0.2 mm above the paper face, holding the per-env ink / paint texture.
+        # Padded by 1 transparent texel on each side so GL_REPEAT bilinear filtering never bleeds across opposite edges.
+        "sheet_marks": PlanarDecalOptions(
+            width=grid.cols * grid.cell,
+            height=grid.rows * grid.cell,
+            uv_range=padded_uv_range(grid.cols, grid.rows),
+            default_root_pos=(SHEET_CENTER[0], SHEET_CENTER[1], SHEET_CENTER[2] + MARKS_DECAL_OFFSET),
+            default_root_quat=decal_quat,
+            surface=DynamicTextureSurfaceOptions(resolution=(grid.cols + 2, grid.rows + 2)),
         ),
         "tool": HeldToolOptions(tool=kind),
         # Welded to the arm's flange link, as the hand itself is: a DOF-less body welded to the hand instead (one

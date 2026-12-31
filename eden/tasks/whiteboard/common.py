@@ -33,11 +33,13 @@ from typing import Literal
 import numpy as np
 from genesis.utils import geom as gu
 
-from eden.options.entities import BoxOptions, EntityOptions, PlaneOptions
+from eden.options.entities import BoxOptions, EntityOptions, PlanarDecalOptions, PlaneOptions
 from eden.options.materials import RigidMaterialOptions
 from eden.options.robots import PandaFrankaHand
+from eden.options.surfaces import DynamicTextureSurfaceOptions
+from eden.tasks.whiteboard.strokes import DRAWINGS, strokes_bounds
 from eden.utils.misc import get_cache_dir
-from eden.utils.procedural_meshes import write_atomically
+from eden.utils.procedural_meshes import padded_uv_range, write_atomically
 
 # --- the board (the original's MooreCo board, its placement and its drawing centre) ---------------------------
 BOARD_SIZE = (2.4384, 1.2192)  # width, height
@@ -52,6 +54,11 @@ BOARD_NORMAL = (1.0, 0.0, 0.0)  # into the board
 _BOARD_CENTER = (BOARD_FACE_X + BOARD_THICKNESS / 2, 0.05, BOARD_BOTTOM + BOARD_SIZE[1] / 2)
 #: Porcelain against the nib: the nib's 0.35 is the pair's friction (Genesis takes the larger of the two).
 BOARD_FRICTION = 0.2
+#: Outward clearance (m) of the dynamic-texture ink decal in front of the board's writing face.
+BOARD_DECAL_OFFSET = 0.0003
+#: Default pigment-grid margin and cell size (m), shared with ``WhiteboardDrawing``.
+DRAWING_MARGIN = 0.04
+DRAWING_CELL = 0.001
 
 #: The original's marker colours (digital appearance, as its report says, not spectrophotometry).
 COLORS = {
@@ -202,8 +209,38 @@ def whiteboard_rig() -> PandaFrankaHand:
     return rig
 
 
-def whiteboard_scene(color: str) -> dict:
-    """The workcell's entities, keyed by scene name, with the marker in ``color``: splat into ``SceneOptions``."""
+def board_ink_decal(
+    drawing: str = "hello", *, margin: float = DRAWING_MARGIN, cell: float = DRAWING_CELL
+) -> PlanarDecalOptions:
+    """Collision-free kinematic decal lying ``BOARD_DECAL_OFFSET`` in front of the board's writing face."""
+    u_min, v_min, u_max, v_max = strokes_bounds(DRAWINGS[drawing])
+    u0, v0 = u_min - margin, v_max + margin
+    rows = math.ceil((v0 - (v_min - margin)) / cell)
+    cols = math.ceil((u_max + margin - u0) / cell)
+    width, height = cols * cell, rows * cell
+    u_mid, v_mid = u0 + 0.5 * width, v0 - 0.5 * height
+    pos = (
+        np.asarray(DRAWING_CENTER)
+        + u_mid * np.asarray(BOARD_U)
+        + v_mid * np.asarray(BOARD_V)
+        - BOARD_DECAL_OFFSET * np.asarray(BOARD_NORMAL)
+    )
+    rot = np.stack([np.asarray(BOARD_U), np.asarray(BOARD_V), -np.asarray(BOARD_NORMAL)], axis=1)
+    quat = tuple(float(q) for q in gu.R_to_quat(rot))
+    return PlanarDecalOptions(
+        width=width,
+        height=height,
+        uv_range=padded_uv_range(cols, rows),
+        default_root_pos=tuple(float(c) for c in pos),
+        default_root_quat=quat,
+        surface=DynamicTextureSurfaceOptions(resolution=(cols + 2, rows + 2)),
+    )
+
+
+def whiteboard_scene(color: str, drawing: str = "hello") -> dict:
+    """The workcell's entities, keyed by scene name, with the marker in ``color`` and the ``board_ink`` decal sized
+    for ``drawing``: splat into ``SceneOptions``.
+    """
     return {
         "plane": PlaneOptions(),
         "robot": whiteboard_rig(),
@@ -220,6 +257,7 @@ def whiteboard_scene(color: str) -> dict:
             material=RigidMaterialOptions(friction=BOARD_FRICTION),
             color=(0.965, 0.965, 0.965, 1.0),
         ),
+        "board_ink": board_ink_decal(drawing),
         # Parked on the floor until the reset puts it in the hand (PlaceMarkerInGrasp).
         "marker": WhiteboardMarkerOptions(
             ink=color,

@@ -961,8 +961,8 @@ def test_a_key_that_cannot_be_coerced_reaches_validation_and_is_named():
 
 
 def test_add_recording_camera_adds_the_configs_own_recording_camera():
-    """``eden inference --rec`` adds the config's ``recording_camera()``, which a task overrides (the whiteboard
-    tasks paint their ink) and every other config inherits: the default framing that follows the robot.
+    """``eden inference --rec`` adds the config's ``recording_camera()``, which a task overrides and every other
+    config inherits: the default framing that follows the robot.
     """
     config = EdenConfig(cameras_options=None)
     config.add_recording_camera()
@@ -975,39 +975,6 @@ def test_add_recording_camera_keeps_a_rec_camera_the_config_declares():
     config = EdenConfig(cameras_options=CamerasOptions(rec=CameraOptions(cam_pos=(9.0, 0.0, 1.0))))
     config.add_recording_camera()
     assert tuple(config.cameras_options.rec.cam_pos) == (9.0, 0.0, 1.0)
-
-
-def test_a_declared_rec_camera_that_drops_the_tasks_overlays_is_warned_about(eden_caplog):
-    """A declared ``rec`` camera replaces the task's recording camera whole: its ink would silently be missing."""
-    from eden.tasks import TASK_REGISTRY
-
-    config = TASK_REGISTRY.build("whiteboard_write_text")
-    config.cameras_options.rec = CameraOptions(cam_pos=(9.0, 0.0, 1.0))
-    config.add_recording_camera()
-    assert "leaves out that camera's overlays ['plane_paint_overlay']" in eden_caplog.text
-
-    eden_caplog.clear()
-    config.cameras_options.rec = CameraOptions(cam_pos=(9.0, 0.0, 1.0), overlays=config.recording_camera().overlays)
-    config.add_recording_camera()
-    assert "leaves out" not in eden_caplog.text
-
-
-def test_a_declared_rec_camera_loaded_from_a_saved_config_keeps_the_tasks_overlays_without_a_warning(eden_caplog):
-    """``eden inference --rec`` saves its config with the ``rec`` camera it added; read back, the same overlay must
-    still count as kept (adding it again would paint it twice).
-    """
-    from eden.tasks import TASK_REGISTRY
-
-    config = TASK_REGISTRY.build("whiteboard_write_text")
-    saved = config.recording_camera()
-    config.cameras_options.rec = CameraOptions.model_validate_json(saved.model_dump_json())
-    assert config.cameras_options.rec.overlays == saved.overlays
-    config.add_recording_camera()
-    assert "leaves out" not in eden_caplog.text
-
-    config.lock()  # as ``save_as_json`` leaves it
-    config.add_recording_camera()
-    assert "leaves out" not in eden_caplog.text
 
 
 @pytest.mark.parametrize(
