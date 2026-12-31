@@ -196,7 +196,7 @@ class Entity(ConfigurableMixin[EntityOptions]):
                 fixed=self._options.is_fixed_base,
                 links_to_keep=self._options.links_to_keep,
                 default_armature=self._options.default_armature,
-                merge_fixed_links=not hasattr(self._env, "_nyx_splat_options"),
+                merge_fixed_links=True,
                 recompute_inertia=self._options.recompute_inertia,
                 **common_options,
             )

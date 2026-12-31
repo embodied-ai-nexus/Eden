@@ -141,10 +141,10 @@ A Genesis scene build takes seconds, so:
 - if a test mutates a shared env, it restores what it changed or calls `env.reset()`.
 - mark genuinely slow tests (training iterations, long rollouts) `@pytest.mark.slow`.
 
-**Behaviour that exists only on CUDA** (a sync count, a CUDA graph, the batch renderer, a timing) cannot be tested
+**Behaviour that exists only on CUDA** (a sync count, a CUDA graph, a timing) cannot be tested
 in the suite's own process: Genesis is initialized there on the CPU and cannot be re-initialized in-process. Such a
 test runs a probe in a subprocess. The probes are modules under `tests/support/` (`step_syncs`, `graded_graph`,
-`reset_bench`, `batch_renderer_ink`), each run as `python -m tests.support.<probe> ...` from the repository root,
+`reset_bench`), each run as `python -m tests.support.<probe> ...` from the repository root,
 which prints one line, `RESULT {...}`, that the test parses and asserts on.
 
 ## Running

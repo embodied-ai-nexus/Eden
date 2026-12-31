@@ -379,59 +379,55 @@ Then use it in a grid as `RampTerrain.configure(rise=0.3)`. Generators that emit
 
 ## Gaussian-splat scenes
 
-A splat scene renders a photogrammetric capture of a real room (a Gaussian-splat `.ply`) behind the simulated
-robot and objects. This is how the PolaRiS tasks put a simulated DROID arm into scanned kitchens and evaluate
+A splat scene renders a photogrammetric capture of a real room (a Gaussian-splat `.ply` or `.spz`) alongside the
+simulated robot and objects. This is how the PolaRiS tasks put a simulated DROID arm into scanned kitchens and evaluate
 policies in them (real-to-sim evaluation).
 
-![Batched splat rendering: 16 environments, each compositing a splat background with the simulated scene](../assets/readme/batch_splat_16env.webp)
+![Batched splat rendering: 16 environments, each rendering a splat scene with the simulated robot](../assets/readme/batch_splat_16env.webp)
 
-The splat is not an entity. It is configured with `splat_options` on the config root, and the config class
-selects the environment class:
-
-| Config | Environment | `splat_options` type | Backend |
-|---|---|---|---|
-| `EdenSplatConfig` | `SplatEnvBase` | `SplatOptions` | gsplat, composited over the sim render |
-| `EdenSplatRLConfig` | `SplatRLEnvBase` | `SplatOptions` | gsplat, with the full RL manager surface |
-| `EdenNyxSplatConfig` | `NyxSplatEnvBase` | `NyxSplatOptions` | Nyx path tracer, splat as a light field |
-
-All three are in `eden.utils.configs`; the options are in [`eden.options.splat`](../api/options/splat.md). Each
-splat file is a `PCDOptions` passed by name:
+Gaussian splats are declared directly inside `scene_options` as named [`SplatOptions`](../api/options/splat.md) entries
+alongside the scene's physics entities, and rendered natively inside Lux — on CUDA, Metal and CPU alike, with no extra
+dependencies or separate splat env classes:
 
 ```python
 # eden/tasks/polaris/base_config.py (make_polaris_splat) and food_bussing/config.py
-from eden.options.splat import PCDOptions, SplatOptions
+from eden.options import PlaneOptions, SceneOptions, SplatOptions
 
-splat_options = SplatOptions(
-    background=PCDOptions(
+scene_options = SceneOptions(
+    plane=PlaneOptions(),
+    background=SplatOptions(
         path="food_bussing/assets/g60_corner_charuco_static/splat.ply",
         dataset="eden_polaris",
         assets_subdir="polaris",
         pos=(0.52, 0.6, 0.42),
         quat=(0.5, -0.5, -0.5, -0.5),
+        hides=["plane"],
     ),
 )
 ```
 
-`PCDOptions` fields: `path` (fetched from `registry` / `dataset` when it is not a local file, at construction),
-`scale`, `pos`, `quat` (wxyz), `multiplier` and `tint` (Nyx only), and `attach_entity` / `attach_link`, which make
-the splat follow an entity's pose per environment (requires `SplatOptions(per_env_gaussians=True)`).
+`SplatOptions` fields: `path` (`.ply` or `.spz`, fetched from `registry` / `dataset` when not a local file), `scale`,
+`pos`, `quat` (wxyz), `hides` (entity names hidden from rendering where the splat replaces them, e.g. `["plane"]`),
+`composite` (`"depth"` for 3D depth-interleaved compositing or `"background"` to always keep visible meshes in front
+of uncalibrated splat tables), `shadow_strength` / `shadow_radius` / `shadow_samples` / `shadow_smooth` (mesh-to-splat
+shadow casting), `tint`, `multiplier`, and `attach_entity_name` / `attach_link_name`, which make the splat follow an entity's
+pose per environment.
 
-`SplatOptions` fields:
+Scene-wide splat rendering knobs live on `LuxRendererOptions`:
 
-- `per_env_gaussians` (default `False`): one shared Gaussian set for every env (memory-light), or one per env so
-  attached splats follow each env's poses (memory grows with `num_envs`).
-- `minibatch` (default `None`): render this many envs at a time to bound peak VRAM.
-- `camera_mode` (default `"auto"`): `"single"` renders one env-invariant view and broadcasts it, `"batched"`
-  renders every env's camera, and `"auto"` picks batched for attached or following cameras and when
-  `per_env_gaussians` is on. `"single"` with `per_env_gaussians=True` raises.
+- `env_map="splats"` with `splat_ibl_origin=...`: bake a matched IBL probe and directional key light directly from the
+  splat capture (`look="demo"` or `"pathtracer"`).
+- `splat_ray_traced` (default `False`): trace the splats on secondary rays in Lux's PBR / path-tracer pass
+  (`splats="renderer"`) for reflections, refractions, and diffuse GI.
+- `splat_shadows` (default `True`): cast shadows from ray-traced splats onto simulated meshes (applies when
+  `splat_ray_traced=True`).
+- `splat_cache` (default `True`): cache sorted splat ordering across frames; set `False` for splats whose Gaussian
+  buffers update every frame.
 
-The splat stands behind empty space only where the camera's `SplatComposite` overlay lets it; a task whose splat
-replaces a simulated surface (a table plane) names that entity in the overlay, as the PolaRiS tasks do with
-`SplatComposite.configure(entities=["plane"])`. Camera overlays, the renderers and the Nyx options are covered
-on [Sensors and rendering](sensors-and-rendering.md).
+Camera overlays and the renderers are covered on [Sensors and rendering](sensors-and-rendering.md).
 
-To inspect a capture on its own, `eden view path/to/splat.ply` opens it in the viewer (`-m` scales its radiance,
-`--env-brightness` sets the background). The PolaRiS tasks are described on [PolaRiS](../tasks/polaris.md).
+To inspect a capture on its own, `eden view path/to/splat.ply` (or `.spz`) opens it in Lux. The PolaRiS tasks are
+described on [PolaRiS](../tasks/polaris.md).
 
 ## See also
 

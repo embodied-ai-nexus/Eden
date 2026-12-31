@@ -96,7 +96,7 @@ def test_v6_multi_stage_record_distinguishes_solver_playback_assists_and_welds(t
         instrumentation="declared",
         fluid_coupling="one_way",
     )
-    tracker.declare_stage(name="render_pass", backend="nyx", mode="playback", instrumentation="measured")
+    tracker.declare_stage(name="render_pass", backend="lux", mode="playback", instrumentation="measured")
     tracker.declare_constraint("robot:left_hand_mount", "left_hand", "assembly_weld")
     tracker.declare_constraint("robot:right_hand_mount", "right_hand", "assembly_weld")
     tracker.declare_external_force("robot:pelvis", peak_force_n=1460.0)
@@ -106,7 +106,7 @@ def test_v6_multi_stage_record_distinguishes_solver_playback_assists_and_welds(t
     assert record["parent_recording"]["sha256"] == sha256_file(str(parent_rec))
     assert record["stages"][0]["backend"] == "mujoco"
     assert record["stages"][1]["fluid_coupling"] == "one_way"
-    assert record["stages"][2]["backend"] == "nyx"
+    assert record["stages"][2]["backend"] == "lux"
     assert record["stages"][2]["mode"] == "playback"
     assert record["declared"]["external_forces"]["robot:pelvis"]["peak_force_n"] == 1460.0
     assert record["declared"]["prop_actuators"]["fridge_door:hinge"]["peak_torque_nm"] == 61.0

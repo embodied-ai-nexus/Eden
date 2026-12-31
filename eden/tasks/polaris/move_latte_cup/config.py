@@ -5,14 +5,12 @@ from __future__ import annotations
 from pydantic import Field
 
 from eden.options.managers.metrics import MetricManagerOptions
-from eden.options.splat import SplatOptions
 from eden.tasks.polaris.base_config import (
     DroidBaseConfig,
     DroidBatchBaseConfig,
     DroidSceneOptions,
     droid_field,
     make_polaris_splat,
-    polaris_batch_splat,
 )
 from eden.options.objects.polaris import (
     PolarisCleaner,
@@ -26,13 +24,13 @@ from eden.tasks.polaris.rubric import put_in, rubric
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisMoveLatteCupConfig(DroidBaseConfig):
-    splat_options: SplatOptions = make_polaris_splat(
-        path="move_latte_cup/assets/princeton_env_1/splat.ply",
-        scale=0.98,
-        pos=(0.087, 0.175, -0.01),
-        quat=(1.0, 0.0, 0.0, 0.0),
-    )
     scene_options: DroidSceneOptions = DroidSceneOptions(
+        background=make_polaris_splat(
+            path="move_latte_cup/assets/princeton_env_1/splat.ply",
+            scale=0.98,
+            pos=(0.087, 0.175, -0.01),
+            quat=(1.0, 0.0, 0.0, 0.0),
+        ),
         cleaner=PolarisCleaner(
             default_root_pos=(
                 0.6732833898725151,
@@ -70,12 +68,11 @@ class PolarisMoveLatteCupConfig(DroidBaseConfig):
 
 @TASK_REGISTRY.register(tags=("manipulation", "benchmarks"))
 class PolarisMoveLatteCupBatchedConfig(DroidBatchBaseConfig):
-    """Batched (Madrona + gsplat) variant of :class:`PolarisMoveLatteCupConfig`."""
+    """Batched RL variant of :class:`PolarisMoveLatteCupConfig`."""
 
     scene_options: DroidSceneOptions = Field(
         default_factory=lambda: droid_field(PolarisMoveLatteCupConfig, "scene_options")
     )
-    splat_options: SplatOptions = Field(default_factory=lambda: polaris_batch_splat(PolarisMoveLatteCupConfig))
     language_instructions: list[str] = Field(
         default_factory=lambda: droid_field(PolarisMoveLatteCupConfig, "language_instructions")
     )

@@ -1,8 +1,8 @@
-"""Interactive Genesis viewer plugins for Eden.
+"""Interactive Lux viewer plugins for Eden.
 
-Reusable ``genesis.vis.viewer_plugins`` subclasses that add mouse-driven
-interaction to the Genesis viewer (point selection, ...). Register one with
-``scene.viewer.add_plugin(...)``, before or after ``scene.build()``.
+Reusable :class:`~lux.viewer.ViewerPlugin` subclasses that add mouse-driven
+interaction to ``env.viewer`` (point selection, ...). Register one with
+``env.viewer.add_plugin(...)`` after ``env.build()``.
 """
 
 from eden.extensions.visualization.viewer_plugins.mesh_point_selector import (

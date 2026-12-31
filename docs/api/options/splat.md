@@ -1,21 +1,19 @@
 # Splat and Renderer Options
 
-Options for photorealistic backgrounds and the non-default renderers. `SplatOptions` configures a Gaussian-splat
-background rendered with gsplat and `NyxSplatOptions` one rendered with the Nyx path tracer; `PCDOptions` loads a
-raw point cloud. `RayTracerOptions` and `BatchRendererOptions` are Eden's versions of Genesis' ray tracer and
-Madrona batch renderer options. The [sensors and rendering guide](../../guides/sensors-and-rendering.md) explains
-when to use each renderer, and the [scenes guide](../../guides/scenes-and-terrains.md) covers real-to-sim splat
-scenes.
+Options for photorealistic Gaussian-splat scene assets and the Lux renderer. `SplatOptions` places a `.ply` or `.spz`
+Gaussian splat directly inside `SceneOptions` (rendered natively inside Lux on any `EdenConfig`, `EdenRLConfig`, or
+`EdenMimicConfig`). `LuxRendererOptions`, `LuxLightOptions`, and `LuxViewerOptions` configure the scene's renderer,
+lighting, interactive viewer, and splat rendering/tuning knobs (`splat_ray_traced`, `splat_shadows`, `splat_cache`,
+`env_map="splats"`). The
+[sensors and rendering guide](../../guides/sensors-and-rendering.md) explains Lux's looks and options, and the
+[scenes guide](../../guides/scenes-and-terrains.md) covers real-to-sim splat scenes.
 
 ```python
+from eden.options.renderer import LuxRendererOptions
 from eden.options.splat import SplatOptions
-from eden.options.renderer import BatchRendererOptions
 ```
 
-A camera shows the splat only when its `CameraOptions.overlays` declares a `SplatComposite`
-([camera overlays](../entities.md#camera-overlays)).
-
-## Gaussian splats and point clouds
+## Gaussian splats
 
 ::: eden.options.splat
     options:
@@ -30,5 +28,4 @@ A camera shows the splat only when its `CameraOptions.overlays` declares a `Spla
 ## See also
 
 - [Sensors and rendering guide](../../guides/sensors-and-rendering.md)
-- [Gaussian-splat environments](../envs.md#gaussian-splat-environments) and [configs](../configs.md#gaussian-splat-configs)
-- [Splat rendering utilities](../utils/rendering.md)
+- [Environments](../envs.md) and [configs](../configs.md)

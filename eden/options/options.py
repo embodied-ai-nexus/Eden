@@ -559,9 +559,8 @@ class DynamicConfigurableOptions(ConfigurableOptions):
     Only the classes that genuinely need it subclass this:
 
     * **Dynamic named children** — holders that store their children as extra fields:
-      ``SceneOptions`` (entities), ``ManagerOptions`` (terms), ``ObservationGroupOptions``
-      (obs terms), ``CamerasOptions`` / ``SensorsOptions``, and the splat holders
-      ``SplatOptions`` / ``NyxSplatOptions`` (which collect named ``PCDOptions`` children).
+      ``SceneOptions`` (entities and ``SplatOptions``), ``ManagerOptions`` (terms),
+      ``ObservationGroupOptions`` (obs terms), and ``CamerasOptions`` / ``SensorsOptions``.
     * **Framework-injected params** — the ``*TermOptions`` and other ``.configure()``
       targets, whose per-term parameters land in ``__pydantic_extra__``.
 

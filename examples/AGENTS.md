@@ -157,11 +157,8 @@ Usage:
 - Exactly one `---`…`---` YAML block, immediately after the summary. `yaml.safe_load`-able.
 - `run` must be a copy-pasteable command with the **correct current path**.
 - `hardware` describes the **canonical `run` command**. When a flag or `--task` raises the
-  requirement (a CUDA-only vision task in an otherwise-CPU driver), keep the tag at the canonical
-  run's level and reject the unsupported invocation up front — see the `--student --cpu` check in
-  `projects/locomotion/extreme_parkour/main.py` and `_require_gpu_for_vision_task` in
-  `projects/manipulation/main.py`. A `--cpu` flag whose only possible outcome is a crash deep
-  inside the build must not exist.
+  requirement, keep the tag at the canonical run's level and reject the unsupported invocation up
+  front. A `--cpu` flag whose only possible outcome is a crash deep inside the build must not exist.
 - Library/helper modules that aren't run directly (e.g. `hand_presets.py`,
   `single_hand_detector.py`, `sim_twin_config.py`) do **not** carry a block.
 
@@ -181,7 +178,7 @@ Usage:
 camera) · `robot` (go1, go2, g1, franka, xhand, ur5e, wx250s, aloha, …) · `teleop` (keyboard,
 gello, spacemouse, ps4, metaquest, pico, wuji_glove, gui) · `dataset` (amass, arctic, dex_ycb, lafan1, omomo,
 phuma, seed, hhi_assist, bridge, droid) · `pose` (gvhmr) · `retarget` (hand, human, soma) · `term` (reward,
-observation, termination, command, event, curriculum, taskmod, profiling) · `render` (nyx,
+observation, termination, command, event, curriculum, taskmod, profiling) · `render` (lux,
 viser, green_screen, splat, camera) · `planning` (genesis, graspgen, graspgenx) · `task` (locomotion,
 manipulation, mimic, reaching, sysid, dexterous) · `scene` (libero, placement,
 heterogeneous) · `deploy` (real_robot) · `collision` (mask, contype) · `terrain` (procedural) · `rl`
@@ -193,8 +190,8 @@ Add a leaf freely; add a **namespace** only by updating this list and `CAP_NAMES
 
 ### Optional-dep set
 
-`libuipc` · `madrona` · `graspgen` · `graspgenx` · `metaquest` · `pico` · `gello` ·
-`wuji` · `spacemouse` · `viser` · `nyx` · `onnx` · `metamotivo` · `sb3` · `skrl`.
+`libuipc` · `graspgen` · `graspgenx` · `metaquest` · `pico` · `gello` ·
+`wuji` · `spacemouse` · `viser` · `onnx` · `metamotivo` · `sb3` · `skrl`.
 
 The set is `OPTIONAL_DEPS` in `eden/utils/examples_catalog.py`, which binds each tag to the
 module the smoke gate imports to prove it is installed **and** to a one-line install hint the

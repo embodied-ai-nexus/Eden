@@ -257,11 +257,10 @@ def test_a_bad_shared_option_fails_at_configure():
         ScriptedSampler.configure(grasp_threshold=1.5)
 
 
-def test_a_camera_shared_by_several_envs_is_refused():
-    env = build_env(grasp_scene_config(num_envs=2))
-    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs.*env_separate_rigid=True"):
-        make_sampler(env)
-    # A surface cloud reads no camera, so it samples each env's own copy.
+def test_surface_clouds_sample_each_env_independently():
+    """A surface cloud reads no camera and samples each env's own copy."""
+    config = grasp_scene_config(num_envs=2)
+    env = build_env(config)
     sampler = make_sampler(env, object_cloud="surface", surface_points=200)
     offset = (
         (env.entities["box"].get_pos(relative=True)[1] - env.entities["box"].get_pos(relative=True)[0]).cpu().numpy()
@@ -275,7 +274,7 @@ def test_a_camera_shared_by_several_envs_is_refused():
 @pytest.fixture(scope="module")
 def separate_env():
     """Two envs, each rendered by the camera on its own."""
-    return build_env(grasp_scene_config(num_envs=2, env_separate_rigid=True))
+    return build_env(grasp_scene_config(num_envs=2))
 
 
 def test_a_camera_that_renders_each_env_samples_the_env_asked_for(separate_env):

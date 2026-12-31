@@ -10,20 +10,14 @@ so they survive a saved ``config.json``. They are applied in :meth:`Camera.rende
 recording, :meth:`~eden.entities.camera.Camera.snapshot`, and an observation that reads the camera.
 :meth:`~eden.entities.camera.Camera.render` stays the raw multi-output pass.
 
-A background composite is an overlay too: :class:`BackgroundImageComposite` replaces a camera's background with an
-image, :class:`SplatComposite` with a Gaussian splat (a splat env's cameras). Both replace the pixels where the sim
-shows one of their ``entities`` or nothing at all, and report them through :meth:`CameraOverlay.replaced_pixels`; the
-overlays after them leave those pixels as composited, since they no longer show the sim surface an overlay locates its
-marks on. A camera takes at most one; declare it first, so the overlays after it paint over the composited frame. A
-splat env's camera shows its splat only when it declares a ``SplatComposite``, as a splat config's
-:meth:`~eden.utils.configs.EdenSplatConfig.recording_camera` does.
+Gaussian-splat backgrounds do not use an overlay — Lux renders :class:`~eden.options.splat.SplatOptions` entries in
+``scene_options`` directly inside the same camera pass with depth occlusion and shadow casting.
 
 Writing one: subclass :class:`CameraOverlay`, declare its parameters as class attributes, register it with
 ``@CAMERA_OVERLAY_REGISTRY.register()``, and implement :meth:`CameraOverlay.paint`. Set ``_needs_segmentation = True``
 to receive the frame's segmentation, which the sim pass renders with the RGB at no extra render. Set
 ``_needs_pointcloud = True`` to receive the frame's world-frame point cloud; the camera renders it once per frame for
-all its overlays, which costs a second render of the view (its depth). A camera that can render neither (the sensor
-backend) refuses such an overlay at env construction.
+all its overlays, which costs a second render of the view (its depth).
 Resolve whatever the overlay reads (a metric term, an entity) in :meth:`CameraOverlay.build`, which runs after the
 managers are built. Frames rendered before then (the observation manager renders once while it loads, to size its
 terms) are not painted.
@@ -43,10 +37,8 @@ import genesis as gs
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
 
 from eden.options.camera import CameraOverlayOptions
-from eden.utils.background_shadows import background_shadow_factor
 from eden.utils.common import ConfigurableMixin
 from eden.utils.params import validated_parameter_values
 from eden.utils.plane_grid import PlaneGrid
@@ -115,22 +107,14 @@ class CameraOverlay(ConfigurableMixin[CameraOverlayOptions]):
         Parameters
         ----------
         rgb : torch.Tensor
-            ``(N, H, W, 3)`` on the env's device, one image per rendered env, in the renderer's dtype (``uint8`` for
-            the rasterizer and the batch renderer). Return the same shape and dtype; never write into ``rgb``, which may
-            be the renderer's own buffer (returning it as is, when nothing is painted, is fine).
+            ``(N, H, W, 3)`` ``uint8`` on the env's device, one image per env. Return the same shape and dtype;
+            never mutate ``rgb`` in place (returning it unchanged when nothing is painted is fine).
         buffers : OverlayBuffers
             The extra renders of the same frame the overlay asked for.
         envs_idx : torch.Tensor
             ``(N,)`` the env each image shows, on the env's device.
         """
         raise NotImplementedError
-
-    def replaced_pixels(self, buffers: OverlayBuffers) -> torch.Tensor | None:
-        """``(N, H, W)`` the pixels :meth:`paint` replaced with something other than the simulated scene (a
-        background image), which the overlays after this one leave as they are; ``None`` (the default) when it only
-        paints over the scene.
-        """
-        return None
 
 
 def build_camera_overlay(camera: Camera, options: CameraOverlayOptions, index: int) -> CameraOverlay:
@@ -146,12 +130,6 @@ def build_camera_overlay(camera: Camera, options: CameraOverlayOptions, index: i
         overlay_class = CAMERA_OVERLAY_REGISTRY.get(options.name)
     except KeyError as e:
         raise ValueError(f"{where}: {e.args[0]}") from None
-    if (overlay_class._needs_pointcloud or overlay_class._needs_segmentation) and not camera.supports_pointcloud:
-        needs = "point cloud" if overlay_class._needs_pointcloud else "segmentation"
-        raise ValueError(
-            f"{where}: {overlay_class.__name__} paints by the frame's {needs}, which a sensor-backend camera "
-            "cannot render. Remove sensor_options from this CameraOptions to use the legacy camera backend."
-        )
     return overlay_class(camera, options)
 
 
@@ -243,11 +221,17 @@ def _srgb_encode(linear: torch.Tensor) -> torch.Tensor:
     return torch.where(linear <= 0.0031308, linear * 12.92, 1.055 * linear.clamp(min=0.0031308) ** (1 / 2.4) - 0.055)
 
 
-#: How each renderer :class:`PlanePaintOverlay` runs on turns a surface's colour into its pixels, as measured: the
-#: rasterizer's pixel is the colour times the light, as given; the batch renderer (Madrona) multiplies in linear light
-#: and encodes its pixels as sRGB, so the mark's tint applies to the decoded pixel (a floor coloured in the ink matches
-#: the tinted grey floor to a third of a level, lit or shadowed, in both its modes). A renderer not listed is refused.
-_PIXEL_ENCODING = {"rasterizer": "linear", "batch_renderer": "srgb"}
+def _lux_pixel_encoding(options) -> str | None:
+    """How a Lux look turns a surface's colour into pixels, as measured against a floor coloured in the ink (largest
+    error in levels): "linear" for the "unlit" look (0), the "rasterizer" look (6) and the "lights" look with Genesis'
+    materials (5); "srgb" for the "lights" look with ``materials="linear"`` or ``"pbr"`` (1). ``None`` for the "demo"
+    and "pathtracer" looks, whose tone mapping follows neither.
+    """
+    if options.look in ("demo", "pathtracer"):
+        return None
+    if options.look == "lights" and options.materials in ("linear", "pbr"):
+        return "srgb"
+    return "linear"
 
 
 @dataclass(frozen=True)
@@ -321,17 +305,17 @@ class PlanePaintOverlay(CameraOverlay):
     channel of it may be under :data:`MIN_SURFACE_CHANNEL`, below which the division amplifies the frame's 8-bit steps
     into visible banding. A channel the scaling lifts past 255 is clipped.
 
-    The multiplication is in each renderer's own colour space, as measured: on the rasterizer the pixel itself is the
-    colour times the light, while the batch renderer multiplies in linear light and encodes its pixels as sRGB, so
-    there the tint applies to the decoded pixel. Other renderers (the ray tracer, whose colour response has not been
-    measured) are refused at build. A surface that cannot be shaded against is refused too, with no flat-colour
-    fallback: an image-textured or multi-coloured surface (paint marks onto a plain-coloured entity laid over it).
+    The multiplication is in each Lux look's own colour space, as measured: ``"unlit"``, ``"rasterizer"`` and
+    ``"lights"`` with Genesis materials multiply in pixel space, while ``"lights"`` with ``materials="linear"``
+    multiplies in linear light and encodes as sRGB. Tone-mapped looks (``"demo"`` and ``"pathtracer"``) are refused
+    at build. A surface that cannot be shaded against is refused too, with no flat-colour fallback: an image-textured
+    or multi-coloured surface (paint marks onto a plain-coloured entity laid over it).
 
     The one thing the ratio cannot carry is light a surface reflects on top of its colour: a highlight, or the white
-    sheen the rasterizer's default plastic surface adds in direct light (about 20 of 255 under the default lights,
-    whatever the colour). It is scaled with the mark's colour, so in direct light a dark mark renders without it, up to
-    about that much darker in its dark channels than a surface of the mark's colour would. In shadow, where there is
-    no sheen, the marks match such a surface to within a level or two.
+    sheen the ``"rasterizer"`` look's default plastic surface adds in direct light (about 20 of 255 under the default
+    lights, whatever the colour). It is scaled with the mark's colour, so in direct light a dark mark renders without
+    it, up to about that much darker in its dark channels than a surface of the mark's colour would. In shadow, where
+    there is no sheen, the marks match such a surface to within a level or two.
 
     Marks of one colour (an ink's) are painted in ``color``, the camera's to choose, not the metric's: grading never
     reads it. A task's :meth:`~eden.utils.configs.EdenConfig.recording_camera` fills it from wherever the task keeps
@@ -435,15 +419,16 @@ class PlanePaintOverlay(CameraOverlay):
                 "orthonormal; the plane test and the cell lookup measure metres along them. Return unit, "
                 f"perpendicular axes from {type(metric).__name__}.painted_plane()."
             )
-        renderer = self._camera.renderer_kind
-        if renderer not in _PIXEL_ENCODING:
+        options = self._camera._group.options
+        encoding = _lux_pixel_encoding(options)
+        if encoding is None:
             raise ValueError(
-                f"PlanePaintOverlay on camera {self._camera.display_name}, whose frames come from the {renderer}. The "
-                "overlay shades marks by how the renderer turns a surface's colour into pixels, which is measured for "
-                f"the {' and the '.join(k.replace('_', ' ') for k in _PIXEL_ENCODING)} only. Record this camera with "
-                "one of those."
+                f"PlanePaintOverlay on camera {self._camera.display_name}, whose frames come from Lux with "
+                f"look={options.look!r}. The overlay shades marks by how the renderer turns a surface's colour into "
+                "pixels, which is measured for Lux's 'unlit', 'rasterizer' and 'lights' looks only. Record this camera "
+                "with one of those (a camera takes its own look through CameraOptions.renderer_options)."
             )
-        self._srgb = _PIXEL_ENCODING[renderer] == "srgb"
+        self._srgb = encoding == "srgb"
         surface = _plain_surface_rgb(self._env, plane.entity_name, subject=f"{subject} on entity")
         if min(surface) < MIN_SURFACE_CHANNEL:
             raise ValueError(
@@ -526,242 +511,3 @@ class PlanePaintOverlay(CameraOverlay):
         col = torch.floor((u - grid.u0) / grid.cell).long()
         on_grid = (row >= 0) & (row < rows) & (col >= 0) & (col < cols)
         return torch.where(on_grid, row * cols + col, 0), on_grid
-
-
-class BackgroundComposite(CameraOverlay):
-    """Replaces the pixels where the sim shows a background with another image: one of ``entities``, or nothing at
-    all (segmentation id 0, the renderer's own background). The overlays after it leave those pixels as composited
-    (:meth:`replaced_pixels`). Subclasses say where the background comes from (:meth:`background`).
-
-    With ``shadow_strength`` the background is darkened where the sim pass shows shadows on ``entities``
-    (:mod:`eden.utils.background_shadows`). The rasterizer renders the view a second time without shadows to measure
-    them, which needs ``EnvOptions.rasterizer_shadows`` on and a GPU-backed OpenGL context. The batch renderer bakes
-    shadows in, so it has them estimated, which is exact for flat, untextured entities under directional lights: an
-    image-textured entity is refused, and at least one ``BatchRendererOptions.lights`` entry needs ``castshadow=True``.
-    Shading holds about ``20 * N * H * W`` bytes of temporaries per frame (about 1 GB at 1024 envs of 224x224).
-
-    Parameters
-    ----------
-    entities : list[str]
-        Scene entities whose pixels the background replaces, every link of each (``segmentation_level`` may give an
-        entity several ids). The renderer's empty background is always replaced.
-    shadow_strength : float
-        How strongly the sim's shadows on ``entities`` darken the background, in ``[0, 1]``: ``0`` pastes it as is,
-        so objects cast no shadow on it; ``1`` turns a background pixel that receives no light black. Needs at least
-        one entry in ``entities``, since the shadows are read from them.
-    """
-
-    _needs_segmentation = True
-
-    entities: list[str] = []
-    shadow_strength: float = 0.0
-
-    @classmethod
-    def check_parameters(cls, params: Mapping[str, Any]) -> None:
-        strength = params["shadow_strength"]
-        if not 0.0 <= strength <= 1.0:
-            raise ValueError(f"{cls.__name__} needs shadow_strength in [0, 1]; got {strength}.")
-        if strength > 0.0 and not params["entities"]:
-            raise ValueError(
-                f"{cls.__name__}(shadow_strength={strength}) needs at least one entry in entities: the shadows are "
-                "read from those entities in the sim pass. Name the surface the background stands in for, e.g. "
-                "entities=['plane']."
-            )
-
-    def build(self) -> None:
-        # Deferred: the env module imports the entities, so a module-scope import here would be a cycle.
-        from eden.utils.misc import resolve_named_entity
-
-        entity_seg_ids = self._env.entity_segmentation_ids
-        surface_ids = []
-        for entity_name in self.entities:
-            entity = resolve_named_entity(
-                self._env.entities,
-                entity_name,
-                hint=f"{type(self).__name__}(entities=...) lists it; list only those.",
-            )
-            # An entity owns one id per link/geom at segmentation_level="link"/"geom", and every one of them has to
-            # be listed or the entity is only partly treated as background.
-            seg_ids = entity_seg_ids.get(entity.idx)
-            if not seg_ids:
-                raise ValueError(
-                    f"{type(self).__name__}(entities=...) names entity '{entity_name}', but the scene assigns it no "
-                    "segmentation id, so it could not be masked as background."
-                )
-            surface_ids.extend(seg_ids)
-        #: The segmentation ids replaced: the renderer's empty background (0) and every id of ``entities``.
-        self.background_ids = [0, *surface_ids]
-        self._background_ids = torch.tensor(self.background_ids, device=self._env.device)
-        # The surfaces that receive shadows: every entity id, not the renderer's empty background.
-        self._shadow_surface_ids = torch.tensor(surface_ids, dtype=torch.long, device=self._env.device)
-        if self.shadow_strength > 0.0:
-            self._check_sim_pass_casts_shadows()
-
-    def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
-        """The image the background pixels of ``rgb`` take: ``(1, H, W, 3)`` for every image, or ``(N, H, W, 3)``
-        one per image, on the env's device, in any dtype holding ``[0, 255]``.
-        """
-        raise NotImplementedError
-
-    def replaced_pixels(self, buffers: OverlayBuffers) -> torch.Tensor:
-        return torch.isin(buffers.segmentation, self._background_ids)
-
-    def paint(self, rgb: torch.Tensor, buffers: OverlayBuffers, envs_idx: torch.Tensor) -> torch.Tensor:
-        background = self.background(rgb, envs_idx).to(self._env.device)
-        if self.shadow_strength > 0.0:
-            background = self._shade(background, rgb, buffers.segmentation)
-        return torch.where(self.replaced_pixels(buffers)[..., None], background.to(rgb.dtype), rgb)
-
-    def _shade(self, background: torch.Tensor, rgb: torch.Tensor, segmentation: torch.Tensor) -> torch.Tensor:
-        """``background`` darkened by the sim's shadows on the background entities, one image per image of ``rgb``.
-
-        Shading runs in float32, so at its peak it holds about ``20 * N * H * W`` bytes of temporaries (measured: a
-        float copy of the background plus a few single-channel buffers). At 1024 envs of 224x224 that is about 1 GB,
-        freed when the call returns.
-        """
-        unshadowed = self._camera.render_unshadowed_rgb()
-        factor = background_shadow_factor(
-            rgb,
-            segmentation,
-            self._shadow_surface_ids,
-            self.shadow_strength,
-            unshadowed_rgb=unshadowed,
-        )
-        shaded = background.float() * factor
-        del factor
-        return shaded if background.is_floating_point() else shaded.round_()
-
-    def _check_sim_pass_casts_shadows(self) -> None:
-        """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
-        camera = self._camera
-        name = f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
-        if camera.renderer_kind == "raytracer":
-            raise ValueError(
-                f"{name} its RGB comes from the ray tracer. Background shadows need the rasterizer or the batch "
-                "renderer."
-            )
-        if camera.renderer_kind == "batch_renderer":
-            if not camera.batch_renderer_casts_shadows:
-                raise ValueError(
-                    f"{name} no batch-renderer light casts shadows. Set castshadow=True on at least one entry of "
-                    "BatchRendererOptions.lights."
-                )
-            self._check_background_untextured(name)
-            return
-        visualizer = self._env.scene.visualizer
-        if not visualizer.context.shadow:
-            raise ValueError(f"{name} the rasterizer renders no shadows. Set EnvOptions.rasterizer_shadows=True.")
-        if visualizer.is_software:
-            # Genesis' pyrender drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
-            # whatever `context.shadow` says, so both passes would match and nothing would be shaded.
-            raise ValueError(
-                f"{name} the rasterizer is running on a software OpenGL renderer, which draws no shadows. Run on a "
-                "GPU-backed OpenGL context (e.g. PYOPENGL_PLATFORM=egl with a GPU), or set shadow_strength=0."
-            )
-
-    def _check_background_untextured(self, name: str) -> None:
-        """Fail fast if a background entity is image-textured when the batch renderer has to estimate shadows.
-
-        The batch renderer bakes shadows in, so :func:`~eden.utils.background_shadows.background_shadow_factor`
-        takes each surface's brightest pixels as its unshadowed level. A texture's darker texels would then read as
-        shadow and be printed onto the background: Genesis' default ``Plane`` checkerboard darkens every other tile
-        by a third. The test is the batch renderer's own (an ``ImageTexture`` with image data on a vgeom's surface),
-        so it rejects exactly what Madrona draws textured.
-
-        Parameters
-        ----------
-        name : str
-            Opening of the error message, naming the camera and its strength.
-        """
-        for entity_name in self.entities:
-            for vgeom in getattr(self._env.entities[entity_name].entity, "vgeoms", ()):
-                textures = vgeom.surface.get_rgba(batch=True).textures
-                if any(isinstance(t, gs.textures.ImageTexture) and t.image_array is not None for t in textures):
-                    raise ValueError(
-                        f"{name} background entity '{entity_name}' is image-textured (Genesis' Plane is, by "
-                        "default: a checkerboard). The batch renderer can't render an unshadowed pass, so the "
-                        "shadows are estimated from each surface's brightest pixels, and a texture's darker texels "
-                        "would be printed onto the background as shadow. Give the entity a plain colour, e.g. "
-                        "PlaneOptions(color=(0.5, 0.5, 0.5)), or render with the rasterizer, which measures "
-                        "shadows exactly on any texture."
-                    )
-
-
-@CAMERA_OVERLAY_REGISTRY.register()
-class BackgroundImageComposite(BackgroundComposite):
-    """Replaces the background with the image at ``image_path``, scaled to the camera's resolution: a SimplerEnv-style
-    real-image backdrop, or a green screen.
-
-    Parameters
-    ----------
-    image_path : str
-        The background image.
-    entities, shadow_strength
-        See :class:`BackgroundComposite`.
-    """
-
-    image_path: str = ""
-
-    @classmethod
-    def check_parameters(cls, params: Mapping[str, Any]) -> None:
-        super().check_parameters(params)
-        if not params["image_path"]:
-            raise ValueError(
-                "BackgroundImageComposite needs image_path, the background image: "
-                "BackgroundImageComposite.configure(image_path='backdrop.png', entities=['plane'])."
-            )
-
-    def __init__(self, camera: Camera, options: CameraOverlayOptions) -> None:
-        super().__init__(camera, options)
-        image = Image.open(self.image_path).convert("RGB").resize(tuple(camera.cam_resolution))
-        self._image = torch.as_tensor(np.array(image), device=self._env.device)[None]
-
-    def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
-        return self._image
-
-
-@CAMERA_OVERLAY_REGISTRY.register()
-class SplatComposite(BackgroundComposite):
-    """Replaces the background with the env's Gaussian splat, rendered from the camera's pose
-    (:class:`~eden.utils.batch_splat_renderer.BatchSplatRenderer`). Only a splat env's camera can carry it.
-
-    Whether the splat is rendered once and used for every env's image, or once per env, is the camera's
-    (``Camera.splat_single_view``: :class:`~eden.entities.camera.SplatCamera` or
-    :class:`~eden.entities.camera.BatchSplatCamera`, picked by ``SplatOptions.camera_mode``).
-
-    Parameters
-    ----------
-    entities, shadow_strength
-        See :class:`BackgroundComposite`.
-    """
-
-    def __init__(self, camera: Camera, options: CameraOverlayOptions) -> None:
-        super().__init__(camera, options)
-        if camera.splat_single_view is None:
-            raise ValueError(
-                f"SplatComposite renders the env's Gaussian splat, but camera {camera.display_name} is not a splat "
-                "env's camera. Build the task with splat_options (an EdenSplatConfig / EdenSplatRLConfig), or use "
-                "BackgroundImageComposite for a static backdrop."
-            )
-
-    def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
-        env = self._env
-        renderer = env._splat_renderer
-        # Per-env mode: refresh the animated Gaussians from sim poses (once per render).
-        env._refresh_splat_gaussians()
-
-        # Per-env camera poses: a free camera reports one (4,4), an attached one (N,4,4); in per-env Gaussian mode a
-        # single shared pose is broadcast to num_envs so every env's (independently animated) Gaussians are rendered.
-        cam_T = torch.as_tensor(self._camera.get_transform(), dtype=torch.float32, device=env.device)
-        if cam_T.ndim == 2:
-            cam_T = cam_T.unsqueeze(0)
-        cam_pos, cam_rot = cam_T[:, :3, 3], cam_T[:, :3, :3]
-        if renderer.per_env_gaussians and cam_pos.shape[0] == 1:
-            cam_pos = cam_pos.expand(env.num_envs, 3)
-            cam_rot = cam_rot.expand(env.num_envs, 3, 3)
-        if self._camera.splat_single_view:
-            cam_pos, cam_rot = cam_pos[:1], cam_rot[:1]  # one view, used for every image
-
-        width, height = self._camera.cam_resolution
-        splat, _ = renderer.render(cam_pos, cam_rot, height, width, self._camera.cam_fov)
-        return splat.mul(255).byte()  # the sim pass's uint8 RGB

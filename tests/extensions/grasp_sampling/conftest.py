@@ -28,9 +28,9 @@ BOX_CENTER = (0.5, 0.0, TABLE_TOP + 0.03)
 BOX_HALF = 0.03
 
 
-def grasp_scene_config(num_envs: int = 1, env_separate_rigid: bool = False) -> EdenConfig:
+def grasp_scene_config(num_envs: int = 1) -> EdenConfig:
     return EdenConfig(
-        env_options=EnvOptions(num_envs=num_envs, env_separate_rigid=env_separate_rigid),
+        env_options=EnvOptions(num_envs=num_envs),
         scene_options=SceneOptions(
             table=BoxOptions(
                 size=(0.6, 0.6, TABLE_TOP), default_root_pos=(0.5, 0.0, TABLE_TOP / 2), is_fixed_base=True

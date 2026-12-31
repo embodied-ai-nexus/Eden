@@ -48,8 +48,8 @@ from eden.options.managers.terminations import (
     TerminationTermOptions,
 )
 from eden.options.managers.recorders import RecorderManagerOptions, RecorderTermOptions
-from eden.options.renderer import BatchRendererOptions, RayTracerOptions
-from eden.options.sensors import SensorOptions, SensorsOptions
+from eden.options.renderer import LuxLightOptions, LuxRendererOptions, LuxViewerOptions
+from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, SensorsOptions, UltrasonicOptions
 from eden.options.splat import SplatOptions
 
 __all__ = [
@@ -66,6 +66,9 @@ __all__ = [
     "CameraOptions",
     "CamerasOptions",
     "CameraOverlayOptions",
+    "LidarOptions",
+    "RadarOptions",
+    "UltrasonicOptions",
     "SensorOptions",
     "SensorsOptions",
     "EntityOptions",
@@ -99,6 +102,7 @@ __all__ = [
     "RecorderTermOptions",
     "MotionGroupOptions",
     "MotionManagerOptions",
-    "BatchRendererOptions",
-    "RayTracerOptions",
+    "LuxLightOptions",
+    "LuxRendererOptions",
+    "LuxViewerOptions",
 ]

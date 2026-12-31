@@ -656,7 +656,6 @@ def test_libero_agentview_marker_on_the_world_plus_y_side_reaches_the_server_on_
     """The agentview camera's x-axis is world +y, so a +y marker is on the right of Eden's render and on the left
     of the mirrored frame the openpi LIBERO checkpoints were trained on.
     """
-    from genesis.options.sensors import RasterizerCameraOptions
     from genesis.utils.geom import quat_to_R, trans_quat_to_T
 
     from eden.options import EnvOptions
@@ -684,7 +683,6 @@ def test_libero_agentview_marker_on_the_world_plus_y_side_reaches_the_server_on_
                     cam_extrinsic=np.linalg.inv(trans_quat_to_T(cam_pos, cam_quat)),
                     cam_resolution=LIBERO_CAMERA_RESOLUTION,
                     cam_fov=45.0,
-                    sensor_options=RasterizerCameraOptions(),
                 )
             ),
             observation_options=ObservationManagerOptions(image=image_group),
@@ -710,8 +708,6 @@ def test_libero_policy_refuses_cameras_not_rendering_at_openpis_256(agentview, e
     """The openpi ``examples/libero/main.py`` render is ``LIBERO_ENV_RESOLUTION = 256``; the stock task's 128x128 render
     would be upsampled off the training distribution.
     """
-    from genesis.options.sensors import RasterizerCameraOptions
-
     import eden as en
     from eden.options import EnvOptions
     from eden.options.camera import CameraOptions, CamerasOptions
@@ -728,7 +724,7 @@ def test_libero_policy_refuses_cameras_not_rendering_at_openpis_256(agentview, e
             scene_options=en.scenes.Empty(robot=LiberoPanda()),
             cameras_options=CamerasOptions(
                 **{
-                    name: CameraOptions(cam_resolution=resolution, sensor_options=RasterizerCameraOptions())
+                    name: CameraOptions(cam_resolution=resolution)
                     for name, resolution in (("agentview", agentview), ("eye_in_hand", eye_in_hand))
                 }
             ),

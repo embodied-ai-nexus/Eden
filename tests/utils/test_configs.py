@@ -47,8 +47,6 @@ from eden.utils.configs import (
     EdenConfig,
     EdenMimicConfig,
     EdenRLConfig,
-    EdenSplatConfig,
-    EdenSplatRLConfig,
     _convert_value,
     _deep_merge,
     _safe_model_construct,
@@ -748,17 +746,18 @@ def test_a_matrix_of_the_wrong_shape_fails_at_load_naming_the_class_and_field():
         to_options({"cam_intrinsic": [[1.0, 0.0], [0.0, 1.0]]}, CameraOptions)
 
 
-def test_splat_pcds_survive_a_round_trip(tmp_path):
-    """``SplatOptions`` collects named ``PCDOptions`` children into ``pcds``; the load must re-absorb them."""
-    from eden.options.splat import PCDOptions, SplatOptions
+def test_scene_splat_survives_a_round_trip(tmp_path):
+    """``SplatOptions`` inside ``SceneOptions`` round-trips cleanly with its class and fields."""
+    from eden.options import PlaneOptions, SceneOptions, SplatOptions
 
     ply = tmp_path / "bg.ply"
     ply.write_bytes(b"")
-    splat = SplatOptions(background=PCDOptions(path=str(ply), scale=2.0))
+    scene = SceneOptions(plane=PlaneOptions(), background=SplatOptions(path=str(ply), scale=2.0))
 
-    reloaded = _convert_value(serialize_obj_with_metadata(splat), SplatOptions)
+    reloaded = _convert_value(serialize_obj_with_metadata(scene), SceneOptions)
 
-    assert set(reloaded.pcds) == {"background"} and reloaded.pcds["background"].scale == 2.0
+    assert set(reloaded.named_splats()) == {"background"}
+    assert reloaded.named_splats()["background"].scale == 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -969,17 +968,6 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     config.add_recording_camera()
     assert config.cameras_options.rec == EdenConfig().recording_camera()
     assert config.cameras_options.rec.follow_entity_name == "robot"
-
-
-@pytest.mark.parametrize("config_class", [EdenSplatConfig, EdenSplatRLConfig])
-def test_a_splat_configs_recording_camera_declares_its_splat(config_class):
-    """A splat env's camera shows the splat only when it declares a SplatComposite, so a splat config's recording
-    camera does, first, behind empty space; the framing is the default one.
-    """
-    camera = config_class().recording_camera()
-    (composite,) = camera.overlays
-    assert (composite.name, composite.entities) == ("splat_composite", [])
-    assert camera.follow_entity_name == EdenConfig().recording_camera().follow_entity_name
 
 
 def test_add_recording_camera_keeps_a_rec_camera_the_config_declares():

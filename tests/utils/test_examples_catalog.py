@@ -49,11 +49,7 @@ def test_validate_names_each_violation(override, error):
 
 
 def test_every_optional_dep_tag_is_declared_by_an_example():
-    """No dead vocabulary in either direction.
-
-    A wrong probe module only shows up on a machine that has the package, so deny it a place to
-    hide: ``madrona`` probed a module that does not exist for as long as no example declared it.
-    """
+    """No dead vocabulary in either direction."""
     declared = {d for s in CATALOG.specs() for d in s.optional_deps}
     assert set(OPTIONAL_DEPS) == declared, (
         f"tags with no example: {sorted(set(OPTIONAL_DEPS) - declared)}; "
@@ -69,17 +65,6 @@ def test_optional_dep_probes_a_third_party_module_and_says_how_to_install_it(dep
     info = OPTIONAL_DEPS[dep]
     assert not info.module.startswith("eden"), f"{dep}: {info.module!r} is a first-party module"
     assert info.install.strip(), f"{dep}: empty install hint"
-
-
-def test_unconditional_batch_renderer_examples_are_not_tagged_cpu():
-    """The gs-madrona BatchRenderer is CUDA-only, so an example that always builds one cannot claim
-    ``hardware: cpu``. Textual tripwire for the literal unconditional construction only.
-    """
-    for s in CATALOG.specs():
-        if "renderer_options=BatchRenderer" in (REPO_ROOT / s.path).read_text():
-            assert s.hardware in ("gpu", "gpu-fp64"), (
-                f"{s.key}: unconditionally builds the CUDA-only BatchRenderer but is tagged hardware: {s.hardware}"
-            )
 
 
 def test_facets_list_the_values_present_on_each_filter_axis():

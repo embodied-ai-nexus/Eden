@@ -61,10 +61,6 @@ In that recipe `ee_controller` is a `DifferentialIKController` (or `OperationalS
     come from the task-space controller's `position_scale` / `orientation_scale`. Lowering `pos_max` clamps the
     device below full deflection; the physical step is then the product of the two.
 
-!!! tip "Turn off the viewer's own key bindings"
-    The keyboard recipes build the env with `EnvOptions(enable_default_keybinds=False)`, so the Genesis
-    viewer's built-in shortcuts do not fire on the same keys the teleop device listens to.
-
 ### Keyboard
 
 `SE3Keyboard` (`eden/utils/devices/keyboard.py`) has two layouts: `SE3Keyboard.default_key_bindings()` (the
@@ -117,8 +113,8 @@ directly keeps `SE2Keyboard`'s numpad layout (8/2, 4/6, 7/9); pass `key_bindings
   are built in (`SCALE_PS4`, `SCALE_XBOX`). Button callbacks use the `inputs` event names, e.g.
   `gamepad.add_callback("BTN_EAST", ...)` in `examples/recipes/teleop/ps4/teleoperation_ps4.py`.
 - `SE3Spacemouse` / `SE2Spacemouse` (`eden/utils/devices/spacemouse.py`) — read through `spnav`.
-- `SliderGUI` (`eden/utils/devices/gui_slider.py`) — one ImGui slider per DOF in the Genesis viewer plus a
-  Reset button. Build the env with `show_viewer=True`, then pass `viewer=env.scene.viewer`, `dofs_name`,
+- `SliderGUI` (`eden/utils/devices/gui_slider.py`) — one ImGui slider per DOF in the Lux viewer plus a
+  Reset button. Build the env with `show_viewer=True`, then pass `viewer=env.viewer`, `dofs_name`,
   `dofs_pos_limits` (an `(n_dofs, 2)` tensor; infinite limits are clipped to ±π) and optionally
   `reset_callback=env.reset`.
 

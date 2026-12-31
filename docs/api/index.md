@@ -20,7 +20,7 @@ en.init(backend=gs.gpu)  # once per process, before building a scene; the defaul
 | Page | Modules | What it covers |
 |---|---|---|
 | [Configs and task registry](configs.md) | `eden.utils.configs`, `eden.tasks` | `EdenConfig` / `EdenRLConfig` / `EdenMimicConfig`, serialization, `TASK_REGISTRY`, `TaskMod` |
-| [Environments](envs.md) | `eden.envs` | `EnvBase`, `RLEnvBase`, `MimicRLEnvBase`, splat envs, RL-library wrappers |
+| [Environments](envs.md) | `eden.envs` | `EnvBase`, `RLEnvBase`, `MimicRLEnvBase`, RL-library wrappers |
 | [Entities](entities.md) | `eden.entities` | rigid, terrain, deformable and Mochi entities; cameras, overlays, sensors |
 | [Managers](managers.md) | `eden.managers` | every manager, its term base classes, the term registries |
 | [Constants and types](constants.md) | `eden.constants`, `eden.types` | `EventMode`, `MetricDirection`, `MetricMode`, `ReferenceSource`, ... |
@@ -79,7 +79,6 @@ en.init(backend=gs.gpu)  # once per process, before building a scene; the defaul
 | [Robotics and assets](utils/robotics.md) | `eden.utils.actuator`, `eden.utils.terrains`, `eden.utils.assets`, ... | actuator math, meshes, terrain generators, asset download |
 | [Teleoperation devices](utils/devices.md) | `eden.utils.devices` | keyboard, gamepad, SpaceMouse, GELLO, Meta Quest, PICO, Wuji Glove |
 | [I/O](utils/io.md) | `eden.utils.file_handler`, `eden.utils.lerobot`, ... | episode files, LeRobot conversion, images |
-| [Rendering](utils/rendering.md) | `eden.utils.batch_splat_renderer`, ... | batched splat rendering, PLY files, background shadows |
 | [CLI internals](utils/cli.md) | `eden.__main__`, `eden.utils.cli` | the command table and how to add a subcommand |
 
 ## What is not rendered

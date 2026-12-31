@@ -145,7 +145,7 @@ def build_env(show_viewer: bool) -> EnvBase:
     env = EnvBase.from_config(config, show_viewer=show_viewer)
     env.build()
     if show_viewer:
-        env.scene.viewer.set_camera_pose(pos=(1.1, -0.9, 1.5), lookat=(0.0, 0.0, 0.7))
+        env.viewer.set_camera_pose(pos=(1.1, -0.9, 1.5), lookat=(0.0, 0.0, 0.7))
     return env
 
 

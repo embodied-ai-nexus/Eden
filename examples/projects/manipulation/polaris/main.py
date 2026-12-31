@@ -49,7 +49,6 @@ def main():
     # The --task choices are the registry names, so the registry is the lookup: it imports only
     # the chosen task's module, the same laziness the old per-case imports bought by hand.
     cfg = TASK_REGISTRY.build(args.task)
-    cfg.env_options.enable_default_keybinds = False
 
     env = env_class_for_config(cfg).from_config(cfg, show_viewer=args.vis, eval_mode=True)
     env.build()
@@ -67,7 +66,7 @@ def main():
         external_camera.start_recording(f"out/{args.task}_external_camera.mp4")
         wrist_camera.start_recording(f"out/{args.task}_wrist_camera.mp4")
 
-    # `max_episode_length` is an RLEnvBase attribute; SplatEnvBase is not an RL env.
+    # `max_episode_length` is an RLEnvBase attribute; Polaris single-env tasks use EnvBase.
     for _ in range(int(cfg.env_options.episode_length_s / env.dt)):
         if args.vis and env.scene._visualizer.has_display:
             # Postpone import of OpenCV at runtime to reduce hard system dependencies

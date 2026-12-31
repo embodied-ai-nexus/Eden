@@ -32,10 +32,10 @@ There are three config classes you subclass, and each is built by its own enviro
 | `EdenRLConfig` | `RLEnvBase` | An RL task: adds rewards, terminations, commands, curricula and `runner_options` |
 | `EdenMimicConfig` | `MimicRLEnvBase` | Motion imitation: adds `motion_options`, a reference motion |
 
-The splat variants (`EdenSplatConfig`, `EdenSplatRLConfig`, `EdenNyxSplatConfig`) pair with environments that
-render Gaussian-splat scenes. A config must be built by its own environment class:
-`RLEnvBase.from_config(mimic_config)` raises a `TypeError` instead of building a mimic task with no motion
-reference. When the class is not known in advance, `env_class_for_config(config)` from `eden.envs.base` picks it.
+Every config can also include Gaussian-splat assets (`SplatOptions`) directly inside `scene_options` (rendered natively
+by Lux). A config must be built by its own environment class: `RLEnvBase.from_config(mimic_config)` raises a `TypeError`
+instead of building a mimic task with no motion reference. When the class is not known in advance,
+`env_class_for_config(config)` from `eden.envs.base` picks it.
 
 The options a task sets are described in [Task configuration](../guides/task-config.md), and the field-by-field
 reference is in the [API reference](../api/index.md).

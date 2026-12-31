@@ -125,8 +125,8 @@ class RoutineDemonstrator:
         :meth:`Tools.object_footprint` / :meth:`Tools.grasped`, leaving the robot's own state and
         :meth:`Tools.locate`.
     cameras : tuple[str, ...]
-        Cameras :meth:`Tools.locate` may look through, the first being its default. Each must render
-        every env (``env_options.env_separate_rigid`` or the batch renderer) when there are several.
+        Cameras :meth:`Tools.locate` may look through, the first being its default. Lux renders
+        every env independently in one batched pass.
     contact_force : float
         Smallest force [N] on a finger link that stops a guarded move.
     holding_closure : float
@@ -664,24 +664,13 @@ class RoutineDemonstrator:
             )
 
     def _check_cameras(self) -> None:
-        """Every camera exists and, with several envs, renders each of them — or locate() would see env 0
-        everywhere.
-        """
+        """Fail fast if any named camera is missing from the scene."""
         if not self.cameras:
             return
         available = sorted(getattr(self.env, "cameras", {}) or {})
         missing = [name for name in self.cameras if name not in available]
         if missing:
             raise KeyError(f"Cameras {missing} are not in the scene; its cameras: {available}.")
-        for name in self.cameras:
-            segmentation, _ = self._camera_frame(name)
-            if self.num_envs > 1 and segmentation.shape[0] != self.num_envs:
-                raise ValueError(
-                    f"Camera '{name}' renders {segmentation.shape[0]} view(s) for {self.num_envs} envs, so locate() would "
-                    f"give every env what env 0 sees. Render each env: --override 'env_options: "
-                    f"{{env_separate_rigid: true}}' (or use the batch renderer)."
-                )
-        self._cache.clear()
 
     def _entity(self, name: str):
         if name not in self.env.entities:

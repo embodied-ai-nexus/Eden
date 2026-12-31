@@ -252,9 +252,8 @@ the object leans) — so a routine written against it runs privileged or camera-
 
 **Camera-only.** `RoutineDemonstrator(..., privileged=False, cameras=("agentview",))` refuses `object_footprint`
 and `grasped` with `PrivilegedToolError`, naming the camera tool to use instead, so a demonstrator meant for
-deployment cannot read simulator state by accident. With several envs each camera must render every env:
-`eden datagen --camera_only` sets `env_options.env_separate_rigid` for you; built by hand, the demonstrator refuses
-a shared camera. Camera-only runs render every env's view at each routine boundary, so they are slower.
+deployment cannot read simulator state by accident. Lux renders every env independently in one batched pass; camera-only
+runs render every env's view at each routine boundary, so they are slower than privileged runs.
 
 **The trace.** Every ended motion and every `tools.note(...)` is a line of `demo.trace(env_id)`:
 
@@ -380,10 +379,7 @@ carry the full reasoning.
   (`grasp="rim"`). A thin wall barely stops the fingers, so the PolaRiS demonstrators use `holding_closure=0.97`.
 - `Goal(container=True)` drops the object anywhere inside a container, avoiding what already lies in it (`avoid=`)
   and staying within reach (`max_reach=`); `clutter=` names entities a pinch keeps its fingers off.
-- The batched tasks render with the batch renderer, which privileged datagen does not use. On a GPU it cannot
-  launch on, swap in the rasterizer before building:
-  `config.renderer_options = genesis.options.renderers.RendererOptions()`. The PolaRiS demonstrators are
-  privileged only: their camera-only mode has not been run.
+- The PolaRiS demonstrators are privileged only: their camera-only mode has not been run.
 
 ## See also
 

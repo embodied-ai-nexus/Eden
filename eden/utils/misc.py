@@ -756,7 +756,7 @@ def get_assets_dir(*parts: str) -> str:
 def resolve_local_dir(local_dir: str | None, assets_subdir: str = "") -> str:
     """Where an asset owner caches its files: ``local_dir`` when set, else ``assets_subdir`` under the asset root.
 
-    The one statement of the rule. ``EntityOptions``, ``PCDOptions`` and ``PolicyBase`` each expose it as a
+    The one statement of the rule. ``EntityOptions``, ``SplatOptions`` and ``PolicyBase`` each expose it as a
     ``resolve_local_dir()`` method over their own fields; :func:`eden.utils.assets.get_asset_path` applies it with
     no subdirectory. Resolved on each call, so ``EDEN_ASSETS_DIR`` moves every unset ``local_dir``.
     """

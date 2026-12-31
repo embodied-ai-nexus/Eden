@@ -14,9 +14,8 @@ description's base link), and with ``end_effector=`` an Eden robot's link, from 
 verified (:attr:`GraspSamplerBase.END_EFFECTORS`).
 
 One call samples for one env (``sample_grasps(..., env_idx=)``), or for several with one render and
-one batched model call (:meth:`GraspSamplerBase.sample_grasps_batch`). In a batched env the camera
-must render each env on its own (``EnvOptions(env_separate_rigid=True)`` or the batch renderer): a
-shared view holds every env's copy of the target under one segmentation id.
+one batched model call (:meth:`GraspSamplerBase.sample_grasps_batch`). Lux renders every env
+independently in one batched pass.
 """
 
 from __future__ import annotations
@@ -290,23 +289,7 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
                 f"camera_name='{self.camera_name}' is not a camera of this env; it has {sorted(self.env.cameras)}. "
                 f"Fix: pass camera_name= one of those, or add a CameraOptions under that key in cameras_options."
             )
-        camera = self.env.cameras[self.camera_name]
-        if not camera.supports_pointcloud:
-            raise ValueError(
-                f"Camera '{self.camera_name}' uses the sensor backend, which renders no point cloud or segmentation. "
-                f"Fix: remove sensor_options from its CameraOptions so it uses the legacy backend."
-            )
-        if self.env.num_envs > 1:
-            views = tensor_to_array(camera.render_segm())
-            num_views = views.shape[0] if views.ndim == 3 else 1
-            if num_views != self.env.num_envs:
-                raise ValueError(
-                    f"Camera '{self.camera_name}' renders {num_views} view(s) for {self.env.num_envs} envs: a shared view "
-                    f"holds every env's copy of the target under one segmentation id, so their points would mix into "
-                    f"one cloud. Fix: render each env — EnvOptions(env_separate_rigid=True), or the batch renderer — or "
-                    f"configure object_cloud='surface' (with filter_collisions=False), which reads no camera."
-                )
-        return camera
+        return self.env.cameras[self.camera_name]
 
     def sample_grasps(self, entity_name: str, env_idx: int = 0) -> GraspResult:
         """Sample grasps of entity ``entity_name`` in its current pose, in env ``env_idx``.

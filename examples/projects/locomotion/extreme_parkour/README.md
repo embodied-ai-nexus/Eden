@@ -10,7 +10,7 @@ Two halves, both in the library — so `eden train` trains either phase:
   (gaps, hurdles, steps, stepping stones) with per-cell waypoint **goals** consumed by a
   `ParkourCommand` term (goal heading + terrain-level curriculum), the 753-d RMA observation
   layout, and the paper's reward set; `extreme_parkour_student` — the same environment plus a
-  gs-madrona batched forward **depth camera**, a one-control-step action delay and camera-mount
+  Lux batched forward **depth camera**, a one-control-step action delay and camera-mount
   randomization.
 - **The training stack** (`eden/learning/wrappers/rsl_rl/rma/`, rsl-rl-lib 5): the RMA actor model
   (estimator inside), `RmaPPO`, and the depth-distillation runner. The task configs select them in
@@ -81,9 +81,6 @@ uv run python examples/projects/locomotion/extreme_parkour/main.py play --model 
 uv run python examples/projects/locomotion/extreme_parkour/main.py play --student --model logs/extreme_parkour_student/<run>/model_4999.pt
 ```
 
-> The first student run compiles the gs-madrona render kernels for the scene (~10–15 min);
-> subsequent runs hit the kernel cache.
-
 > Stock PPO does not learn this task — a plain MLP over the raw 753-d observation (no scan
 > encoder, proprio history fed in flat) plateaus at negative reward while the RMA stack climbs —
 > which is why the teacher's runner options select the RMA actor and `RmaPPO`.
@@ -132,7 +129,7 @@ from either.
   the teacher's grid).
 - The estimator/priv-latent chunks use Eden's DR readback conventions (shift/ratio-nominal
   values rather than absolute mass/friction) — affine re-parameterizations of the same signals.
-- Student depth is metric **plane depth** from the gs-madrona batch renderer (rasterizer mode) —
+- Student depth is metric **plane depth** from Lux (planar convention) —
   the original Isaac Gym convention; the IsaacLab port's ray-cast camera returns euclidean ray
   length instead (difference bounded by the 2 m far clip, largest in the image corners).
 - The depth resize is `torch.nn.functional.interpolate(mode="bicubic", antialias=False)` — the

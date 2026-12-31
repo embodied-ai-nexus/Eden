@@ -47,7 +47,6 @@ def env():
 def camera_env():
     config = TASK_REGISTRY.build("robosuite_lift")
     config.env_options.num_envs = 2
-    config.env_options.env_separate_rigid = True
     return build_env(config, reset=True)
 
 
@@ -342,11 +341,6 @@ def test_a_camera_only_routine_is_refused_simulator_state_naming_what_to_measure
 def test_a_camera_the_scene_lacks_is_refused_naming_its_cameras(env):
     with pytest.raises(KeyError, match=r"Cameras \['wrist'\] are not in the scene; its cameras: \['agentview'\]"):
         RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("wrist",))
-
-
-def test_a_camera_rendering_one_view_for_every_env_is_refused_with_the_fix(env):
-    with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs.*env_separate_rigid: true"):
-        RoutineDemonstrator(env, pick_and_lift, workspace=WORKSPACE, cameras=("agentview",))
 
 
 def test_locate_sees_the_cube_where_the_simulator_has_it(camera_env):

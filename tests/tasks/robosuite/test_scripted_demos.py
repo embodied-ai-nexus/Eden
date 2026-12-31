@@ -54,6 +54,7 @@ def test_the_pick_place_routine_sorts_the_objects_present(bread_env):
         assert any("# bread -> goal quadrant" in line for line in demo.trace(env_id))
 
 
-def test_camera_only_pick_place_asks_for_a_view_per_env(bread_env):
-    with pytest.raises(ValueError, match=r"Camera 'agentview' renders 1 view\(s\) for 2 envs.*env_separate_rigid"):
-        SCRIPTED_DEMO_REGISTRY.get("robosuite_pick_place")(bread_env, seed=0, privileged=False)
+def test_camera_only_pick_place_renders_a_view_per_env_with_lux(bread_env):
+    """Lux renders every environment in one pass, so camera-only PickPlace constructs with num_envs > 1 directly."""
+    demo = SCRIPTED_DEMO_REGISTRY.get("robosuite_pick_place")(bread_env, seed=0, privileged=False)
+    assert isinstance(demo, RoutineDemonstrator)

@@ -21,11 +21,11 @@ def rgb_image(
 ) -> torch.Tensor:
     """RGB image from a camera, optionally CNN-ready.
 
-    By default returns the renderer's native output (``(N, H, W, C)``, uint8).
+    By default returns the renderer's native output (``(N, H, W, 3)``, uint8).
     For feeding a CNN policy (rsl_rl's ``ActorCriticCNN`` expects float
     ``(N, C, H, W)``), set ``normalize=True`` (uint8 -> float in [0, 1]) and
-    ``channels_first=True``. Either flag also drops an alpha channel (the
-    madrona batch renderer returns RGBA).
+    ``channels_first=True``. Either flag also strips any alpha channel if a
+    4-channel frame is passed.
     """
     rgb = env.cameras[camera_name].render_rgb()
     if normalize or channels_first:

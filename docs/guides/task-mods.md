@@ -34,8 +34,8 @@ A separately registered task is one of two things:
 - a different task, with a reward or observation contract of its own that is trained and reported on its
   own. `manipulation_lift_box_rgb` gives the actor a wrist camera in place of the object pose;
 - a variant a TaskMod cannot express because it changes the config **class**, and with it the
-  environment class. PolaRiS's `*_batched` tasks are `EdenSplatRLConfig`s (an RL environment), where the
-  single-env tasks are `EdenSplatConfig`s.
+  environment class. PolaRiS's `*_batched` tasks are `EdenRLConfig`s (an RL environment), where the
+  single-env tasks are `EdenConfig`s.
 
 ## Writing a TaskMod
 

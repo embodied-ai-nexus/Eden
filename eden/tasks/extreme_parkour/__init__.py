@@ -6,7 +6,7 @@ Two phases, both trained by ``eden train`` through the RMA stack in
 - ``extreme_parkour_teacher`` (:mod:`.teacher.config`) — the privileged
   scandots teacher.
 - ``extreme_parkour_student`` (:mod:`.student.config`) — the same environment
-  plus the forward depth camera (gs-madrona batch renderer), action delay and
+  plus the forward depth camera (Lux), action delay and
   camera-mount randomization, for DAgger depth distillation from a teacher
   checkpoint (``eden train --task extreme_parkour_student --checkpoint <teacher>``).
 

@@ -67,7 +67,7 @@ def build(
     frame_surface=None,
     **decor: BaseEntityOptions,
 ) -> EnvBase:
-    """Build the cradle scene; ``newton_cradle_nyx.py`` renders this same scene with Nyx.
+    """Build the cradle scene.
 
     Parameters
     ----------

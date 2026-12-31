@@ -1,4 +1,4 @@
-"""Select points on a rigid mesh by clicking in the Genesis viewer.
+"""Select points on a rigid mesh by clicking in the Lux viewer.
 
 ---
 tier: recipe
@@ -9,7 +9,7 @@ run: uv run python examples/recipes/viewer/mesh_point_selector.py
 ---
 
 Builds an Eden env with a fixed dexterous hand and registers the
-``MeshPointSelectorPlugin`` on the native Genesis viewer. Left-*click* the hand's
+``MeshPointSelectorPlugin`` on ``env.viewer`` (Lux). Left-*click* the hand's
 meshes to toggle selection points -- each point is stored in its link's local
 frame so it tracks the link as it moves. Left-*drag* still orbits the camera
 (middle drag pans, right drag / scroll zooms). Close the viewer to write the
@@ -23,7 +23,6 @@ selections (link index, local position, local normal) to a CSV file.
 from argparse import ArgumentParser
 
 import genesis as gs
-import numpy as np
 
 import eden as en
 from eden.envs.base import EnvBase
@@ -64,8 +63,10 @@ def main():
         show_viewer=True,
     )
 
-    # The viewer is available here. Genesis also supports registering plugins after env.build().
-    env.scene.viewer.add_plugin(
+    env.build()
+    env.reset()
+
+    env.viewer.add_plugin(
         MeshPointSelectorPlugin(
             sphere_radius=0.004,
             grid_snap=(-1.0, 0.01, 0.01),  # snap y/z to 1 cm; leave x free
@@ -74,14 +75,10 @@ def main():
         )
     )
 
-    env.build()
-    env.reset()
-
     # Frame the small fixed hand -- the default viewer camera sits too far back.
-    # set_camera_pose needs float32 arrays (tuples / float64 trip its numba kernel).
-    env.scene.viewer.set_camera_pose(
-        pos=np.array([0.35, 0.35, 0.45], dtype=np.float32),
-        lookat=np.array([0.0, 0.0, 0.2], dtype=np.float32),
+    env.viewer.set_camera_pose(
+        pos=(0.35, 0.35, 0.45),
+        lookat=(0.0, 0.0, 0.2),
     )
 
     en.logger.info(
@@ -89,7 +86,7 @@ def main():
         f"Close the viewer to save selections to '{args.output}'."
     )
     try:
-        while env.scene.viewer.is_alive():
+        while env.viewer.is_alive():
             env.step()
     except gs.GenesisException as e:
         # The viewer can be closed between the is_alive() check and scene.step();

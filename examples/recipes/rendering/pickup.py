@@ -47,7 +47,7 @@ def _scene_entity_options(scene_options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", default="manipulation_lift_box", help="registered task whose scene to render")
-    parser.add_argument("-v", "--vis", action="store_true", help="open the Genesis viewer (needs a display)")
+    parser.add_argument("-v", "--vis", action="store_true", help="open the interactive viewer (needs a display)")
     parser.add_argument("-o", "--output", default=None, help="output PNG path")
     args = parser.parse_args()
 

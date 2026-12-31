@@ -1,42 +1,41 @@
-"""LiDAR / DepthCamera sensor on a Go2 robot surrounded by obstacle rings.
+"""Lux GPU LiDAR, Radar, and Ultrasonic sensors on a Go2 robot surrounded by obstacle rings.
 
 ---
 tier: recipe
-capabilities: [sensor.lidar, sensor.depth_camera, robot.go2]
+capabilities: [sensor.lidar, sensor.radar, sensor.ultrasonic, robot.go2]
 hardware: gpu
 optional_deps: []
 run: uv run python examples/recipes/sensors/sensors_lidar_go2.py -v
 ---
 
-Demonstrates how to set up a LiDAR (or DepthCamera) sensor attached to a Go2
-robot surrounded by obstacle rings, using the Eden pipeline.
+Demonstrates how to configure Lux GPU range sensors (:class:`LidarOptions`, :class:`RadarOptions`,
+:class:`UltrasonicOptions`) attached to a Go2 robot surrounded by obstacle rings, using the Eden
+pipeline.
 
-Adapted from Genesis example:
-    https://github.com/Genesis-Embodied-AI/Genesis/blob/main/examples/sensors/lidar_teleop.py
-
-By default the sensor runs in *distance-only* mode (Genesis ``return_points=False``,
-genesis-world#2908): it measures only per-ray distances and drops the point cloud, cutting
-the sensor's memory footprint and per-step cost to about a quarter — the common case for a
-depth camera. Pass ``--keep-points`` to also get the xyz hit points (``read().points``).
+By default the LiDAR runs in *distance-only* mode (``return_points=False``), which avoids
+allocating and writing a 3D point cloud. Pass ``--keep-points`` to also return ``read().points``
+(and visualize the hit points in the Lux viewer when ``-v`` is passed).
 
 Usage:
-    python lidar_go2.py -v                     # visualize with default spherical pattern
-    python lidar_go2.py -v --pattern grid      # grid lidar pattern
-    python lidar_go2.py -v --pattern depth     # depth camera pattern
-    python lidar_go2.py -v --keep-points       # also return the xyz hit points
-    python lidar_go2.py -c -s 50              # CPU mode, 50 steps
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v                       # spherical LiDAR
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --pattern grid        # height-scan grid LiDAR
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --pattern livox       # Livox Mid-360 preset
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --pattern ouster      # Ouster OS1-64 preset
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --pattern radar       # 77 GHz FMCW radar
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --pattern ultrasonic  # 8-sensor bumper sonar array
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -v --keep-points         # also return xyz hit points
+    uv run python examples/recipes/sensors/sensors_lidar_go2.py -c -s 50                 # CPU mode, 50 steps
 """
 
 from argparse import ArgumentParser
 
-import numpy as np
-
 import genesis as gs
+import numpy as np
 
 import eden as en
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, CylinderOptions, EnvOptions, PlaneOptions, PrimitiveOptions, SceneOptions
-from eden.options.sensors import SensorOptions, SensorsOptions
+from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, SensorsOptions, UltrasonicOptions
 
 # Obstacle layout
 NUM_CYLINDERS = 8
@@ -45,7 +44,7 @@ CYLINDER_RING_RADIUS = 3.0
 BOX_RING_RADIUS = 5.0
 
 
-def build_obstacle_entities(vis: bool = False) -> dict[str, PrimitiveOptions]:
+def build_obstacle_entities() -> dict[str, PrimitiveOptions]:
     """Create cylinder and box obstacles arranged in rings around the origin."""
     obstacles: dict[str, PrimitiveOptions] = {}
 
@@ -73,27 +72,45 @@ def build_obstacle_entities(vis: bool = False) -> dict[str, PrimitiveOptions]:
     return obstacles
 
 
-def build_sensor(pattern: str, vis: bool = False, distance_only: bool = True) -> gs.sensors.SensorOptions:
-    """Build a Genesis sensor config for the chosen pattern type.
+def build_sensor(pattern: str, *, keep_points: bool = False):
+    """Build a Lux range sensor options object for the chosen sensor mode."""
+    mount = dict(pos_offset=(0.3, 0.0, 0.1), euler_offset=(0.0, 0.0, 0.0))
 
-    ``distance_only`` (default True) maps to Genesis ``return_points=False``: the sensor measures
-    only per-ray distances and ``read().points`` is None, cutting its memory/step cost ~4x
-    (genesis-world#2908). Set it False (``--keep-points``) when the xyz hit points are needed.
-    """
-    common = dict(
-        pos_offset=(0.3, 0.0, 0.1),
-        euler_offset=(0.0, 0.0, 0.0),
+    if pattern == "grid":
+        return LidarOptions.grid(
+            size=(2.0, 2.0),
+            resolution=0.1,
+            return_world_frame=True,
+            return_points=keep_points,
+            **mount,
+        )
+    if pattern == "livox":
+        return LidarOptions.livox_mid360(
+            return_world_frame=True,
+            return_points=keep_points,
+            return_intensity=True,
+            **mount,
+        )
+    if pattern == "ouster":
+        return LidarOptions.ouster_os1_64(
+            return_world_frame=True,
+            return_points=keep_points,
+            **mount,
+        )
+    if pattern == "radar":
+        return RadarOptions(fov=(120.0, 20.0), n_rays=(64, 16), **mount)
+    if pattern == "ultrasonic":
+        angles = np.linspace(0.0, 360.0, 8, endpoint=False)
+        pos_offsets = [(0.25 * float(np.cos(np.deg2rad(a))), 0.15 * float(np.sin(np.deg2rad(a))), 0.1) for a in angles]
+        euler_offsets = [(0.0, 0.0, float(a)) for a in angles]
+        return UltrasonicOptions.hcsr04(pos_offsets=pos_offsets, euler_offsets=euler_offsets)
+    return LidarOptions(
+        fov=(360.0, 60.0),
+        n_points=(128, 64),
         return_world_frame=True,
-        return_points=not distance_only,
-        draw_debug=vis,
+        return_points=keep_points,
+        **mount,
     )
-
-    if pattern == "depth":
-        return gs.sensors.DepthCamera(pattern=gs.sensors.DepthCameraPattern(), **common)
-    elif pattern == "grid":
-        return gs.sensors.Lidar(pattern=gs.sensors.GridPattern(), **common)
-    else:
-        return gs.sensors.Lidar(pattern=gs.sensors.SphericalPattern(), **common)
 
 
 def main():
@@ -105,25 +122,24 @@ def main():
         "--pattern",
         type=str,
         default="spherical",
-        choices=("spherical", "grid", "depth"),
-        help="Sensor pattern type",
+        choices=("spherical", "grid", "livox", "ouster", "radar", "ultrasonic"),
+        help="Range sensor pattern / modality",
     )
     parser.add_argument(
         "--keep-points",
         action="store_true",
-        help="Also return xyz hit points (disable distance-only mode)",
+        help="Also return xyz hit points (disable distance-only mode for LiDAR)",
     )
     args = parser.parse_args()
 
     en.init(backend=gs.cpu if args.cpu else gs.gpu, debug=True)
 
-    obstacles = build_obstacle_entities(vis=args.vis)
+    obstacles = build_obstacle_entities()
 
     env = EnvBase(
         env_options=EnvOptions(
             num_envs=4,
             env_spacing=(12.0, 12.0),
-            enable_default_keybinds=False,
             show_FPS=False,
         ),
         scene_options=SceneOptions(
@@ -132,8 +148,8 @@ def main():
             **obstacles,
         ),
         sensors_options=SensorsOptions(
-            lidar=SensorOptions(
-                sensor=build_sensor(args.pattern, vis=args.vis, distance_only=not args.keep_points),
+            range_sensor=SensorOptions(
+                sensor=build_sensor(args.pattern, keep_points=args.keep_points),
                 attach_entity_name="robot",
             ),
         ),
@@ -150,10 +166,20 @@ def main():
         if en.is_smoke() and step >= 5:
             break
 
-        # Raycaster sensors return a (points, distances) NamedTuple; points is None in distance-only mode.
-        data = env.sensors["lidar"].read()
-        points_shape = None if data.points is None else tuple(data.points.shape)
-        print(f"step {step}: distances shape={tuple(data.distances.shape)}, points={points_shape}")
+        data = env.sensors["range_sensor"].read()
+        if args.pattern == "ultrasonic":
+            print(f"step {step}: distance shape={tuple(data.distance.shape)}, valid={int(data.valid.sum())}")
+        elif args.pattern == "radar":
+            print(
+                f"step {step}: ranges shape={tuple(data.ranges.shape)}, "
+                f"valid={int(data.valid.sum())}, max_snr_db={float(data.snr_db[data.valid].max()) if data.valid.any() else 0.0:.1f}"
+            )
+        else:
+            points_shape = None if data.points is None else tuple(data.points.shape)
+            print(
+                f"step {step}: ranges shape={tuple(data.ranges.shape)}, "
+                f"points={points_shape}, valid={int(data.valid.sum())}"
+            )
 
 
 if __name__ == "__main__":

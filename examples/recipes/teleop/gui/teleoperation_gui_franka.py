@@ -72,14 +72,14 @@ def main():
     init_pos = robot.get_dofs_pos(dof_idx).squeeze(0).cpu()
 
     slider = SliderGUI(
-        viewer=env.scene.viewer,
+        viewer=env.viewer,
         dofs_name=all_dofs,
         dofs_pos_limits=limits,
         initial_position=init_pos,
         reset_callback=env.reset,
     )
 
-    while env.scene.viewer.is_alive():
+    while env.viewer.is_alive():
         action = slider.get_command().to(env.device)
         env.step(
             {

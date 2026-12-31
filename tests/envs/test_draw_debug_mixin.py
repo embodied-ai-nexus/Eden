@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import genesis as gs
 import numpy as np
-import pytest
 from genesis.engine.render_context import Arrows, CircularArrows, Lines, Points, StaticMeshBatch
-from genesis.options.sensors import RasterizerCameraOptions
 
 from eden.envs.draw_debug_mixin import DrawDebugMixin
 from eden.options import BoxOptions, CameraOptions, CamerasOptions, EnvOptions, PlaneOptions, SceneOptions
@@ -34,7 +32,7 @@ def test_draw_debug_mixin_creates_and_clears_markers_including_circular_arrows()
             ),
             cameras_options=CamerasOptions(
                 cam=CameraOptions(cam_resolution=(32, 24), debug=True),
-                sensor_cam=CameraOptions(cam_resolution=(32, 24), sensor_options=RasterizerCameraOptions()),
+                fisheye_cam=CameraOptions(cam_resolution=(32, 24), model="fisheye", cam_fov=180.0),
             ),
         )
     )
@@ -60,8 +58,8 @@ def test_draw_debug_mixin_creates_and_clears_markers_including_circular_arrows()
 
         frustum = env.draw_debug_frustum(env.cameras["cam"])
         assert isinstance(frustum, StaticMeshBatch)
-        with pytest.raises(ValueError, match="requires a legacy `scene.add_camera\\(\\)` camera"):
-            env.draw_debug_frustum(env.cameras["sensor_cam"])
+        fisheye_frustum = env.draw_debug_frustum(env.cameras["fisheye_cam"])
+        assert isinstance(fisheye_frustum, StaticMeshBatch)
 
         traj = env.draw_debug_trajectory(np.array([[0.0, 0.0, 0.1], [0.2, 0.0, 0.2], [0.4, 0.1, 0.3]]))
         assert isinstance(traj, StaticMeshBatch)

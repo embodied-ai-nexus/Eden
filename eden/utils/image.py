@@ -21,10 +21,9 @@ import torch
 def to_uint8_hwc(image: torch.Tensor | np.ndarray) -> np.ndarray:
     """``(1, H, W, C)`` or ``(H, W, C)`` -> ``(H, W, 3)`` ``uint8`` numpy.
 
-    A 4-channel (RGBA, as the madrona/Nyx renderers return) input has its alpha channel
-    dropped. Any other channel count, dtype, or a batch axis larger than one raises: a
-    float image or a batched render reaching a server is a wiring error, not something
-    to rescale or slice quietly.
+    A 4-channel (RGBA) input has its alpha channel dropped. Any other channel count, dtype, or a
+    batch axis larger than one raises: a float image or a batched render reaching a server is a
+    wiring error, not something to rescale or slice quietly.
     """
     arr = image.detach().cpu().numpy() if isinstance(image, torch.Tensor) else np.asarray(image)
     if arr.ndim == 4:

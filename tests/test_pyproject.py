@@ -1,8 +1,8 @@
 """Tests for ``pyproject.toml``: optional extras stay installable on every environment uv resolves for."""
 
 import re
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 from packaging.markers import Marker
 from packaging.requirements import Requirement
@@ -13,52 +13,15 @@ def _load_pyproject() -> dict:
     return tomllib.loads(pyproject_path.read_text())
 
 
-def _nyx_requirements() -> dict[str, Requirement]:
-    nyx_extra = _load_pyproject()["project"]["optional-dependencies"]["nyx"]
-    return {(req := Requirement(entry)).name: req for entry in nyx_extra}
-
-
-def test_nyx_is_an_extra_not_a_dependency():
-    dependencies = {Requirement(entry).name for entry in _load_pyproject()["project"]["dependencies"]}
+def test_nyx_is_dropped_from_dependencies_and_extras():
+    project = _load_pyproject()["project"]
+    dependencies = {Requirement(entry).name for entry in project["dependencies"]}
+    extras = project["optional-dependencies"]
     assert not dependencies & {"gs-nyx", "gs-nyx-plugin"}
-
-
-def test_nyx_extra_is_platform_gated():
-    """gs-nyx's macOS wheels need macOS 26, and the extra is untried on macOS. Asserted by evaluating the marker."""
-    for name, req in _nyx_requirements().items():
-        assert not req.marker.evaluate({"platform_system": "Darwin"}), name
-        assert req.marker.evaluate({"platform_system": "Linux"}), name
-
-
-def test_nyx_extra_floors_the_bridge_plugin_at_the_first_release_admitting_the_pinned_genesis():
-    """Every plugin before 0.2.1 declares `genesis-world < 1.7.0`.
-
-    uv resolves ONE universal lockfile, so one of those makes `uv sync` fail for every user rather than only for the
-    ones who asked for the extra. 0.2.1 declares `genesis-world ~= 1.7.0`, and `examples/recipes/mochi/_nyx.py`
-    patches its internals by name.
-    """
-    plugin = _nyx_requirements()["gs-nyx-plugin"].specifier
-    assert not plugin.contains("0.1.13")
-    assert not plugin.contains("0.2.0")
-    assert plugin.contains("0.2.1")
-
-
-def test_nyx_extra_floors_the_renderer_at_the_one_the_plugin_pins():
-    """gs-nyx-plugin 0.2.1 pins `gs-nyx==0.2.1`; every earlier renderer pairs only with a plugin capped below 1.7.
-
-    0.1.4 and 0.1.5 also reflect more environment light than a surface receives, so an unfloored extra would resolve
-    to a renderer that washes out every scene with an environment map should the plugin ever loosen its pin.
-    """
-    nyx = _nyx_requirements()["gs-nyx"].specifier
-    for old in ("0.1.4", "0.1.5", "0.1.12", "0.2.0"):
-        assert not nyx.contains(old), old
-    assert nyx.contains("0.2.1")
-
-
-def test_nyx_extra_is_capped_below_the_next_minor():
-    """A new minor of a private-API-coupled bridge is opt-in, not an automatic upgrade."""
-    for name, req in _nyx_requirements().items():
-        assert not req.specifier.contains("0.3.0"), name
+    assert "nyx" not in extras
+    for extra_name, entries in extras.items():
+        names = {Requirement(entry).name for entry in entries}
+        assert not names & {"gs-nyx", "gs-nyx-plugin"}, extra_name
 
 
 # `tool.uv.required-environments` spelled out as environments a marker can be evaluated
@@ -195,9 +158,10 @@ def test_the_release_refuses_what_the_checkout_installs_and_the_wheel_would_not(
         "foo ([tool.uv] dev-dependencies)",
         "genesis-world (group 'dev')",
     ]
-    # Today's pin: only intentional genesis-world source/override entries (if any) are allowed.
+    # Today's pins: only intentional eden-lux / genesis-world source or override entries are allowed.
+    # eden-lux comes from its repository until 0.1.0 is on PyPI (drop it here with the source in pyproject.toml).
     real_pyproject = _load_pyproject()
-    expected = []
+    expected = ["eden-lux ([tool.uv.sources])"]
     if _genesis_source():
         expected.append("genesis-world ([tool.uv.sources])")
     pinned_genesis = next(
@@ -267,7 +231,7 @@ _INSTALL_COMMAND = re.compile(r"(?:pip install|uv add)\s+(?:--?[\w-]+\s+)*['\"]?
 _INSTALL_HELPER = re.compile(r"(?P<helper>install_hint|pip_install_extra|uv_sync_extra)\(['\"](?P<extra>[\w-]+)['\"]\)")
 # A checkout's `uv sync ...`, up to the end of its code span, table cell or line.
 _UV_SYNC = re.compile(r"uv sync\b[^`|\n]*")
-# `eden[<extra>]` anywhere, in a command or in prose ("needs `eden[nyx]`"): pasted, it installs the wrong package.
+# `eden[<extra>]` anywhere, in a command or in prose ("needs `eden[vis]`"): pasted, it installs the wrong package.
 _IMPORT_NAME_SPEC = re.compile(r"(?<![\w./-])eden\[[\w,\s-]+\]")
 
 

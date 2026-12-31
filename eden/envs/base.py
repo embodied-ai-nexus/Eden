@@ -31,7 +31,7 @@ import genesis as gs
 import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
-from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
+from genesis.options.renderers import Rasterizer
 from genesis.repr_base import RBC
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
 from genesis.engine.solvers.base_solver import _or_errno
@@ -45,6 +45,7 @@ import eden as en
 from eden.constants import EventMode
 from eden.entities.step_outputs import StepOutputStaleness, uncached_contact_reads
 from eden.entities.camera import Camera
+from eden.entities.lux_wrapper import LuxWrapper
 from eden.engine.solvers.mochi.error_codes import MochiErrorCode
 from eden.entities.sensor import Sensor
 from eden.envs.draw_debug_mixin import DrawDebugMixin
@@ -59,7 +60,7 @@ from eden.envs.graded_graph import (
 )
 from eden.options import (
     ActionManagerOptions,
-    BatchRendererOptions,
+    LuxRendererOptions,
     CameraOptions,
     CamerasOptions,
     CommandManagerOptions,
@@ -75,6 +76,7 @@ from eden.options import (
     SceneOptions,
     SensorOptions,
     SensorsOptions,
+    SplatOptions,
     TerminationManagerOptions,
     TerrainOptions,
 )
@@ -267,8 +269,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         Cameras options.
     sensors_options: SensorsOptions
         Sensors options.
-    renderer_options: RendererOptions
-        Renderer options.
+    renderer_options: LuxRendererOptions | None
+        Lux renderer options (defaults to ``LuxRendererOptions()``).
     show_viewer: bool
         Whether to show the viewer.
     eval_mode: bool
@@ -403,7 +405,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         recorder_options: RecorderManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -423,7 +425,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_options = recorder_options or RecorderManagerOptions()
         self.cameras_options = cameras_options or CamerasOptions()
         self.sensors_options = sensors_options or SensorsOptions()
-        self.renderer_options = renderer_options or Rasterizer()
+        if renderer_options is not None and not isinstance(renderer_options, LuxRendererOptions):
+            raise TypeError(
+                f"{type(self).__name__}.renderer_options must be a `LuxRendererOptions` (or None), "
+                f"got `{type(renderer_options).__name__}`. All Eden cameras and viewers render with Lux; "
+                "configure shading via `LuxRendererOptions(look=...)`."
+            )
+        self.renderer_options: LuxRendererOptions = (
+            renderer_options if renderer_options is not None else LuxRendererOptions()
+        )
 
         if self.env_options.cuda_graph_options is not None and not self._HAS_GRADED_PHASE:
             raise ValueError(
@@ -433,11 +443,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "EdenRLConfig) if graded steps were intended."
             )
 
-        if isinstance(self.renderer_options, BatchRenderer):
-            en.logger.info(f"You are using {type(self.renderer_options).__name__} as the renderer options.")
-            en.logger.info("Consider adding lights to the scene by `env.scene.add_light()`.")
-
         self.headless = not show_viewer
+        # Every Eden scene renders cameras with lux.Renderer (eden.entities.lux_wrapper) and opens lux.Viewer when
+        # show_viewer=True. Genesis keeps its internal rasterizer context, which Lux reads for deformable meshes,
+        # VisOptions lights, and debug markers.
+        self.lux_wrapper: LuxWrapper = LuxWrapper(self, self.renderer_options)
+        self._viewer = None
         # `eval_mode` only flips training/randomization off; the env count is
         # always `num_envs` so an explicit override can't be silently shadowed.
         self.training = not eval_mode
@@ -470,22 +481,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 substeps=self.env_options.sim_substeps,
                 requires_grad=self.env_options.requires_grad,
             ),
-            viewer_options=gs.options.ViewerOptions(
-                refresh_rate=int(1 / self.env_options.sim_dt),
-                camera_pos=(2.0, 0.0, 2.5),
-                camera_lookat=(0.0, 0.0, 0.5),
-                camera_fov=40,
-                enable_default_keybinds=self.env_options.enable_default_keybinds,
-            ),
             vis_options=gs.options.VisOptions(
-                # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
-                # passes the old keyword, so Eden passes the new one.
-                split_envs=self.env_options.env_separate_rigid,
                 show_world_frame=self.env_options.show_world_frame,
                 show_cameras=self.env_options.show_camera_frustums,
                 segmentation_level=self.env_options.segmentation_level,
                 background_color=self.env_options.background_color,
-                shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
                 # No ``dt=`` here: a solver dt is now an *authored* integration interval, and
@@ -529,8 +529,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             profiling_options=gs.options.ProfilingOptions(
                 show_FPS=self.env_options.show_FPS,
             ),
-            renderer=self.renderer_options,
-            show_viewer=show_viewer,
+            renderer=Rasterizer(),
+            show_viewer=False,
         )
 
         # Allow extra fields on EnvOptions to override auto-constructed defaults
@@ -556,20 +556,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._errno_systems: list[Any] | None = None
         self._has_kept_misconfigurations = False
 
-        # gs-madrona bakes the light count at scene.build(), so BatchRenderer
-        # lights must be registered up front. Only the eden BatchRendererOptions
-        # subclass carries a ``lights`` field — the raw genesis BatchRenderer has
-        # none, and lights declared elsewhere would silently never render.
-        if isinstance(self.renderer_options, BatchRendererOptions):
-            for light in self.renderer_options.lights:
-                self.scene.add_light(**light)
-
         entity_data: dict[str, EntityOptionsLike] = {}
         composite_attachments: dict[str, tuple[str, str]] = {}
         for key in self.scene_options.keys():
             if key == "attachments_dict":
                 continue
             value = getattr(self.scene_options, key)
+            if isinstance(value, SplatOptions):
+                # Visual-only Gaussian splat rendered natively by LuxWrapper (no Genesis physics entity).
+                continue
             if isinstance(value, CompositeEntityOptions):
                 # A composite (e.g. a Droid manipulator) is stored in the scene as one
                 # unit and unfolds here into its sub-entities + welds. The scene stays the
@@ -998,10 +993,14 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         for entity in self.entities.values():
             entity.post_build()
 
+        self.lux_wrapper.build()
         # After the entities: a following camera measures its offset from its entity in post_build(), which must see
         # the default root pose that the entity's post_build() writes, not the morph pose scene.build() left.
         for camera in self.cameras.values():
             camera.post_build()
+
+        for sensor in self.sensors.values():
+            sensor.post_build()
 
         self._load_managers()
         self._validate_manager_order()
@@ -1015,6 +1014,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         # NOTE: save the post setup state for reset
         self.reset_state = self.scene.get_state()
+
+        if not self.headless:
+            self._viewer = self.lux_wrapper.open_viewer()
 
     @assert_built
     def _verify_build(self):
@@ -1075,6 +1077,14 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 if error is None:
                     error = e
 
+        if self._viewer is not None:
+            try:
+                self._viewer.close()
+            except Exception as e:  # noqa: BLE001 - teardown continues; the error is re-raised below
+                en.logger.warning(f"Closing the Lux viewer failed: {e}")
+                if error is None:
+                    error = e
+            self._viewer = None
         self.scene.destroy()
 
         if error is not None:
@@ -1203,6 +1213,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     def is_built(self) -> bool:
         """Whether the scene has been built."""
         return self.scene._is_built
+
+    @property
+    def viewer(self):
+        """The open interactive ``lux.Viewer``, or ``None`` when ``show_viewer=False``."""
+        return self._viewer
 
     @property
     def coupler(self) -> LegacyCoupler | SAPCoupler | IPCCoupler:
@@ -1800,6 +1815,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         if envs_idx is None:
             return dict()
 
+        for sensor in self.sensors.values():
+            sensor.reset(envs_idx=envs_idx)
+
         reset_info = self._reset_managers(envs_idx)
         # After the loop, never inside it: metric_manager.reset and the episode-length curricula
         # normalize the finished episode by episode_length_buf, so every reset() above must still
@@ -1948,8 +1966,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
         Cameras options.
     sensors_options: SensorsOptions
         Sensors options.
-    renderer_options: RendererOptions
-        Renderer options.
+    renderer_options: LuxRendererOptions | None
+        Lux renderer options (defaults to ``LuxRendererOptions()``).
     show_viewer: bool
         Whether to show the viewer.
     eval_mode: bool
@@ -2071,7 +2089,7 @@ class RLEnvBase(EnvBase[TRLConfig]):
         recorder_options: RecorderManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -2427,7 +2445,7 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         motion_options: MotionManagerOptions | None = None,
         cameras_options: CamerasOptions | None = None,
         sensors_options: SensorsOptions | None = None,
-        renderer_options: RendererOptions | None = None,
+        renderer_options: LuxRendererOptions | None = None,
         *,
         show_viewer: bool = False,
         eval_mode: bool = False,
@@ -2554,56 +2572,23 @@ def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
     Maps each config leaf to its env class, mirroring the parallel hierarchies:
 
     * ``EdenMimicConfig`` → ``MimicRLEnvBase``
-    * ``EdenSplatRLConfig`` → ``SplatRLEnvBase``
-    * ``EdenSplatConfig``   → ``SplatEnvBase``
-    * ``EdenRLConfig``      → ``RLEnvBase``
-    * ``EdenNyxSplatConfig`` → ``NyxSplatEnvBase``
-    * ``EdenConfig``        → ``EnvBase``
+    * ``EdenRLConfig``    → ``RLEnvBase``
+    * ``EdenConfig``      → ``EnvBase``
 
-    The single *dispatch* point for config→env-class, shared by the ``from_config``
-    wrappers, the CLI play path, and the smoke harness. The configs form an inheritance chain
-    (``EdenMimicConfig``, ``EdenSplatRLConfig`` ⊂ ``EdenRLConfig`` ⊂ ``EdenConfig``, and
-    ``EdenSplatConfig`` / ``EdenNyxSplatConfig`` ⊂ ``EdenConfig``), so the pairs are checked
-    most-specific first — ``EdenSplatRLConfig`` before the generic ``EdenRLConfig`` branch that
-    would otherwise shadow it, and ``EdenSplatConfig`` before the ``EdenConfig`` fallback.
+    Gaussian-splat scenes (:class:`~eden.options.splat.SplatOptions` entries in ``scene_options``)
+    are supported natively on all three leaves via Lux.
 
-    The splat env classes are imported lazily: they pull optional renderer dependencies, and a
-    config that is not a splat config must not require them. A splat config that *is* passed
-    while those dependencies are missing gets the ``ImportError`` — that is the actionable
-    failure, and far better than a silent downgrade to ``RLEnvBase``, which would build an env
-    with no splat renderer and no error.
+    The single *dispatch* point for config→env-class, shared by the ``from_config`` wrappers, the
+    CLI play path, and the smoke harness. The configs form an inheritance chain
+    (``EdenMimicConfig`` ⊂ ``EdenRLConfig`` ⊂ ``EdenConfig``), so the pairs are checked
+    most-specific first.
 
     The reverse direction is not stated here: each env declares its own leaf as
     :attr:`EnvBase._CONFIG_CLASS`, following the definition-site convention Eden uses for
-    tasks rather than keeping a second central index. Deduplicating the two would mean
-    deriving one by reflection over ``__subclasses__`` — import-order dependent — so they are
-    pinned to each other by
-    ``tests/envs/test_base.py::test_every_leaf_accepts_its_own_config_and_only_the_two_keywords``
-    instead. A new config leaf must therefore update both, and that test says so if it doesn't.
+    tasks rather than keeping a second central index. They are pinned to each other by
+    ``tests/envs/test_base.py::test_every_leaf_accepts_its_own_config_and_only_the_two_keywords``.
     """
-    from eden.utils.configs import (
-        EdenMimicConfig,
-        EdenNyxSplatConfig,
-        EdenRLConfig,
-        EdenSplatConfig,
-        EdenSplatRLConfig,
-    )
-
-    if isinstance(cfg, EdenNyxSplatConfig):
-        from eden.envs.nyx_splat import NyxSplatEnvBase
-
-        return NyxSplatEnvBase
-    # Checked before EdenRLConfig below: EdenSplatRLConfig subclasses it, so the generic RL branch
-    # would otherwise shadow it (and drop splat_options silently).
-    if isinstance(cfg, EdenSplatRLConfig):
-        from eden.envs.splat import SplatRLEnvBase
-
-        return SplatRLEnvBase
-    # Checked before the EdenConfig fallback below (it is an EdenConfig, not an EdenRLConfig).
-    if isinstance(cfg, EdenSplatConfig):
-        from eden.envs.splat import SplatEnvBase
-
-        return SplatEnvBase
+    from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
     for cfg_cls, env_cls in (
         (EdenMimicConfig, MimicRLEnvBase),

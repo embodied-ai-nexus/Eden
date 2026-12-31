@@ -61,7 +61,6 @@ def main():
     env = RLEnvBase(
         env_options=EnvOptions(
             num_envs=1,
-            enable_default_keybinds=False,
         ),
         scene_options=SceneOptions(
             terrain=TerrainOptions(

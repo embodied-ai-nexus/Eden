@@ -12,12 +12,6 @@ def _configure_doctor(parser: argparse.ArgumentParser) -> None:
         "--task", default=None, help="Check cached assets for this registered task without building it."
     )
     parser.add_argument(
-        "--renderer",
-        choices=["rasterizer", "raytracer", "batch", "nyx"],
-        default=None,
-        help="Validate optional packages and device requirements for this renderer.",
-    )
-    parser.add_argument(
         "--extra",
         action="append",
         default=[],
@@ -32,7 +26,7 @@ def _configure_doctor(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cpu",
         action="store_true",
-        help="Indicate a CPU-only run (do not fail when CUDA is unavailable, unless the renderer requires GPU).",
+        help="Indicate a CPU-only run (do not fail when CUDA is unavailable).",
     )
     parser.add_argument(
         "--json",
@@ -48,7 +42,6 @@ def _run_doctor(args) -> None:
 
     result = run_doctor(
         task=args.task,
-        renderer=args.renderer,
         extras=tuple(args.extra),
         offline=bool(args.offline),
         cpu=bool(args.cpu),

@@ -672,6 +672,16 @@ def _tcp_port(value: str) -> int:
     return port
 
 
+def _set_rec_look(config, look: str) -> None:
+    """Give the config's ``rec`` camera its own Lux look ``look`` (``--rec_look``)."""
+    from eden.options import LuxRendererOptions
+
+    options = (
+        LuxRendererOptions(look=look, samples=16) if look in ("demo", "pathtracer") else LuxRendererOptions(look=look)
+    )
+    config.cameras_options.rec = config.cameras_options.rec.model_copy(update={"renderer_options": options})
+
+
 def _no_active_reward_terms(config) -> str | None:
     """Why ``config`` builds no reward term the viewer could plot, or None when it builds at least one.
 
@@ -745,6 +755,13 @@ def inference_task(extra_args: list[str]) -> None:
         "--rec",
         action="store_true",
         help="Record an mp4 via a 'rec' camera (saved under the run's log dir).",
+    )
+    parser.add_argument(
+        "--rec_look",
+        choices=("unlit", "rasterizer", "demo", "pathtracer"),
+        default=None,
+        help="With --rec: override the 'rec' camera's Lux look. 'demo' renders PBR+AO frames and 'pathtracer' runs "
+        "multi-bounce path tracing (both at 16 samples per frame) while the task's own cameras keep theirs.",
     )
     parser.add_argument(
         "--steps",
@@ -839,6 +856,10 @@ def inference_task(extra_args: list[str]) -> None:
             config.runner_options.logger = "tensorboard"  # never wandb-log a checkpoint replay
         if args.rec:
             config.add_recording_camera()
+            if args.rec_look is not None:
+                _set_rec_look(config, args.rec_look)
+        elif args.rec_look is not None:
+            parser.error("--rec_look sets the look of the 'rec' camera, which only --rec adds: pass --rec too.")
 
     live_rewards = None
     if args.live_rewards is not None:

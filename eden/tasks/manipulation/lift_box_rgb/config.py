@@ -3,8 +3,8 @@
 Physics, actions, rewards, terminations, events, and curricula are inherited
 from :class:`ManipulationLiftBoxConfig` unchanged; the delta is perception:
 
-* A wrist RGB camera (128x72, on the Franka tool flange) rendered with the
-  gs-madrona :class:`BatchRendererOptions` batch renderer.
+* A wrist RGB camera (128x72, on the Franka tool flange) rendered with Lux
+  (:class:`LuxRendererOptions`) under two directional workspace lights.
 * Asymmetric actor-critic observations: the actor **loses the privileged
   object pose** (``object_position`` / ``object_orientation``) and must find
   the cube in the wrist image; the critic keeps full privileged state. Both
@@ -17,12 +17,12 @@ from :class:`ManipulationLiftBoxConfig` unchanged; the delta is perception:
   that trains vision manipulation from scratch; a plain flatten plateaus at
   reach/hover (verified on this task).
 
-Madrona rendering gotchas this config codifies (either one leaves the actor
+Rendering gotchas this config codifies (either one leaves the actor
 effectively blind, with near-black or colorless frames):
 
-* Madrona renders **ambient-only until lights are added**, and bakes the light
-  count at build time — lights are declared on :class:`BatchRendererOptions`
-  and applied before ``scene.build()``.
+* Under ``look="lights"`` a scene is **ambient-only until lights are
+  added** — the two workspace directional lights are declared on
+  ``renderer_options``.
 * ``BoxOptions`` defaults to a gray surface: a gray cube on a gray table is
   invisible to the camera. The cube is colored red and the table darkened,
   scoped to this task (the blind ``manipulation_lift_box`` is untouched).
@@ -30,10 +30,8 @@ effectively blind, with near-black or colorless frames):
 
 from __future__ import annotations
 
-from genesis.options.renderers import RendererOptions
-
 from eden import observations
-from eden.options import BatchRendererOptions, ObservationGroupOptions
+from eden.options import LuxLightOptions, LuxRendererOptions, ObservationGroupOptions
 from eden.options.camera import CameraOptions, CamerasOptions
 from eden.options.learning.rsl_rl import (
     RslRlActorCNNOptions,
@@ -97,26 +95,21 @@ def _rgb_lift_scene() -> SceneOptions:
     return scene
 
 
-# Two shadow-free directional lights over the workspace, so madrona doesn't render
-# ambient-only. Madrona bakes the light count at build time, so these are declared here and
-# applied before ``scene.build()``.
-_WORKSPACE_LIGHTS = BatchRendererOptions(
+# A warm key and a weaker cool fill keep the table and bright YCB labels from clipping to white.
+_WORKSPACE_LIGHTS = LuxRendererOptions(
+    look="lights",
     lights=[
-        {
-            "pos": (0.3, -0.6, 1.5),
-            "dir": (0.0, 0.4, -1.0),
-            "directional": True,
-            "castshadow": False,
-            "intensity": 3.0,
-        },
-        {
-            "pos": (0.3, 0.6, 1.5),
-            "dir": (0.0, -0.4, -1.0),
-            "directional": True,
-            "castshadow": False,
-            "intensity": 3.0,
-        },
-    ]
+        LuxLightOptions(
+            kind="directional", dir=(0.45, 0.55, -1.0), color=(1.0, 0.96, 0.9), intensity=0.78, shadow=False
+        ),
+        LuxLightOptions(
+            kind="directional", dir=(-0.6, -0.4, -0.65), color=(0.82, 0.91, 1.0), intensity=0.24, shadow=False
+        ),
+    ],
+    ambient=(0.28, 0.30, 0.34),
+    diffuse=1.0,
+    materials="linear",
+    transparency=False,
 )
 
 
@@ -174,10 +167,7 @@ class ManipulationLiftBoxRGBConfig(ManipulationLiftBoxConfig):
 
     scene_options: SceneOptions = _rgb_lift_scene()
 
-    # Optional, like the base field: a camera-free / headless build of this task legitimately
-    # passes renderer_options=None, and narrowing to a required field would reject that at
-    # construction and on load while a plain attribute assignment still went through.
-    renderer_options: RendererOptions | None = _WORKSPACE_LIGHTS
+    renderer_options: LuxRendererOptions = _WORKSPACE_LIGHTS
 
     cameras_options: CamerasOptions = CamerasOptions(
         # Wrist camera on the tool flange ("attachment"), calibrated to the real
@@ -192,6 +182,7 @@ class ManipulationLiftBoxRGBConfig(ManipulationLiftBoxConfig):
         wrist=CameraOptions(
             cam_resolution=(128, 72),
             cam_fov=80,
+            cam_near=0.01,  # Keep the gripper body visible close to the wrist camera.
             attach_entity_name="robot",
             attach_link_name="attachment",
             attach_offset=(0.070, -0.026, 0.013),

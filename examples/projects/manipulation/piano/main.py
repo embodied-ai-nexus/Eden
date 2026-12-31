@@ -267,9 +267,7 @@ def play(args: argparse.Namespace) -> None:
 
     env = RslRlVecEnvWrapper.from_config(config, show_viewer=args.vis, eval_mode=True)
     if args.vis:
-        env.unwrapped.scene.viewer.set_camera_pose(
-            pos=(0.9, -0.55, KEYBOARD_Z + 0.65), lookat=(0.05, -0.08, KEYBOARD_Z)
-        )
+        env.unwrapped.viewer.set_camera_pose(pos=(0.9, -0.55, KEYBOARD_Z + 0.65), lookat=(0.05, -0.08, KEYBOARD_Z))
 
     runner = OnPolicyRunner(env, env.runner_dict, log_dir=en.log_dir, device=env.runner_dict["device"])
     load_runner_checkpoint(runner, model)

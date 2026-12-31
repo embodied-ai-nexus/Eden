@@ -1,7 +1,7 @@
 """Read-only environment and task preflight diagnostics (``eden doctor``).
 
 Checks Python interpreter, imported paths, source vs installed distribution versions, Genesis API
-compatibility, optional renderer stacks (e.g. Nyx), CUDA device visibility, and cached task assets
+compatibility, Lux renderer availability, CUDA device visibility, and cached task assets
 without initializing Genesis, building a scene, or downloading from the network.
 """
 
@@ -27,17 +27,6 @@ from eden.utils.distribution import (
     installed_version,
 )
 from eden.utils.misc import get_assets_dir, get_eden_run_provenance
-
-#: Built-in renderer names accepted by ``eden doctor --renderer``.
-SUPPORTED_RENDERERS = ("rasterizer", "raytracer", "batch", "nyx")
-
-#: Renderer -> (optional extra name or None, requires_cuda).
-_RENDERER_SPECS: dict[str, tuple[str | None, bool]] = {
-    "rasterizer": (None, False),
-    "raytracer": (None, False),
-    "batch": ("madrona", True),
-    "nyx": ("nyx", True),
-}
 
 
 def _find_package_locations(module_name: str) -> list[str]:
@@ -216,6 +205,59 @@ def check_genesis_api() -> tuple[dict[str, Any], list[NextAction]]:
             "status": "pass",
             "reason_code": "ok",
             "message": f"genesis-world {dist_ver or 'unknown'} satisfies Eden's Genesis API check.",
+            "details": details,
+        },
+        [],
+    )
+
+
+def check_lux_package() -> tuple[dict[str, Any], list[NextAction]]:
+    """Verify read-only that ``eden-lux`` (Lux, Eden's default renderer) is installed and matches Eden's requirement."""
+    locations = _find_package_locations("lux")
+    dist_ver = installed_version("eden-lux")
+    declared_req_str = get_core_requirement("eden-lux")
+    details: dict[str, Any] = {
+        "lux_locations": locations,
+        "installed_version": dist_ver,
+        "declared_requirement": declared_req_str,
+    }
+    if not locations or dist_ver is None:
+        return (
+            {
+                "name": "lux_package",
+                "status": "fail",
+                "reason_code": "renderer_dep_missing",
+                "message": "eden-lux is not installed in this Python environment.",
+                "details": details,
+            },
+            [NextAction(summary="Sync Eden dependencies including eden-lux", command=["uv", "sync"])],
+        )
+    if declared_req_str:
+        req = Requirement(declared_req_str)
+        try:
+            compatible = Version(dist_ver) in req.specifier
+        except InvalidVersion:
+            compatible = False
+        if not compatible:
+            return (
+                {
+                    "name": "lux_package",
+                    "status": "fail",
+                    "reason_code": "renderer_dep_incompatible",
+                    "message": (
+                        f"Installed eden-lux {dist_ver} does not satisfy Eden's declared requirement "
+                        f"{declared_req_str!r}."
+                    ),
+                    "details": details,
+                },
+                [NextAction(summary=f"Install {declared_req_str}", command=["uv", "sync"])],
+            )
+    return (
+        {
+            "name": "lux_package",
+            "status": "pass",
+            "reason_code": "ok",
+            "message": f"eden-lux {dist_ver} is installed and satisfies {declared_req_str or 'any'}.",
             "details": details,
         },
         [],
@@ -406,6 +448,7 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
 
     config = TASK_REGISTRY.build(task)
     entities = config.scene_options.named_entities()
+    splats = config.scene_options.named_splats()
     inspected: list[dict[str, Any]] = []
     missing_entries: list[dict[str, Any]] = []
 
@@ -419,6 +462,18 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
             local_dir=opts.resolve_local_dir(),
         )
         entry = {"entity": entity_name, **info}
+        inspected.append(entry)
+        if info["status"] != "ok":
+            missing_entries.append(entry)
+
+    for splat_name, splat in sorted(splats.items()):
+        info = inspect_asset_cache(
+            splat.path,
+            registry=splat.registry,
+            dataset=splat.dataset,
+            local_dir=splat.resolve_local_dir(),
+        )
+        entry = {"entity": splat_name, **info}
         inspected.append(entry)
         if info["status"] != "ok":
             missing_entries.append(entry)
@@ -489,7 +544,6 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
 def run_doctor(
     *,
     task: str | None = None,
-    renderer: str | None = None,
     extras: tuple[str, ...] = (),
     offline: bool = False,
     cpu: bool = False,
@@ -509,30 +563,16 @@ def run_doctor(
     _record(*check_python_and_paths())
     _record(*check_eden_version())
     _record(*check_genesis_api())
+    _record(*check_lux_package())
 
     extras_to_check: list[str] = list(dict.fromkeys(extras))
-    renderer_requires_cuda = False
-    if renderer is not None:
-        if renderer not in _RENDERER_SPECS:
-            return CommandResult(
-                command="doctor",
-                status="invalid_input",
-                reason_code="unknown_renderer",
-                message=f"Unknown renderer {renderer!r}; expected one of {list(SUPPORTED_RENDERERS)}.",
-                data={"supported_renderers": list(SUPPORTED_RENDERERS)},
-            )
-        renderer_extra, renderer_requires_cuda = _RENDERER_SPECS[renderer]
-        if renderer_extra and renderer_extra not in extras_to_check:
-            extras_to_check.insert(0, renderer_extra)
-
     if extras_to_check:
         for extra in extras_to_check:
             _record(*_evaluate_extra(extra))
     else:
-        checks_skipped.append("renderer_or_extras")
+        checks_skipped.append("extras")
 
-    require_cuda = (not cpu) or renderer_requires_cuda
-    _record(*check_device_visibility(require_cuda=require_cuda, check_torch=check_torch))
+    _record(*check_device_visibility(require_cuda=not cpu, check_torch=check_torch))
 
     if task is not None:
         _record(*check_task_assets(task, offline=offline))
@@ -559,7 +599,6 @@ def run_doctor(
         message=msg,
         data={
             "task": task,
-            "renderer": renderer,
             "offline": offline,
             "cpu": cpu,
             "checks_executed": checks_executed,

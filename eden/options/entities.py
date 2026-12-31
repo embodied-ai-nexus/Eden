@@ -58,6 +58,7 @@ from eden.options.materials import (
     SPHLiquidMaterialOptions,
 )
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
+from eden.options.splat import SplatOptions
 from eden.options.surfaces import SurfaceLike
 from eden.types import VisMode
 from eden.utils.assets import get_asset_path
@@ -1902,23 +1903,25 @@ class SceneOptions(DynamicConfigurableOptions):
     if TYPE_CHECKING:
         # Unpacking ``dict[str, EntityOptions]`` (``SceneOptions(**scene_kwargs)``) cannot match a
         # named ``attachments_dict`` kwarg in Python typing, so accept both in ``**entities``.
-        def __init__(self, **entities: BaseEntityOptions | EntityOptionsLike | dict[str, AttachmentSpec]) -> None: ...
+        def __init__(
+            self, **entities: BaseEntityOptions | EntityOptionsLike | SplatOptions | dict[str, AttachmentSpec]
+        ) -> None: ...
 
     def model_post_init(self, context):
         super().model_post_init(context)
 
         # The declared field (attachments_dict) lives on the instance,
         # not in __pydantic_extra__, so iterating extras gives us only the
-        # user-provided named entity kwargs.
+        # user-provided named scene kwargs.
         extra = self.__pydantic_extra__ or {}
 
-        # Validate entity types and that the scene is self-consistent. Composites
+        # Validate scene entry types and that the scene is self-consistent. Composites
         # (e.g. a Droid manipulator) are kept as-is and round-trip through the config;
-        # the env build loop expands them into their sub-entities + welds. Here we only
+        # the env build loop expands them into their sub-entities + welds. SplatOptions
+        # entries are visual-only Gaussian splats rendered natively by Lux. Here we only
         # check, cheaply and without expanding, that: the placement key names the
-        # composite's primary body, and no two entities (plain or composite-produced)
-        # share a name. (Entity/DOF handle resolution stays deferred to build.)
-        owner_of: dict[str, str] = {}  # final entity name -> scene key that produces it
+        # composite's primary body, and no two entries share a name.
+        owner_of: dict[str, str] = {}  # final scene name -> scene key that produces it
         for key, entity in extra.items():
             if key.startswith("_option_"):
                 continue
@@ -1931,22 +1934,12 @@ class SceneOptions(DynamicConfigurableOptions):
                         f"primary body matches the key."
                     )
                 names = entity.entity_names
-            elif isinstance(entity, BaseEntityOptions):
+            elif isinstance(entity, (BaseEntityOptions, SplatOptions)):
                 names = [key]
-            elif key == "splat_options":
-                # splat_options lives on the config root, because it selects the env class and
-                # `env_class_for_config` cannot see into the scene. Extras land in this entity loop, so
-                # without this branch a misplaced one fails as an "invalid entity type" — loud, but
-                # pointing at entity validation rather than at where the field belongs.
-                raise ValueError(
-                    "scene_options.splat_options is not a scene field: splat options live on the config "
-                    "root, because they select the environment class. Set `splat_options=...` on an "
-                    "EdenSplatConfig (or EdenNyxSplatConfig) instead of on scene_options."
-                )
             else:
                 raise ValueError(
-                    f"Invalid entity type: {type(entity)}, expected BaseEntityOptions or "
-                    f"CompositeEntityOptions (or subclass), got {type(entity)}"
+                    f"Invalid entity type: {type(entity)}, expected BaseEntityOptions, "
+                    f"CompositeEntityOptions, or SplatOptions, got {type(entity)}"
                 )
             for name in names:
                 if name in owner_of:
@@ -1960,15 +1953,27 @@ class SceneOptions(DynamicConfigurableOptions):
         _validate_mochi_exclusivity(self.named_entities())
 
     def named_entities(self) -> dict[str, BaseEntityOptions]:
-        """Every entity the scene will build, keyed by final entity name (composites expanded)."""
+        """Every physics/kinematic entity the scene will build, keyed by final entity name (composites expanded)."""
         out: dict[str, BaseEntityOptions] = {}
-        for key, entity in (self.__pydantic_extra__ or {}).items():
-            if key.startswith("_option_"):
+        for key in self.keys():
+            if key == "attachments_dict" or key.startswith("_option_"):
                 continue
+            entity = getattr(self, key)
             if isinstance(entity, CompositeEntityOptions):
                 out.update(entity.entity_options())
             elif isinstance(entity, BaseEntityOptions):
                 out[key] = entity
+        return out
+
+    def named_splats(self) -> dict[str, SplatOptions]:
+        """Every Gaussian-splat asset (:class:`~eden.options.splat.SplatOptions`) declared in this scene."""
+        out: dict[str, SplatOptions] = {}
+        for key in self.keys():
+            if key == "attachments_dict" or key.startswith("_option_"):
+                continue
+            value = getattr(self, key)
+            if isinstance(value, SplatOptions):
+                out[key] = value
         return out
 
     def remove_entity(self, name: str) -> None:

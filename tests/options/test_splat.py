@@ -1,66 +1,76 @@
-"""``eden.options.splat``: contradictory or unsupported settings are rejected at construction."""
+"""``eden.options.splat``: Lux Gaussian-splat scene asset option validation and asset caching."""
 
 from __future__ import annotations
 
 import pytest
 
-from eden.options import SplatOptions
-from eden.options.splat import NyxSplatOptions, PCDOptions
+from eden.options import PlaneOptions, SceneOptions, SplatOptions
+
+
+def test_splat_options_lives_in_scene_options_for_ply_and_spz(tmp_path):
+    ply = tmp_path / "scene.ply"
+    spz = tmp_path / "prop.spz"
+    ply.write_bytes(b"ply\n")
+    spz.write_bytes(b"spz")
+
+    scene = SceneOptions(
+        plane=PlaneOptions(),
+        bg=SplatOptions(path=str(ply), hides=["plane"], shadow_strength=0.4, shadow_radius=5.0, shadow_smooth=2),
+        prop=SplatOptions(
+            path=str(spz), attach_entity_name="cube", attach_link_name="base", scale=0.5, tint=(0.9, 1.0, 0.9)
+        ),
+    )
+    assert set(scene.named_entities()) == {"plane"}
+    assert set(scene.named_splats()) == {"bg", "prop"}
+    assert scene.named_splats()["bg"].hides == ["plane"]
+    assert scene.named_splats()["prop"].attach_entity_name == "cube"
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "match"),
     [
-        {"camera_mode": "single"},
-        {"camera_mode": "batched", "per_env_gaussians": True},
-        {"camera_mode": "auto", "per_env_gaussians": True},
+        ({"scale": 0.0}, "scale"),
+        ({"scale": -1.0}, "scale"),
+        ({"multiplier": -0.1}, "multiplier"),
+        ({"tint": (1.0, -0.1, 1.0)}, "tint"),
+        ({"shadow_strength": -0.1}, "shadow_strength"),
+        ({"shadow_strength": 1.2}, "shadow_strength"),
+        ({"shadow_radius": 95.0}, "shadow_radius"),
+        ({"shadow_samples": 0}, "shadow_samples"),
+        ({"shadow_smooth": 9}, "shadow_smooth"),
+        ({"attach_link_name": "base"}, "attach_entity_name"),
+        ({"composite": "invalid"}, "composite"),
     ],
 )
-def test_consistent_modes_are_accepted(kwargs):
-    SplatOptions(**kwargs)
+def test_splat_options_rejects_invalid_lux_parameters(tmp_path, kwargs, match):
+    ply = tmp_path / "scene.ply"
+    ply.write_bytes(b"ply\n")
+    with pytest.raises(ValueError, match=match):
+        SplatOptions(path=str(ply), **kwargs)
 
 
-def test_single_view_cannot_render_per_env_gaussians():
-    """One shared view cannot show per-env geometry; a config-level contradiction fails at validation, not build."""
-    with pytest.raises(ValueError, match="per_env_gaussians"):
-        SplatOptions(camera_mode="single", per_env_gaussians=True)
-
-
-def test_nyx_options_reject_a_path_depth_no_renderer_can_apply():
-    """gs-nyx-plugin has no path-depth setting, so a depth would be silently dropped; it fails at validation instead."""
-    NyxSplatOptions()  # the default leaves the depth to the renderer
-    with pytest.raises(ValueError, match="max_pt_depth=2"):
-        NyxSplatOptions(max_pt_depth=2)
-
-
-def test_a_config_saved_with_the_old_path_depth_default_says_how_to_load_it():
-    """Every NyxSplatOptions saved before the plugin bump carries `max_pt_depth: 2`; the load names the key to delete."""
-    from eden.utils.configs import to_options
-
-    with pytest.raises(ValueError, match="delete that key"):
-        to_options({"max_pt_depth": 2}, NyxSplatOptions)
-
-
-def test_a_pcd_caches_under_its_assets_subdir_and_a_saved_config_keeps_local_dir_unset(user_assets_dir):
-    """Pre-seeded: a cached .ply is returned without a Hub request."""
+def test_a_splat_fetches_under_its_assets_subdir_and_saved_config_keeps_local_dir_unset(user_assets_dir):
+    """Pre-seeded: a cached .ply is returned by ``fetch_asset`` without a Hub request, while ``path`` stays portable."""
     cached = user_assets_dir / "polaris" / "scenes" / "bg.ply"
     cached.parent.mkdir(parents=True)
     cached.write_text("ply")
 
-    pcd = PCDOptions(path="scenes/bg.ply", dataset="eden_polaris", assets_subdir="polaris")
+    splat = SplatOptions(path="scenes/bg.ply", dataset="eden_polaris", assets_subdir="polaris")
 
-    assert pcd.path == str(cached)
-    assert pcd.model_dump()["local_dir"] is None
+    assert splat.path == "scenes/bg.ply"
+    assert splat.fetch_asset() == str(cached)
+    assert splat.model_dump()["local_dir"] is None
 
 
-def test_an_explicit_pcd_local_dir_wins_over_its_assets_subdir(user_assets_dir, tmp_path):
+def test_an_explicit_splat_local_dir_wins_over_its_assets_subdir(user_assets_dir, tmp_path):
     """Pre-seeded: a cached .ply is returned without a Hub request."""
     cached = tmp_path / "mine" / "scenes" / "bg.ply"
     cached.parent.mkdir(parents=True)
     cached.write_text("ply")
 
-    pcd = PCDOptions(
+    splat = SplatOptions(
         path="scenes/bg.ply", dataset="eden_polaris", assets_subdir="polaris", local_dir=str(tmp_path / "mine")
     )
 
-    assert pcd.path == str(cached)
+    assert splat.fetch_asset() == str(cached)
+    assert splat.model_dump()["local_dir"] == str(tmp_path / "mine")

@@ -12,22 +12,21 @@ import eden as en
 from eden.utils.devices.base import DeviceBase
 
 if TYPE_CHECKING:
-    from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
-    from genesis.vis.viewer import Viewer
+    from lux.viewer import ImGuiOverlayPlugin, Viewer
 
 
 class SliderGUI(DeviceBase):
     """
     ImGui-based slider device for teleoperation.
 
-    Attaches an :class:`~genesis.ext.pyrender.overlay.ImGuiOverlayPlugin` to the Genesis
-    viewer and registers a custom side panel with one slider per named DoF plus a Reset
-    button. The current slider values are polled via :meth:`get_command`, shape ``(1, n_dofs)``.
+    Attaches a Lux :class:`~lux.viewer.ControlPanelPlugin` (aliased as ``ImGuiOverlayPlugin``)
+    to ``env.viewer`` and registers a custom side panel with one slider per named DoF plus a
+    Reset button. The current slider values are polled via :meth:`get_command`, shape ``(1, n_dofs)``.
 
     Parameters
     ----------
-    viewer: genesis.vis.viewer.Viewer
-        The viewer to attach the overlay to, typically ``env.scene.viewer``. The viewer
+    viewer: lux.viewer.Viewer
+        The viewer to attach the overlay to, typically ``env.viewer``. The viewer
         must already be built — the plugin is registered immediately.
     dofs_name: list[str]
         Labels for each slider (used as the ImGui label text).
@@ -41,8 +40,8 @@ class SliderGUI(DeviceBase):
         zero clipped into ``dofs_pos_limits``.
     plugin: ImGuiOverlayPlugin | None
         Existing overlay plugin to register the panel on. If ``None``, the viewer's first
-        :class:`ImGuiOverlayPlugin` is reused, and a new one is added only when it has none,
-        so several devices share one overlay.
+        :class:`~lux.viewer.ImGuiOverlayPlugin` (or any plugin exposing ``register_panel``) is
+        reused, and a new one is added only when it has none, so several devices share one overlay.
     """
 
     def __init__(
@@ -54,9 +53,15 @@ class SliderGUI(DeviceBase):
         initial_position: torch.Tensor | None = None,
         plugin: ImGuiOverlayPlugin | None = None,
     ):
-        from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+        from lux.viewer import ImGuiOverlayPlugin
 
         super().__init__()
+
+        if viewer is None:
+            raise ValueError(
+                "SliderGUI requires an open viewer (`viewer=env.viewer`), got None. "
+                "Build the env with `show_viewer=True` before creating SliderGUI."
+            )
 
         self.dofs_name = list(dofs_name)
         limits = dofs_pos_limits.detach().cpu().numpy().astype(np.float32, copy=True)
@@ -74,10 +79,7 @@ class SliderGUI(DeviceBase):
         self._viewer = viewer
 
         if plugin is None:
-            plugin = next(
-                (p for p in viewer.plugins if isinstance(p, ImGuiOverlayPlugin)),
-                None,
-            )
+            plugin = next((p for p in viewer.plugins if isinstance(p, ImGuiOverlayPlugin)), None)
         if plugin is None:
             plugin = viewer.add_plugin(ImGuiOverlayPlugin())
         self._plugin = plugin

@@ -121,7 +121,6 @@ def play(args):
     config = _make_config(args.task, args.robot, args.obs_preset)
     config.env_options.num_envs = 1
     config.env_options.episode_length_s = 1_000_000.0
-    config.env_options.enable_default_keybinds = False
     config.event_options.disable_term("reset_base")
     config.event_options.disable_term("reset_dofs")
     config.event_options.disable_term("push_robot")

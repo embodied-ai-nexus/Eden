@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Callable
 
 import torch
@@ -14,12 +15,27 @@ if TYPE_CHECKING:
     pass
 
 
+def _iter_reading_tensors(data) -> tuple[torch.Tensor, ...]:
+    """Extract all non-None tensors from a tensor, tuple/NamedTuple, or dataclass sensor reading."""
+    if isinstance(data, torch.Tensor):
+        return (data,)
+    if isinstance(data, tuple):
+        return tuple(v for v in data if isinstance(v, torch.Tensor))
+    if dataclasses.is_dataclass(data) and not isinstance(data, type):
+        return tuple(
+            v for v in (getattr(data, f.name) for f in dataclasses.fields(data)) if isinstance(v, torch.Tensor)
+        )
+    raise TypeError(f"Unsupported sensor reading type {type(data).__name__}; expected Tensor, tuple, or dataclass.")
+
+
 @OBSERVATION_TERM_REGISTRY.register()
 class SensorRead(ObservationTerm):
     """Concatenate selected sensor readings into a single observation tensor.
 
-    Sensors return a tensor or NamedTuple of tensors; a tensor with more than two dimensions is flattened to
-    ``(num_envs, -1)``, and every tensor is cast to float before concatenation along the last dimension.
+    Sensors return a tensor, NamedTuple, or dataclass of tensors (such as Lux's ``LidarScan``,
+    ``RadarScan``, or ``UltrasonicReading``); ``None`` fields are skipped, tensors with more than two
+    dimensions are flattened to ``(num_envs, -1)``, and every tensor is cast to float before
+    concatenation along the last dimension.
 
     Parameters
     ----------
@@ -53,11 +69,10 @@ class SensorRead(ObservationTerm):
             data = sensor.read_ground_truth() if self.read_ground_truth else sensor.read()
             if self.post_process_func is not None:
                 data = self.post_process_func(data)
-            if not isinstance(data, tuple):
-                data = (data,)
-
-            for tensor in data:
-                if tensor.ndim > 2:
+            for tensor in _iter_reading_tensors(data):
+                if tensor.ndim == 1:
+                    tensor = tensor.unsqueeze(-1)
+                elif tensor.ndim > 2:
                     tensor = tensor.flatten(start_dim=1)
                 sensor_readings.append(tensor.float())
 

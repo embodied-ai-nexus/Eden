@@ -1,13 +1,14 @@
 """Camera and multi-camera configuration options."""
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Literal
 
 from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import UnitVec4FType, Vec2IType, Vec3FType
 from pydantic import model_validator
 
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
+from eden.options.renderer import LuxRendererOptions
 from eden.utils.ndarray_field import FloatArray
 from eden.utils.params import invalid_parameters_message, unknown_parameter_names, validated_parameter_values
 
@@ -70,10 +71,13 @@ class CameraOptions(ConfigurableOptions):
 
     Parameters
     ----------
-    model: Literal["pinhole", "thinlens", "fisheye"]
-        Camera model. ``"pinhole"`` (default) is a perspective camera; ``"fisheye"`` renders a wide-angle
-        equidistant or calibrated Kannala-Brandt fisheye camera (rasterizer, or equidistant on batch renderer);
-        ``"thinlens"`` is deprecated in Genesis in favor of ``model="pinhole"`` with ``lens=gs.options.ThinLens(...)``.
+    model: Literal["pinhole", "fisheye"]
+        Camera model. ``"pinhole"`` (default) is a perspective camera (pair with ``lens=gs.options.ThinLens(...)``
+        for depth of field); ``"fisheye"`` renders a wide-angle equidistant or calibrated Kannala-Brandt fisheye camera.
+    lens: ThinLens | FisheyeLens | None
+        Optional camera lens (``gs.options.ThinLens`` for pinhole depth of field, or ``gs.options.FisheyeLens`` for a
+        calibrated Kannala-Brandt fisheye camera). Passing a ``FisheyeLens`` without setting ``model`` selects
+        ``model="fisheye"``; its field of view comes from the lens.
     cam_pos: array-like[float, float, float]
         Camera position.
     cam_lookat: array-like[float, float, float]
@@ -89,14 +93,12 @@ class CameraOptions(ConfigurableOptions):
         Camera extrinsic matrix, used to set the camera's position, lookat, and up.
         The extrinsic matrix is the inverse of the transform from the camera frame to the world frame.
         If provided, `cam_pos`, `cam_lookat`, and `cam_up` will be ignored.
-    cam_aperture: float
-        Camera aperture.
     cam_fov: float
         Vertical field of view, in degrees.
     cam_near: float | None
-        Near clipping plane in meters. ``None`` leaves Genesis's default (rasterizer/batch renderer only).
+        Near clipping plane in meters. ``None`` uses the default (0.1 m).
     cam_far: float | None
-        Far clipping plane in meters. ``None`` leaves Genesis's default (rasterizer/batch renderer only).
+        Far clipping plane in meters. ``None`` uses the default (20.0 m).
     debug: bool
         Whether to enable debug mode.
     follow_entity_name: str
@@ -111,31 +113,23 @@ class CameraOptions(ConfigurableOptions):
         Quaternion of the camera from the link (w, x, y, z).
     overlays: list[CameraOverlayOptions]
         What :meth:`~eden.entities.camera.Camera.render_rgb` paints onto every frame after the renderer made it, in
-        order: a background composite (``BackgroundImageComposite`` for a backdrop image, ``SplatComposite`` for a
-        splat env's Gaussian splat), then state the task tracks but the scene does not render, such as the ink on a
-        whiteboard. Reaches the recording and anything else built on ``render_rgb``; an overlay leaves the pixels a
-        composite before it replaced. An overlay that reads the point cloud costs a second render of the view per
-        frame. See :mod:`eden.entities.camera_overlays`.
-    sensor_options: Any | None
-        Genesis sensor options (e.g. RasterizerCameraOptions, NyxCameraOptions).
-        When provided, the camera uses scene.add_sensor() instead of scene.add_camera().
-        The sensor backend only supports RGB rendering; depth/segmentation/normal/pointcloud
-        are not available. Fields pos/lookat/fov/res/up are auto-populated from
-        cam_pos/cam_lookat/cam_fov/cam_resolution/cam_up during build if not explicitly set.
+        order (for example task state such as ink on a whiteboard). Reaches the recording and anything else built on
+        ``render_rgb``. An overlay that reads the point cloud costs a second render of the view per frame. See
+        :mod:`eden.entities.camera_overlays`.
+    renderer_options: LuxRendererOptions | None
+        This camera's own Lux look; ``None`` inherits the scene's ``renderer_options``. A recording camera can render
+        the ``"demo"`` or ``"pathtracer"`` look while the observation cameras stay fast: cameras of different looks
+        render in different ``lux.Renderer`` s.
     """
 
-    model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
-    #: Optional Genesis camera lens (``gs.options.ThinLens`` for pinhole depth of field on the ray tracer, or
-    #: ``gs.options.FisheyeLens`` for a calibrated Kannala-Brandt fisheye camera on the rasterizer). Passing a
-    #: ``FisheyeLens`` without setting ``model`` selects ``model="fisheye"``; its field of view comes from the lens.
+    model: Literal["pinhole", "fisheye"] = "pinhole"
     lens: ThinLens | FisheyeLens | None = None
-    cam_pos: Vec3FType = (1.5, 0.0, 1)
+    cam_pos: Vec3FType = (1.5, 0.0, 1.0)
     cam_lookat: Vec3FType = (0.0, 0.0, 0.5)
     cam_resolution: Vec2IType = (720, 480)
     cam_up: Vec3FType = (0.0, 0.0, 1.0)
     cam_intrinsic: FloatArray[3, 3] | None = None  # ty: ignore[invalid-type-form]
     cam_extrinsic: FloatArray[4, 4] | None = None  # ty: ignore[invalid-type-form]
-    cam_aperture: float = 2.0
     cam_fov: float = 80.0
     cam_near: float | None = None
     cam_far: float | None = None
@@ -149,7 +143,7 @@ class CameraOptions(ConfigurableOptions):
 
     overlays: list[CameraOverlayOptions] = []
 
-    sensor_options: Any | None = None
+    renderer_options: LuxRendererOptions | None = None
 
     @model_validator(mode="after")
     def _validate_clipping_planes(self):
@@ -166,7 +160,7 @@ class CameraOptions(ConfigurableOptions):
 
     @model_validator(mode="after")
     def _validate_lens_and_model(self):
-        """Fail fast when ``lens`` conflicts with ``model``, ``cam_fov``, ``cam_intrinsic`` or ``cam_aperture``."""
+        """Fail fast when ``lens`` conflicts with ``model``, ``cam_fov``, or ``cam_intrinsic``."""
         if self.lens is None:
             return self
         if isinstance(self.lens, FisheyeLens):
@@ -189,15 +183,6 @@ class CameraOptions(ConfigurableOptions):
         elif isinstance(self.lens, ThinLens):
             if self.model == "fisheye":
                 raise ValueError("A ThinLens applies to model='pinhole', not model='fisheye'.")
-            if self.model == "thinlens":
-                raise ValueError(
-                    "lens=ThinLens(...) cannot be combined with deprecated model='thinlens'. "
-                    "Leave model='pinhole' when passing lens."
-                )
-            if self.cam_aperture != CameraOptions.model_fields["cam_aperture"].default:
-                raise ValueError(
-                    "cam_aperture cannot be combined with lens=ThinLens(...); set aperture on the ThinLens instead."
-                )
         return self
 
 

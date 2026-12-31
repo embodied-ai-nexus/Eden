@@ -32,9 +32,9 @@ FINGER_MESH = "finray_finger_MA-049-PT-0005_MA-049-PT-0006_2024_07_23_{side}_low
 FINGER_VISUAL_MESH = "finray_finger_MA-049-PT-0005_MA-049-PT-0006_2024_07_23_{side}.gltf"
 # Base-color map of the pads, the green the FinRay fingers are printed in. Every gltf here points
 # its material at a `.ktx2` through `KHR_texture_basisu` and carries the plain `.png` as that
-# texture's own `source` fallback; neither Genesis nor Nyx reads the supercompressed form, and both
-# drop the texture rather than take the fallback (Genesis says so, "Ignoring texture"; Nyx renders
-# the mesh black). A renderer that needs the colour stated outright takes this path.
+# texture's own `source` fallback; Genesis does not read the supercompressed form and drops the
+# texture rather than taking the fallback ("Ignoring texture"). A renderer that needs the colour
+# stated outright takes this path.
 FINGER_COLOR_TEXTURE = "finray_finger_MA-049-PT-0005_MA-049-PT-0006_2024_07_23_color.png"
 # Recentered prismatic coordinates: q = 0 is the open gripper (+-0.045 m from the nominal finger pose),
 # positive q closes. The mimic coupling q2 = -q1 keeps the fingers symmetric in the shifted coordinates too.

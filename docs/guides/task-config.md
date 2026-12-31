@@ -81,15 +81,11 @@ with exactly one environment class, which
 | `EdenConfig` | — | the base option groups (below) | `EnvBase` |
 | `EdenRLConfig` | `EdenConfig` | `reward_options`, `termination_options`, `command_options`, `curriculum_options`, `runner_options` | `RLEnvBase` |
 | `EdenMimicConfig` | `EdenRLConfig` | `motion_options` | `MimicRLEnvBase` |
-| `EdenSplatConfig` | `EdenConfig` | `splat_options` (`SplatOptions`) | `SplatEnvBase` |
-| `EdenSplatRLConfig` | `EdenRLConfig` | `splat_options` (`SplatOptions`) | `SplatRLEnvBase` |
-| `EdenNyxSplatConfig` | `EdenConfig` | `splat_options` (`NyxSplatOptions`) | `NyxSplatEnvBase` |
 
 Most tasks subclass `EdenRLConfig`; motion-imitation tasks subclass `EdenMimicConfig`. A plain
-`EdenConfig` has no reward or termination, which suits teleoperation, data collection and viewers. The
-splat configs render a Gaussian-splat background. Their environment classes need the `batch-splat`
-extra (`pip install 'eden-world[batch-splat]'`), or the `nyx` extra for Nyx. `splat_options` is a root
-field rather than part of the scene because it selects the environment class.
+`EdenConfig` has no reward or termination, which suits teleoperation, data collection and viewers. Any of
+the three can include Gaussian-splat assets (`SplatOptions`) directly inside `scene_options`, which Lux
+renders natively with no extra dependencies.
 
 API reference: [Configs](../api/configs.md).
 
@@ -101,7 +97,7 @@ Every option group is a field whose name ends in `_options`, except `language_in
 | Field | Type | Read by | Guide |
 |---|---|---|---|
 | `env_options` | `EnvOptions` | the environment and the Genesis scene: env count, timing, solver | [Physics](physics.md) |
-| `scene_options` | `SceneOptions` | the entities, by name | [Entities](entities.md), [Scenes and terrains](scenes-and-terrains.md) |
+| `scene_options` | `SceneOptions` | the entities and Gaussian splats, by name | [Entities](entities.md), [Scenes and terrains](scenes-and-terrains.md) |
 | `observation_options` | `ObservationManagerOptions` | `ObservationManager` (groups of terms) | [Observations](observations.md) |
 | `action_options` | `ActionManagerOptions` | `ActionManager` (controllers) | [Actions](actions.md) |
 | `event_options` | `EventManagerOptions` | `EventManager` (resets, randomization) | [Events](events.md) |
@@ -109,7 +105,7 @@ Every option group is a field whose name ends in `_options`, except `language_in
 | `sensors_options` | `SensorsOptions` | sensors, by name | [Sensors and rendering](sensors-and-rendering.md) |
 | `metric_options` | `MetricManagerOptions` | `MetricManager` (shared computations, success) | [Metrics and recorders](metrics-and-recorders.md) |
 | `recorder_options` | `RecorderManagerOptions` | `RecorderManager` (episode recording) | [Metrics and recorders](metrics-and-recorders.md) |
-| `renderer_options` | Genesis `RendererOptions` | the Genesis scene's renderer | [Sensors and rendering](sensors-and-rendering.md) |
+| `renderer_options` | `LuxRendererOptions` | the Lux renderer (look, lights, samples) | [Sensors and rendering](sensors-and-rendering.md) |
 | `language_instructions` | `list[str]` | not the environment: carried on the config for language-conditioned policies | [Remote policies](remote-policies.md) |
 | `reward_options` | `RewardManagerOptions` | `RewardManager` | [Rewards and terminations](rewards-and-terminations.md) |
 | `termination_options` | `TerminationManagerOptions` | `TerminationManager` | [Rewards and terminations](rewards-and-terminations.md) |
@@ -117,11 +113,8 @@ Every option group is a field whose name ends in `_options`, except `language_in
 | `curriculum_options` | `CurriculumManagerOptions` | `CurriculumManager` | [Curricula](curricula.md) |
 | `runner_options` | a runner options class, or `None` | the trainer, not the environment | [Training runs](training-runs.md) |
 | `motion_options` | `MotionManagerOptions` | `MotionManager` (motion reference) | [Motion tracking](motion-tracking.md) |
-| `splat_options` | `SplatOptions` / `NyxSplatOptions` | the splat renderer | [Scenes and terrains](scenes-and-terrains.md) |
 
-Most groups accept `None`, and the environment substitutes an empty group of the right type. The splat
-environments are the exception: a splat config with `splat_options=None` raises `ValueError` when its
-environment is constructed.
+Most groups accept `None`, and the environment substitutes an empty group of the right type.
 
 The manager option groups (`*ManagerOptions`) hold **named terms**: each keyword is a term key, and its
 value is a term configured with `.configure(...)`. How to write and configure terms is in
@@ -413,11 +406,10 @@ Classes that hold **dynamically named children** subclass `DynamicConfigurableOp
 
 | Class | Its extras are |
 |---|---|
-| `SceneOptions` | named entities (`robot=...`, `cube=...`) |
+| `SceneOptions` | named entities and Gaussian splats (`robot=...`, `cube=...`, `background=SplatOptions(...)`) |
 | `ManagerOptions`: every `*ManagerOptions`, and `RewardGroupOptions` | named terms; named groups in `ObservationManagerOptions`, and optionally in `RewardManagerOptions` |
 | `ObservationGroupOptions` | named observation terms |
 | `CamerasOptions` / `SensorsOptions` | named cameras / sensors |
-| `SplatOptions` / `NyxSplatOptions` | named point clouds (`PCDOptions`) |
 | `ManagerTermOptions`, the base of every `*TermOptions` | the parameters `.configure()` passes to the term |
 | `CameraOverlayOptions`, `TerrainTermOptions`, `DatasetOptions`, `DatasetModifierOptions`, `FileHandlerOptions`, `MetadataOptions` | `.configure()` parameters |
 | extension options: `PolicyOptions`, `ClientOptions`, `RetargeterOptions`, `DeploymentOptions`, `TeleopOptions`, `PlannerOptions`, `PoseEstimatorOptions`, `GraspSamplerOptions`, `SystemIdentificationOptions` | `.configure()` parameters |

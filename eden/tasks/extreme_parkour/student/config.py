@@ -15,8 +15,8 @@ Deltas vs the teacher task (all from the source student setup):
 * **192 envs** (the depth camera dominates memory/compute; source value).
 * **Depth camera** ``depth``: 106x60, 87 deg horizontal FOV, mounted on the
   ``base`` link at ``(0.33, 0, 0.08)`` looking forward pitched 20 deg down,
-  rendered by the gs-madrona batch renderer (rasterizer mode — depth needs no
-  lighting). Two extra observation groups: ``depth_camera`` (processed 58x87
+  rendered by Lux in every env at once (depth needs no lighting, and Lux
+  compiles the depth alone when nothing asks for colours). Two extra observation groups: ``depth_camera`` (processed 58x87
   frame with one-interval latency) and ``delta_yaw_ok`` (the yaw-substitution
   gate). See the terms' docstrings for the processing contract.
 * **Camera-extrinsics DR**: per-env mount pitch offset, uniform +-5 deg at
@@ -32,7 +32,7 @@ Deltas vs the teacher task (all from the source student setup):
 
 Known deviations from the references (documented, deliberate):
 
-* The depth render is metric **plane depth** (madrona z-buffer) like the
+* The depth render is metric **plane depth** (Lux's planar convention) like the
   original Isaac Gym implementation; the IsaacLab port's ray-cast camera
   returns euclidean ray length instead.
 * Rewards are inherited from the teacher unchanged. Distillation never reads
@@ -47,7 +47,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from genesis.options.renderers import RendererOptions
 from genesis.utils.geom import R_to_quat, euler_to_R
 
 import eden as en
@@ -57,7 +56,7 @@ from eden.learning.wrappers.rsl_rl.rma import (
     RslRlRmaDepthDistillationRunnerOptions,
 )
 from eden.managers.modifiers.actions import ActionDelay
-from eden.options import BatchRendererOptions, ObservationGroupOptions
+from eden.options import LuxRendererOptions, ObservationGroupOptions
 from eden.options.camera import CameraOptions, CamerasOptions
 from eden.tasks import TASK_REGISTRY
 from eden.tasks.extreme_parkour.custom_terms.events import RandomizeCameraMountPitch
@@ -157,11 +156,9 @@ class ExtremeParkourStudentConfig(ExtremeParkourTeacherConfig):
 
     scene_options: SceneOptions = _make_terrain_scene(_make_student_grid(), _STUDENT_HORIZONTAL_SCALE)
 
-    # Depth-only rendering: the rasterizer branch is the faster madrona backend and needs no
-    # declared lights (depth ignores shading). Typed like the base field (not narrowed): a
-    # camera-free build of this task legitimately passes renderer_options=None, and a
-    # narrowed required field would reject that at construction and on load.
-    renderer_options: RendererOptions | None = BatchRendererOptions(use_rasterizer=True)
+    # Depth-only rendering: Lux compiles the depth image alone for a camera nothing reads colours from, and needs no
+    # declared lights (depth ignores shading).
+    renderer_options: LuxRendererOptions = LuxRendererOptions()
 
     cameras_options: CamerasOptions = CamerasOptions(
         depth=CameraOptions(

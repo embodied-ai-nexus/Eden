@@ -32,14 +32,10 @@ _CAMERA_POSES = {
 
 
 def _camera(pos):
-    """A small rasterizer sensor camera: renders a batched ``(num_envs, H, W, 3)`` uint8 frame."""
-    from genesis.options.sensors import RasterizerCameraOptions
-
+    """A small camera: renders a batched ``(num_envs, H, W, 3)`` uint8 frame."""
     from eden.options.camera import CameraOptions
 
-    return CameraOptions(
-        cam_pos=pos, cam_lookat=(0.5, 0.0, 0.3), cam_resolution=(16, 12), sensor_options=RasterizerCameraOptions()
-    )
+    return CameraOptions(cam_pos=pos, cam_lookat=(0.5, 0.0, 0.3), cam_resolution=(16, 12))
 
 
 @pytest.fixture(scope="module")

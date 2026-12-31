@@ -63,9 +63,9 @@ onto an arm. Robot and object assets download on first use.
 ### Physics and sensing
 
 The Genesis solvers (rigid, PBD, MPM, SPH, FEM) are set through `EnvOptions`, plus Mochi, an implicit solver that
-couples rigid, soft, cloth, rod and articulated soft-skin bodies, and AERO for coupled aerodynamics. Cameras render
-through a rasterizer, a batch renderer or the Nyx path tracer, next to depth, lidar, tactile, IMU, contact and audio
-sensors.
+couples rigid, soft, cloth, rod and articulated soft-skin bodies, and AERO for coupled aerodynamics. Cameras, GPU range
+sensors (LiDAR, radar, ultrasonic), Gaussian splats, and the interactive viewer all render natively through Lux, next
+to tactile, IMU, contact, and audio sensors.
 
 </div>
 
@@ -376,9 +376,9 @@ and the [API reference](api/index.md).
 
 Eden builds on these open-source projects:
 
-- [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): the simulation backend, with
-  [gs-madrona](https://github.com/Genesis-Embodied-AI/gs-madrona) (batch renderer) and
-  [genesis-nyx](https://github.com/Genesis-Embodied-AI/genesis-nyx) (path tracer).
+- [genesis-world](https://github.com/Genesis-Embodied-AI/genesis-world): high-performance cross-platform simulation backend.
+- [Lux](https://github.com/embodied-ai-nexus/Lux): GPU/CPU ray-traced renderer, viewer, path tracer, and Gaussian
+  splat engine.
 - [quadrants](https://github.com/Genesis-Embodied-AI/quadrants): the compiler that generates parallel kernels for
   GPUs and CPUs.
 - [IsaacLab](https://github.com/isaac-sim/IsaacLab) and [mjlab](https://github.com/mujocolab/mjlab): reference

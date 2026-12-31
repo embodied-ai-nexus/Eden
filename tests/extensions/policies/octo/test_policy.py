@@ -147,7 +147,7 @@ def test_an_unbatched_image_is_sent_as_is(policy):
 
 
 def test_an_rgba_render_is_sent_as_rgb_and_a_float_image_is_refused(policy):
-    """The madrona/Nyx renderers return RGBA; a float image would be truncated by a uint8 cast, so it raises."""
+    """RGBA input drops its alpha channel; a float image would be truncated by a uint8 cast, so it raises."""
     rgba = torch.full((1, 2, 2, 4), 7, dtype=torch.uint8)
     assert policy.pack_observations({"image": rgba})["image"] == [[[7, 7, 7]] * 2] * 2
     with pytest.raises(TypeError, match="Expected a uint8 image, got dtype float32"):

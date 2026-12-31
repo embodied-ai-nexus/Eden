@@ -50,14 +50,10 @@ def main(args):
     up = args.upscale
 
     def grab():
-        rgb = env.unwrapped.cameras[args.camera].render_rgb()  # (1, H, W, C) tensor, RGBA uint8
-        img = rgb[0, ..., :3]
-        img = img.detach().to("cpu").numpy()
-        if img.dtype != np.uint8:
-            img = (np.clip(img, 0.0, 1.0) * 255).astype(np.uint8) if img.max() <= 1.0 else img.astype(np.uint8)
+        rgb = env.unwrapped.cameras[args.camera].render_rgb()  # (1, H, W, 3) uint8 tensor
+        img = rgb[0].detach().to("cpu").numpy()
         # nearest-neighbor upscale so the tiny 128x72 pixels are visible
-        img = np.repeat(np.repeat(img, up, axis=0), up, axis=1)
-        return img
+        return np.repeat(np.repeat(img, up, axis=0), up, axis=1)
 
     obs, _ = env.reset()
     frames.append(grab())

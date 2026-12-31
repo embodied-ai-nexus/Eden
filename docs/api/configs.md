@@ -30,26 +30,6 @@ Each config class pairs with exactly one environment class (`EdenConfig` with `E
       show_bases: true
       inherited_members: false
 
-### Gaussian-splat configs
-
-Configs for environments that render a Gaussian-splat background (see
-[Gaussian-splat environments](envs.md#gaussian-splat-environments)).
-
-::: eden.utils.configs.EdenSplatConfig
-    options:
-      show_bases: true
-      inherited_members: false
-
-::: eden.utils.configs.EdenSplatRLConfig
-    options:
-      show_bases: true
-      inherited_members: false
-
-::: eden.utils.configs.EdenNyxSplatConfig
-    options:
-      show_bases: true
-      inherited_members: false
-
 ### Reading and converting config files
 
 ::: eden.utils.configs

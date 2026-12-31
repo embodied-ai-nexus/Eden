@@ -83,9 +83,6 @@ class OptionalDep:
 
 OPTIONAL_DEPS = {
     "libuipc": OptionalDep("uipc", "pip install pyuipc"),
-    # gs_madrona is a genesis-world dependency on Linux x86-64 (no wheels elsewhere), so a
-    # normal Eden install already has it; missing means an unsupported platform.
-    "madrona": OptionalDep("gs_madrona", "pip install gs-madrona (Linux x86-64 only)"),
     # eden-grasp-gen ships the `grasp_gen` module (there is no `graspgen` module to probe).
     "graspgen": OptionalDep("grasp_gen", f"{install_hint('graspgen')}, then `grasp_gen download`"),
     # eden-graspgenx ships the `graspgenx` module.
@@ -106,9 +103,6 @@ OPTIONAL_DEPS = {
         "spnav", "apt install libspnav-dev spacenavd, then the spnav build in eden/utils/devices/spacemouse.py"
     ),
     "viser": OptionalDep("viser", "pip install viser"),
-    # The `nyx` extra installs both the renderer (gs-nyx) and its Genesis bridge (gs-nyx-plugin),
-    # a matched pair with the Genesis pin; see the `nyx` extra in pyproject.toml.
-    "nyx": OptionalDep("gs_nyx_plugin", install_hint("nyx")),
     "onnx": OptionalDep("onnxruntime", f"CPU: {install_hint('onnx')}; GPU: {install_hint('onnx-gpu')}"),
     "sb3": OptionalDep("stable_baselines3", install_hint("sb3")),
     "skrl": OptionalDep("skrl", install_hint("skrl")),
@@ -137,7 +131,6 @@ EXCLUDE = frozenset(
         "examples/recipes/physics/_tunnel_models.py",
         "examples/recipes/mochi/_mochi_common.py",
         "examples/recipes/mochi/_finray.py",
-        "examples/recipes/mochi/_nyx.py",
         "examples/recipes/mochi/_rj45.py",
         "examples/recipes/mochi/convert_rj45_asset.py",
         "examples/recipes/retargeting/dex_retargeter/hand_presets.py",

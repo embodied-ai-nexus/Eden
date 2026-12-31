@@ -38,7 +38,7 @@ that per-env metric via ``rest_z_metric`` (see
 
 Vision note: unlike the gray box (invisible on a gray table, hence the RGB lift-box task's
 red recolor), YCB ``textured.obj`` meshes carry their own textures and are
-visible to the madrona camera as-is — no recolor needed. The parent's darkened
+visible to the wrist camera as-is — no recolor needed. The parent's darkened
 table (for contrast) and workspace lights are kept.
 
 Known rough edges:
@@ -341,7 +341,7 @@ _YCB_LIFT_REWARDS = dict(
 class ManipulationLiftYCBRGBConfig(ManipulationLiftBoxRGBConfig):
     """Every field is a declarative default — nothing is built in ``__init__``.
 
-    The parent's wrist RGB camera, madrona lights, CNN actor/critic, and ``num_envs`` are
+    The parent's wrist RGB camera, workspace lights, CNN actor/critic, and ``num_envs`` are
     inherited untouched; the deltas are the object bank, the per-env resting-height metric,
     the four lift rewards retargeted to it, and its own experiment name.
     """

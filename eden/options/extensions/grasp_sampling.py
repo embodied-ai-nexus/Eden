@@ -26,9 +26,8 @@ class GraspSamplerOptions(DynamicConfigurableOptions):
     ----------
     camera_name : str
         Camera whose point cloud the sampler reads: the target's visible points when
-        ``object_cloud="camera"``, and the obstacle cloud ``filter_collisions`` checks against. It
-        must use the legacy camera backend (no ``sensor_options``), the one that renders point
-        clouds and segmentation. Not needed when neither of those reads it.
+        ``object_cloud="camera"``, and the obstacle cloud ``filter_collisions`` checks against.
+        Not needed when neither of those reads it.
     object_cloud : Literal["camera", "surface"]
         Where the target's points come from. ``"camera"`` takes the pixels the camera sees of it,
         which is what a real robot has. ``"surface"`` samples the entity's whole surface, hidden

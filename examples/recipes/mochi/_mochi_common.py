@@ -70,8 +70,8 @@ class VideoRecorder:
 
     def frame(self) -> None:
         if self._camera is not None:
-            # ``render_rgb`` rather than ``render``: it is the one pass both camera backends share,
-            # and the multi-output ``render`` is not implemented for a sensor-backed camera (Nyx).
+            # ``render_rgb`` rather than ``render``: it is the one pass all camera backends share,
+            # and the multi-output ``render`` is not implemented for a sensor-backed camera.
             self._camera.render_rgb()
 
     def close(self) -> None:
