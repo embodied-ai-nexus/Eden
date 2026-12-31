@@ -528,26 +528,35 @@ class Patch:
         env_hi /= max(float(env_hi.max()), 1.0e-12)
 
         lo_hz, hi_hz = sheet.shimmer_band_hz
-        mid_split = float(np.clip(np.sqrt(lo_hz * hi_hz) * 1.15, lo_hz + 500.0, hi_hz - 500.0))
-        noise = rng.standard_normal((n, 2))
-        noise[:, 1] = 0.35 * noise[:, 0] + np.sqrt(1.0 - 0.35**2) * noise[:, 1]
-        b1 = sosfilt(butter(3, [lo_hz, mid_split], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
-        b2 = sosfilt(butter(3, [mid_split * 0.9, hi_hz], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
+        mid_split = float(np.clip(np.sqrt(lo_hz * hi_hz) * 1.05, lo_hz + 500.0, hi_hz - 500.0))
 
-        # Dense hammered metallic partial bank (beating pairs across alloy shimmer band) replaces raw noise hiss.
+        def _dispersed(f0, f1):
+            ns = rng.standard_normal((n, 2))
+            ns[:, 1] = 0.30 * ns[:, 0] + np.sqrt(1.0 - 0.30**2) * ns[:, 1]
+            y = sosfilt(butter(3, [f0, min(f1, 18500.0)], btype="bandpass", fs=SAMPLE_RATE, output="sos"), ns, axis=0)
+            for d_ap, g_ap in ((13, 0.48), (31, -0.44), (73, 0.40)):
+                a_c = np.zeros(d_ap + 1, dtype=float)
+                a_c[0] = 1.0
+                a_c[-1] = g_ap
+                y = lfilter(a_c[::-1], a_c, y, axis=0)
+            return y / max(float(np.sqrt(np.mean(y**2))), 1.0e-12)
+
+        b1 = _dispersed(lo_hz, mid_split)
+        b2 = _dispersed(mid_split * 0.88, hi_hz)
+
+        # Subtle beaten metallic partial grain (kept soft inside the dispersed bands so it never rings like a tin can).
         n_pairs = 48
-        p_hi = min(hi_hz * 0.92, 13500.0)
-        base_f = np.exp(rng.uniform(np.log(lo_hz * 0.85), np.log(max(p_hi, lo_hz + 400.0)), size=n_pairs))
-        beat_df = rng.uniform(0.7, 3.6, size=n_pairs)
-        pair_pan = rng.uniform(0.22, 0.78, size=n_pairs)
+        p_hi = min(hi_hz * 0.90, 12500.0)
+        base_f = np.exp(rng.uniform(np.log(lo_hz * 0.95), np.log(max(p_hi, lo_hz + 400.0)), size=n_pairs))
+        beat_df = rng.uniform(1.0, 4.8, size=n_pairs)
+        pair_pan = rng.uniform(0.20, 0.80, size=n_pairs)
         pair_ph = rng.uniform(0.0, 2.0 * np.pi, size=(n_pairs, 2))
-        # Build impulse response directly in time domain, then convolve once with strike envelope via FFT.
         ker_lr = np.zeros((n, 2), dtype=float)
         for fp, df, pan, ph in zip(base_f, beat_df, pair_pan, pair_ph):
             tau_p = tau_s * (3200.0 / fp) ** 0.50
             env_p = a_rise * np.exp(-t / tau_p)
             w_p = (
-                0.65 * np.sin(2.0 * np.pi * fp * t + ph[0]) + 0.50 * np.sin(2.0 * np.pi * (fp + df) * t + ph[1])
+                0.55 * np.sin(2.0 * np.pi * fp * t + ph[0]) + 0.45 * np.sin(2.0 * np.pi * (fp + df) * t + ph[1])
             ) * env_p
             ker_lr[:, 0] += w_p * (1.0 - pan)
             ker_lr[:, 1] += w_p * pan
@@ -558,21 +567,15 @@ class Patch:
             ]
         )
 
-        # Nonlinear von Karman mode-to-mode cascade directly from the simulated FEM sound (sum/difference tones).
-        d_rms = max(float(np.sqrt(np.mean(direct**2))), 1.0e-12)
-        d_norm = direct / d_rms
-        nl_raw = 0.55 * (d_norm**2) + 0.45 * (d_norm**3)
-        nl_band = sosfilt(
-            butter(2, [min(lo_hz * 0.75, 2200.0), min(hi_hz, 15000.0)], btype="bandpass", fs=SAMPLE_RATE, output="sos"),
-            nl_raw,
-            axis=0,
-        )
-        nl_rms = max(float(np.sqrt(np.mean(nl_band**2))), 1.0e-12)
+        # Attenuate boxy 850-1900 Hz "tin-can" band on the direct FEM signal & modulate shimmer with FEM plate motion.
+        d_pk = max(float(np.abs(direct).max()), 1.0e-12)
+        d_norm = direct / d_pk
+        box_band = sosfilt(butter(2, [850.0, 1950.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), d_norm, axis=0)
+        d_clean = d_norm - 0.78 * box_band
+        fem_mod = 1.0 + 0.24 * np.clip(d_clean.mean(axis=1) * 2.2, -0.85, 0.85)
 
-        wash = 0.42 * b1 * env_mid[:, None] + 0.58 * b2 * env_hi[:, None]
-        wash /= max(float(np.sqrt(np.mean(wash**2))), 1.0e-12)
-        p_rms = max(float(np.sqrt(np.mean(partials**2))), 1.0e-12)
-        blended = d_norm * 0.80 + (partials / p_rms * 0.72 + nl_band / nl_rms * 0.42 + wash * 0.38) * shimmer_gain
-        return np.tanh(blended / max(float(np.abs(blended).max()), 1.0e-9) * 1.3) * max(
-            float(np.abs(direct).max()), 1.0e-9
-        )
+        wash = (0.48 * b1 * env_mid[:, None] + 0.62 * b2 * env_hi[:, None]) * fem_mod[:, None]
+        wash /= max(float(np.abs(wash).max()), 1.0e-12)
+        p_pk = max(float(np.abs(partials).max()), 1.0e-12)
+        blended = d_clean * 0.22 + (wash * 0.92 + (partials / p_pk) * 0.28) * shimmer_gain
+        return np.tanh(blended / max(float(np.abs(blended).max()), 1.0e-9) * 1.24) * d_pk
