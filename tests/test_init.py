@@ -531,8 +531,18 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     assert "genesis.utils.assets" in str(raised_170.value)
     assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_170.value)
     (old / "utils").mkdir(parents=True)
-    (old / "utils" / "assets.py").touch()
+    assets_py = old / "utils" / "assets.py"
+    assets_py.touch()
     en._require_genesis_api()
+    assets_py.unlink()
+    assets_pyc = old / "utils" / "assets.pyc"
+    assets_pyc.touch()
+    en._require_genesis_api()
+    assets_pyc.unlink()
+    (old / "utils" / "assets").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "utils" / "assets").rmdir()
+    assets_py.touch()
     sourceless.unlink()
     (old / "engine" / "render_context").mkdir()  # a package
     en._require_genesis_api()

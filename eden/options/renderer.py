@@ -19,7 +19,15 @@ def _env_texture() -> gs.textures.ImageTexture:
     ``import eden`` -- in every test, CLI call and training run, whether or not anything renders
     with the ray tracer -- and pydantic would deep-copy the pixels again per instance.
     """
-    return gs.textures.ImageTexture(image_path="textures/indoor_bright.png")
+    try:
+        return gs.textures.ImageTexture(image_path="textures/indoor_bright.png")
+    except RuntimeError as err:
+        if "GS_HF_ASSETS_ACCEPT_DOWNLOAD" in str(err):
+            raise RuntimeError(
+                f"{err} Alternatively, pass `RayTracerOptions(env_surface=None)` or a local `ImageTexture` "
+                "to avoid downloading Genesis's default `textures/indoor_bright.png` environment map."
+            ) from err
+        raise
 
 
 def _default_env_surface() -> Surface:
@@ -32,8 +40,9 @@ class RayTracerOptions(RayTracer):
 
     Parameters
     ----------
-    env_surface : Surface, optional
-        Environment surface.
+    env_surface : Surface | None, optional
+        Environment surface. Defaults to Genesis's ``textures/indoor_bright.png`` panorama (fetched
+        on demand on first use); pass ``None`` to disable the environment map without downloading it.
     env_radius : float, optional
         Environment radius.
     env_pos : array-like[float, float, float], optional
@@ -53,7 +62,7 @@ class RayTracerOptions(RayTracer):
     rr_depth: int = 0
     rr_threshold: float = 0.95
 
-    env_surface: Surface = Field(default_factory=_default_env_surface)
+    env_surface: Surface | None = Field(default_factory=_default_env_surface)
     env_radius: float = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_euler: Vec3FType = (0, 0, 180)

@@ -3,14 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from types import MappingProxyType
-from typing import ClassVar, Literal, TypeAlias
+from typing import Annotated, ClassVar, Literal, TypeAlias
 
 import genesis as gs
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from eden.engine.solvers.mochi import materials as mochi_materials
 from eden.options.options import ConfigurableOptions
+
+# Matches Genesis's SAMPLER_PATTERN (genesis/engine/materials/base.py).
+_PARTICLE_SAMPLER_PATTERN = re.compile(r"^(?:pbs(?:-[1-9]\d*)?|random|regular(?:-min-volume)?)$")
+
+
+def _validate_particle_sampler(value: str) -> str:
+    if not _PARTICLE_SAMPLER_PATTERN.fullmatch(value):
+        raise ValueError(
+            f"Invalid particle sampler {value!r}; expected 'pbs', 'pbs-<res>' with a positive resolution, "
+            "'random', 'regular', or 'regular-min-volume'."
+        )
+    return value
+
+
+ParticleSampler: TypeAlias = Annotated[str, AfterValidator(_validate_particle_sampler)]
 
 
 class MaterialOptions(ConfigurableOptions):
@@ -332,7 +348,7 @@ class SPHLiquidMaterialOptions(MaterialOptions):
     mu: float = 0.005
     slip_length: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     surface_tension: float = 0.0728
-    sampler: str = "regular-min-volume"
+    sampler: ParticleSampler = "regular-min-volume"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.SPH.Liquid
     _retired_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -375,7 +391,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular", "regular-min-volume"] = "pbs"
+    sampler: ParticleSampler = "pbs"
     density_relaxation: float = 0.2
     viscosity_relaxation: float = 0.01
 
@@ -489,7 +505,7 @@ class PBDParticleMaterialOptions(MaterialOptions):
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular", "regular-min-volume"] = "pbs"
+    sampler: ParticleSampler = "pbs"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.PBD.Particle
 

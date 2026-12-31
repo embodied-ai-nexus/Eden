@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 import yaml
 import json
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi, snapshot_download, try_to_load_from_cache
 
 from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_cache_dir, get_gs_assets_dir, resolve_local_dir
 from eden.utils.warning import warn_once
@@ -451,6 +451,73 @@ def _not_fetched_message(file: str, repo_file: str, repo_id: str, local_dir: str
     )
 
 
+_GENESIS_HF_ASSETS_REPO = "Genesis-Intelligence/assets"
+_GENESIS_MANIFEST_REV_PREFIX = "# revision: "
+
+
+def _read_genesis_assets_manifest(gs_assets_dir: str) -> tuple[str, frozenset[str]] | None:
+    """Read Genesis's bundled ``manifest.txt`` without importing ``genesis``."""
+    manifest_path = os.path.join(gs_assets_dir, "manifest.txt")
+    if not os.path.isfile(manifest_path):
+        return None
+    try:
+        with open(manifest_path, encoding="utf-8") as handle:
+            lines = [line.rstrip("\r\n") for line in handle]
+    except OSError:
+        return None
+    if not lines or not lines[0].startswith(_GENESIS_MANIFEST_REV_PREFIX):
+        return None
+    revision = lines[0].removeprefix(_GENESIS_MANIFEST_REV_PREFIX)
+    return revision, frozenset(line for line in lines[1:] if line)
+
+
+def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object] | None:
+    """Read-only cache check for an absolute path under ``get_gs_assets_dir()`` without importing Genesis."""
+    if not os.path.isabs(file):
+        return None
+    try:
+        gs_assets_dir = get_gs_assets_dir()
+    except FileNotFoundError:
+        return None
+    real_file, real_gs_dir = os.path.realpath(file), os.path.realpath(gs_assets_dir)
+    if not _is_within(real_file, real_gs_dir):
+        return None
+    manifest_info = _read_genesis_assets_manifest(gs_assets_dir)
+    if manifest_info is None:
+        return None
+    revision, manifest = manifest_info
+    rel_posix = os.path.relpath(real_file, real_gs_dir).replace(os.sep, "/")
+    if rel_posix not in manifest:
+        return None
+    cached = try_to_load_from_cache(
+        repo_id=_GENESIS_HF_ASSETS_REPO,
+        filename=rel_posix,
+        repo_type="dataset",
+        revision=revision,
+    )
+    if isinstance(cached, str) and os.path.isfile(cached):
+        return {
+            "status": "ok",
+            "file": file,
+            "repo_id": _GENESIS_HF_ASSETS_REPO,
+            "local_dir": local_dir,
+            "expected_path": os.path.abspath(cached),
+            "missing_files": [],
+            "missing_dependencies": [],
+            "transitive_deps_status": "checked",
+        }
+    return {
+        "status": "missing",
+        "file": file,
+        "repo_id": _GENESIS_HF_ASSETS_REPO,
+        "local_dir": local_dir,
+        "expected_path": file,
+        "missing_files": [file],
+        "missing_dependencies": [],
+        "transitive_deps_status": "unknown",
+    }
+
+
 def _resolve_genesis_asset(file: str) -> tuple[bool, str | None]:
     """Resolve an absolute path under Genesis's ``assets/`` directory via Genesis's on-demand asset store.
 
@@ -657,6 +724,9 @@ def inspect_asset_cache(
         expected_path = file_abs
         repo_file = None
     elif os.path.isabs(file):
+        gs_report = _inspect_genesis_asset_cache(file, resolved_dir)
+        if gs_report is not None:
+            return gs_report
         return {
             "status": "missing",
             "file": file,

@@ -178,6 +178,9 @@ def check_genesis_api() -> tuple[dict[str, Any], list[NextAction]]:
     try:
         _require_genesis_api()
     except ImportError as err:
+        from eden.utils.distribution import GENESIS_SOURCE
+
+        target = "commit" if GENESIS_SOURCE is not None else "release"
         return (
             {
                 "name": "genesis_api",
@@ -186,7 +189,7 @@ def check_genesis_api() -> tuple[dict[str, Any], list[NextAction]]:
                 "message": str(err),
                 "details": details,
             },
-            [NextAction(summary="Install the genesis-world release Eden pins", command=["uv", "sync"])],
+            [NextAction(summary=f"Install the genesis-world {target} Eden pins", command=["uv", "sync"])],
         )
 
     if declared_req_str and dist_ver:

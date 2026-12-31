@@ -819,3 +819,28 @@ def test_genesis_assets_path_delegates_to_genesis_resolver_when_not_bundled(tmp_
     with pytest.raises(FileNotFoundError, match="Genesis-Intelligence/assets"):
         assets.get_asset_path(missing_under_gs)
     assert seen == [legacy_path, missing_under_gs]
+
+
+def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, monkeypatch):
+    """``inspect_asset_cache`` checks Genesis's manifest + HF cache without downloading or importing Genesis."""
+    gs_assets_dir = tmp_path / "gs_assets"
+    gs_assets_dir.mkdir()
+    rev = "a" * 40
+    (gs_assets_dir / "manifest.txt").write_text(f"# revision: {rev}\nmeshes/cloth.obj\n", encoding="utf-8")
+    monkeypatch.setattr(assets, "get_gs_assets_dir", lambda: str(gs_assets_dir))
+
+    cached_file = tmp_path / "hf_cache" / "cloth.obj"
+    cached_file.parent.mkdir()
+    cached_file.write_text("v 0 0 0\n")
+
+    legacy_path = str(gs_assets_dir / "meshes" / "cloth.obj")
+    monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: str(cached_file))
+    hit = assets.inspect_asset_cache(legacy_path)
+    assert hit["status"] == "ok"
+    assert hit["repo_id"] == "Genesis-Intelligence/assets"
+    assert hit["expected_path"] == str(cached_file)
+
+    monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: None)
+    miss = assets.inspect_asset_cache(legacy_path)
+    assert miss["status"] == "missing"
+    assert miss["repo_id"] == "Genesis-Intelligence/assets"

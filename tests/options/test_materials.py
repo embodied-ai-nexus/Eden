@@ -133,9 +133,21 @@ def test_sph_liquid_forwards_bulk_modulus_slip_length_and_defaults_to_regular_mi
             SPHLiquidMaterialOptions(slip_length=bad_slip)
 
 
-@pytest.mark.parametrize("options_cls", [PBDLiquidMaterialOptions, PBDParticleMaterialOptions])
-def test_pbd_materials_accept_regular_min_volume_sampler(options_cls):
-    assert options_cls(sampler="regular-min-volume").to_genesis_material().sampler == "regular-min-volume"
+@pytest.mark.parametrize(
+    "options_cls", [SPHLiquidMaterialOptions, PBDLiquidMaterialOptions, PBDParticleMaterialOptions]
+)
+@pytest.mark.parametrize("sampler", ["regular-min-volume", "regular", "random", "pbs", "pbs-64"])
+def test_particle_materials_accept_all_genesis_samplers(options_cls, sampler):
+    assert options_cls(sampler=sampler).to_genesis_material().sampler == sampler
+
+
+@pytest.mark.parametrize(
+    "options_cls", [SPHLiquidMaterialOptions, PBDLiquidMaterialOptions, PBDParticleMaterialOptions]
+)
+@pytest.mark.parametrize("bad_sampler", ["bogus", "pbs-0", "pbs--4", ""])
+def test_particle_materials_reject_invalid_samplers_at_construction(options_cls, bad_sampler):
+    with pytest.raises(ValidationError, match="Invalid particle sampler"):
+        options_cls(sampler=bad_sampler)
 
 
 # --- Mochi (implicit multi-physics) materials -----------------------------------------------------------------

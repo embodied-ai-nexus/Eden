@@ -91,6 +91,8 @@ jobs:
     name: rsl_rl tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      GS_HF_ASSETS_ACCEPT_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -107,10 +109,12 @@ jobs:
       - name: Cache week
         id: week
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - name: Cache Eden assets
+      - name: Cache Eden and Hugging Face assets
         uses: actions/cache@v4
         with:
-          path: ~/.cache/eden/assets
+          path: |
+            ~/.cache/eden/assets
+            ~/.cache/huggingface/hub
           key: eden-assets-rsl-rl-${{ steps.week.outputs.week }}
       # Building a scene builds Genesis' offscreen rasterizer, which needs an OpenGL context through EGL. The runner has
       # no GPU, so Mesa's EGL provides a software device. Not OSMesa: PyOpenGL loads it, and with it the system LLVM, as

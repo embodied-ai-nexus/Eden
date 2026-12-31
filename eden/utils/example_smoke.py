@@ -93,7 +93,9 @@ def smoke_run(
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / spec.path)],
         cwd=cwd,
-        env={**os.environ, "EDEN_SMOKE": "1"},
+        # Default to approving Genesis's on-demand HF asset downloads in headless smoke runs while
+        # still honoring an explicit caller override (e.g. GS_HF_ASSETS_ACCEPT_DOWNLOAD=0).
+        env={"GS_HF_ASSETS_ACCEPT_DOWNLOAD": "1", **os.environ, "EDEN_SMOKE": "1"},
         capture_output=capture,
         text=True,
         timeout=timeout,
