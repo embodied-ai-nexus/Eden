@@ -437,9 +437,28 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "EdenRLConfig) if graded steps were intended."
             )
 
+        has_batch_renderer_lights = isinstance(self.renderer_options, BatchRendererOptions) and bool(
+            self.renderer_options.lights
+        )
+        if has_batch_renderer_lights and self.env_options.lights:
+            raise ValueError(
+                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
+                f"({len(self.renderer_options.lights)} light(s)) and EnvOptions(lights=[...]) "
+                f"({len(self.env_options.lights)} light(s)). Genesis's BatchRenderer merges scene lights into "
+                "its own light list at build(), so setting both would silently double lights (or fail at build on "
+                "unsupported AreaLight/range/texture/per-env patches). Declare lights in one place only: either "
+                "EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or BatchRendererOptions(lights=[...]) "
+                "with EnvOptions(lights=[])."
+            )
+
         if isinstance(self.renderer_options, BatchRenderer):
             en.logger.info(f"You are using {type(self.renderer_options).__name__} as the renderer options.")
-            en.logger.info("Consider adding lights to the scene by `env.scene.add_light()`.")
+            if not self.env_options.lights and not has_batch_renderer_lights:
+                en.logger.info(
+                    "No scene lights configured; BatchRenderer will fall back to Genesis's default directional light. "
+                    "Configure lights via `EnvOptions(lights=[...])`, `env.add_light(...)`, or "
+                    "`BatchRendererOptions(lights=[...])`."
+                )
 
         self.headless = not show_viewer
         # `eval_mode` only flips training/randomization off; the env count is
@@ -553,8 +572,19 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         scene_kwargs.update(kwargs)
 
         self.scene = gs.Scene(**scene_kwargs)
-        # Rasterizer lights declared on EnvOptions.lights or added via env.add_light(...) before build().
-        self.lights: list[Light] = []
+        # Scene light handles: include any lights Genesis registered from deprecated ``vis_options.lights``,
+        # then add lights declared on ``EnvOptions.lights`` (further lights may be added via ``env.add_light(...)``
+        # before ``build()``).
+        self.lights: list[Light] = list(self.scene._lights)
+        if has_batch_renderer_lights and self.lights:
+            raise ValueError(
+                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
+                f"({len(self.renderer_options.lights)} light(s)) and vis_options.lights "
+                f"({len(self.lights)} light(s)). Genesis's BatchRenderer merges scene lights into its own light list "
+                "at build(), so setting both would silently double lights. Declare lights in one place only: either "
+                "EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or BatchRendererOptions(lights=[...]) "
+                "without scene lights."
+            )
         for light_options in self.env_options.lights:
             self.add_light(light_options)
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
@@ -569,10 +599,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._errno_systems: list[Any] | None = None
         self._has_kept_misconfigurations = False
 
-        # gs-madrona bakes the light count at scene.build(), so BatchRenderer
-        # lights must be registered up front. Only the eden BatchRendererOptions
-        # subclass carries a ``lights`` field — the raw genesis BatchRenderer has
-        # none, and lights declared elsewhere would silently never render.
+        # Legacy Madrona light dicts declared on ``BatchRendererOptions.lights`` must be registered
+        # before ``scene.build()``; prefer ``EnvOptions.lights`` for physical-unit ``gs.lights`` lights.
         if isinstance(self.renderer_options, BatchRendererOptions):
             for light in self.renderer_options.lights:
                 self.scene.add_light(**light)
@@ -785,6 +813,13 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         ``set_color(color, envs_idx=...)`` and ``set_dimmer(dimmer, envs_idx=...)`` before
         :meth:`build`, and is also appended to :attr:`lights`.
 
+        Note
+        ----
+        Lights added imperatively via :meth:`add_light` (and per-environment ``set_color`` /
+        ``set_dimmer`` patches applied to light handles) are **not** written back to
+        ``env.env_options.lights`` or ``env.config``. Declare lights on ``EnvOptions.lights``
+        when they should round-trip through ``env.config``.
+
         Parameters
         ----------
         options : gs.lights.DirectionalLight | PointLight | SpotLight | AreaLight
@@ -795,8 +830,34 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         Light
             The created Genesis light handle.
         """
+        concrete_types = (
+            gs.lights.DirectionalLight,
+            gs.lights.PointLight,
+            gs.lights.SpotLight,
+            gs.lights.AreaLight,
+        )
+        if not isinstance(options, concrete_types):
+            valid_names = ", ".join(f"gs.lights.{cls.__name__}" for cls in concrete_types)
+            raise TypeError(
+                f"EnvBase.add_light(options) expects a concrete light option ({valid_names}), "
+                f"got {type(options).__name__!r}. Migrate deprecated gs.options.vis.*Light classes to gs.lights.*, "
+                "or pass legacy Madrona light dicts on BatchRendererOptions(lights=[...])."
+            )
+        if isinstance(self.renderer_options, BatchRendererOptions) and self.renderer_options.lights:
+            raise ValueError(
+                f"Cannot call env.add_light({type(options).__name__}(...)) when BatchRendererOptions(lights=[...]) "
+                f"already declares {len(self.renderer_options.lights)} light(s): Genesis's BatchRenderer merges "
+                "scene lights into its own light list at build(), which would double lights or fail at build on "
+                "unsupported light features. Declare all lights in one place: either leave "
+                "BatchRendererOptions(lights=[]) and use EnvOptions.lights / env.add_light(...), or put all lights "
+                "on BatchRendererOptions(lights=[...])."
+            )
         light = self.scene.add_light(options)
-        assert light is not None
+        if light is None:
+            raise RuntimeError(
+                f"gs.Scene.add_light({type(options).__name__}(...)) returned None unexpectedly; "
+                "expected a Light handle."
+            )
         self.lights.append(light)
         return light
 

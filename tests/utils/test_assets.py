@@ -839,8 +839,17 @@ def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, mon
     assert hit["status"] == "ok"
     assert hit["repo_id"] == "Genesis-Intelligence/assets"
     assert hit["expected_path"] == str(cached_file)
+    assert hit["transitive_deps_status"] == "unknown"
 
     monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: None)
     miss = assets.inspect_asset_cache(legacy_path)
     assert miss["status"] == "missing"
     assert miss["repo_id"] == "Genesis-Intelligence/assets"
+    assert miss["transitive_deps_status"] == "unknown"
+
+    # An unmanifested path under Genesis's assets dir still reports Genesis's repo, not Eden's.
+    unmanifested_path = str(gs_assets_dir / "meshes" / "not_in_manifest.obj")
+    unmanifested = assets.inspect_asset_cache(unmanifested_path)
+    assert unmanifested["status"] == "missing"
+    assert unmanifested["repo_id"] == "Genesis-Intelligence/assets"
+    assert unmanifested["transitive_deps_status"] == "unknown"

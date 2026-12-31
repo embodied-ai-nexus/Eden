@@ -89,6 +89,13 @@ def main():
         dtype=np.float32,
     )
 
+    scene_point_light = {
+        "pos": (2.0, 2.0, 5.0),
+        "color": (1.0, 1.0, 1.0),
+        "intensity": 1.0,
+    }
+    scene.add_light(gs.lights.PointLight(**scene_point_light))
+
     camera_specs = [
         {
             "name": "cam0",
@@ -96,14 +103,7 @@ def main():
             "lookat": (0.0, 0.0, 1.0),
             "fov": 60.0,
             "attachment": None,
-            "lights": [
-                {
-                    "type": "point",
-                    "pos": (2.0, 2.0, 5.0),
-                    "color": (1.0, 1.0, 1.0),
-                    "intensity": 1.0,
-                }
-            ],
+            "lights": [{"type": "point", **scene_point_light}],
         },
         {
             "name": "cam1",
@@ -130,8 +130,6 @@ def main():
             "lights": [],
         },
     ]
-
-    scene.add_light(gs.lights.PointLight(pos=(2.0, 2.0, 5.0), color=(1.0, 1.0, 1.0), intensity=1.0))
 
     backends = [
         ("raster", RasterizerCameraOptions),

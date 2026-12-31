@@ -2007,6 +2007,8 @@ def test_env_base_constructs_with_default_none_options():
 
 def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
     """Genesis PR #4193 batched lights: ``EnvOptions.lights``, ``env.add_light``, per-env patches, and JSON round-trip."""
+    import warnings
+
     from genesis.engine.light import Light
     import numpy as np
     from pydantic import ValidationError
@@ -2015,48 +2017,170 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
     with pytest.raises(ValidationError):
         EnvOptions(lights=[gs.lights.LightOptions()])
 
+    lights = [
+        gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=gs.lights.Lux(4.0)),
+        gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), angular_diameter=1.0, intensity=gs.lights.Nit(100.0)),
+        gs.lights.DirectionalLight(
+            dir=(0.0, 0.0, -1.0), intensity=gs.lights.EV100(2.0), color=gs.lights.Kelvin(5500.0)
+        ),
+        gs.lights.SpotLight(
+            pos=(0.0, 1.0, 2.0),
+            quat=(1.0, 0.0, 0.0, 0.0),
+            inner_angle=10.0,
+            outer_angle=35.0,
+            intensity=gs.lights.Lumen(100.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.6, -0.8, 1.8),
+            shape=gs.lights.Rectangle(width=0.8, height=0.4),
+            beam=gs.lights.BarnDoors(angle=45.0, length=0.2),
+            intensity=gs.lights.Lumen(90.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Disc(radii=(0.3, 0.5)),
+            beam=gs.lights.Spread(angle=90.0),
+            intensity=gs.lights.Nit(50.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Sphere(radii=(0.2, 0.3, 0.4)),
+            intensity=gs.lights.EV100(3.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Tube(length=1.2, radii=(0.05, 0.08)),
+            intensity=gs.lights.Lumen(60.0),
+        ),
+    ]
     cfg = EdenConfig(
         env_options=EnvOptions(
             num_envs=3,
             ambient_light=(0.2, 0.2, 0.25),
-            lights=[
-                gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=gs.lights.Lux(4.0)),
-                gs.lights.AreaLight(
-                    pos=(0.6, -0.8, 1.8),
-                    shape=gs.lights.Rectangle(width=0.8, height=0.4),
-                    intensity=gs.lights.Lumen(90.0),
-                ),
-            ],
+            lights=lights,
         ),
         scene_options=SceneOptions(floor=PlaneOptions()),
     )
     path = tmp_path / "lights_config.json"
-    cfg.save_as_json(str(path), lock_config=False)
-    loaded = EdenConfig.load_from_file(str(path))
-    assert len(loaded.env_options.lights) == 2
-    assert isinstance(loaded.env_options.lights[0], gs.lights.DirectionalLight)
-    assert isinstance(loaded.env_options.lights[1], gs.lights.AreaLight)
+    resaved_path = tmp_path / "lights_config_resaved.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        cfg.save_as_json(str(path), lock_config=False)
+        loaded = EdenConfig.load_from_file(str(path))
+        loaded.save_as_json(str(resaved_path), lock_config=False)
+
+    pydantic_warnings = [str(w.message) for w in caught if "PydanticSerializationUnexpectedValue" in str(w.message)]
+    assert pydantic_warnings == []
+    assert loaded.env_options.lights == cfg.env_options.lights
     assert loaded.env_options.ambient_light == (0.2, 0.2, 0.25)
 
     env = EnvBase.from_config(loaded)
     try:
-        assert len(env.lights) == 2
+        assert len(env.lights) == len(lights)
         assert all(isinstance(light, Light) for light in env.lights)
         extra = env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0), intensity=gs.lights.Candela(20.0)))
-        assert len(env.lights) == 3 and env.lights[-1] is extra
+        assert len(env.lights) == len(lights) + 1 and env.lights[-1] is extra
 
-        env.lights[1].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
-        env.lights[1].set_dimmer(0.15, envs_idx=2)
-        env.build()
+        env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        env.lights[4].set_dimmer(0.15, envs_idx=2)
+        with warnings.catch_warnings(record=True) as build_caught:
+            warnings.simplefilter("always", UserWarning)
+            env.build()
+        build_pydantic_warnings = [
+            str(w.message) for w in build_caught if "PydanticSerializationUnexpectedValue" in str(w.message)
+        ]
+        assert build_pydantic_warnings == []
 
         # Adding a light after build() is refused by @assert_unbuilt.
         with pytest.raises(Exception):
             env.add_light(gs.lights.DirectionalLight())
 
         built_lights = env.scene._lights_data
-        assert built_lights.dimmer.shape == (3, 3)
-        np.testing.assert_allclose(built_lights.dimmer[:, 1], [1.0, 1.0, 0.15])
-        np.testing.assert_allclose(built_lights.color[1, 1], gs.lights.Kelvin(2700.0).rgb, atol=1e-6)
+        assert built_lights.dimmer.shape == (3, len(lights) + 1)
+        np.testing.assert_allclose(built_lights.dimmer[:, 4], [1.0, 1.0, 0.15])
+        np.testing.assert_allclose(built_lights.color[1, 4], gs.lights.Kelvin(2700.0).rgb, atol=1e-6)
         assert env.scene.options.vis.ambient_light == (0.2, 0.2, 0.25)
     finally:
         env.destroy()
+
+
+def test_env_add_light_rejects_invalid_and_deprecated_light_inputs():
+    """``EnvBase.add_light`` fails fast on base classes, legacy dicts, and deprecated ``gs.options.vis.*Light``."""
+    env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions())
+    try:
+        for bad in (
+            gs.lights.LightOptions(),
+            gs.lights.PositionedLight(),
+            {"pos": (0.0, 0.0, 2.0), "dir": (0.0, 0.0, -1.0)},
+            gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=1.0),
+        ):
+            with pytest.raises(TypeError, match="concrete light option"):
+                env.add_light(bad)
+        assert env.lights == []
+    finally:
+        env.destroy()
+
+
+def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
+    """Combining ``EnvOptions.lights`` / ``env.add_light`` with ``BatchRendererOptions.lights`` fails fast."""
+    from eden.options import BatchRendererOptions
+
+    br_light = {"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}
+
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\)"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+            scene_options=SceneOptions(),
+            renderer_options=BatchRendererOptions(lights=[br_light]),
+        )
+
+    # Non-empty BatchRendererOptions.lights alone constructs cleanly, then refuses env.add_light(...).
+    env_br = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[br_light]),
+    )
+    try:
+        with pytest.raises(ValueError, match="Cannot call env\\.add_light"):
+            env_br.add_light(gs.lights.DirectionalLight())
+    finally:
+        env_br.destroy()
+
+    # Empty BatchRendererOptions.lights allows EnvOptions.lights + env.add_light(...).
+    env_unified = EnvBase(
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[]),
+    )
+    try:
+        env_unified.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0)))
+        assert len(env_unified.lights) == 2
+    finally:
+        env_unified.destroy()
+
+
+def test_env_lights_stays_synced_with_deprecated_vis_options_lights():
+    """Lights passed via deprecated ``vis_options=VisOptions(lights=[...])`` populate ``env.lights``."""
+    from eden.options import BatchRendererOptions
+
+    vis_lights = [gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=2.0)]
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        vis_options=gs.options.VisOptions(lights=vis_lights),
+    )
+    try:
+        assert len(env.lights) == 1
+        assert env.lights == list(env.scene._lights)
+    finally:
+        env.destroy()
+
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(),
+            renderer_options=BatchRendererOptions(
+                lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}]
+            ),
+            vis_options=gs.options.VisOptions(lights=vis_lights),
+        )

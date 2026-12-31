@@ -25,7 +25,7 @@ import sys
 from enum import Enum
 from functools import lru_cache
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Annotated, Any, Union, get_args, get_origin
 
 import numpy as np
 import torch
@@ -968,13 +968,44 @@ def _option_class_from_annotation(annotation, value=None):
     return None
 
 
-def _item_annotation(annotation):
-    origin = get_origin(annotation)
-    if origin in (list, tuple):
-        args = get_args(annotation)
-        if args:
-            return args[0]
-    return None
+def _unwrap_annotated(annotation):
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    return annotation
+
+
+def _union_arms(annotation) -> tuple[Any, ...]:
+    """Flatten ``Annotated`` and ``Union`` wrappers into the leaf type arms of ``annotation``."""
+    annotation = _unwrap_annotated(annotation)
+    if get_origin(annotation) in (Union, UnionType):
+        arms: list[Any] = []
+        for arg in get_args(annotation):
+            arms.extend(_union_arms(arg))
+        return tuple(arms)
+    return (annotation,)
+
+
+def _expects_tuple(annotation) -> bool:
+    """True when ``annotation`` accepts a ``tuple`` sequence and not a ``list`` (e.g. Genesis vector types)."""
+    if annotation is None:
+        return False
+    origins = {get_origin(arm) or arm for arm in _union_arms(annotation)}
+    return tuple in origins and list not in origins
+
+
+def _item_annotation(annotation, index: int | None = None):
+    seq_arms = [arm for arm in _union_arms(annotation) if get_origin(arm) in (list, tuple)]
+    if len(seq_arms) != 1:
+        return None
+    arm = seq_arms[0]
+    args = get_args(arm)
+    if not args:
+        return None
+    if get_origin(arm) is tuple and (len(args) != 2 or args[1] is not Ellipsis):
+        if index is not None and 0 <= index < len(args):
+            return args[index]
+        return args[0] if len(set(args)) == 1 else None
+    return args[0]
 
 
 def _value_annotation(annotation):
@@ -1057,17 +1088,15 @@ def _convert_value(value, target_annotation=None):
         nested_annotation = _value_annotation(target_annotation)
         kt = _key_annotation(target_annotation)
         return {_coerce_dict_key(k, kt): _convert_at(f"[{k!r}]", v, nested_annotation) for k, v in value.items()}
-    # Handle lists (may contain nested dynamic configs; NamedTuple rows load via target_annotation)
+    # Handle lists (may contain nested dynamic configs; NamedTuple and tuple-annotated fields load via target_annotation)
     elif isinstance(value, (list, tuple)):
         # A NamedTuple field, or an Optional/Union one with a NamedTuple arm (``TemperatureGrid.default_properties``)
-        arms = (
-            get_args(target_annotation) if get_origin(target_annotation) in (Union, UnionType) else (target_annotation,)
-        )
+        arms = _union_arms(target_annotation)
         rows = [arm for arm in arms if _is_namedtuple_class(arm) and len(arm._fields) == len(value)]
         if len(rows) == 1:
             return rows[0](*(_convert_at(f"[{i}]", v, None) for i, v in enumerate(value)))
-        nested_annotation = _item_annotation(target_annotation)
-        return [_convert_at(f"[{i}]", item, nested_annotation) for i, item in enumerate(value)]
+        items = [_convert_at(f"[{i}]", item, _item_annotation(target_annotation, i)) for i, item in enumerate(value)]
+        return tuple(items) if _expects_tuple(target_annotation) else items
     # Coerce serialized enum values (dumped as their ``.value``) back to the enum instance. Load
     # reconstructs options via ``model_construct`` (validators skipped — see ``_safe_model_construct``),
     # so declared enum fields would otherwise come back as bare ``str``. Lenient (strict=False): an

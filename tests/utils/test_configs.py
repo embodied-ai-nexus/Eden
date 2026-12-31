@@ -272,6 +272,30 @@ def test_load_refuses_a_genesis_option_field_the_installed_genesis_lacks(tmp_pat
     assert loaded.env_options.fem_options == config.env_options.fem_options
 
 
+def test_load_refuses_retired_rasterizer_camera_lights_with_migration_hint(tmp_path):
+    """Genesis PR #4193 removed ``RasterizerCameraOptions.lights``; pre-upgrade saves get a migration hint."""
+    from genesis.options.sensors import RasterizerCameraOptions
+
+    config = RoundtripConfig(
+        cameras_options=CamerasOptions(
+            agentview=CameraOptions(cam_resolution=(64, 64), sensor_options=RasterizerCameraOptions()),
+        ),
+    )
+    saved = _saved(tmp_path, config, name="legacy_camera_lights.json")
+    _rewrite(
+        saved,
+        lambda raw: raw["config"]["cameras_options"]["agentview"]["sensor_options"].update(
+            lights=[{"pos": [1.0, 1.0, 4.0], "color": [0.8, 0.8, 0.8], "intensity": 1.0}]
+        ),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"Retired \['lights'\] of RasterizerCameraOptions:.*EnvOptions\.lights",
+    ):
+        RoundtripConfig.load_from_file(saved)
+
+
 def test_an_untagged_genesis_option_in_an_override_refuses_a_key_its_field_type_lacks(tmp_path):
     """An override's keys are what the user just typed: one the field's declared class lacks raises, saying how to name
     the subclass, rather than leave a bare ``BaseCouplerOptions`` that fails only at scene build.

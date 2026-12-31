@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated
 
+import genesis as gs
 import numpy as np
 from genesis.options.renderers import Rasterizer
-import genesis as gs
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils.geom import trans_quat_to_T
 from pydantic import Field

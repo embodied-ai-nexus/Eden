@@ -185,8 +185,8 @@ class MPMElasticMaterialOptions(MaterialOptions):
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     model: str, optional
         Stress model ('corotation', 'neohooken'). Default is 'corotation'.
     """
@@ -196,7 +196,7 @@ class MPMElasticMaterialOptions(MaterialOptions):
     rho: float = 1000.0
     lam: float | None = None
     mu: float | None = None
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
     model: Literal["corotation", "neohooken"] = "corotation"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Elastic
@@ -218,8 +218,8 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     yield_lower: float, optional
         Lower bound for the yield clamp (ignored if using von Mises). Default is 2.5e-2.
     yield_higher: float, optional
@@ -235,7 +235,7 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     rho: float = 1000.0
     lam: float | None = None
     mu: float | None = None
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
     yield_lower: float = 2.5e-2
     yield_higher: float = 4.5e-2
     use_von_mises: bool = True
@@ -262,8 +262,8 @@ class MPMLiquidMaterialOptions(MaterialOptions):
     viscous: bool, optional
         Whether the liquid is viscous. Simply set mu to zero when non-viscous. Default is False.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     """
 
     E: float = 1e6
@@ -272,7 +272,7 @@ class MPMLiquidMaterialOptions(MaterialOptions):
     lam: float | None = None
     mu: float | None = None
     viscous: bool = False
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Liquid
 
@@ -295,8 +295,8 @@ class MPMSandMaterialOptions(MaterialOptions):
     friction_angle: float, optional
         Internal friction angle of the granular material (degrees). Default is 45.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     """
 
     E: float = 1e6
@@ -305,7 +305,7 @@ class MPMSandMaterialOptions(MaterialOptions):
     lam: float | None = None
     mu: float | None = None
     friction_angle: float = 45.0
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Sand
 

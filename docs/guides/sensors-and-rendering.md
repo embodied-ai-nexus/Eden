@@ -140,14 +140,17 @@ is constructed.
 
 The rasterizer draws shadows when `EnvOptions.rasterizer_shadows` is on (the default); Eden applies the switch to
 rasterizer camera sensors too. `EnvOptions.background_color` (default `(0.04, 0.08, 0.12)`) is the empty-space
-colour, and `EnvOptions.ambient_light` sets the scene's ambient light. Shadows need a GPU-backed OpenGL context: a
-software renderer (llvmpipe) draws none.
+colour, and `EnvOptions.ambient_light` sets the scene's ambient light (overridden if raw `vis_options=...` is passed
+to `EnvBase`, and not inherited by headless `RasterizerCameraOptions` sensors, which construct a standalone
+`VisOptions`). Shadows need a GPU-backed OpenGL context: a software renderer (llvmpipe) draws none.
 
 Scene lights for the interactive viewer, scene cameras and `RasterizerCameraOptions` sensors use Genesis's
 `gs.lights` types (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) with physical intensity units
 (`Lux`, `Lumen`, `Candela`, `Nit`, `EV100`) and color temperatures (`Kelvin`). Declare them on `EnvOptions.lights`
 (handles are exposed on `env.lights`) or add them before `env.build()` with `env.add_light(...)`, and customize
-color or dimmer per environment before build:
+color or dimmer per environment before build. `RayTracer` cameras ignore `EnvOptions.lights` (use
+`RayTracerOptions.lights` or `scene.add_mesh_light` instead), and lights added imperatively via `env.add_light(...)`
+are not written back to `env.config`.
 
 ```python
 import genesis as gs
@@ -173,13 +176,19 @@ env.build()
 
 ### Batch renderer
 
-`BatchRendererOptions` subclasses Genesis' `gs.renderers.BatchRenderer` and adds a declarative `lights` list.
+`BatchRendererOptions` subclasses Genesis' `gs.renderers.BatchRenderer` and adds an optional legacy `lights` list.
+When no lights are configured, `BatchRenderer` falls back to Genesis's default directional light
+(`gs.options.lights.DEFAULT_LIGHT`).
 
-!!! warning "Madrona renders ambient-only until you add lights"
-    Without lights the cameras come out near-black, and Madrona bakes the light count when the scene is built, so
-    every light has to exist before `env.build()`. Declare them on `BatchRendererOptions.lights` (one
-    `scene.add_light(**kwargs)` dict each) and Eden adds them right after it creates the scene. Genesis' plain
-    `gs.renderers.BatchRenderer` has no such field.
+You can light a `BatchRenderer` scene in one of two ways (never both at once — Eden rejects combining non-empty
+`EnvOptions.lights` / `env.add_light(...)` with non-empty `BatchRendererOptions.lights`, because
+`BatchRenderer.build()` merges scene lights into its own list):
+
+- **`EnvOptions.lights` / `env.add_light(...)`**: works with `DirectionalLight`, `PointLight`, and `SpotLight`
+  without `range`, `texture`, or per-environment `set_color` / `set_dimmer` patches (`AreaLight` is not supported
+  by `BatchRenderer`).
+- **`BatchRendererOptions.lights`**: legacy Madrona light dicts (one `scene.add_light(**kwargs)` dict each), applied
+  before `scene.build()`. Genesis' plain `gs.renderers.BatchRenderer` has no such field.
 
 From `eden/tasks/manipulation/lift_box_rgb/config.py`:
 

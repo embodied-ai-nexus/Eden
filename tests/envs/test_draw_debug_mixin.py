@@ -81,27 +81,48 @@ def test_draw_debug_mixin_creates_and_clears_markers_including_circular_arrows()
 
 
 def test_draw_debug_particles_tracks_eden_particle_entity():
-    """``draw_debug_particles`` unwraps Eden's ``ParticleEntity`` wrapper and returns a clearable ``Points`` marker."""
+    """``draw_debug_particles`` unwraps Eden's wrapper, handles raw Genesis entities, and enforces build/input guards."""
+    from eden.envs.base import EnvBase
     from eden.options.materials import PBDParticleMaterialOptions
 
-    env = build_env(
-        EdenConfig(
-            env_options=EnvOptions(num_envs=2),
-            scene_options=SceneOptions(
-                floor=PlaneOptions(),
-                particles=BoxOptions(
-                    size=(0.05, 0.05, 0.05),
-                    default_root_pos=(0.0, 0.0, 0.2),
-                    material=PBDParticleMaterialOptions(sampler="regular"),
-                ),
+    cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            particles=BoxOptions(
+                size=(0.05, 0.05, 0.05),
+                default_root_pos=(0.0, 0.0, 0.2),
+                material=PBDParticleMaterialOptions(sampler="regular"),
             ),
-        )
+        ),
     )
+    unbuilt = EnvBase.from_config(cfg)
     try:
+        with pytest.raises(Exception):
+            unbuilt.draw_debug_particles(unbuilt.entities["particles"], particles_idx_local=0)
+    finally:
+        unbuilt.destroy()
+
+    env = build_env(cfg)
+    try:
+        # Eden wrapper + list index
         marker = env.draw_debug_particles(
             env.entities["particles"], particles_idx_local=[0], color=(0.2, 0.8, 0.1, 1.0)
         )
         assert isinstance(marker, Points)
         env.clear_debug_object(marker)
+
+        # Raw Genesis ParticleEntity + scalar index + explicit radius
+        raw_marker = env.draw_debug_particles(
+            env.entities["particles"]._entity, particles_idx_local=0, radius=0.02, color=(0.8, 0.2, 0.1, 1.0)
+        )
+        assert isinstance(raw_marker, Points)
+        env.clear_debug_object(raw_marker)
+
+        # Invalid radius <= 0 and non-particle entity are rejected by Genesis.
+        with pytest.raises(gs.GenesisException):
+            env.draw_debug_particles(env.entities["particles"], particles_idx_local=0, radius=0.0)
+        with pytest.raises(gs.GenesisException):
+            env.draw_debug_particles(env.entities["floor"], particles_idx_local=0)
     finally:
         env.destroy()

@@ -483,29 +483,29 @@ def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object]
     if not _is_within(real_file, real_gs_dir):
         return None
     manifest_info = _read_genesis_assets_manifest(gs_assets_dir)
-    if manifest_info is None:
-        return None
-    revision, manifest = manifest_info
-    rel_posix = os.path.relpath(real_file, real_gs_dir).replace(os.sep, "/")
-    if rel_posix not in manifest:
-        return None
-    cached = try_to_load_from_cache(
-        repo_id=_GENESIS_HF_ASSETS_REPO,
-        filename=rel_posix,
-        repo_type="dataset",
-        revision=revision,
-    )
-    if isinstance(cached, str) and os.path.isfile(cached):
-        return {
-            "status": "ok",
-            "file": file,
-            "repo_id": _GENESIS_HF_ASSETS_REPO,
-            "local_dir": local_dir,
-            "expected_path": os.path.abspath(cached),
-            "missing_files": [],
-            "missing_dependencies": [],
-            "transitive_deps_status": "checked",
-        }
+    if manifest_info is not None:
+        revision, manifest = manifest_info
+        rel_posix = os.path.relpath(real_file, real_gs_dir).replace(os.sep, "/")
+        if rel_posix in manifest:
+            cached = try_to_load_from_cache(
+                repo_id=_GENESIS_HF_ASSETS_REPO,
+                filename=rel_posix,
+                repo_type="dataset",
+                revision=revision,
+            )
+            if isinstance(cached, str) and os.path.isfile(cached):
+                return {
+                    "status": "ok",
+                    "file": file,
+                    "repo_id": _GENESIS_HF_ASSETS_REPO,
+                    "local_dir": local_dir,
+                    "expected_path": os.path.abspath(cached),
+                    "missing_files": [],
+                    "missing_dependencies": [],
+                    # Only the root file is checked in Genesis's HF snapshot cache; transitive
+                    # mesh/texture dependencies are not walked here.
+                    "transitive_deps_status": "unknown",
+                }
     return {
         "status": "missing",
         "file": file,

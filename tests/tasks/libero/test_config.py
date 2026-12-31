@@ -116,6 +116,26 @@ def test_stove_indicator_interval_follows_the_callers_policy_rate():
     assert getattr(config.event_options, f"{INDICATOR}_interval").interval_range_s == (0.04, 0.04)
 
 
+def test_lights_follow_the_family_directional_light_flag():
+    import genesis as gs
+
+    expected_points = [
+        gs.lights.PointLight(pos=(1.0, 1.0, 4.0), color=(0.8, 0.8, 0.8), intensity=1.0),
+        gs.lights.PointLight(pos=(-3.0, -3.0, 4.0), color=(0.8, 0.8, 0.8), intensity=1.0),
+    ]
+    # LIBERO_Floor_Manipulation: has_directional_light=False -> 2 point lights only.
+    floor_cfg = TASK_REGISTRY.build("libero", task_name=TASK_NAME, init_ids="7")
+    assert floor_cfg.env_options.lights == expected_points
+
+    # LIBERO_Kitchen_Tabletop_Manipulation: has_directional_light=True -> directional + 2 point lights.
+    kitchen_task = "KITCHEN_SCENE3_turn_on_the_stove_and_put_the_moka_pot_on_it"
+    kitchen_cfg = TASK_REGISTRY.build("libero", task_name=kitchen_task, init_ids="7")
+    assert kitchen_cfg.env_options.lights == [
+        gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(0.8, 0.8, 0.8), intensity=1.0),
+        *expected_points,
+    ]
+
+
 def test_config_round_trips_through_eden_serialization(tmp_path):
     config = TASK_REGISTRY.build("libero", task_name=TASK_NAME, init_ids="3,9")
     path = tmp_path / "libero_config.json"
@@ -125,6 +145,6 @@ def test_config_round_trips_through_eden_serialization(tmp_path):
 
     assert type(loaded) is LiberoConfig
     assert loaded.env_options.num_envs == 2
-    assert len(loaded.env_options.lights) >= 2
+    assert loaded.env_options.lights == config.env_options.lights
     assert loaded.event_options.libero_fixed_state.init_ids == [3, 9]
     assert loaded.metric_options.goal.task_name == TASK_NAME

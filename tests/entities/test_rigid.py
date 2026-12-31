@@ -83,9 +83,12 @@ def _pose_env(tmp_path_factory):
     (assets / "posed_root.xml").write_text(_POSED_ROOT_MJCF)
     (assets / "tool.xml").write_text(_TOOL_MJCF)
     wheel = {}
+    import httpcore
+    import httpx
+
     try:
         wheel_path = gs.utils.resolve_asset_path(_WHEEL_ASSET)
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError, httpx.HTTPError, httpcore.TimeoutException):
         wheel_path = None
     if wheel_path is not None and os.path.exists(wheel_path):
         # A fixed URDF whose base link has no geometry, so it has no settable base pose at all.

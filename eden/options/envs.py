@@ -194,13 +194,16 @@ class EnvOptions(ConfigurableOptions):
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
     ambient_light: array-like[float, float, float] | None
         RGB ambient light color (each component in [0, 1]) for the rasterizer. ``None`` uses Genesis's default
-        ``(0.1, 0.1, 0.1)``.
+        ``(0.1, 0.1, 0.1)``. Overridden if a raw ``vis_options=...`` is passed via ``EnvBase`` kwargs or extras;
+        headless ``RasterizerCameraOptions`` sensors build their own standalone ``VisOptions`` and do not inherit
+        ``ambient_light`` (unlike ``EnvOptions.lights``).
     lights: list[DirectionalLight | PointLight | SpotLight | AreaLight]
         Scene lights registered via ``scene.add_light`` before ``scene.build()`` and stored as handles on
         ``env.lights`` (supporting per-environment ``set_color`` / ``set_dimmer`` before ``env.build()`` and
         physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). Used by the interactive
-        viewer, scene cameras, and rasterizer camera sensors. Empty (default) lets Genesis use its default
-        directional light.
+        viewer, scene cameras, and rasterizer camera sensors; ``BatchRenderer`` also consumes directional, point,
+        and spot lights (without ``range``, ``texture``, or per-env patches) when ``BatchRendererOptions.lights``
+        is empty, while ``RayTracer`` ignores them. Empty (default) lets Genesis use its default directional light.
     rasterizer_shadows: bool
         Whether Rasterizer viewers and camera sensors render shadows. Defaults to True.
     update_sensors_every_substep: bool

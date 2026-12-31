@@ -77,20 +77,24 @@ class RayTracerOptions(RayTracer):
 
 
 class BatchRendererOptions(BatchRenderer):
-    """Options for the gs-madrona batch renderer, with declarative scene lights.
+    """Options for the gs-madrona batch renderer, with optional legacy Madrona light dicts.
 
-    Madrona renders **ambient-only until lights are added** (cameras come out
-    near-black), and it bakes the light count at ``scene.build()`` time — so
-    lights must be registered via ``gs.Scene.add_light`` *before* the build.
-    The raw genesis ``gs.renderers.BatchRenderer`` has no ``lights`` field, so
-    this eden subclass carries them declaratively (mirroring
-    :attr:`RayTracerOptions.lights`); :class:`eden.envs.base.EnvBase` applies
-    them right after scene creation.
+    When no lights are configured, Genesis's ``BatchRenderer`` falls back to
+    ``gs.options.lights.DEFAULT_LIGHT``. For physical-unit ``gs.lights``
+    directional, point, and spot lights (without ``range``, ``texture``, or
+    per-env variation), prefer :attr:`eden.options.envs.EnvOptions.lights` or
+    :meth:`eden.envs.base.EnvBase.add_light`.
+
+    This Eden subclass also preserves a declarative ``lights`` list (mirroring
+    :attr:`RayTracerOptions.lights`) for legacy ``gs.Scene.add_light(**kwargs)``
+    Madrona dicts. Do not combine non-empty ``BatchRendererOptions.lights`` with
+    ``EnvOptions.lights`` or ``env.add_light(...)`` — ``BatchRenderer.build()``
+    merges scene lights into its own list, so Eden rejects configuring both.
 
     Parameters
     ----------
     lights : list of dict, optional
-        One kwargs dict per ``gs.Scene.add_light`` call, e.g.
+        One kwargs dict per legacy ``gs.Scene.add_light`` call, e.g.
         ``{"pos": (0.5, 0.5, 2.0), "dir": (0, 0, -1), "intensity": 3.0,
         "directional": True, "castshadow": False}``.
     """
