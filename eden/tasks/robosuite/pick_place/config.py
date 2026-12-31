@@ -46,6 +46,7 @@ from eden.options.managers.events import EventTermOptions
 from eden.options.managers.metrics import MetricTermOptions
 from eden.options.managers.rewards import RewardTermOptions
 from eden.options.managers.terminations import TerminationTermOptions
+from eden.options.robots import ManipulatorOptions
 from eden.tasks.registry import TASK_REGISTRY, TaskMod
 from eden.tasks.robosuite.rigs import panda_rig, RobosuiteRobotMod
 from eden.tasks.robosuite.common import (
@@ -307,3 +308,36 @@ class RobosuitePickPlaceConfig(RobosuiteTaskConfig):
     cameras_options: CamerasOptions = agentview_camera(cam_pos=(1.45, 0.0, 1.95), cam_lookat=(0.0, 0.0, 0.8))
 
     runner_options: RslRlOnPolicyRunnerOptions = ppo_runner_options("robosuite_pick_place")
+
+    def check_bindings(self) -> None:
+        """Check the scene against the objects this variant still needs to place."""
+        super().check_bindings()
+        entities = self.scene_options.named_entities()
+        # PickPlaceObjectMod drops each unused object's placement terms together with
+        # the entity. Removing an entity alone must not silently change the task.
+        metric_keys = self.metric_options.term_keys() if self.metric_options is not None else ()
+        event_keys = self.event_options.term_keys()
+        targets = [name for name in OBJECT_NAMES if f"in_bin_{name}" in metric_keys or f"place_{name}" in event_keys]
+        if not targets:
+            # A task can disable metrics and resets and still require movable objects.
+            targets = [name for name in OBJECT_NAMES if name in entities]
+        missing = [name for name in (*self.robot_slots, "bin1", "bin2", *targets) if name not in entities]
+        if missing or not targets:
+            raise ValueError(
+                f"{type(self).__name__} requires a robot, both bins and at least one pickable object. "
+                f"Missing {missing or list(OBJECT_NAMES)} in scene_options. Available entities are {sorted(entities)}. "
+                'Use TASK_REGISTRY.build("robosuite_pick_place", object="can") for a single-object task.'
+            )
+        for slot in self.robot_slots:
+            rig = getattr(self.scene_options, slot, None)
+            if not isinstance(rig, ManipulatorOptions):
+                raise TypeError(
+                    f"scene_options.{slot} holds {type(rig).__name__}. "
+                    "Provide a ManipulatorOptions rig with an arm and gripper."
+                )
+        for name in targets:
+            if entities[name].is_fixed_base or name in self.scene_options.attachments_dict:
+                raise ValueError(
+                    f"{type(self).__name__} must be able to lift {name!r}. "
+                    f"Set scene_options.{name}.is_fixed_base=False and remove its attachment."
+                )

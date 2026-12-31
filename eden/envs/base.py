@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Generator, Hashable
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin, overload
 from typing_extensions import TypeVar
 
 import genesis as gs
@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from eden.engine.solvers.mochi.mochi_solver import MochiSolver
     from eden.entities.base import Entity
     from eden.entities.camera import Camera
+    from eden.envs.grouped import GroupedEnv, GroupedRLConfig
     from eden.managers import (
         ActionManager,
         CommandManager,
@@ -2571,11 +2572,20 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         super()._post_reset_idx(envs_idx)
 
 
-def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
+@overload
+def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]: ...
+
+
+@overload
+def env_class_for_config(cfg: GroupedRLConfig) -> type[GroupedEnv]: ...
+
+
+def env_class_for_config(cfg: EdenConfig | GroupedRLConfig) -> type[EnvBase] | type[GroupedEnv]:
     """Return the env class that builds ``cfg``.
 
     Maps each config leaf to its env class, mirroring the parallel hierarchies:
 
+    * ``GroupedRLConfig`` → ``GroupedEnv``
     * ``EdenMimicConfig`` → ``MimicRLEnvBase``
     * ``EdenSplatRLConfig`` → ``SplatRLEnvBase``
     * ``EdenSplatConfig``   → ``SplatEnvBase``
@@ -2635,4 +2645,8 @@ def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
     ):
         if isinstance(cfg, cfg_cls):
             return env_cls
+    from eden.envs.grouped import GroupedEnv, GroupedRLConfig
+
+    if isinstance(cfg, GroupedRLConfig):
+        return GroupedEnv
     raise TypeError(f"No env class for config of type {type(cfg).__name__}")

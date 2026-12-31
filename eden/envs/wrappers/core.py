@@ -174,15 +174,11 @@ class EnvWrapperMixin:
         error propagates.
         """
         from eden.envs.base import env_class_for_config
-        from eden.envs.grouped import GroupedEnv, GroupedRLConfig
         from eden.utils.random import apply_run_seed
 
         if seed is not None:
             apply_run_seed(seed)
-        if isinstance(cfg, GroupedRLConfig):
-            env = GroupedEnv.from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
-        else:
-            env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
+        env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
         try:
             env.build()
             en.logger.info(env.summary())

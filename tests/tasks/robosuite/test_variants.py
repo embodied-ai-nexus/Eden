@@ -36,3 +36,39 @@ def test_drop_object_raises_when_no_term_names_the_object():
 
     with pytest.raises(KeyError, match="no manager term names object 'marker'"):
         drop_object(config, "marker")
+
+
+def test_pick_place_checks_only_the_remaining_object_bindings():
+    cfg = TASK_REGISTRY.build("robosuite_pick_place")
+    cfg.check_bindings()
+    drop_object(cfg, "bread")
+    cfg.check_bindings()
+    cfg.scene_options.remove_entity("milk")
+    with pytest.raises(ValueError, match="Missing .*'milk'"):
+        cfg.check_bindings()
+
+
+@pytest.mark.parametrize("name", ["bin1", "bin2", "robot"])
+def test_pick_place_requires_the_rig_and_bins(name):
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="milk")
+    cfg.scene_options.remove_entity(name)
+    with pytest.raises(ValueError, match=f"Missing .*'{name}'"):
+        cfg.check_bindings()
+
+
+def test_pick_place_requires_a_manipulator_in_the_robot_slot():
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    cfg.scene_options.robot = cfg.scene_options.can.updated()
+    with pytest.raises(TypeError, match="ManipulatorOptions"):
+        cfg.check_bindings()
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_pick_place_object_must_be_free_to_move(fixed):
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="milk")
+    if fixed:
+        cfg.scene_options.milk.is_fixed_base = True
+    else:
+        cfg.scene_options.attachments_dict["milk"] = ("bin1", "base")
+    with pytest.raises(ValueError, match="lift 'milk'"):
+        cfg.check_bindings()

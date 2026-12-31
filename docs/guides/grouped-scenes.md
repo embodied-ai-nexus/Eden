@@ -154,6 +154,20 @@ To change membership, destroy the batch and build a new plan.
 
 ## Use task configurations
 
+Author layouts independently with `SceneOptions`. For learning, group complete
+tasks. Each task owns its scene, including any nested `GroupedEntityOptions`.
+The task's `check_bindings()` method checks what it needs from the scene.
+For example, a layout without a can is valid for physics, but a PickPlace task
+configured to move the can requires that object to be present and free to move.
+Use `TASK_REGISTRY.build("robosuite_pick_place", object="can")` to select the
+can together with its observations, rewards, placement events and success metrics.
+
+Eden checks every declared task before allocating a scene, including tasks
+assigned zero rows. It then checks that the tasks can share a learner. You can
+run these config checks early with `cfg.check_bindings()`. Two valid tasks can
+still have different policy interfaces. For instance, the single-can and
+single-milk PickPlace tasks name different observation and reward terms.
+
 Use `GroupedEnv.from_configs([open_cfg, walled_cfg], num_envs=10, weights=[2, 3])`
 as the context manager for complete Eden task configs. Each child keeps its
 managers, cameras, sensors and events. A shared dense policy requires the same
@@ -174,40 +188,60 @@ observations or remap actions across scenes.
 ## Switch a learner between one scene and many
 
 The Python wrappers for rsl_rl, rl_games, Gymnasium, Stable-Baselines3 and skrl
-accept either a single `EdenRLConfig` or a `GroupedRLConfig`. For example, given
-two compatible RL tasks with rsl_rl runner options and the same episode horizon,
-choose the configuration before building the wrapper.
+accept either a single `EdenRLConfig` or a `GroupedRLConfig`. This CPU example
+adds a wall to four of eight Reacher environments. Set `use_groups = False`
+to run the original task with the same learner.
 
 ```python
+from tempfile import TemporaryDirectory
+
+import eden as en
+import genesis as gs
 from eden.envs.grouped import GroupedRLConfig
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
+from eden.options import BoxOptions
+from eden.tasks import TASK_REGISTRY
 
-cfg = open_cfg
-if use_groups:
-    cfg = GroupedRLConfig.from_configs(
-        [open_cfg, walled_cfg], num_envs=10, weights=[2, 3]
-    )
+en.init(backend=gs.cpu)
+open_cfg = TASK_REGISTRY.build("reacher")
+open_cfg.env_options.num_envs = 8
+open_cfg.runner_options.device = "cpu"
+open_cfg.runner_options.logger = "tensorboard"
+walled_cfg = open_cfg.updated()
+walled_cfg.scene_options.wall = BoxOptions(
+    is_fixed_base=True, default_root_pos=(1.2, 0.0, 0.3), size=(0.1, 1.0, 0.6)
+)
 
+use_groups = True
+cfg = GroupedRLConfig.from_configs([open_cfg, walled_cfg]) if use_groups else open_cfg
 env = RslRlVecEnvWrapper.from_config(cfg)
 try:
-    runner = make_rsl_rl_runner(env)
-    runner.learn(num_learning_iterations=2)
+    with TemporaryDirectory() as log_dir:
+        runner = make_rsl_rl_runner(env, log_dir=log_dir)
+        runner.learn(num_learning_iterations=1)
 finally:
     env.close()
 ```
 
-The batch size counts global rows. The first task supplies the default runner
-options. Each task can include its own `GroupedEntityOptions` banks. Use the same
-assignment arguments as `GroupedEnv.from_configs`, including `plan` for replay
-and `max_groups` to cap the number of native scenes.
+Use a persistent log directory to keep checkpoints. `GroupedRLConfig.from_configs`
+copies the tasks and selectors. The first task supplies the runner defaults.
+Both `from_configs` methods use the tasks' common `num_envs` as the global row
+count. Pass `num_envs=` to change that total or when the task sizes differ.
+Use `weights=[1, 3]` to assign two rows to the open task and six to the walled
+one. Pass `plan=` for strict replay and `max_groups=` to cap the native scenes.
 
 `batch.config` returns an independent snapshot. To change a task, edit the
 snapshot and construct a new batch. For a shared clock or terminal-observation
 override, set `batch.env_options` before `build()`. Each child receives the
 same control interval, episode horizon and recording flag. These options stay
-locked until `destroy()`. Changing the number of rows requires a new plan.
+locked until `destroy()`. Eden recomputes automatic plans when constructing a
+new batch. An explicit replay plan still requires the same layouts and size.
+To replan, remove it with `snapshot.grouping.pop("plan", None)` and update any
+explicit `env_variant_idx` list to match the new row count.
 
-For custom learners, type the built environment as `LearnerEnv` from
+For custom learners, `env_class_for_config(cfg).from_config(cfg)` from
+`eden.envs.base` constructs either kind of environment. Call `build()` and
+`reset()` before stepping. Type the built environment as `LearnerEnv` from
 `eden.envs.wrappers.core`. Observations, dense actions, solver errors and writable
 episode counters use global row order. Child log keys have a `group_0/`,
 `group_1/`, … prefix in `extras["log"]`. A grouped training checkpoint

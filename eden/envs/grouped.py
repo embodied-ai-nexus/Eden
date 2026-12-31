@@ -36,12 +36,12 @@ class SceneGroup:
         return self._rows.clone()
 
 
-def _task_contract(cfg: EdenConfig) -> str:
+def _task_contract(cfg: EdenConfig) -> dict[str, str]:
     """Match authored term names, order and parameters, including targets, scales and frames."""
-    fields = [cfg.action_options, cfg.observation_options]
+    fields = ["action_options", "observation_options"]
     if isinstance(cfg, EdenRLConfig):
-        fields.extend([cfg.command_options, cfg.reward_options, cfg.termination_options])
-    return json.dumps(serialize_obj_with_metadata(fields))
+        fields.extend(["command_options", "reward_options", "termination_options"])
+    return {field: json.dumps(serialize_obj_with_metadata(getattr(cfg, field))) for field in fields}
 
 
 def _built_contract(env: EnvBase) -> tuple:
@@ -69,15 +69,56 @@ def _check_recording(configs: Sequence[EdenConfig]) -> None:
             raise ValueError(f"configs[{i}] must use the same record_final_observations as configs[0].")
 
 
+def _check_tasks(configs: Sequence[EdenConfig]) -> None:
+    """Check all declared tasks, even layouts that the planner will assign zero rows."""
+    for i, cfg in enumerate(configs):
+        try:
+            cfg.check_bindings()
+        except Exception as exc:
+            exc.add_note(f"While checking tasks[{i}] ({type(cfg).__name__}).")
+            raise
+
+    first = configs[0]
+    contract = _task_contract(first)
+    for i, cfg in enumerate(configs[1:], start=1):
+        settings = cfg.env_options
+        if (settings.sim_dt, settings.decimation) != (first.env_options.sim_dt, first.env_options.decimation):
+            raise ValueError(f"configs[{i}] must use the same sim_dt and decimation as configs[0].")
+        if isinstance(cfg, EdenRLConfig) and settings.episode_length_s != first.env_options.episode_length_s:
+            raise ValueError(f"configs[{i}] must use the same episode_length_s as configs[0].")
+        if env_class_for_config(cfg) is not env_class_for_config(first):
+            raise ValueError(f"configs[{i}] requires a different environment class from configs[0].")
+        other = _task_contract(cfg)
+        differences = [field for field in contract if other[field] != contract[field]]
+        if differences:
+            raise ValueError(
+                f"configs[{i}] has incompatible {', '.join(differences)} compared with configs[0]. "
+                "Match the term names, order and parameters or use separate batches."
+            )
+
+
+def _batch_size(tasks: Sequence[EdenConfig], num_envs: int | None) -> int:
+    """A common task size is the global size. Never sum per-task defaults."""
+    if num_envs is not None:
+        return num_envs
+    size = tasks[0].env_options.num_envs
+    if any(task.env_options.num_envs != size for task in tasks):
+        raise ValueError("Tasks have different batch sizes. Pass num_envs= to set the global row count.")
+    return size
+
+
 class _BatchOptions(ConfigurableOptions):
     num_envs: int = Field(strict=True, gt=0)
     record_final_observations: bool
 
 
 class GroupedRLConfig(ConfigurableOptions):
-    """Programmatic input for the learner wrappers.
+    """A batch of complete RL tasks for the learner wrappers.
 
-    The first task supplies the default runner. Each task owns its simulation settings.
+    Each task owns its scene and checks its requirements in ``check_bindings()``.
+    Use GroupedSceneOptions directly with GroupedEnv for physics-only layouts.
+
+    The first task supplies the default runner.
     Only the batch size and terminal-observation recording are set at batch level.
     """
 
@@ -104,17 +145,16 @@ class GroupedRLConfig(ConfigurableOptions):
         ]
 
     def check_bindings(self) -> None:
-        """Run each task's own binding checks before a learner allocates any scenes."""
-        for index, task in enumerate(self._resolved_tasks()):
-            try:
-                task.check_bindings()
-            except Exception as exc:
-                exc.add_note(f"While checking GroupedRLConfig.tasks[{index}].")
-                raise
+        """Validate each task's bindings, then check that they share a learner interface."""
+        _check_tasks(self._resolved_tasks())
 
     @classmethod
-    def from_configs(cls, tasks: Sequence[EdenRLConfig], *, num_envs: int, **grouping) -> Self:
-        """Group compatible RL tasks using the same selectors as GroupedEnv.from_configs."""
+    def from_configs(cls, tasks: Sequence[EdenRLConfig], *, num_envs: int | None = None, **grouping) -> Self:
+        """Copy the tasks and selectors without modifying the originals.
+
+        The default global batch size is the tasks' common row count. Pass num_envs
+        when sizes differ. Call check_bindings() to validate before creating the env.
+        """
         if not tasks:
             raise ValueError("Supply at least one RL task.")
         for i, task in enumerate(tasks):
@@ -124,13 +164,15 @@ class GroupedRLConfig(ConfigurableOptions):
                     "or GroupedEnv.from_configs for physics-only scenes."
                 )
         _check_recording(tasks)
+        size = _batch_size(tasks, num_envs)
+        owned = tuple(task.updated() for task in tasks)
         return cls(
-            tasks=tuple(tasks),
+            tasks=owned,
             env_options=_BatchOptions(
-                num_envs=num_envs, record_final_observations=tasks[0].env_options.record_final_observations
+                num_envs=size, record_final_observations=owned[0].env_options.record_final_observations
             ),
-            runner_options=tasks[0].runner_options,
-            grouping=grouping,
+            runner_options=owned[0].runner_options,
+            grouping=deepcopy(grouping),
         )
 
 
@@ -256,7 +298,7 @@ class GroupedEnv:
         cls,
         configs: Sequence[EdenConfig],
         *,
-        num_envs: int,
+        num_envs: int | None = None,
         plan: ScenePlan | None = None,
         max_groups: int | None = None,
         eval_mode: bool = False,
@@ -264,28 +306,16 @@ class GroupedEnv:
     ) -> Self:
         """Keep each complete task config and require a common clock and dense policy interface.
 
-        Extra keywords configure GroupedSceneOptions. Only the local row count and the compiled
-        morph order change in a child. Renderer options, cameras and sensors remain child-local.
+        The default global row count is the tasks' common num_envs. Extra keywords configure
+        GroupedSceneOptions. The local row count and compiled morph order change in each child.
+        Renderer options, cameras and sensors remain child-local.
         """
         if not configs:
             raise ValueError("Supply at least one EdenConfig.")
         _check_recording(configs)
+        num_envs = _batch_size(configs, num_envs)
+        _check_tasks(configs)
         first = configs[0]
-        contract = _task_contract(first)
-        for i, cfg in enumerate(configs):
-            cfg.check_bindings()
-            settings = cfg.env_options
-            if (settings.sim_dt, settings.decimation) != (first.env_options.sim_dt, first.env_options.decimation):
-                raise ValueError(f"configs[{i}] must use the same sim_dt and decimation as configs[0].")
-            if isinstance(cfg, EdenRLConfig) and settings.episode_length_s != first.env_options.episode_length_s:
-                raise ValueError(f"configs[{i}] must use the same episode_length_s as configs[0].")
-            if env_class_for_config(cfg) is not env_class_for_config(first):
-                raise ValueError(f"configs[{i}] requires a different environment class from configs[0].")
-            if _task_contract(cfg) != contract:
-                raise ValueError(
-                    f"configs[{i}] has incompatible action, observation, command, reward or termination terms. "
-                    "Use a common policy interface or run separate batches."
-                )
         batch = cls(
             env_options=first.env_options.updated(num_envs=num_envs),
             scene_options=GroupedSceneOptions(grouped_scenes=[cfg.scene_options for cfg in configs], **grouping),
@@ -293,7 +323,9 @@ class GroupedEnv:
             max_groups=max_groups,
         )
         batch.training = not eval_mode
-        batch._grouping = dict(deepcopy(grouping), plan=batch.plan, max_groups=max_groups)
+        # Keep replay strict only when the caller supplied a plan. Editable snapshots
+        # of automatically planned tasks should recompile when their inputs change.
+        batch._grouping = dict(deepcopy(grouping), plan=plan, max_groups=max_groups)
         batch._configs = tuple(cfg.updated() for cfg in configs)
         return batch
 
@@ -321,9 +353,10 @@ class GroupedEnv:
         if not self.is_rl:
             raise TypeError("Training requires a batch of EdenRLConfig tasks.")
         tasks = [
-            task.updated(env_options=self._task_env_options(task, task.env_options.num_envs)) for task in self._configs
+            task.model_copy(update={"env_options": self._task_env_options(task, task.env_options.num_envs)})
+            for task in self._configs
         ]
-        return GroupedRLConfig.from_configs(tasks, num_envs=self.num_envs, **deepcopy(self._grouping))
+        return GroupedRLConfig.from_configs(tasks, num_envs=self.num_envs, **self._grouping)
 
     @property
     def is_rl(self) -> bool:

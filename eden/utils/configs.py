@@ -259,7 +259,11 @@ class EdenConfig(ConfigurableOptions):
     language_instructions: list[str] = []
 
     def check_bindings(self) -> None:
-        """Raise if a field this config leaves for a :class:`~eden.tasks.registry.TaskMod` to fill is unset.
+        """Check task-specific requirements after applying scene edits and task modifiers.
+
+        Both ordinary and grouped environments call this hook before allocating scenes.
+        A task can require named entities and check their properties here. For example,
+        RobosuitePickPlaceConfig checks that its placement targets exist and can move.
 
         :meth:`eden.envs.base.EnvBase.from_config` calls this before it constructs the env. A task
         whose robot (or data) binding lives in a TaskMod ships the robot-specific fields as empty

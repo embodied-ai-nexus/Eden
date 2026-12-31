@@ -3,10 +3,12 @@
 import pytest
 import torch
 
+from eden.envs.base import RLEnvBase, env_class_for_config
 from eden.envs.grouped import GroupedEnv, GroupedRLConfig
 from eden.envs.wrappers.gymnasium_env import GymnasiumVecEnvWrapper
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
-from eden.options import BoxOptions, GroupedEntityOptions, GroupedSceneOptions, SphereOptions
+from eden.options import BoxOptions, GroupedEntityOptions, GroupedSceneOptions, SphereOptions, VariantSamplingOptions
+from eden.tasks import TASK_REGISTRY
 from tests.envs.wrappers.conftest import gym_pendulum_config, rsl_rl_runner_options
 
 
@@ -23,7 +25,107 @@ def tasks(pendulum_file):
 
 
 def grouped(tasks):
-    return GroupedRLConfig.from_configs(tasks, num_envs=4, env_variant_idx=[1, 0, 1, 0])
+    return GroupedRLConfig.from_configs(tasks, env_variant_idx=[1, 0, 1, 0])
+
+
+def test_same_factory_for_single_and_grouped_tasks(tasks):
+    def make(cfg):
+        return env_class_for_config(cfg).from_config(cfg, show_viewer=False, eval_mode=True)
+
+    single = make(tasks[0])
+    batch = make(GroupedRLConfig.from_configs(tasks))
+    assert isinstance(single, RLEnvBase)
+    assert isinstance(batch, GroupedEnv)
+    assert not single.training and not batch.training
+    assert batch.num_envs == single.num_envs == 4
+    assert batch.plan.env_variant_idx == (0, 0, 1, 1)
+
+
+def test_task_validates_even_an_unassigned_layout_before_learning():
+    pick = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    empty = pick.updated()
+    empty.scene_options.remove_entity("can")
+    layouts = GroupedSceneOptions(grouped_scenes=[pick.scene_options, empty.scene_options])
+    assert layouts.plan(2).env_variant_idx == (0, 1)
+    with pytest.raises(ValueError, match="Missing .*'can'"):
+        env_class_for_config(empty).from_config(empty)
+
+    cfg = GroupedRLConfig.from_configs([pick, empty], num_envs=2, weights=[1, 0])
+    for validate in (cfg.check_bindings, lambda: env_class_for_config(cfg).from_config(cfg)):
+        with pytest.raises(ValueError, match="Missing .*'can'") as error:
+            validate()
+        assert "tasks[1]" in error.value.__notes__[0]
+    cfg.tasks[1].scene_options.can = pick.scene_options.can.updated()
+    cfg.check_bindings()
+    assert GroupedEnv.from_config(cfg).plan.env_variant_idx == (0, 0)
+
+
+def test_individually_valid_tasks_must_still_share_a_policy_interface():
+    can = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    milk = TASK_REGISTRY.build("robosuite_pick_place", object="milk")
+    can.check_bindings()
+    milk.check_bindings()
+    cfg = GroupedRLConfig.from_configs([can, milk])
+    with pytest.raises(ValueError, match="incompatible observation_options, reward_options"):
+        cfg.check_bindings()
+    with pytest.raises(ValueError, match="incompatible observation_options, reward_options"):
+        GroupedEnv.from_config(cfg)
+
+
+@pytest.mark.parametrize("factory", [GroupedRLConfig.from_configs, GroupedEnv.from_configs])
+def test_infer_one_global_size_only_when_tasks_agree(tasks, factory):
+    assert factory(tasks).env_options.num_envs == 4
+    tasks[1].env_options.num_envs = 2
+    with pytest.raises(ValueError, match="Pass num_envs"):
+        factory(tasks)
+    assert factory(tasks, num_envs=8).env_options.num_envs == 8
+
+
+def test_grouping_does_not_alias_the_source_task_or_selectors(tasks):
+    seed = tasks[0].runner_options.seed
+    decimation = tasks[1].env_options.decimation
+    ids = [1, 0, 1, 0]
+    cfg = GroupedRLConfig.from_configs(tasks, env_variant_idx=ids)
+    cfg.runner_options.seed = 123 if seed != 123 else 456
+    cfg.tasks[1].env_options.decimation *= 2
+    ids[0] = 0
+    assert tasks[0].runner_options.seed == seed
+    assert tasks[1].env_options.decimation == decimation
+    assert cfg.grouping["env_variant_idx"] == [1, 0, 1, 0]
+    repeated = GroupedRLConfig.from_configs([tasks[0], tasks[0]])
+    repeated.tasks[1].env_options.decimation *= 2
+    assert repeated.tasks[0].env_options.decimation == tasks[0].env_options.decimation
+
+
+def test_editing_automatically_planned_snapshot_recompiles(tasks):
+    batch = GroupedEnv.from_configs(tasks, weights=[1, 3])
+    snapshot = batch.config
+    assert GroupedEnv.from_config(snapshot).plan == batch.plan
+    snapshot.tasks[1].scene_options.wall.size = (0.25, 1.0, 0.6)
+    assert GroupedEnv.from_config(snapshot).plan != batch.plan
+    snapshot.env_options.num_envs = 8
+    assert GroupedEnv.from_config(snapshot).plan.env_variant_idx == (0, 0, 1, 1, 1, 1, 1, 1)
+    assert batch.plan.env_variant_idx == (0, 1, 1, 1)
+
+
+def test_explicit_plan_preserves_task_and_entity_sampling(tasks):
+    selectors = dict(
+        weights=[1, 3],
+        sampling=[VariantSamplingOptions(), VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})],
+        seed=17,
+        asset_revision="v2",
+    )
+    plan = GroupedEnv.from_configs(tasks, **selectors).plan
+    cfg = GroupedRLConfig.from_configs(tasks, plan=plan, **selectors)
+    selectors["weights"][0] = 7
+    tasks[1].scene_options.wall.size = (0.25, 1.0, 0.6)
+    batch = GroupedEnv.from_config(cfg)
+    assert batch.plan == plan
+    snapshot = batch.config
+    assert GroupedEnv.from_config(snapshot).plan == plan
+    snapshot.env_options.num_envs = 8
+    with pytest.raises(ValueError, match="ScenePlan does not match"):
+        GroupedEnv.from_config(snapshot)
 
 
 def _wrapper(name):
