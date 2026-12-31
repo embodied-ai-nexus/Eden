@@ -139,9 +139,8 @@ class DrawDebugMixin:
 
         Parameters
         ----------
-        camera : Camera | gs.vis.camera.Camera
-            The camera whose frustum will be visualized (an Eden :class:`~eden.entities.camera.Camera`
-            or a raw Genesis ``gs.vis.camera.Camera``).
+        camera : Camera
+            The Eden :class:`~eden.entities.camera.Camera` whose frustum will be visualized.
         color : array_like, shape (4,), optional
             The color of the frustum in RGBA format. Defaults to ``(1.0, 1.0, 1.0, 0.3)``.
 

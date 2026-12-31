@@ -10,12 +10,6 @@ RGB_TASKS = ("manipulation_lift_box_rgb", "manipulation_lift_ycb_rgb")
 
 
 @pytest.mark.parametrize("task_name", RGB_TASKS)
-def test_renderer_options_accepts_none(task_name):
-    """A camera-free / headless build passes ``renderer_options=None``."""
-    assert TASK_REGISTRY.get(task_name)(renderer_options=None).renderer_options is None
-
-
-@pytest.mark.parametrize("task_name", RGB_TASKS)
 def test_lux_lights_survive_reconstruction(task_name):
     """The Lux look lights the cube with the two workspace lights, after a reconstruction too."""
     cfg = TASK_REGISTRY.build(task_name)

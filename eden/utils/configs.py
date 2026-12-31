@@ -238,7 +238,7 @@ class EdenConfig(ConfigurableOptions):
         Metric manager options.
     recorder_options: RecorderManagerOptions
         Recorder manager options.
-    renderer_options: LuxRendererOptions | None
+    renderer_options: LuxRendererOptions
         The Lux renderer options for the scene's cameras and viewer. Defaults to ``LuxRendererOptions()``
         (``look="rasterizer"``) on every backend.
     language_instructions: list[str]
@@ -254,7 +254,7 @@ class EdenConfig(ConfigurableOptions):
     sensors_options: SensorsOptions | None = SensorsOptions()
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
-    renderer_options: LuxRendererOptions | None = LuxRendererOptions()
+    renderer_options: LuxRendererOptions = LuxRendererOptions()
 
     language_instructions: list[str] = []
 

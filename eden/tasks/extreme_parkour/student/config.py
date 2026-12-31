@@ -157,10 +157,8 @@ class ExtremeParkourStudentConfig(ExtremeParkourTeacherConfig):
     scene_options: SceneOptions = _make_terrain_scene(_make_student_grid(), _STUDENT_HORIZONTAL_SCALE)
 
     # Depth-only rendering: Lux compiles the depth image alone for a camera nothing reads colours from, and needs no
-    # declared lights (depth ignores shading). Typed like the base field (not narrowed): a camera-free build of this
-    # task legitimately passes renderer_options=None, and a narrowed required field would reject that at construction
-    # and on load.
-    renderer_options: LuxRendererOptions | None = LuxRendererOptions()
+    # declared lights (depth ignores shading).
+    renderer_options: LuxRendererOptions = LuxRendererOptions()
 
     cameras_options: CamerasOptions = CamerasOptions(
         depth=CameraOptions(

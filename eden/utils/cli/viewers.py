@@ -50,7 +50,7 @@ def view_splat(splat_path: str, multiplier: float = 1.0) -> None:
         title=title,
     )
     try:
-        while viewer.is_open:
+        while viewer.is_alive():
             viewer.update()
             time.sleep(0.016)
     except KeyboardInterrupt:
@@ -244,9 +244,6 @@ def arrange(
     en.init(backend=gs.gpu, debug=True)
 
     env = EnvBase(
-        # Default keybinds are disabled because the ImGui overlay supersedes them, and their
-        # re-registration breaks the overlay's Rebuild Scene (genesis forces the same combination
-        # for its enable_gui flow).
         env_options=EnvOptions(num_envs=1, show_world_frame=True),
         scene_options=SceneOptions(
             plane=PlaneOptions(),

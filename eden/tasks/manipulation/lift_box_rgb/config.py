@@ -164,10 +164,7 @@ class ManipulationLiftBoxRGBConfig(ManipulationLiftBoxConfig):
 
     scene_options: SceneOptions = _rgb_lift_scene()
 
-    # Optional, like the base field: a camera-free / headless build of this task legitimately
-    # passes renderer_options=None, and narrowing to a required field would reject that at
-    # construction and on load while a plain attribute assignment still went through.
-    renderer_options: LuxRendererOptions | None = _WORKSPACE_LIGHTS
+    renderer_options: LuxRendererOptions = _WORKSPACE_LIGHTS
 
     cameras_options: CamerasOptions = CamerasOptions(
         # Wrist camera on the tool flange ("attachment"), calibrated to the real

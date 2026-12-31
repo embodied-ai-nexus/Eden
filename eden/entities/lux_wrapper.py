@@ -39,6 +39,10 @@ IMAGE_KINDS = ("rgb", "depth", "segmentation", "normal")
 _STUDIO_EXPOSURE_EV = -math.log2(1.2 * (4.0**2) * 24 * 100 / 32000)
 # Map Eden's public LuxRendererOptions.materials names onto lux.Lighting.materials values.
 _LUX_MATERIALS = {"genesis": "genesis", "linear": "linear", "pbr": "nyx"}
+_SPLAT_IBL_REQUIRED_MSG = (
+    "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in `scene_options` "
+    "so Lux can bake an environment map from the Gaussian splats."
+)
 
 
 def lux_outputs(
@@ -88,10 +92,7 @@ def lux_outputs(
         use_splat_ibl = options.env_map == "splats"
         if use_splat_ibl:
             if splat_ibl_maps is None:
-                raise ValueError(
-                    "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in "
-                    "`scene_options` so Lux can bake an environment map from the Gaussian splats."
-                )
+                raise ValueError(_SPLAT_IBL_REQUIRED_MSG)
             maps = splat_ibl_maps
             estimated = lux.Lighting.from_env_map(
                 maps,
@@ -291,10 +292,7 @@ class LuxWrapper:
         if options.env_map != "splats":
             return None
         if not self.splats:
-            raise ValueError(
-                "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in `scene_options` "
-                "so Lux can bake an environment map from the Gaussian splats."
-            )
+            raise ValueError(_SPLAT_IBL_REQUIRED_MSG)
         origin = tuple(float(v) for v in options.splat_ibl_origin)
         maps = self._splat_ibl_cache.get(origin)
         if maps is None:
@@ -317,10 +315,7 @@ class LuxWrapper:
         if not self.splats and (
             self.options.env_map == "splats" or any(g.options.env_map == "splats" for g in self._groups.values())
         ):
-            raise ValueError(
-                "LuxRendererOptions(env_map='splats') requires at least one `SplatOptions` entry in `scene_options` "
-                "so Lux can bake an environment map from the Gaussian splats."
-            )
+            raise ValueError(_SPLAT_IBL_REQUIRED_MSG)
         for camera in self.cameras:
             camera._build_lux_camera()
         self._built = True

@@ -237,12 +237,12 @@ def _srgb_encode(linear: torch.Tensor) -> torch.Tensor:
 def _lux_pixel_encoding(options) -> str | None:
     """How a Lux look turns a surface's colour into pixels, as measured against a floor coloured in the ink (largest
     error in levels): "linear" for the "unlit" look (0), the "rasterizer" look (6) and the "lights" look with Genesis'
-    materials (5); "srgb" for the "lights" look with ``materials="linear"`` (1). ``None`` for the "demo" and
-    "pathtracer" looks, whose tone mapping follows neither.
+    materials (5); "srgb" for the "lights" look with ``materials="linear"`` or ``"pbr"`` (1). ``None`` for the "demo"
+    and "pathtracer" looks, whose tone mapping follows neither.
     """
     if options.look in ("demo", "pathtracer"):
         return None
-    if options.look == "lights" and options.materials == "linear":
+    if options.look == "lights" and options.materials in ("linear", "pbr"):
         return "srgb"
     return "linear"
 

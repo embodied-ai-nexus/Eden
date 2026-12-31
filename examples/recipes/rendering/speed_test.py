@@ -53,9 +53,13 @@ def main():
     env.build()
 
     cam = env.cameras["cam"]
+    # Warm up Lux kernel compilation before timing.
+    cam.render(rgb=True, depth=True)
     n = 2000 if not en.is_smoke() else 5
     t = time()
     for _ in range(n):
+        # Touch the camera pose so Lux renders a fresh frame each iteration instead of reusing its cache.
+        cam.set_pose(pos=(3.5, 0.0, 2.5))
         cam.render(rgb=True, depth=True)
     print(f"{n / (time() - t):.1f} FPS")
 

@@ -28,7 +28,7 @@ from eden.entities.lux_wrapper import IMAGE_KINDS, _CameraGroup
 from eden.options.camera import CameraOptions, CameraOverlayOptions
 from eden.utils.common import ConfigurableMixin, mirror_options_onto
 from eden.utils.geom import R_to_quat, T_to_trans_quat, quat_to_R, transform_by_quat, transform_quat_by_quat
-from eden.utils.misc import get_now, resolve_named_entity, sanitize_envs_idx
+from eden.utils.misc import env_indices, get_now, resolve_named_entity, sanitize_envs_idx
 
 if TYPE_CHECKING:
     import lux
@@ -395,15 +395,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
     # -- poses
 
     def _rows(self, envs_idx) -> torch.Tensor | slice:
-        """The rows ``envs_idx`` selects, as indices: ``Renderer.set_camera_pose`` reads its ``envs_idx`` as indices,
-        so a boolean mask is turned into the indices it keeps.
-        """
+        """Normalize ``envs_idx`` to a slice or 1D integer index tensor for Lux."""
         if envs_idx is None:
             return slice(None)
         rows = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
-        if isinstance(rows, torch.Tensor) and rows.dtype == torch.bool:
-            rows = rows.nonzero().squeeze(-1)
-        return rows
+        return env_indices(rows)
 
     def _entity_pos(self) -> torch.Tensor:
         pos = self._follow_entity.get_pos(relative=False)
@@ -834,8 +830,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
     ):
         """Render without recording — the raw pass every public renderer builds on.
 
-        Compositing renderers (background overlay, splat background) go through this one
-        and record the frame they composited, so a recording never holds the raw pass.
+        :meth:`render_rgb` paints any configured camera overlays onto this pass and records
+        the composited frame, so a recording never holds the raw pass.
         """
         kinds = frozenset(
             kind for kind, wanted in zip(IMAGE_KINDS, (rgb, depth, segmentation or colorize_seg, normal)) if wanted

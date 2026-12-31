@@ -199,14 +199,8 @@ class Sensor(ConfigurableMixin[SensorOptions]):
         tuning = lux.Tuning(rt_cores=opts.rt_cores)
 
         if isinstance(opts, LidarOptions):
-            align = opts.pattern == "spherical"
-            self._lux_align_frame = align
-            mat, q_rob = _mount_matrix(opts.pos_offset, opts.euler_offset, align_lux_frame=align)
-            self._lux_offset_pos = (
-                torch.tensor(opts.pos_offset, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 3).clone()
-            )
-            self._lux_offset_quat = (
-                torch.tensor(q_rob, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 4).clone()
+            mount_kw = self._init_lux_single_mount(
+                opts.pos_offset, opts.euler_offset, align_frame=opts.pattern == "spherical"
             )
             if opts.pattern == "grid":
                 pattern = lux.RayPattern.grid(
@@ -219,7 +213,6 @@ class Sensor(ConfigurableMixin[SensorOptions]):
                     azimuth_angles=opts.azimuth_angles,
                     elevation_angles=opts.elevation_angles,
                 )
-            mount_kw = self._lux_mount_kwargs(mat)
             self._sensor = lux.LidarSensor(
                 scene,
                 pattern,
@@ -241,15 +234,7 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             return
 
         if isinstance(opts, RadarOptions):
-            self._lux_align_frame = True
-            mat, q_rob = _mount_matrix(opts.pos_offset, opts.euler_offset, align_lux_frame=True)
-            self._lux_offset_pos = (
-                torch.tensor(opts.pos_offset, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 3).clone()
-            )
-            self._lux_offset_quat = (
-                torch.tensor(q_rob, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 4).clone()
-            )
-            mount_kw = self._lux_mount_kwargs(mat)
+            mount_kw = self._init_lux_single_mount(opts.pos_offset, opts.euler_offset, align_frame=True)
             self._sensor = lux.RadarSensor(
                 scene,
                 fov=opts.fov,
@@ -275,21 +260,11 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             return
 
         if isinstance(opts, UltrasonicOptions):
-            self._lux_align_frame = True
             multi = opts.pos_offsets is not None or opts.euler_offsets is not None
             if not multi:
-                mat, q_rob = _mount_matrix(opts.pos_offset, opts.euler_offset, align_lux_frame=True)
-                self._lux_offset_pos = (
-                    torch.tensor(opts.pos_offset, dtype=gs.tc_float, device=device)
-                    .unsqueeze(0)
-                    .expand(num_envs, 3)
-                    .clone()
-                )
-                self._lux_offset_quat = (
-                    torch.tensor(q_rob, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 4).clone()
-                )
-                mount_kw = self._lux_mount_kwargs(mat)
+                mount_kw = self._init_lux_single_mount(opts.pos_offset, opts.euler_offset, align_frame=True)
             else:
+                self._lux_align_frame = True
                 n = len(opts.pos_offsets) if opts.pos_offsets is not None else len(opts.euler_offsets)
                 p_list = opts.pos_offsets if opts.pos_offsets is not None else [opts.pos_offset] * n
                 e_list = opts.euler_offsets if opts.euler_offsets is not None else [opts.euler_offset] * n
@@ -331,6 +306,26 @@ class Sensor(ConfigurableMixin[SensorOptions]):
             return
 
         raise TypeError(f"Unsupported Lux sensor options type: {type(opts).__name__}")
+
+    def _init_lux_single_mount(
+        self,
+        pos_offset: tuple[float, float, float],
+        euler_offset: tuple[float, float, float],
+        *,
+        align_frame: bool,
+    ) -> dict:
+        """Initialize per-env offset tensors and return Lux mount kwargs for a single-origin range sensor."""
+        self._lux_align_frame = align_frame
+        mat, q_rob = _mount_matrix(pos_offset, euler_offset, align_lux_frame=align_frame)
+        device = self._env.device
+        num_envs = self._env.num_envs
+        self._lux_offset_pos = (
+            torch.tensor(pos_offset, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 3).clone()
+        )
+        self._lux_offset_quat = (
+            torch.tensor(q_rob, dtype=gs.tc_float, device=device).unsqueeze(0).expand(num_envs, 4).clone()
+        )
+        return self._lux_mount_kwargs(mat)
 
     def _lux_mount_kwargs(self, mat: np.ndarray) -> dict:
         if self.is_attached:
