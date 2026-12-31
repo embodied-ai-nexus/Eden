@@ -67,11 +67,19 @@ class SurfaceRig:
         joint_of[links] = np.arange(len(links))
         self.joint_of = self.index(joint_of)
 
+    def _transfer(self, data, dtype):
+        # The clip encoder issues many small host-to-device transfers
+        # between kernels. Keep ordering on the current stream without
+        # waiting for all earlier GPU work on each host submission.
+        if self.device.type == "cuda" and not isinstance(data, torch.Tensor):
+            return torch.as_tensor(data, dtype=dtype, device="cpu").to(self.device, non_blocking=True)
+        return torch.as_tensor(data, device=self.device, dtype=dtype)
+
     def tensor(self, data):
-        return torch.as_tensor(data, device=self.device, dtype=self.dtype)
+        return self._transfer(data, self.dtype)
 
     def index(self, data):
-        return torch.as_tensor(data, device=self.device, dtype=torch.long)
+        return self._transfer(data, torch.long)
 
     def fk(self, q, *, fused=False):
         """[N,Q] -> world link positions and rotations. N may flatten arbitrary clip/time axes."""

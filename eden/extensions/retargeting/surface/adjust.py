@@ -50,6 +50,13 @@ def _limit_motion(path, delta, valid, fps):
         # Permit 1 m/s³ RMS on a static input, and up to 1% on a fast tool.
         j = path.diff(n=3, dim=1).masked_fill(~valid[:, 3:, None], 0)
         d = delta.diff(n=3, dim=1).masked_fill(~valid[:, 3:, None], 0)
+        # The third difference removes three frames. Restore vector
+        # alignment before each row reduction so the jerk budget is
+        # independent of the clip's position in a CUDA batch.
+        pad = (-d.shape[1]) % 4
+        if pad:
+            d = F.pad(d, (0, 0, 0, pad))
+            j = F.pad(j, (0, 0, 0, pad))
         a = d.square().sum((1, 2))
         b = (j * d).sum((1, 2))
         budget = 3 * valid[:, 3:].sum(1).to(path) / fps**6 + 0.0201 * j.square().sum((1, 2))
@@ -62,6 +69,10 @@ def _limit_motion(path, delta, valid, fps):
 def _safe(before, after):
     """Choose one trajectory per clip. Never splice branches frame by frame."""
     keep = after.amax(1) <= before.amax(1) + 1e-6
+    pad = (-after.shape[1]) % 4
+    if pad:
+        before = F.pad(before, (0, pad))
+        after = F.pad(after, (0, pad))
     keep &= after.square().sum(1) <= before.square().sum(1) + 1e-12
     for threshold in (0.005, 0.010):
         keep &= (after > threshold).sum(1) <= (before > threshold).sum(1)

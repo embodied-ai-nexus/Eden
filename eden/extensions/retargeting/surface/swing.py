@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import torch
 
 from eden.extensions.retargeting.surface.constraints import deepest
@@ -260,7 +262,10 @@ def _wrist_step(rig, q, reference, wrist, select, weight, free, moving, lever, t
         joints = q[:, 7:]
         step = _wrist_update(rig, J, error, joints, 0.003)
         updated = (joints + step.clamp(-0.28, 0.28)).clamp(rig.lower, rig.upper)
-        filtered = temporal.apply(updated).flatten(0, 1)
+        if isinstance(temporal, torch.Tensor):
+            filtered = (temporal.mT @ updated.view(*temporal.shape[:2], -1)).flatten(0, 1)
+        else:
+            filtered = temporal.apply(updated).flatten(0, 1)
         q[:, 7:] = torch.where(moving, filtered.clamp(rig.lower, rig.upper), reference[:, 7:])
 
     return advance
@@ -283,6 +288,7 @@ def _fit_wrist(
     weight,
     offset=None,
     cuda_graphs=False,
+    preserve_layout=False,
 ):
     """Keep the fitted wrist-to-handle transform through the striking interval."""
     B, T = valid.shape
@@ -317,7 +323,9 @@ def _fit_wrist(
         "lever": lever,
         "target": target,
         "desired": desired,
-        "temporal": temporal,
+        # Inverse filters are column-major. For the previously eager swing
+        # pass capture their transpose so contiguous slots keep that layout.
+        "temporal": temporal.matrix.mT if preserve_layout else temporal,
     }
     if cuda_graphs and q.is_cuda and q.dtype == torch.float32:
         from eden.extensions.retargeting.surface.replay import run
@@ -347,8 +355,22 @@ def _fit_wrist(
     return candidate
 
 
-def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap):
-    """Prescribed counterpart to transfer. The tool drives the arm at full rate."""
+def _tool_track(track, batch):
+    """Pack aligned tool and obstacle samples for the wrist-only solves."""
+
+    def take(x):
+        return x.index_select(0, batch)
+
+    field = track.field
+    if field is not None and field.grid.ndim == 5:
+        field = replace(field, grid=take(field.grid), low=take(field.low), high=take(field.high))
+    table = tuple(map(take, track.tabletop)) if track.tabletop is not None else None
+    hand = tuple(map(take, track.hand_frame)) if track.hand_frame is not None else None
+    return replace(track, poses=take(track.poses), field=field, tabletop=table, hand_frame=hand, anchors=None)
+
+
+def stroke_grasp(solver, track, valid, fps):
+    """Find the hand and the single continuous grasp responsible for the strokes."""
     rig = solver.rig
     B, T = valid.shape
     if (
@@ -358,18 +380,32 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap):
         or not rig.floating
         or not all(w in rig.names for w in ("l_wrist", "r_wrist"))
     ):
-        return q, depth
+        return None
     tool = _striking_tool(track.field) & (valid.sum(1) >= fps)
     if not tool.any():
-        return q, depth
+        return None
     arm, mass = _holding_hand(solver, track)
-    source = TemporalFilter(valid, q.dtype, fps, 0.6, velocity=0).pose(track.poses).view(B, T, 7)
+    source = TemporalFilter(valid, track.poses.dtype, fps, 0.6, velocity=0).pose(track.poses).view(B, T, 7)
     side, gain = _activity(source, mass, valid, fps)
     gain = gain.squeeze(-1) * tool[:, None]
     if not gain.any():
-        return q, depth
+        return None
 
     held = _grasp_segment(mass, valid, side, gain)
+    return arm, side, gain, held
+
+
+def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, *, stroke=None, cuda_graphs=False):
+    """Prescribed counterpart to transfer. The tool drives the arm at full rate."""
+    if stroke is None:
+        stroke = stroke_grasp(solver, track, valid, fps)
+    if stroke is None:
+        return q, depth
+    rig = solver.rig
+    B, T = valid.shape
+    arm, side, gain, held = stroke
+    # Keep the original lane count here. Even a tiny change in the
+    # batched wrist solve can change downstream finger contact selection.
     active = _window(gain[..., None], max(1, round(fps * 0.60)))[..., 0] > 0.01
     # Preserve pickup and set-down. Fade inside the airborne interval,
     # so even the first and last few centimetres retain the support fit.
@@ -420,7 +456,21 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap):
     output, checked_depth = q, depth
     for key, weight in zip(keys, (0.050, 0.060), strict=True):
         candidate = _fit_wrist(
-            rig, q, pose, valid, fps, side, key, center, p, R, temporal=temporal, polish=polish, weight=weight
+            rig,
+            q,
+            pose,
+            valid,
+            fps,
+            side,
+            key,
+            center,
+            p,
+            R,
+            temporal=temporal,
+            polish=polish,
+            weight=weight,
+            cuda_graphs=cuda_graphs,
+            preserve_layout=True,
         )
         trial = q.lerp(candidate, blend.reshape(-1, 1))
         _, after, checked = measure(*rig.fk(trial, fused=True))

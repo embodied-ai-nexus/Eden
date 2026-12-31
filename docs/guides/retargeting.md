@@ -579,7 +579,8 @@ CUDA float32 uses fused guard and Jacobian projection kernels. Builds with
 PyTorch's NVRTC kernel launcher also use shared memory for forward kinematics
 on rigs under 256 links and for damped positive definite systems up to 96
 variables. Other sizes use the tensor implementation. The replay cache
-retains up to twelve stage programs per host thread and device. Before
+retains up to 12 stage programs per host thread and device, or up to 32
+on GPUs with at least 32 GiB of memory. Before
 capturing a new shape, it releases unused allocator blocks if reservations
 exceed 60% of device memory. If pressure persists, it keeps only the three
 most recent stages before adding the new one. Memory usage can exceed that threshold.
@@ -845,18 +846,25 @@ Source mode removes the prop's six optimization variables. Both the
 coarse fit and full-rate contact refinement use the demonstrated
 rotations and timing, including motion between knots. Each hand follows
 its demonstrated patch centers in the object's frame while it grasps.
-The fingers can release independently. Three corrections are possible.
+The fingers can release independently. The following path corrections are available.
+
+- For automatic scale selection use `scale_object_motion="optimize"`
+  or `--optimize-scale`. Use `"reach"` or `--scale-by-reach` for the
+  reach heuristic and `True` or `--scale-object-motion` for a uniform
+  height ratio. Choose one mode. All three work with source and bounded
+  motion. Scaling is off by default.
 
 - The solver lifts a penetrating mesh just enough to clear the floor
   or a fixed rectangular `table` and eases the correction over adjacent
-  frames. It uses the rotated mesh vertices for clearance. The table
-  test assumes the object's origin is over the slab and above its top,
-  and accepts a small table tilt. It does not handle arbitrary scene
-  geometry, overhangs or object-to-object collisions.
+  frames. It uses the rotated mesh vertices for clearance. With
+  scaling off the object's origin determines whether it is above the
+  tabletop. All scaling modes also check overhangs at unit scale. A slightly tilted slab is
+  supported. Arbitrary scene geometry and object-to-object collisions
+  require separate checks.
 - An active lower-face interaction can shift the lift to reach the
   robot's face. The translation fades out as the prop returns to its
   lowest height. Set `adapt_lift=False` or `--no-adapt-lift` to keep only
-  the vertical support correction. A shorter robot can lose its stance
+  the vertical support correction when the other options are off. A shorter robot can lose its stance
   when forced to reach the original human drinking height.
 - An optional height fit can bring an overhead tool into the robot's
   reach. Set `fit_tool_height=True` to enable it independently of face
@@ -870,11 +878,93 @@ and `checked_depth_m` on the intended motions before changing modes.
 An exact prop path can increase sliding or joint speeds when the reach
 or finger geometry differs from the human's.
 
+#### Scaling a moving object for a shorter robot
+
+```python
+results = pipeline.retarget_many(
+    jobs,
+    batch_mode="mixed",
+    batch_size=6,
+    object_motion="source",
+    scale_object_motion="optimize",
+    grasp_approach=True,
+)
+```
+
+Optimization evaluates five equally spaced ratios from 1 to the height
+ratio in parallel. Each moving prop gets a single ratio for the entire
+clip. At about 10 Hz, a two-link arm model scores wrist reach, elbow
+limits and posture, plus the translation needed to match the demonstrated
+fingertip patches. The cost penalizes extra intrusion of the torso or
+elbows into the prop, estimated support lift, rapid changes in elbow
+bend or object correction, and deviation from the original path. It
+uses the grounded root before solving for the robot. A rotated bounding
+box estimates support during selection. The solver then checks the
+winning path with mesh vertices and runs the normal whole-body fit once.
+
+Ties favor less scaling. For a sustained extension, the full-rate
+reach estimate below caps the selected ratio. This protects short
+handoffs that contribute little to the mean cost. A cap can place the
+final ratio between two candidates. Weak or absent sampled contact keeps the ratio
+at 1, as does a stroke already adjusted by the dedicated tool height fit.
+A short contact may fall between samples. The arm model assumes the
+G1 or Oli joint convention, two hands with distal surface patches and
+human shoulder, elbow and wrist landmarks on both sides. The score
+approximates feasibility. It cannot predict all finger collisions,
+slip, or the effect of the subsequent face and contact corrections.
+
+Reach mode estimates the shoulder positions from the grounded root and
+scaled torso. It compares each demonstrated wrist target with that arm's
+shoulder-to-wrist length in the calibration pose. During a grasp, the
+weight rises smoothly between 94% and 128% of arm length. The strongest
+sustained demand over roughly 0.15 s selects one scale per prop for the
+whole clip. Releasing a finger cannot abruptly change the scale. A small
+height difference, a wide or long prop, or a handoff near or below the
+table plane reduces or disables the correction. This estimates reach
+before IK and cannot guarantee that a particular grasp is feasible.
+
+The lower limit for optimization and reach mode, and the fixed ratio for height mode, use
+the calibrated standing height of the robot divided by the
+height of each subject's rest mesh. The ratio is capped at one. It stays
+constant through a clip, including when the person crouches. For example,
+a 1.36 m robot and 1.70 m subject give a scale of 0.80. An 80 cm horizontal
+reach becomes 64 cm before any fixed support constraint.
+
+The pivot follows the reference pelvis used to seed the robot, projected
+onto the floor at z = 0 by default. The pivot is independent of the
+subsequent IK solution. During a walk, only the prop's offset from the
+robot scales. Pivot samples within 5 mm of travel along the prop path
+are averaged by distance. The prop stays stationary through pauses even
+if the actor leans forward. A stationary clip uses the first pelvis position.
+
+The mesh stays full size. For a pickup within 15 mm of the floor or
+fixed `table` at the lowest object origin, vertical scaling applies to
+the lift from that resting pose. Otherwise it applies to height above
+the floor. On a tabletop the solver limits the horizontal change to keep
+the origin on the slab, easing that limit over the first 12 cm of lift.
+With scaling enabled the rotated mesh bounds determine overlap with
+the slab. The solver checks mesh vertices against the top plane and
+tapers support over 12 cm beyond the edge. It anticipates the required
+lift and limits the rate of that correction to 0.30 m/s before easing.
+This assumes a single support at the lowest pose. It can lift a prop
+early and does not guarantee a stable grasp or keep fingers clear of
+the slab.
+
+The solver measures contact on the unmodified demonstration, then scales
+the path before face and overhead adaptation. Set `adapt_lift=False`
+and leave `fit_tool_height=False` to isolate scaling and support correction.
+The option requires a floating rig and a finite floor. It selects source
+motion if no policy is specified. It preserves object orientations, timing
+and fixed obstacle poses. In bounded mode the translation budget applies
+after scaling and support correction.
+
+#### Bounded adjustments during grasp
+
 To reduce finger slip and penetration during a grasp, change the v4
 example above to `object_motion="bounded", max_object_shift=0.020`.
 On the CLI use `--object-motion bounded --max-object-shift 0.020`.
 The limit is a **Euclidean distance in metres** from the source-mode
-result, after support correction and any enabled face or overhead adaptation. Set it to
+result, after scaling, support correction and any enabled face or overhead adaptation. Set it to
 zero to reproduce source mode. The solver keeps the rotations, timing and
 fixed obstacles unchanged. During contact it estimates shared finger
 motion in object coordinates, checks surface clearance and smooths the
@@ -934,11 +1024,161 @@ by moving the feet. Inspect contact through pickup and release as well as
 during the main action. Geometric contact alone does not establish that
 friction and forces can support the object.
 
+When temporal filtering is enabled and the scene has a single moving
+object, `smooth_grasps=True` also checks a smoother version of each
+recovered grasp. The arm and fingers follow moving surface points in
+object coordinates. A candidate must preserve the grip and clearance
+checks, keep peak joint speed, peak four-frame RMS jerk and total
+jerk energy from increasing, and preserve contacts within 20 mm. Mean and median travel per frame are
+checked on the original contacting pairs, both at the original material
+points and at the candidate's nearest points. The same limits apply to
+the pairs touching an edited frame. The solver also tries tapering the
+correction at the edges of the edit and rechecks the result against the
+wrist recovery before keeping that taper.
+
+A second pass refines the transitions where the correction starts or
+ends inside a recording. It holds the accepted pose outside the grasp,
+penalizes movement into the object along the surface normal, and tests
+cosine tapers over approximately 0.13 to 0.27 seconds on each side of
+a transition. It can repair just the entry or just the exit. Padding
+and recording boundaries never count as transitions.
+
+The pass computes the third joint difference on four consecutive frames.
+Within approximately 0.13 seconds of **each** transition, neither the
+peak nor the sum of squared jerk may increase. The total across these
+windows must decrease. The pass checks slip again against the accepted
+motion, preserves contacts within 5 mm and the set of contacts within
+20 mm, and rejects an increase in moving-object penetration on any
+checked link at any valid frame. For candidate poses that pass these
+checks, it also compares the deepest visual vertex on each hand link.
+The map stores these vertices in blocks of 256 and evaluates only edited
+frames against the object's distance grid. Individual point speeds may
+still rise. Grid resolution and the space between vertices limit the
+precision of these checks.
+
+To compare against wrist recovery alone, use `smooth_grasps=False` or
+`--no-smooth-grasps`. Setting `acceleration=0` also skips this extra pass.
+
+#### Whole-body contact refinement
+
+For an ordered fit with one moving object, try `whole_body_refinement=True`
+or `eden retarget surface --whole-body-refinement`. This extra pass is off
+by default. It works on the final robot motion after the arm and finger
+recovery above. The object trajectory is fixed throughout the pass.
+
+```python
+results = pipeline.retarget_many(
+    jobs,
+    batch_mode="mixed",
+    batch_size=6,
+    whole_body_refinement=True,
+)
+```
+
+The pass fits a smaller object-relative displacement of the contacting
+hand surfaces while pushing embedded samples out along the local surface
+normal. Both ankle poses constrain the solve. Horizontal pelvis motion is
+limited to 5 mm, with compensating leg, torso and arm motion. Pelvis height
+and orientation stay fixed. This is a stance correction without footstep
+planning or dynamical balance testing.
+
+An initial trial estimates which frames have little clearance. A smooth
+taper reduces the correction nearby. Each of three step sizes is checked
+over the complete clip. Acceptance requires the measured peak depth,
+integrated squared depth, counts above 5 and 10 mm, total joint jerk energy
+and peak jerk to stay at or below their original values within numerical
+precision. Peak joint step has 0.0008 rad of slack. The solver allows
+0.25 mm of clearance slack for fixed geometry, the floor and enabled
+self-collision checks. It limits both tracked ankle patch centres to
+0.75 mm of travel relative to their original positions.
+
+The slip check uses summed travel over demonstrated hand contacts within
+20 mm on consecutive frames. It checks the same material points and the
+newly selected witnesses. A lower total can coexist with more slip on
+individual fingers. The collision checks use samples, so inspect deep
+contacts on the actual mesh before using a motion for control.
+
+This option requires ordered priority, positive temporal filtering and
+positive contact stability. It skips multiple moving props, short clips
+under four frames, rigs without both tracked ankle rolls and failed or
+overflowing trajectories. Use the default setting for a baseline. With
+bounded object motion, the pass preserves the already adjusted path.
+
+#### Persistent grasp constraints and collision recovery
+
+Use `persistent_grasps=True` in `retarget_many` or add
+`--persistent-grasps` to `eden retarget surface`. This option includes
+whole-body refinement. To compare the two passes, enable
+`whole_body_refinement=True` in both runs and toggle `persistent_grasps`.
+
+The extra pass fixes the object, pelvis and leg trajectories. For each
+demonstrated hand link it attaches a material point when the robot comes
+within 6 mm of the object. The lock survives small gaps, including a
+switch in which vertex is closest. A missing demonstration contact, a
+gap beyond 22 mm or the end of a valid clip clears the lock. If the
+demonstrated patch moves in object coordinates, the constraint weakens
+between 10 mm and 35 mm of travel from the onset.
+
+An upper-body solve uses separate Jacobians for the attached point and
+the current deepest collision. The proposed motion uses a blend of the
+onset and local contact targets. Larger corrections are allowed for deep
+collisions. A smooth temporal envelope limits the step near obstacles.
+For each full trajectory, the solver checks the original guard metrics
+and the number of frames beyond 20 mm, plus an aggregate error for the
+attached points. It keeps the first acceptable step size. The previous
+whole-body result is the fallback. Each pass permits a small joint-step
+and clearance tolerance, so always inspect the motion on the target rig.
+
+With a prescribed source or bounded path and two repair passes, persistent
+grasps also recover a slipping tool. The detector looks for a narrow
+shaft, a transverse head and repeated strokes during one demonstrated
+single-hand grasp. It does not use object names. A handoff or release
+ends the hold. A stationary lift alone does not activate the pass.
+
+The solver picks one low-penetration frame with opposing finger contact,
+then carries the wrist relative to the tool and reuses the finger closure.
+It blends the pickup into the existing strokes. For sustained slip it
+can also refit the airborne stroke sequence. The support plane constrains
+the wrist at pickup. The solver leaves the tool path, floating base and
+opposite arm fixed. It compares the whole proposal with the previous fit
+on sampled grip error, material travel, penetration, clearance, peak
+step and joint jerk. The limits permit up to 0.003 rad of additional
+peak step, 0.2 mm of peak clearance loss and 0.05 mm of RMS clearance
+loss. The previous trajectory is used if the checks fail.
+
+Both passes share a CUDA graph on supported float32 workloads. Inputs are
+refreshed for every batch. Set `cuda_graphs=False` to use eager execution.
+The additional hold is a kinematic constraint. It does not enforce force
+closure or perform a dynamics rollout.
+
 Use `priority="balanced"` or `--priority balanced` to disable grasp
 recovery. Without an explicit motion policy this restores joint fitting.
 Use `interactions="v2"` for the older direct solver. Standalone hands,
 rigs without paired Wuji wrists, and body-only clips keep their existing
 defaults.
+
+#### Finger placement during pickup
+
+Set `grasp_approach=True` or pass `--grasp-approach` to include both
+of the preceding passes and then refine the reaching arm and fingers.
+For a comparison, run `persistent_grasps=True` with and without
+`grasp_approach`. The default remains off.
+
+This pass targets one moving object with estimated local spans from
+35 to 140 mm on all three axes. It selects the hand with the longest
+demonstrated thumb and finger contact. Nearby frames of that hold
+supply reference finger positions in object coordinates. A reach can
+use up to 140 ms of future evidence before contact. Separate holds have
+separate references. The pass reduces the influence of the reference
+when the human changes grip and skips clips without reliable contact.
+
+The solver iterates between a joint update and temporal filtering, with
+extra smoothing for the fingers. It limits movement near supports and
+checks the entire clip for grip error, contact travel, sampled collisions,
+peak joint step, RMS jerk and peak jerk. If no proposed motion passes,
+the prior fit is kept. The object path, pelvis and legs stay fixed.
+These geometric checks cannot establish a stable grasp under gravity.
+For inactive objects in a mixed batch the result is unchanged.
 
 #### Repeated strikes with a handheld tool
 

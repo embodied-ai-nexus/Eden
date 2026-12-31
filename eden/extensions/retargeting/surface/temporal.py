@@ -3,8 +3,31 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import torch
+
+_active_filters = ContextVar("surface_filters", default=None)
+
+
+@contextmanager
+def _reuse_filters():
+    """Share read-only projection matrices for the duration of one offline call."""
+    token = _active_filters.set({})
+    try:
+        yield
+    finally:
+        _active_filters.reset(token)
+
+
+def _register_prefix(valid, lengths):
+    # Only the actual mask built from these lengths is eligible. Arbitrary
+    # masks passed by a caller, slices and compacted tool batches are distinct.
+    active = _active_filters.get()
+    if active is not None and valid.is_cuda:
+        active["valid"] = valid
+        active["lengths"] = tuple(lengths)
 
 
 class TemporalFilter:
@@ -23,6 +46,16 @@ class TemporalFilter:
         ):
             raise ValueError("Use positive fps and finite nonnegative temporal weights.")
         t = valid.shape[1]
+        cache = _active_filters.get()
+        self.valid = valid
+        # Boosted filters depend on the actual contacts. Bound memory even
+        # for an offline stream of clips with many different durations.
+        key = None
+        if boost is None and cache is not None and valid is cache.get("valid") and len(valid) * t * t <= 262144:
+            key = (valid.device, dtype, t, cache["lengths"], fps, acceleration, velocity, jerk)
+            if key in cache:
+                self.matrix = cache[key]
+                return
         I = torch.eye(t, dtype=dtype, device=valid.device)
         A = I.expand(len(valid), -1, -1)
         for order, k in ((1, velocity), (2, acceleration), (3, jerk)):
@@ -36,7 +69,8 @@ class TemporalFilter:
                 D = I.diff(n=order, dim=0)
                 A = A + k * (fps / 30.0) ** (2 * order) * (D.T @ (D * valid[:, order:, None]))
         self.matrix = torch.linalg.inv_ex(A, check_errors=False).inverse
-        self.valid = valid
+        if key is not None and len(cache) < 34:
+            cache[key] = self.matrix
 
     def apply(self, x):
         return self.matrix @ x.reshape(*self.valid.shape, -1)

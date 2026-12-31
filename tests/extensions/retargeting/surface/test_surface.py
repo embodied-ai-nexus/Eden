@@ -300,6 +300,47 @@ def test_template_transfer_and_padded_batch():
             torch.testing.assert_close(getattr(x, key), getattr(y, key), rtol=0, atol=0)
     assert [x.qpos.shape[1] for x in together] == [12, 14]
 
+    # A larger source and a smaller source share the same G1 solve. Only
+    # the former should shorten its reach. Use an off-origin pelvis.
+    def resized(h, ratio):
+        factor = mapping.standing_height / (ratio * np.ptp(h.rest_vertices[:, 2]))
+        return replace(h, rest_vertices=h.rest_vertices * factor)
+
+    tall = resized(motion.translated(np.array([3.0, -2.0, 0.0])), 0.8)
+    junior = resized(other_demo, 1.1)
+    path = np.repeat([[4.0, -2.0, 0.8, 1.0, 0.0, 0.0, 0.0]], 14, axis=0)
+    path[:, 2] += 0.02 * np.arange(14)
+    original = path.copy()
+    sized = [(tall, [replace(b, poses=path)]), (junior, [replace(a, poses=path[:12])])]
+    params = {"iterations": 2, "refinement": 2, "self_collision": False, "adapt_lift": False}
+    scaled = pipe.retarget_many(sized, batch_size=2, batch_mode="mixed", scale_object_motion=True, **params)
+    baseline = pipe.retarget_many(sized, batch_size=2, batch_mode="mixed", object_motion="source", **params)
+    expected = r.tensor(path.copy())
+    center = r.tensor(tall.joint_pos[:, tall.joint_index(preset.human_root)]).clone()
+    center[:, 2] = 0
+    expected[:, :3] = center + 0.8 * (expected[:, :3] - center)
+    torch.testing.assert_close(scaled[0].object_poses["b"][0], expected, atol=2e-6, rtol=0)
+    torch.testing.assert_close(baseline[0].object_poses["b"][0], r.tensor(path), atol=0, rtol=0)
+    torch.testing.assert_close(scaled[1].object_poses, baseline[1].object_poses, atol=0, rtol=0)
+    torch.testing.assert_close(scaled[1].qpos, baseline[1].qpos, atol=0, rtol=0)
+    assert np.array_equal(path, original)
+    repeated = pipe.retarget_many(
+        sized[::-1],
+        batch_size=1,
+        batch_mode="mixed",
+        scale_object_motion=True,
+        object_motion="bounded",
+        max_object_shift=0,
+        **params,
+    )
+    for x, y in zip(scaled, reversed(repeated), strict=True):
+        torch.testing.assert_close(x.object_poses, y.object_poses, atol=0, rtol=0)
+        assert not x.failed.any()
+    with pytest.raises(ValueError, match="scale_object_motion"):
+        pipe.retarget_many(sized, scale_object_motion=True, floor=None, **params)
+    with pytest.raises(ValueError, match="scale_object_motion"):
+        pipe.retarget_many(sized, scale_object_motion=True, object_motion="adaptive", **params)
+
     # Mixed lanes use their own support geometry, including padded poses.
     grounded = pipe.retarget_many(
         pair, batch_size=2, batch_mode="mixed", repair_passes=2, object_motion="source", **{**opts, "floor": 0.0}
@@ -417,6 +458,78 @@ def test_canonical_surface_mappings(kin):
         far = m.rig.tensor([4, 4, 4, 1, 0, 0, 0]).repeat(5, 1)
         field = ObjectField(m.rig.tensor(np.ones((4, 6, 6, 6))), m.rig.tensor([-1] * 3), m.rig.tensor([1] * 3))
         prop = ObjectTrack(far[None], locks, fixed=False, field=field)
+
+        if len(kin.entities) > 1:
+            from eden.extensions.retargeting.surface.support import adaptive_scale
+
+            # Compare the same held pose on a compact prop, a table and
+            # an unattended prop. A remote wrist only matters on its own side.
+            example = sequence.joint_pos.copy()
+            side = names.index("left_wrist")
+            example[:, side] = example[:, names.index("left_shoulder")] + [1.0, 0, 0]
+            clips = [replace(sequence, joint_pos=example)] * 3
+            strength = start.new_zeros(3, 5, len(m.link_names))
+            strength[:2, :, [n.startswith("l_") for n in m.link_names]] = 1
+            track = replace(prop, poses=far[None].expand(3, -1, -1), hand_frame=(None, strength))
+            small = trimesh.creation.box([0.10, 0.12, 0.11])
+            board = trimesh.creation.box([0.60, 0.50, 0.04])
+            ratio = start.new_full((3, 1, 1), 0.75)
+            actual = adaptive_scale(
+                m, clips, track, start[None].expand(3, -1, -1), valid.expand(3, -1), ratio, [small, board, small], None
+            )
+            torch.testing.assert_close(actual.flatten(), start.new_tensor([0.75, 1.0, 1.0]))
+            from eden.extensions.retargeting.surface.selection import select_scale
+            from eden.extensions.retargeting.surface.support import motion_pivot
+
+            meshes = [small] * 3
+            roots = start[None].expand(3, -1, -1)
+            mask = valid.expand(3, -1)
+            # A far target and a demonstrably shorter desired grip favor
+            # scaling. An identical unattended prop must remain at unity.
+            poses = track.poses.clone()
+            poses[..., :3] = roots[..., :3]
+            poses[..., 0] += 0.9
+            search_source = start.new_zeros(3, 5, len(m.link_names), 3, 3)
+            search_goal = search_source.clone()
+            search_goal[..., 0] -= 0.25
+            track = replace(track, poses=poses)
+            pivot = motion_pivot(poses, roots, 0, mask, meshes, None)
+            optimal = select_scale(
+                m, clips, track, roots, mask, ratio, meshes, None, pivot, search_source, search_goal, 0
+            )
+            assert 0.75 <= optimal[0].item() < 1 and optimal[2].item() == 1
+            assert torch.equal(optimal[0], optimal[1])
+            search_out = m.retarget(
+                [sequence],
+                {"prop": (far[None], field, False)},
+                scale_object_motion="optimize",
+                object_meshes={"prop": [small]},
+                batch_mode="packed",
+                interactions="v4",
+                iterations=2,
+                refinement=2,
+            )
+            assert search_out.qpos.isfinite().all() and not search_out.failed.any()
+            torch.testing.assert_close(search_out.object_poses["prop"], far[None], atol=1e-6, rtol=0)
+            # Thin tools resting just above the slab keep their full
+            # correction. A crossing below the slab suppresses scaling.
+            normal = start.new_tensor([0.0, 0.0, 1.0])
+            origin = track.poses[..., :3] - 0.012 * normal
+            for z, expected in [(0.0, 0.75), (0.025, 1.0)]:
+                scale = adaptive_scale(
+                    m,
+                    clips,
+                    track,
+                    start[None].expand(3, -1, -1),
+                    valid.expand(3, -1),
+                    ratio,
+                    [small] * 3,
+                    (origin + z * normal, normal, None, None),
+                )
+                assert scale[0].item() == pytest.approx(expected)
+        else:
+            with pytest.raises(ValueError, match="Reach scaling needs"):
+                m.retarget([sequence], {"prop": (far[None], field, False)}, scale_object_motion="reach")
 
         def correct():
             return free_reach(
@@ -985,10 +1098,17 @@ def test_fused_trajectory_fk(kin):
 
 
 @pytest.mark.parametrize(
-    ("reserved", "kept", "releases"),
-    [([59], 11, 0), ([72, 43], 11, 1), ([72, 68], 3, 2)],
+    ("gib", "size", "reserved", "kept", "releases"),
+    [
+        (16, 12, [59], 11, 0),
+        (16, 12, [72, 43], 11, 1),
+        (16, 12, [72, 68], 3, 2),
+        (32, 12, [59], 12, 0),
+        (48, 32, [59], 31, 0),
+        (48, 32, [72, 68], 3, 2),
+    ],
 )
-def test_replay_eviction_before_capture(monkeypatch, reserved, kept, releases):
+def test_replay_eviction_before_capture(monkeypatch, gib, size, reserved, kept, releases):
     from collections import OrderedDict
     from types import SimpleNamespace
 
@@ -996,15 +1116,16 @@ def test_replay_eviction_before_capture(monkeypatch, reserved, kept, releases):
 
     # Only the allocator boundary is simulated. The actual CUDA integration
     # tests exercise capture and replay on hosts with a device.
-    samples = iter(reserved)
+    total = gib * (1 << 30)
+    samples = iter(total * pct / 100 for pct in reserved)
     events = []
-    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(total_memory=100))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: SimpleNamespace(total_memory=total))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: next(samples))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("release"))
-    programs = OrderedDict.fromkeys(range(12))
+    programs = OrderedDict.fromkeys(range(size))
     programs.move_to_end(0)
     _make_room(programs, torch.device("cuda:0"))
-    assert list(programs) == [*range(13 - kept, 12), 0]
+    assert list(programs) == [*range(size + 1 - kept, size), 0]
     assert len(events) == releases
 
 
@@ -1488,6 +1609,113 @@ def test_swing_preserves_wrist_transform_and_other_joints(kin):
     assert (carried[15:65] - src[0, 15:65, :3]).norm() < 0.25 * missed
     assert corrected.diff(dim=0).abs().max() <= 6.5 / 30 + 1e-6
 
+    # Run the tool pass on the same prescribed motion with real hand links.
+    # A second, padded lane has neither grip evidence nor a valid reference.
+    from eden.extensions.retargeting.surface.swing import stroke_grasp
+    from eden.extensions.retargeting.surface.tool_grasp import stabilize
+
+    names = [n for n in rig.names if n.startswith(("r_thumb", "r_index"))]
+    if not names:
+        return
+    fingers = rig.index([rig.names.index(n) for n in names])
+    samples = q.new_zeros(len(names), 1, 3)
+    normals = samples.clone()
+    normals[..., 2] = 1
+    fit = SurfaceRetargeter(rig, fingers, samples, normals)
+    track.anchors = Anchors(rig.index([0]), q.new_zeros(2, 90, 1, 3), weight)
+    track.hand_frame = ((rp[:, fingers] - xyz[:, None]) @ rR[:, wrist]).view(2, 90, -1, 3), weight
+    track.field = ObjectField.stack([field, field])
+    stroke = stroke_grasp(fit, track, valid, 30)
+    assert stroke is not None
+    orig = corrected.view(2, 90, -1)
+    stabilized, depths = stabilize(
+        fit, names, samples, orig, checked, valid, {"prop": track}, {"prop": src}, 30, None, False, clearance, stroke
+    )
+    assert torch.equal(src, before)
+    assert torch.equal(stabilized[~valid], orig[~valid])
+    assert torch.equal(stabilized[1], orig[1]) and torch.equal(depths[1], checked[1])
+    assert torch.equal(stabilized[..., :7], orig[..., :7])
+    assert stabilized.isfinite().all() and depths.isfinite().all()
+
+
+def test_offline_filter_reuse_is_scoped_to_matching_prefixes():
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter, _register_prefix, _reuse_filters
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    def projection(lengths):
+        valid = torch.arange(12, device=device) < torch.tensor(lengths, device=device)[:, None]
+        _register_prefix(valid, lengths)
+        return TemporalFilter(valid, torch.float32, 30, 1.5, jerk=2.0)
+
+    with _reuse_filters():
+        a = projection([12, 9])
+        b = projection([12, 9])
+        if a.valid.is_cuda:
+            assert a.matrix is b.matrix
+        c = projection([9, 12])
+        torch.testing.assert_close(c.matrix, b.matrix.flip(0))
+        boosted = TemporalFilter(c.valid, torch.float32, 30, 1.5, boost=c.matrix.new_ones(2), jerk=2.0)
+        assert not torch.equal(c.matrix, boosted.matrix)
+    d = projection([12, 9])
+    assert d.matrix is not a.matrix
+    torch.testing.assert_close(d.matrix, a.matrix)
+
+
+def test_tool_grasp_never_bridges_a_release_or_switches_hands():
+    from eden.extensions.retargeting.surface.swing import _grasp_segment
+    from eden.extensions.retargeting.surface.tool_grasp import _carry
+
+    t = torch.arange(80)
+    valid = t < torch.tensor([[72], [61]])
+    side = torch.tensor([0, 1])
+    mass = torch.zeros(2, 80, 2)
+    mass[0, :, 0] = mass[1, :, 1] = 100
+    mass[0, 42, 0] = 0
+    mass[1, 9, 0] = 70
+    gain = (t == 30).float().expand(2, -1)
+    held = _grasp_segment(mass, valid, side, gain)
+    assert torch.equal(held[0], t < 42)
+    assert torch.equal(held[1], (t > 9) & (t < 61))
+    blend = _carry(held, valid, 30)
+    assert not blend[~held].any()
+    assert blend[0, 0] == blend[1, 60] == 1
+    assert blend[0, 41] == blend[1, 10] == 0
+    assert (blend[0, 30:42].diff() <= 0).all() and (blend[1, 10:30].diff() >= 0).all()
+
+
+def test_tool_grasp_requires_a_lifted_reference_inside_the_grasp():
+    from eden.extensions.retargeting.surface.tool_grasp import _references
+
+    score = torch.full((2, 50), 0.025)
+    score[:, 10:15] = 0
+    score[:, 22:28] = 0.001
+    score[:, 42:] = 0
+    held = torch.arange(50)[None].expand(2, -1) < 40
+    gap = torch.zeros_like(score)
+    gap[0, 17:] = 0.1
+    key, usable = _references(score, held, gap, torch.zeros_like(score), 30)
+    assert usable.tolist() == [True, False] and 22 <= key[0] < 28
+
+
+def test_tool_grasp_rejects_extra_slip_collision_or_jerk():
+    from eden.extensions.retargeting.surface.tool_grasp import _accept
+
+    q = torch.zeros(6, 32, 9)
+    proposal = q.clone()
+    proposal[1, 15, 7] = 0.05
+    valid = torch.ones(q.shape[:2], dtype=torch.bool)
+    zero = torch.zeros_like(valid, dtype=q.dtype)
+    loss = torch.ones(len(q))
+    baseline = (loss, zero, zero, loss, loss)
+    candidate = (loss * 0.5, zero.clone(), zero.clone(), loss.clone(), loss.clone())
+    candidate[1][2, 1] = 0.011
+    candidate[2][3, 12] = 0.002
+    candidate[3][4] += 0.1
+    candidate[4][5] += 0.1
+    ok = _accept(baseline, candidate, valid, q, proposal)
+    assert ok.tolist() == [True, False, False, False, False, False]
+
 
 def test_collision_retry_guards_motion_and_depth():
     from dataclasses import replace
@@ -1639,6 +1867,27 @@ def test_bounded_motion_tracks_shared_slip():
     assert (error - shift[0, 15:40]).diff(dim=0).norm() < 0.65 * error.diff(dim=0).norm()
 
 
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_bounded_jerk_budget_is_row_invariant(device):
+    from eden.extensions.retargeting.surface.adjust import _limit_motion
+
+    gen = torch.Generator().manual_seed(25)
+    path = torch.randn(1, 150, 3, generator=gen).to(device) * 0.002
+    correction = torch.randn(1, 150, 3, generator=gen).to(device) * 0.001
+    valid = torch.ones_like(path[..., 0], dtype=torch.bool)
+    for frames in (149, 150):
+        a = path[:, :frames].repeat(6, 1, 1)
+        b = correction[:, :frames].repeat(6, 1, 1)
+        mask = valid[:, :frames].repeat(6, 1)
+        result = _limit_motion(a, b, mask, 30.0)
+        assert result.abs().max() > 0
+        assert result.abs().max() < b.abs().max()
+        assert torch.equal(result, result[:1].expand_as(result))
+
+
 def test_bounded_motion_rejects_jumps_and_new_deep_collisions():
     from eden.extensions.retargeting.surface.adjust import _limit_motion, _safe
 
@@ -1775,7 +2024,163 @@ def test_grasp_priority_requires_opposition_and_penalizes_penetration():
     assert cost[0] < 0.002 and (cost[1:] > 0.010).all()
 
 
-def test_priority_tracks_a_lift_without_body_or_prop_drift(kin):
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+def test_transition_depth_checks_each_hand_link_on_edited_rows(device):
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface import ObjectField
+    from eden.extensions.retargeting.surface.priority import _hand_depth_safe
+
+    # A planar field and a duplicate vertex block exercise sparse grid
+    # indexing, per-link reduction, padding and the unchanged peak case.
+    valid = torch.tensor([[True, True, True], [True, True, False]], device=device)
+    x = torch.linspace(-1, 1, 5, device=device)
+    axis = torch.ones(3, device=device)
+    grid = torch.zeros(4, 5, 5, 5, device=device)
+    grid[0] = x[:, None, None]
+    grid[1] = 1
+    field = ObjectField.stack([ObjectField(grid, -axis, axis), ObjectField(-grid, -axis, axis)])
+    rot = torch.eye(3, device=device).expand(6, 3, 3)
+    limits = SimpleNamespace(valid=valid, pose=x.new_zeros(6, 7), rotation=rot)
+    idx = torch.tensor([0, 1, 1], device=device)
+    blocks = x.new_zeros(3, 256, 3)
+    blocks[2, -1, 0] = 0.2
+    mesh = idx, blocks
+    old = x.new_zeros(6, 2, 3)
+    old[:, 0, 0] = -0.5
+    old[3:, 0, 0] = 0.5
+    old[3:, 1, 0] = -0.3
+    new = old.clone()
+    new[1, 0, 0] += 0.1
+    new[4, 1, 0] += 0.15
+    new[5, 0, 0] += 0.2
+    rotations = rot[:, None].expand(-1, 2, -1, -1)
+    args = mesh, field, limits, (old, rotations), (new, rotations)
+    edited = torch.ones_like(valid)
+    assert _hand_depth_safe(*args, edited).tolist() == [True, False]
+    edited[1, 1] = False
+    assert _hand_depth_safe(*args, edited).all()
+    assert _hand_depth_safe(*args, ~edited & ~valid).all()
+
+
+def test_transition_windows_ignore_padding_release_and_truncated_holds():
+    from eden.extensions.retargeting.surface.priority import _taper, _transition_window
+
+    valid = torch.ones((4, 32), dtype=torch.bool)
+    valid[1, 24:] = False
+    same = valid.clone()
+    same[0, :5] = False
+    same[0, 23:] = False
+    blend = same.double()
+    blend[0, :6] = 0
+    blend[0, 22:] = 0
+    blend[1, :12] = 0
+    blend[1, 24:] = 1
+    blend[3] = 0
+    distance, windows = _transition_window(blend, same, valid, 30, torch.float64)
+    fade = _taper(distance.amin(1), radius=6)
+    assert windows.sum(-1).tolist() == [[8, 8], [8, 0], [0, 0], [0, 0]]
+    assert (fade[~same] == 0).all() and (fade[2:] == 0).all()
+    assert fade[0, 6] == fade[0, 21] == fade[1, 12] == 1
+    assert 0 < fade[0, 5] < 1
+    short = (slice(1, 2), slice(24))
+    w, m = _transition_window(blend[short], same[short], valid[short], 30, torch.float64)
+    torch.testing.assert_close(_taper(w.amin(1), radius=6), fade[short])
+    assert torch.equal(m, windows[1:2, :, :21])
+
+
+def test_transition_cost_does_not_hide_a_worse_exit_behind_a_better_entry():
+    from eden.extensions.retargeting.surface.priority import _transition_cost, _transition_window
+
+    valid = torch.ones((1, 36), dtype=torch.bool)
+    blend = torch.zeros_like(valid, dtype=torch.float64)
+    blend[:, 8:28] = 1
+    _, windows = _transition_window(blend, valid, valid, 30, torch.float64)
+    before = torch.zeros(36, 2)
+    before[8, 1] = 2
+    after = torch.zeros_like(before)
+    after[27, 1] = 1
+    old, peak = _transition_cost(before, windows)
+    new, trial = _transition_cost(after, windows)
+    assert new.sum() < old.sum() and trial.max() < peak.max()
+    assert new[0, 1] > old[0, 1] and trial[0, 1] > peak[0, 1]
+
+
+def test_grasp_taper_stops_at_release_but_keeps_clip_boundaries():
+    from eden.extensions.retargeting.surface.priority import _fade_edges
+
+    valid = torch.ones((2, 12), dtype=torch.bool)
+    valid[1, 9:] = False
+    area = valid.clone()
+    area[0, 5] = False
+    area[1, :3] = False
+    w = _fade_edges(area, valid, 30, torch.float64)
+    assert w[0, 0] == w[0, -1] == w[1, 8] == 1
+    assert (w[~area] == 0).all()
+    torch.testing.assert_close(w[0, 1:5], w[0, 6:10].flip(0))
+    assert (w[0, 1:6].diff() < 0).all()
+    torch.testing.assert_close(w[1, :9], _fade_edges(area[1:, :9], valid[1:, :9], 30, torch.float64)[0])
+
+
+def test_grasp_rejects_larger_jerk_peak_even_when_energy_and_speed_drop():
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+    # Third differences of the first trajectory alternate. The second
+    # concentrates less total energy in a single larger peak.
+    valid = torch.ones((1, 12), dtype=torch.bool)
+    old = torch.tensor([0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0])[:, None]
+    new = torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])[:, None]
+    assert _motion_safe(old, new, valid, step_slack=0).item()
+    assert not _motion_safe(old, new, valid, step_slack=0, check_peak=True).item()
+
+
+def test_grasp_slip_checks_the_edit_even_when_a_long_hold_masks_it():
+    from eden.extensions.retargeting.surface.priority import _slip_safe
+
+    active = torch.ones(1, 8, 1, dtype=torch.bool)
+    original = torch.tensor([1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 9.0]).reshape(1, 7, 1)
+    trial = torch.tensor([1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0]).reshape(1, 7, 1)
+    edited = torch.tensor([[False] * 5 + [True] * 3])
+    assert _slip_safe(active, original, trial, trial).item()
+    assert not _slip_safe(active, original, trial, trial, edited=edited).item()
+
+
+def test_grasp_travel_follows_material_even_when_closest_sample_changes():
+    from eden.extensions.retargeting.surface.priority import _travel
+
+    # An object-relative half turn carries +x to -x. Selecting a new
+    # nearest point at the end would report zero travel instead of two.
+    u = torch.zeros(2, 2, 1, 3)
+    u[1, :, 0, 2] = 100
+    rotation = torch.eye(3).expand(2, 2, 1, 3, 3).clone()
+    rotation[0, 1, 0] = torch.diag(torch.tensor([-1.0, -1.0, 1.0]))
+    z = torch.zeros_like(u)
+    z[:, 0, :, 0] = 1
+    z[:, 1, :, 0] = -1
+    travel = _travel(u, rotation, z)
+    torch.testing.assert_close(travel, torch.tensor([[[[-2.0, 0.0, 0.0]]], [[[0.0, 0.0, 0.0]]]]))
+
+
+def test_grasp_slip_rejects_worse_median_mean_or_new_contact_selection():
+    from eden.extensions.retargeting.surface.priority import _slip_safe
+
+    # Three consecutive pairs, then a release and a padded frame.
+    active = torch.tensor([True, True, True, True, False, True]).view(1, 6, 1).expand(5, -1, -1).clone()
+    active[4] = False
+    original = torch.tensor([1.0, 2.0, 9.0, 0.0, 0.0]).view(1, 5, 1).expand(5, -1, -1)
+    fixed = torch.tensor([1.0, 1.0, 8.0, 100.0, 100.0]).view(1, 5, 1).expand_as(original).clone()
+    reselected = fixed.clone()
+    fixed[1, :3, 0] = torch.tensor([3.0, 3.0, 3.0])
+    fixed[2, :3, 0] = torch.tensor([1.0, 1.0, 11.0])
+    reselected[3, :3, 0] = torch.tensor([4.0, 4.0, 4.0])
+    assert _slip_safe(active, original, fixed, reselected).tolist() == [True, False, False, False, False]
+
+
+@pytest.mark.parametrize("jitter", [0.0, 0.001])
+def test_priority_tracks_a_lift_without_body_or_prop_drift(kin, jitter):
     from types import SimpleNamespace
 
     from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
@@ -1799,7 +2204,9 @@ def test_priority_tracks_a_lift_without_body_or_prop_drift(kin):
     points = mv(R[0, links].mT, patch - p[0, links])[:, None]
     normals = mv(R[0, links].mT, unit)[:, None]
     solver = SurfaceRetargeter(rig, links, points, normals)
-    mapping = SimpleNamespace(solver=solver, rig=rig, link_names=names, check_offsets=solver.dx)
+    mapping = SimpleNamespace(
+        solver=solver, rig=rig, link_names=names, check_offsets=solver.dx, hand_mesh={"r_": (links, points)}
+    )
     axis = rig.tensor(np.linspace(-0.1, 0.1, 41))
     grid = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"))
     sdf = grid.norm(dim=0, keepdim=True) - 0.020
@@ -1818,6 +2225,11 @@ def test_priority_tracks_a_lift_without_body_or_prop_drift(kin):
     valid = torch.ones((2, 90), device=q.device, dtype=torch.bool)
     goal = Targets(patch[:, None].expand(2, 90, 2, 1, 3), unit[:, None].expand(2, 90, 2, 1, 3))
     tracks = {"ball": track}
+    fixed = rig.moves[rig.names.index("l_wrist")].bool()
+    if jitter:
+        # Add alternating arm error without moving the target sphere.
+        arm = rig.moves[rig.names.index("r_wrist")].bool() & ~fixed
+        q[:90, 7:][:, arm] += ((t % 2) * 2 - 1)[:, None] * jitter
     before = solver._evaluate(
         q, goal, tracks, {"ball": pose.flatten(0, 1)}, valid, ~valid, ~valid, t.new_zeros(valid.shape), None
     )
@@ -1825,11 +2237,96 @@ def test_priority_tracks_a_lift_without_body_or_prop_drift(kin):
     assert torch.equal(result.object_poses["ball"], pose)
     assert torch.equal(result.qpos[1], before.qpos[1])
     assert torch.equal(result.qpos[0, :, :7], before.qpos[0, :, :7])
-    fixed = rig.moves[rig.names.index("l_wrist")].bool()
     assert torch.equal(result.qpos[0, :, 7:][:, fixed], before.qpos[0, :, 7:][:, fixed])
     xyz, rot = rig.fk(result.qpos[0])
     moved = xyz[:, links] + mv(rot[:, links], solver.center)
     assert (moved[45].mean(0) - pose[0, 45, :3]).norm() < 0.008
+    if jitter:
+        replay = prioritize_grasps(mapping, before, tracks, goal, 30, None, False, smooth=False)
+
+        def metrics(fit):
+            p, R = rig.fk(fit.qpos[0])
+            local = p[:, links] + mv(R[:, links], solver.center) - pose[0, :, None, :3]
+            jerk = fit.qpos[0, :, 7:].diff(n=3, dim=0).square().sum()
+            return jerk, local.diff(dim=0).norm(dim=-1), local.norm(dim=-1) < 0.040
+
+        old, travel, near = metrics(replay)
+        new, filtered, contact = metrics(result)
+        pairs = near[1:] & near[:-1]
+        assert pairs.any() and contact[near].all()
+        assert new < old
+        assert filtered[pairs].mean() <= travel[pairs].mean()
+        assert filtered[pairs].median() <= travel[pairs].median()
+        assert torch.equal(replay.qpos[1], result.qpos[1])
+        assert result.checked_depth_m.max() <= replay.checked_depth_m.max() + 1e-6
+        _check_lift_transitions(mapping, q, pose, demo, field, valid, arm)
+
+
+def _check_lift_transitions(mapping, q, pose, demo, field, valid, arm):
+    """Repair the noisy arm at two internal boundaries of a stationary pinch."""
+    from functools import partial
+
+    from eden.extensions.retargeting.surface.priority import _clearance, _GraspLimits, _project_grasp
+    from eden.extensions.retargeting.surface.rig import mv
+    from eden.utils.geom import quat_to_R
+
+    solver = mapping.solver
+    rig = solver.rig
+    guards = torch.cat((solver.collision_offsets, mapping.check_offsets), 1)
+    pose = pose[:, :1].expand(-1, 90, -1).flatten(0, 1)
+    blend = q.new_zeros(valid.shape)
+    blend[0, 20:71] = 1
+    limits = _GraspLimits(
+        valid,
+        blend,
+        pose,
+        quat_to_R(pose[:, 3:]),
+        demo,
+        q.new_full((2,), 0.5),
+        rig.eye[:2, :2].bool(),
+        q.new_full((2,), 0.1),
+        q.new_full((2,), 0.4),
+    )
+    clearance = partial(_clearance, solver, guards=guards, tracks={}, poses={}, floor=None, self_collision=False)
+    before = q.clone()
+    after, depth = _project_grasp(
+        q,
+        q.new_zeros(valid.shape),
+        mapping,
+        30,
+        limits,
+        valid,
+        arm.expand(len(q), -1),
+        "r_",
+        field,
+        guards,
+        clearance,
+        q.new_empty((len(q), 0)),
+        state=None,
+        transition=True,
+    )
+    assert torch.equal(q, before)
+    # The second lane has no correction. Only the windows around the two
+    # internal boundaries of the first lane may move.
+    touched = (after != before).any(1)
+    assert touched.any() and not touched[90:].any()
+    assert not touched[:13].any() and not touched[28:63].any() and not touched[78:].any()
+    assert (depth == 0).all()
+
+    def measure(x):
+        p, R = rig.fk(x[:90])
+        contact = p[:, solver.links] + mv(R[:, solver.links], solver.center)
+        return x[:90, 7:].diff(n=3, dim=0).square().sum(1), contact.diff(dim=0).norm(dim=-1)
+
+    old, speed = measure(before)
+    new, filtered = measure(after)
+    assert new.sum() < old.sum()
+    assert new.max() <= old.max()
+    assert filtered.mean() <= speed.mean() and filtered.median() <= speed.median()
+    for boundary in (20, 70):
+        window = slice(boundary - 5, boundary + 3)
+        assert new[window].sum() <= old[window].sum()
+        assert new[window].max() <= old[window].max()
 
 
 @pytest.mark.parametrize(
@@ -1862,3 +2359,470 @@ def test_ordered_grasp_defaults_to_two_knot_passes_only():
     assert _default_passes("object_hand_body", 30, None, 0) == 1
     assert _default_passes("object_hand_body", 30, 4, 0) == 2
     assert _default_passes("balanced", 30, 4, 64) == 1
+
+
+def test_whole_body_refinement_holds_stance_and_skips_failed_lane(kin):
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
+    from eden.extensions.retargeting.surface.rig import mv
+    from eden.extensions.retargeting.surface.solver import Targets
+    from eden.extensions.retargeting.surface.whole_body import refine_contacts
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    names = ["left_ankle_roll_link", "right_ankle_roll_link", "r_thumb_distal", "r_index_finger_distal"]
+    if not all(n in rig.names for n in names):
+        return
+    links = rig.index([rig.names.index(n) for n in names])
+    t = rig.tensor(np.arange(48))
+    q = rig.tensor(poses(kin, 1)).expand(96, -1).clone()
+    p, R = rig.fk(q)
+    center = p[0, links[2:]].mean(0)
+    unit = rig.tensor([[0, 0, -1], [0, 0, -1], [0, -1, 0], [0, 1, 0]])
+    patch = p[0, links].clone()
+    patch[2:] = center + 0.023 * unit[2:]
+    points = mv(R[0, links].mT, patch - p[0, links])[:, None]
+    normals = mv(R[0, links].mT, unit)[:, None]
+    solver = SurfaceRetargeter(rig, links, points, normals)
+    mapping = SimpleNamespace(solver=solver, rig=rig, link_names=names, check_offsets=solver.dx)
+    axis = rig.tensor(np.linspace(-0.1, 0.1, 41))
+    grid = torch.stack(torch.meshgrid(axis, axis, axis, indexing="ij"))
+    sdf = grid.norm(dim=0, keepdim=True) - 0.020
+    high = rig.tensor([0.1] * 3)
+    field = ObjectField(torch.cat((sdf, torch.nn.functional.normalize(grid, dim=0))), -high, high)
+    pose = q.new_zeros((2, 48, 7))
+    pose[..., :3] = center
+    pose[..., 3] = 1
+    pose[..., 0] += 0.006 * torch.sin(t * 0.20)
+    demo = (patch[2:] - center).expand(2, 48, 2, 3)
+    mass = q.new_full((2, 48, 2), 30)
+    anchors = Anchors(rig.index([2, 3]), demo, mass)
+    track = ObjectTrack(pose, anchors, fixed=False, prescribed=True, field=field)
+    tracks = {"ball": track}
+    valid = torch.ones((2, 48), device=q.device, dtype=torch.bool)
+    valid[0, -4:] = False
+    failed = torch.zeros_like(valid)
+    failed[1, 10] = True
+    goal = Targets(patch[:, None].expand(2, 48, 4, 1, 3), unit[:, None].expand(2, 48, 4, 1, 3))
+    # Alternating wrist error on a slower tangential translation.
+    wrist = rig.joints.index("right_wrist_yaw_joint")
+    q[:, 7 + wrist] += ((t % 2) * 2 - 1).repeat(2) * 0.002
+    before = solver._evaluate(
+        q, goal, tracks, {"ball": pose.flatten(0, 1)}, valid, failed, ~valid, t.new_zeros(valid.shape), None
+    )
+    original = before.qpos.clone()
+    result = refine_contacts(mapping, before, tracks, goal, 30, None, False)
+    assert torch.equal(before.qpos, original)
+    assert torch.equal(result.object_poses["ball"], pose)
+    assert torch.equal(result.qpos[1], original[1])
+    assert torch.equal(result.qpos[~valid], original[~valid])
+    assert torch.equal(result.qpos[..., 2:7], original[..., 2:7])
+    delta = (result.qpos[0] - original[0]).abs()
+    assert 0 < delta[:, :2].max() <= 0.005
+    assert delta[:, 7:][:, rig.moves[links[0]].bool()].max() > 0
+    assert delta[:, 7 + rig.joints.index("waist_yaw_joint")].max() > 0
+
+    def metrics(x):
+        p, R = rig.fk(x[0, :-4])
+        points = p[:, links] + mv(R[:, links], solver.center)
+        travel = (points[:, 2:] - pose[0, :-4, None, :3]).diff(dim=0).norm(dim=-1).mean()
+        return points[:, :2], travel, x[0, :-4, 7:].diff(n=3, dim=0).square().sum()
+
+    feet, slip, jerk = metrics(original)
+    updated, now, energy = metrics(result.qpos)
+    assert (updated - feet).norm(dim=-1).max() <= 0.00075
+    assert now < slip and energy <= jerk
+    assert result.checked_depth_m.max() == 0
+    recovered = refine_contacts(mapping, before, tracks, goal, 30, None, False, persistent=True)
+    assert torch.equal(recovered.object_poses["ball"], pose)
+    assert torch.equal(recovered.qpos[..., :7], result.qpos[..., :7])
+    assert torch.equal(recovered.qpos[1], original[1])
+    assert torch.equal(recovered.qpos[~valid], original[~valid])
+    assert torch.equal(
+        recovered.qpos[..., 7:][..., rig.moves[links[:2]].bool().any(0)],
+        result.qpos[..., 7:][..., rig.moves[links[:2]].bool().any(0)],
+    )
+    _, final_slip, final_energy = metrics(recovered.qpos)
+    assert final_slip <= now and final_energy <= energy + 1e-10
+
+    # A faster transverse sweep embeds one fingertip by over a centimetre
+    # even after the first pass. Re-evaluate the final poses independently.
+    pose[..., 1] = center[1] + 0.026 * torch.sin(t * 0.21)
+
+    def depth(x):
+        p, R = rig.fk(x[0, :-4])
+        pos = p[:, links[2:]] + mv(R[:, links[2:]], solver.center[2:])
+        return -field.query(pos - pose[0, :-4, None, :3])[0].amin(1)
+
+    checked = t.new_zeros(valid.shape)
+    checked[0, :-4] = depth(original).clamp_min(0)
+    initial = solver._evaluate(q, goal, tracks, {"ball": pose.flatten(0, 1)}, valid, failed, ~valid, checked, None)
+    first = refine_contacts(mapping, initial, tracks, goal, 30, None, False)
+    fixed = refine_contacts(mapping, initial, tracks, goal, 30, None, False, persistent=True)
+    assert depth(first.qpos).max() > 0.010
+    assert depth(fixed.qpos).max() < 0.010
+    torch.testing.assert_close(depth(fixed.qpos).clamp_min(0), fixed.checked_depth_m[0, :-4])
+    assert torch.equal(first.qpos[..., :7], fixed.qpos[..., :7])
+    assert torch.equal(fixed.object_poses["ball"], pose)
+    _, slip, jerk = metrics(first.qpos)
+    _, updated_slip, updated_jerk = metrics(fixed.qpos)
+    assert updated_slip < slip and updated_jerk <= jerk
+
+
+def test_persistent_material_witness_releases_and_resets():
+    from eden.extensions.retargeting.surface.whole_body import _locks
+
+    valid = torch.tensor([[True] * 8 + [False]])
+    depth = torch.tensor([[[-0.005], [-0.012], [-0.009], [-0.005], [-0.005], [-0.003], [-0.023], [-0.012], [0.0]]])
+    confidence = torch.ones_like(depth)
+    confidence[:, 3] = 0
+    witness = torch.zeros((1, 9, 1, 3))
+    witness[..., 0] = torch.arange(9).reshape(1, 9, 1) * 0.002
+    normal = torch.zeros_like(witness)
+    normal[..., 2] = 1
+    offset = torch.zeros_like(witness)
+    offset[:, 1, :, 1] = 0.004
+    rotation = torch.eye(3).expand(1, 9, 1, 3, 3)
+    demo = torch.zeros_like(witness)
+    demo[:, 2, :, 1] = 0.05
+    locked, correction, weight = _locks(offset, rotation, witness, normal, depth, confidence, valid, demo)
+    torch.testing.assert_close(locked[:, 1], witness[:, 0])
+    torch.testing.assert_close(locked[:, 5], witness[:, 4])
+    torch.testing.assert_close(correction[0, 1, 0], torch.tensor([0.0, -0.004, -0.005]))
+    assert weight.flatten().tolist() == [1, 1, 0, 0, 1, 1, 0, 0, 0]
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_grasp_approach_references_respect_hold_boundaries(fps):
+    from eden.extensions.retargeting.surface.approach import _references
+
+    valid = torch.ones(2, fps * 2, dtype=torch.bool)
+    valid[0, -6:] = False
+    held = torch.zeros_like(valid)
+    held[:, 6:16] = True
+    held[:, 17:] = True
+    quality = torch.zeros_like(held, dtype=torch.float64)
+    quality[0, [7, 8, 18, 19, -1]] = 1
+    ref, mix = _references(held, quality, valid, fps)
+    assert torch.isfinite(ref).all()
+    assert not ref[0, :, -6:].any() and not ref[0, -6:].any()
+    assert not ref[1].any() and not mix[1].any()
+    assert ref[0, 5, 7] > 0 and mix[0, 5] > 0
+    assert not ref[0, :16, 17:].any()
+    assert not ref[0, 17:, :16].any()
+    torch.testing.assert_close(ref[0, 10].sum(), torch.tensor(1.0, dtype=quality.dtype))
+    assert not ref[0, 20 + int(0.75 * fps) :].any()
+
+
+def test_grasp_approach_released_prop_has_no_tail():
+    from eden.extensions.retargeting.surface.approach import _references
+
+    held = torch.zeros(1, 40, dtype=torch.bool)
+    held[:, 12:25] = True
+    quality = torch.ones(1, 40)
+    ref, mix = _references(held, quality, torch.ones_like(held), 30)
+    assert not mix[:, :8].any() and not mix[:, 25:].any()
+    assert not ref[..., :12].any() and not ref[..., 25:].any()
+    assert (mix[:, 10:25] > 0).all()
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_grasp_approach_gathers_obstacles_and_frames_per_lane(single):
+    from eden.extensions.retargeting.surface import ObjectField, ObjectTrack
+    from eden.extensions.retargeting.surface.approach import _pack
+
+    lanes = torch.tensor([2]).expand(2) if single else torch.tensor([2, 0])
+    valid = torch.ones(3, 4, dtype=torch.bool)
+    v = torch.arange(12, dtype=torch.float32).reshape(3, 4)
+    xyz = v[..., None].expand(-1, -1, 3)
+    poses = v[..., None].expand(-1, -1, 7)
+    grid = torch.arange(3.0).reshape(3, 1, 1, 1, 1).expand(-1, 4, 6, 6, 6)
+    low = xyz[:, 0]
+    fields = ObjectField(grid, low, low + 1)
+    shared = fields.for_clip(0, 3)
+    prop = ObjectTrack(poses, None, fixed=False, field=fields)
+    table = ObjectTrack(poses, None, field=shared, tabletop=(xyz, -xyz, valid))
+    args = {
+        "valid": valid,
+        "eligible": valid[:, 0],
+        "q": poses,
+        "checked": v,
+        "demo": xyz,
+        "confidence": v.flatten()[:, None],
+        "filters": (torch.diag_embed(v),),
+        "tracks": {0: prop, 1: table},
+        "transforms": {0: poses.flatten(0, 1), 1: (poses + 1).flatten(0, 1)},
+    }
+    _pack(args, lanes)
+    a, b = args["tracks"].values()
+    assert torch.equal(args["confidence"].reshape(2, 4), v[lanes])
+    assert torch.equal(args["filters"][0], torch.diag_embed(v[lanes]))
+    assert torch.equal(a.poses, poses[lanes])
+    assert torch.equal(a.field.grid, grid[lanes]) and torch.equal(a.field.low, low[lanes])
+    assert b.field is shared and torch.equal(b.tabletop[0], xyz[lanes])
+    assert torch.equal(b.poses, poses[lanes] + 1)
+    assert torch.equal(prop.poses, poses) and torch.equal(table.poses, poses)
+
+
+def test_grounded_reach_follows_a_walk_and_stops_at_release():
+    from eden.extensions.retargeting.surface.support import scale_motion
+
+    pose = torch.tensor([6.0, 4.0, 1.0, 0.0, 0.0, 0.0, 1.0], dtype=torch.float64).expand(2, 7, 7).clone()
+    pose[0, :, 0] += torch.tensor([0.0, 0.0, 0.1, 0.2, 0.3, 0.3, 0.3], dtype=pose.dtype)
+    pelvis = torch.tensor([5.0, 3.0, 0.9], dtype=pose.dtype).expand(2, 7, 3).clone()
+    pelvis[0, :, 0] += torch.tensor([-0.2, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5], dtype=pose.dtype)
+    pelvis[..., 2] += torch.arange(7) * 0.1
+    pose[1, 4:, 2] = 9
+    valid = torch.arange(7) < torch.tensor([[7], [4]])
+    scale = pose.new_tensor([0.75, 0.85]).view(2, 1, 1)
+    before = pose.clone()
+    out = scale_motion(pose, pelvis, scale, 0.0, valid)
+    torch.testing.assert_close(out[0, :, 0], pose[0, :, 0] - 0.25)
+    torch.testing.assert_close(out[0, :, 1], pose.new_full((7,), 3.75))
+    torch.testing.assert_close(out[0, :, 2], pose.new_full((7,), 0.75))
+    torch.testing.assert_close(out[1, :4, :3], pose.new_tensor([5.85, 3.85, 0.85]).expand(4, -1))
+    assert torch.equal(out[..., 3:], pose[..., 3:]) and torch.equal(pose, before)
+    assert torch.equal(out[~valid], pose[~valid])
+    # Moving the coordinate origin should only translate the answer.
+    shift = pose.new_tensor([9.0, -7.0, 0.15])
+    pose[..., :3] += shift
+    other = scale_motion(pose, pelvis + shift, scale, 0.15, valid)
+    torch.testing.assert_close(other[..., :3] - shift, out[..., :3])
+
+
+def test_scaled_reach_preserves_table_pickup_and_clears_floor():
+    import trimesh
+
+    from eden.extensions.retargeting.surface.support import scale_motion, supported_poses, tabletop
+
+    box = trimesh.creation.box((0.1, 0.1, 0.2))
+    slab = trimesh.creation.box((1.0, 1.0, 0.04))
+    pose = torch.tensor([1.0, 0.0, 0.8, 1.0, 0.0, 0.0, 0.0], dtype=torch.float64).expand(2, 5, 7).clone()
+    pose[0, :, 2] += pose.new_tensor([0.0, 0.1, 0.2, 0.1, 0.0])
+    pose[1, :, 0] = 4
+    pose[1, :, 2] = 0.1
+    fixed = pose.clone()
+    fixed[..., 0] = 1
+    fixed[..., 2] = 0.68
+    meshes = {"table": [slab, slab], "box": [box, box]}
+    tracks = {"table": (fixed, None, True), "box": (pose, None, False)}
+    table = tabletop(fixed, meshes["table"])
+    root = pose.new_zeros(2, 5, 3)
+    valid = torch.ones(2, 5, dtype=torch.bool)
+    scale = pose.new_full((2, 1, 1), 0.75)
+    original = fixed.clone()
+    path = scale_motion(pose, root, scale, 0.0, valid, meshes=meshes["box"], table=table)
+    out, _ = supported_poses("box", tracks, meshes, 0.0, valid, 30.0, path, scale=scale)
+    torch.testing.assert_close(out[0, :, 2], pose.new_tensor([0.8, 0.875, 0.95, 0.875, 0.8]))
+    torch.testing.assert_close(out[1, :, 2], pose.new_full((5,), 0.1))
+    assert torch.equal(fixed, original)
+    # Pulling towards a distant base must keep the origin over the
+    # finite slab until lift, then allow the prop to clear the edge.
+    root[0, :, 0] = -2
+    edge = scale_motion(pose, root, scale, 0.0, valid, meshes=meshes["box"], table=table)
+    assert edge[0, 0, 0] > 0.5 and edge[0, -1, 0] > 0.5
+    assert edge[0, 2, 0].item() == pytest.approx(0.25)
+    # Floor pickups keep their original contact point despite a nonzero
+    # centre height. Even the first centimetre of lift is transferred.
+    pose[1, 1:4, 2] = 0.11
+    floor_only = scale_motion(pose, root, scale, 0.0, valid, meshes=meshes["box"])
+    assert floor_only[1, 1, 2].item() == pytest.approx(0.1075)
+    root.zero_()
+    # An airborne prop must not cross the slab even when its scaled
+    # origin would be underneath the table.
+    pose[0, :, 2] = 0.9
+    path = scale_motion(pose, root, scale, 0.0, valid, meshes=meshes["box"], table=table)
+    out, _ = supported_poses("box", tracks, meshes, 0.0, valid, 30.0, path, scale=scale)
+    assert path[0, 0, 2].item() == pytest.approx(0.675)
+    assert out[0, :, 2].amin().item() == pytest.approx(0.8)
+
+
+def test_scale_search_selects_an_interior_ratio_and_ignores_padding():
+    from types import SimpleNamespace
+
+    import trimesh
+
+    from eden.extensions.retargeting.surface.field import ObjectField
+    from eden.extensions.retargeting.surface.selection import select_scale
+
+    # A deliberately simple two-link rig. Its hand can reach the prop at any
+    # of the five ratios. The corresponding fingertip patch favors 10 cm
+    # less reach, with the original path preferred for the second subject.
+    lengths = torch.full((2,), 0.35)
+    rig = SimpleNamespace(tensor=lambda x: torch.as_tensor(x, dtype=torch.float32))
+    mapping = SimpleNamespace(
+        arm_span=lengths * 2,
+        scale_arms=(lengths, lengths, lengths * 0, lengths * 8, torch.tensor([[0], [1]])),
+        preset=SimpleNamespace(human_root="pelvis"),
+        rig=rig,
+    )
+    names = [s + "_" + part for part in ("shoulder", "elbow", "wrist") for s in ("left", "right")] + ["pelvis"]
+    joints = np.zeros((7, 7, 3), dtype=np.float32)
+    joints[:, 2:4] = [0.30, 0.30, 0]
+    joints[:, 4:6, 0] = 0.50
+    clips = [SimpleNamespace(fps=30, joint_index=names.index, joint_pos=x) for x in (joints[:4], joints, joints)]
+    field = ObjectField(torch.ones(3, 4, 4, 4, 4), -torch.ones(3, 3), torch.ones(3, 3))
+    poses = torch.tensor([1.0, 0.0, 0.2, 1.0, 0.0, 0.0, 0.0]).repeat(3, 7, 1)
+    root = torch.zeros_like(poses)
+    root[..., 2] = 0.2
+    pivot = (root[..., :3], None)
+    obj = SimpleNamespace(poses=poses, field=field, hand_frame=(None, torch.ones(3, 7, 2)))
+    valid = torch.arange(7) < torch.tensor([[4], [7], [7]])
+    ratio = torch.full((3, 1, 1), 0.80)
+    mesh = trimesh.creation.box([0.05, 0.05, 0.05])
+    raw = torch.zeros(3, 7, 2, 1, 3)
+    goal = raw.clone()
+    goal[[0, 2], ..., 0] = -0.10
+    goal[0, 4:, ..., 0] = 100  # ignored padded frames
+    result = select_scale(mapping, clips, obj, root, valid, ratio, [mesh] * 3, None, pivot, raw, goal, 0)
+    torch.testing.assert_close(result.flatten(), torch.tensor([0.90, 1.0, 0.90]))
+
+
+def test_scale_search_clamps_bend_and_preserves_original_on_ties():
+    from eden.extensions.retargeting.surface.selection import _arms, _choose
+
+    v = torch.tensor([[[1.0, 0, 0], [0.0, 0, 0]], [[0.4, 0, 0], [0, 0.4, 0]]])
+    l = torch.full((2,), 0.25)
+    elbow, angle, shortfall = _arms(v, v, (l, l, l * 2, l * 8))
+    torch.testing.assert_close(elbow.norm(dim=-1), l.expand(2, 2))
+    assert torch.all((angle >= 0.5) & (angle <= 2.0))
+    assert shortfall[0, 0] < 0 and shortfall[0, 1] > 0
+    scales = torch.tensor([[1.0, 0.9, 0.8]]).expand(3, -1)
+    scores = torch.tensor([[1.0, 0, 0], [0, 0, 0], [1.0, 1.0, 0.0]])
+    chosen = _choose(scales, scores, torch.tensor([True, True, False]))
+    torch.testing.assert_close(chosen.flatten(), torch.tensor([0.9, 1.0, 1.0]))
+    bound = torch.tensor([0.96, 0.87, 0.89])[:, None, None]
+    limited = _choose(scales, scores, torch.tensor([True, True, False]), bound=bound)
+    torch.testing.assert_close(limited.flatten(), torch.tensor([0.90, 0.87, 1.0]))
+
+
+def test_scale_search_respects_rotated_slab_and_motion_pivot():
+    import trimesh
+
+    from eden.extensions.retargeting.surface.selection import _paths
+    from eden.extensions.retargeting.surface.support import motion_pivot, scale_motion, tabletop
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R
+
+    poses = torch.zeros((2, 12, 7))
+    poses[..., 3] = 1
+    poses[..., 0] = torch.linspace(0.12, 0.46, 12)
+    poses[..., 2] = torch.linspace(0.75, 1.2, 12)
+    base = poses.clone()
+    base[..., 0] = 1.2
+    slab = poses.clone()
+    slab[:, :, :3] = poses.new_tensor([0.0, 0.0, 0.68])
+    slab[..., 3:] = quat_from_axis_angle(poses.new_tensor([0.0, 0.0, 0.35]))
+    table = tabletop(slab, [trimesh.creation.box([1.0, 0.8, 0.04])] * 2)
+    meshes = [trimesh.creation.box([0.15, 0.1, 0.1])] * 2
+    valid = torch.ones_like(poses[..., 0], dtype=torch.bool)
+    factors = poses.new_tensor([0.72, 1.0])[:, None, None]
+    pivot, rest = motion_pivot(poses, base, 0, valid, meshes, table)
+    scales, delta, repair = _paths(
+        poses[..., :3],
+        pivot,
+        factors,
+        table,
+        rest,
+        poses.new_tensor(np.stack([m.bounds for m in meshes])),
+        quat_to_R(poses[..., 3:]),
+        0.0,
+    )
+    assert scales.shape == (2, 5) and torch.all(scales[1] == 1)
+    assert repair.isfinite().all()
+    for i in range(5):
+        actual = scale_motion(poses, base, scales[:, i, None, None], 0, valid, meshes=meshes, table=table)
+        torch.testing.assert_close(poses[..., :3] + delta[:, i], actual[..., :3])
+
+
+def test_reach_gain_requires_a_sustained_grasp_and_ignores_padding():
+    from eden.extensions.retargeting.surface.support import _reach_gain
+
+    shoulder = torch.zeros((4, 15, 2, 3))
+    wrist = shoulder.clone()
+    wrist[:, :, :, 0] = 0.25
+    wrist[0, 3:12, 1, 0] = 0.75
+    wrist[1, 10:, 0, 0] = 0.85
+    wrist[2, :, 1, 0] = 0.79
+    wrist[3, :, 0, 0] = 0.55
+    valid = torch.arange(15) < torch.tensor([[15], [10], [14], [15]])
+    contact = torch.ones(4, 15, 2)
+    contact[2, :, 1] = 0
+    span = torch.tensor([0.5, 0.51])
+    gain = _reach_gain(shoulder, wrist, contact, span, valid, 30.0)
+    assert gain.shape == (4, 1, 1)
+    assert tuple(gain[:3].flatten()) == (1.0, 0.0, 0.0)
+    assert 0 < gain[3].item() < 1
+    for i in range(4):
+        single = _reach_gain(shoulder[i : i + 1], wrist[i : i + 1], contact[i : i + 1], span, valid[i : i + 1], 30.0)
+        torch.testing.assert_close(single[0], gain[i], rtol=0, atol=0)
+
+
+def test_scaled_footprint_clears_the_edge_continuously():
+    import trimesh
+
+    from eden.extensions.retargeting.surface.support import supported_poses
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R
+
+    mesh = trimesh.creation.box((0.20, 0.12, 0.10))
+    mesh.apply_translation([0, 0.03, 0])
+    table = trimesh.creation.box((1.0, 0.8, 0.04))
+    valid = torch.arange(50) < torch.tensor([[50], [37]])
+    pose = torch.zeros(2, 50, 7, dtype=torch.float64)
+    pose[..., 0] = torch.linspace(0.2, 1.45, 50)
+    pose[..., 2] = 0.64
+    pose[..., 3:] = quat_from_axis_angle(pose.new_tensor([0, 0, np.pi / 2]))
+    slab = torch.zeros_like(pose)
+    slab[..., 2:4] = pose.new_tensor([0.68, 1.0])
+    source = pose.clone()
+    source[..., 2] = 0.81
+    pose[1, 37:, 2] = -15
+    tracks = {"table": (slab, None, True), "prop": (source, None, False)}
+    meshes = {"prop": [mesh, mesh], "table": [table, table]}
+    out, _ = supported_poses("prop", tracks, meshes, 0, valid, 30, pose, scale=pose.new_full((2, 1, 1), 0.8))
+    p = pose.new_tensor(mesh.vertices) @ quat_to_R(out[0, :, 3:]).mT + out[0, :, None, :3]
+    overhang = (out[0, :, 0] > 0.5) & (p[..., 0].amin(-1) <= 0.5)
+    assert overhang.any()
+    assert p[overhang, :, 2].amin() >= 0.7 - 1e-7
+    assert out[0, -1, 2].item() == pytest.approx(0.64)
+    assert out[0, :, 2].diff().abs().max() < 0.01001
+    assert torch.equal(out[~valid], pose[~valid])
+    torch.testing.assert_close(out[1, :30], out[0, :30])
+    assert torch.equal(out[..., 3:], pose[..., 3:])
+
+    # A reachable handoff can dip below the slab before the trailing
+    # edge leaves it. Preserve the side of approach at unit scale.
+    crossing = pose.clone()
+    crossing[:, :8, 2] = 0.78
+    tracks["prop"] = (crossing, None, False)
+    result, _ = supported_poses("prop", tracks, meshes, 0, valid, 30, scale=pose.new_ones((2, 1, 1)), adaptive=True)
+    assert result[0, overhang, 2].amin() >= 0.75 - 1e-7
+    assert result[0, -1, 2].item() == pytest.approx(0.64)
+    assert torch.equal(result[~valid], crossing[~valid])
+
+    # Props travelling entirely under a table must remain underneath.
+    below = pose.clone()
+    below[..., 2] = 0.4
+    tracks["prop"] = (below, None, False)
+    result, _ = supported_poses("prop", tracks, meshes, 0, valid, 30, scale=pose.new_ones((2, 1, 1)), adaptive=True)
+    torch.testing.assert_close(result, below)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"))],
+)
+@pytest.mark.parametrize("frames", [97, 150, 151, 152])
+def test_guide_invariant_to_mixed_row_alignment(device, frames):
+    from eden.extensions.retargeting.surface.support import guide
+
+    gen = torch.Generator().manual_seed(623)
+    pose = torch.randn(1, frames, 7, generator=gen, device="cpu").to(device)
+    delta = torch.randn(1, frames, 3, generator=gen, device="cpu").to(device)
+    weight = torch.rand(1, frames, generator=gen, device="cpu").to(device)
+    valid = (torch.arange(frames, device=device) < frames - 2)[None]
+
+    def fit(n):
+        return guide(pose.repeat(n, 1, 1), delta.repeat(n, 1, 1), weight.repeat(n, 1), valid.repeat(n, 1), 30)
+
+    actual = fit(6)
+    assert torch.equal(actual, actual[:1].expand_as(actual))

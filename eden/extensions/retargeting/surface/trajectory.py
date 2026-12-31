@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import lru_cache
 
 import numpy as np
 import torch
@@ -10,6 +11,17 @@ from scipy.interpolate import CubicSpline
 
 from eden.extensions.retargeting.surface.solver import Targets, _align, _check_pose
 from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+
+@lru_cache(maxsize=32)
+def _interpolation(frames, stride):
+    """Share the CPU spline between lanes and clips of equal native length."""
+    count = (frames - 2) // stride + 2
+    knots = np.rint(np.linspace(0, frames - 1, count)).astype(int)
+    if count == 1:
+        return knots, np.ones((frames, 1))
+    spline = CubicSpline(knots, np.eye(count), bc_type="natural")
+    return knots, spline(np.arange(frames))
 
 
 class TrajectoryGrid:
@@ -22,19 +34,14 @@ class TrajectoryGrid:
         basis = np.zeros((len(lengths), width, size))
         sizes = []
         for row, n in enumerate(lengths):
-            count = (n - 2) // stride + 2
-            knots = np.rint(np.linspace(0, n - 1, count)).astype(int)
+            # Keep long, potentially quadratic matrices out of the cache.
+            knots, coefficients = (_interpolation if n <= 300 else _interpolation.__wrapped__)(n, stride)
+            count = len(knots)
             sizes.append(count)
             indices[row, :count] = knots
             indices[row, count:] = n - 1
-            if count == 1:
-                basis[row, :, 0] = 1
-            else:
-                # Natural cubic basis gives a C2 curve in the interior with no
-                # coupling to padding. The same matrix lifts every pose channel.
-                spline = CubicSpline(knots, np.eye(count), bc_type="natural")
-                basis[row, :n, :count] = spline(np.arange(n))
-                basis[row, n:, count - 1] = 1
+            basis[row, :n, :count] = coefficients
+            basis[row, n:, count - 1] = 1
         self.stride = stride
         self.basis = rig.tensor(basis)
         self.index = rig.index(indices)

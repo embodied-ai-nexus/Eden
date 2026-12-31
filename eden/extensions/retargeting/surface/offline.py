@@ -13,6 +13,7 @@ import torch
 from eden.extensions.retargeting.surface.field import ObjectField
 from eden.extensions.retargeting.surface.mapping import SurfaceMap, _default_passes, _has_hands, _object_policy
 from eden.extensions.retargeting.surface.solver import BatchResult
+from eden.extensions.retargeting.surface.temporal import _reuse_filters
 
 
 def _template_key(human):
@@ -304,11 +305,16 @@ class SurfacePipeline:
                     results[i] = trial
 
     @torch.no_grad()
+    @_reuse_filters()
     def retarget_many(self, items, *, batch_size=4, batch_mode="stable", interactions="v4", **kwargs):
         """Retarget a bounded list of loaded clips and return results in input order.
 
         With movable props, floating rigs with two Wuji hands default to
         object_hand_body priority, source motion and two passes for knot fits.
+        Set scale_object_motion=True to scale a prescribed reach per source
+        template, "reach" to limit the change to demanding grasps, or
+        "optimize" to select one factor per object with subsampled arm IK.
+        Only moving objects on smaller robots are adjusted.
         Use priority="balanced" for the previous v4 fit, or
         object_motion="adaptive" to fit jointly.
 
@@ -332,11 +338,14 @@ class SurfacePipeline:
             kwargs.get("priority"),
             kwargs.get("object_motion"),
             whole_body=_has_hands(self.kin.floating, self.kin.link_names),
+            scale_object_motion=kwargs.get("scale_object_motion", False),
         )
         moving = {**kwargs, "priority": priority, "object_motion": motion}
         results = {}
         risks = []
-        sources = {} if motion == "bounded" else None
+        # Keep collision retry selection independent of optional final refinement.
+        refine = kwargs.get("whole_body_refinement") or kwargs.get("persistent_grasps") or kwargs.get("grasp_approach")
+        sources = {} if motion == "bounded" or refine else None
         for batch in self._schedule(items, batch_mode, batch_size):
             has_prop = any(not obj.fixed for obj in batch[0][2])
             options = moving if has_prop else kwargs

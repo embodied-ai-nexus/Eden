@@ -23,8 +23,10 @@ from eden.utils.geom import R_to_quat, quat_to_R
 from eden.utils.mesh import get_link_mesh
 
 
-def _object_policy(interactions, priority, object_motion, *, whole_body):
+def _object_policy(interactions, priority, object_motion, *, whole_body, scale_object_motion=False):
     """Resolve implicit defaults before building support meshes or scheduling retries."""
+    if scale_object_motion and object_motion is None:
+        object_motion = "source"
     if interactions is None:
         interactions = "v4" if whole_body else "v2"
     if priority is None:
@@ -68,7 +70,21 @@ def _stack_results(results, width):
     )
 
 
-def _guard_points(kin, links, carrier, p, R, head_mesh):
+def _hand_blocks(vertices, rig, prefix):
+    """Group all finger and wrist vertices in equal-sized blocks for distance reduction."""
+    blocks, links = [], []
+    for i, points in vertices.items():
+        if not rig.names[i].startswith(prefix) or not len(points):
+            continue
+        padded = np.pad(points, ((0, -len(points) % 256), (0, 0)), mode="edge")
+        blocks.append(padded.reshape(-1, 256, 3))
+        links.extend([i] * len(blocks[-1]))
+    if not links:
+        return None
+    return rig.index(links), rig.tensor(np.concatenate(blocks))
+
+
+def _guard_points(kin, links, carrier, p, R, head_mesh, hands):
     """Extreme visual vertices in fixed support directions, including welded pads."""
     directions = trimesh.creation.icosphere(subdivisions=1).vertices
     source = {link.name: link for ent in kin.entities for link in ent.links}
@@ -81,6 +97,8 @@ def _guard_points(kin, links, carrier, p, R, head_mesh):
             if link.vgeoms:
                 mesh = get_link_mesh(link, use_visual_mesh=True)
                 v = np.asarray(mesh.vertices)
+                if link.name.startswith(("l_", "r_")):
+                    hands[child] = v
                 if child == li and link.name in ("torso_link", "head_pitch_link"):
                     head_mesh[link.name] = (v.astype(np.float32), np.asarray(mesh.faces, dtype=np.int32))
                 vertices.append((v @ R[child].T + p[child] - p[li]) @ R[li])
@@ -193,7 +211,9 @@ class SurfaceMap:
             src[idx] = hidx[match].reshape(-1, samples)
         self.corners, self.bary = hp.corners[src], hp.bary[src]
         self.head_mesh = {}
-        guards, check = _guard_points(kin, links, carrier, p, R, self.head_mesh)
+        hands = {}
+        guards, check = _guard_points(kin, links, carrier, p, R, self.head_mesh, hands)
+        self.hand_mesh = {side: _hand_blocks(hands, rig, side) for side in ("l_", "r_")}
         self.solver = SurfaceRetargeter(
             rig, rig.index(links), rig.tensor(local), rig.tensor(rp.normals[chosen]), guards=rig.tensor(guards)
         )
@@ -209,14 +229,25 @@ class SurfaceMap:
         # A T-pose gives an arm-specific, grounded wrist height. Keep the
         # hand length as reserve for wrapping the fingers around the shaft.
         self.tool_reach = None
+        self.arm_span = None
+        self.scale_arms = None
         shoulders = ("left_shoulder_pitch_link", "right_shoulder_pitch_link")
         wrists = ("l_wrist", "r_wrist")
         if rig.floating and all(n in names for n in shoulders + wrists):
             reach = []
+            lengths = []
             for shoulder, wrist in zip(shoulders, wrists, strict=True):
                 origin = p[names.index(shoulder)]
-                reach.append(origin[2] - height.min() + np.linalg.norm(p[names.index(wrist)] - origin))
+                lengths.append(np.linalg.norm(p[names.index(wrist)] - origin))
+                reach.append(origin[2] - height.min() + lengths[-1])
+            self.arm_span = rig.tensor(lengths)
             self.tool_reach = rig.tensor(reach)
+            elbows = ("left_elbow_link", "right_elbow_link")
+            joints = ("left_elbow_joint", "right_elbow_joint")
+            if all(n in names for n in elbows) and all(n in rig.joints for n in joints):
+                from eden.extensions.retargeting.surface.selection import calibrate
+
+                self.scale_arms = calibrate(rig, p, q, shoulders, elbows, wrists, joints, self.link_names)
         self.solver.self_collision = SelfCollision(
             rig, kin, np.concatenate((local, guards[:, :42]), axis=1), links, (p, R), preset.self_collision_exclude
         )
@@ -262,6 +293,14 @@ class SurfaceMap:
         self.path = rig.tensor(self._paths())
         self.triangles = rig.index(self.corners)
         self.barycentric = rig.tensor(self.bary)
+        # These are immutable for the lifetime of this template.
+        self._parents = rig.index(np.maximum(self.parent, 0))
+        self._anchors = rig.index(self.anchor)
+        rest = rig.tensor(self.rest_p)
+        self._bones = rest - rest[self._parents]
+        self._offset = rig.tensor(self.delta)
+        self._normal_offset = rig.tensor(self.normal_delta)
+        self._root_rotation = rig.tensor(self.rest_R[0])
 
     @torch.no_grad()
     def retarget(
@@ -276,8 +315,13 @@ class SurfaceMap:
         self_collision=True,
         adapt_lift=True,
         fit_tool_height=False,
+        scale_object_motion=False,
         object_motion=None,
         priority=None,
+        smooth_grasps=True,
+        whole_body_refinement=False,
+        persistent_grasps=False,
+        grasp_approach=False,
         max_object_shift=0.020,
         object_meshes=None,
         clearance=0.002,
@@ -308,7 +352,14 @@ class SurfaceMap:
         With adapt_lift, a demonstrated lower-face interaction can shift a lift
         to reach the robot's face. Independently, fit_tool_height can lower
         unreachable overhead strikes. Both precede the translation budget.
-        Disable both options to allow only support correction in source mode.
+        Set scale_object_motion=True to shorten the source path around
+        the grounded pelvis by the robot to human standing height ratio
+        before adaptation. Set scale_object_motion="reach" to use the ratio
+        only as a lower bound when a demonstrated grasp strains the arm.
+        Set scale_object_motion="optimize" to score five clip-wide factors
+        with coarse arm IK, grip placement, clearance and motion costs.
+        Scaling never enlarges motion or resizes meshes.
+        Disable all three to allow only support correction in source mode.
         With movable props, floating rigs with two Wuji wrists default to
         v4 and priority="object_hand_body". Explicit adaptive motion selects
         balanced priority. Other direct calls default to v2. Ordered priority
@@ -341,7 +392,18 @@ class SurfaceMap:
         counts override the initialization and contact-fit budgets.
         Ordered grasps use two repair passes on the v4 knot solver by default.
         Full-rate solves and other policies default to one. Set repair_passes=1
-        to skip the extra clearance and grasp recovery work.
+        to skip the extra clearance and grasp recovery work. With temporal
+        filtering enabled, smooth_grasps also penalizes jerk in recovered
+        grasps while checking slip against the accepted trajectory.
+        Set whole_body_refinement=True to also redistribute single-prop
+        contact errors across the pelvis, legs, torso, arms and hands.
+        Set grasp_approach=True to include persistent grasps and refine
+        the reach and finger placement for compact handheld objects.
+        Set persistent_grasps=True to include this pass and then lock
+        material witnesses over each demonstrated hold while resolving
+        residual deep collisions. On a repeated single-hand strike this also
+        carries the fitted wrist transform and finger closure in tool coordinates.
+        Both require ordered priority and temporal filtering.
         """
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
@@ -352,6 +414,7 @@ class SurfaceMap:
             priority,
             object_motion,
             whole_body=moving_prop and _has_hands(self.rig.floating, self.rig.names),
+            scale_object_motion=scale_object_motion and moving_prop,
         )
         if priority not in ("balanced", "object_hand_body"):
             raise ValueError("Use priority='balanced' or 'object_hand_body'.")
@@ -366,10 +429,39 @@ class SurfaceMap:
             raise ValueError("Use a finite, nonnegative max_object_shift in metres.")
         if object_motion == "bounded" and interactions != "v4":
             raise ValueError("Use interactions='v4' for bounded object motion.")
+        persistent_grasps = persistent_grasps or grasp_approach
+        whole_body_refinement = whole_body_refinement or persistent_grasps
+        if whole_body_refinement and moving_prop and (not ordered or acceleration <= 0 or contact_stability <= 0):
+            raise ValueError(
+                "whole_body_refinement requires ordered grasps and positive acceleration and contact_stability."
+            )
         prescribed = object_motion in ("source", "bounded")
         if repair_passes is None:
             repair_passes = (
                 _default_passes(priority, clips[0].fps, keyframe_stride, acceleration) if moving_prop and clips else 1
+            )
+        if type(scale_object_motion) is not bool and scale_object_motion not in ("reach", "optimize"):
+            raise ValueError("scale_object_motion must be True, False, 'reach' or 'optimize'.")
+        if scale_object_motion in ("reach", "optimize") and moving_prop:
+            joints = ("left_shoulder", "right_shoulder", "left_wrist", "right_wrist")
+            if (
+                self.arm_span is None
+                or any(n not in h.joint_names for h in clips for n in joints)
+                or any(not any(n.startswith(s) for n in self.link_names) for s in ("l_", "r_"))
+            ):
+                raise ValueError("Reach scaling needs a floating rig and left and right shoulder and wrist landmarks.")
+            if scale_object_motion == "optimize" and (
+                self.scale_arms is None
+                or any(s + "_elbow" not in h.joint_names for h in clips for s in ("left", "right"))
+            ):
+                raise ValueError("Optimized scaling requires two calibrated arms, elbows and hand surface patches.")
+        if (
+            scale_object_motion
+            and moving_prop
+            and (not prescribed or not self.rig.floating or floor is None or not math.isfinite(floor))
+        ):
+            raise ValueError(
+                "scale_object_motion requires a floating rig, a finite floor and source or bounded motion."
             )
         if fit_tool_height and (not prescribed or floor is None or repair_passes != 2):
             raise ValueError("Use fit_tool_height with source or bounded motion, a floor and repair_passes=2.")
@@ -417,8 +509,13 @@ class SurfaceMap:
                         self_collision=self_collision,
                         adapt_lift=adapt_lift,
                         fit_tool_height=fit_tool_height,
+                        scale_object_motion=scale_object_motion,
                         object_motion=object_motion,
                         priority=priority,
+                        smooth_grasps=smooth_grasps,
+                        whole_body_refinement=whole_body_refinement,
+                        persistent_grasps=persistent_grasps,
+                        grasp_approach=grasp_approach,
                         max_object_shift=max_object_shift,
                         object_meshes={k: [v[i]] for k, v in object_meshes.items()} if object_meshes else None,
                         clearance=clearance,
@@ -433,7 +530,7 @@ class SurfaceMap:
                 )
             return _stack_results(results, width)
         maps = [self] * len(clips) if _maps is None else _maps
-        goal, raw, q, valid = self.encode_batch(clips, _maps=maps, _width=_width)
+        goal, raw, q, valid = self.encode_batch(clips, _maps=_maps, _width=_width)
         fps = clips[0].fps
         if interactions not in ("v2", "graph", "v4"):
             raise ValueError("Expected interactions='v2', 'graph' or 'v4'.")
@@ -453,6 +550,9 @@ class SurfaceMap:
             iterations = 14 if keyframe_stride > 1 else 24
         if refinement is None:
             refinement = 20 if keyframe_stride > 1 else 26
+        # Validate each track once, before graph and support queries.
+        for name, (poses, _, _) in (objects or {}).items():
+            self.solver._check(poses, (*valid.shape, 7), name)
         graphs = {}
         boost = None
         if interactions in ("graph", "v4"):
@@ -461,7 +561,6 @@ class SurfaceMap:
             for name, (poses, field, fixed) in (objects or {}).items():
                 if fixed or field is None:
                     continue
-                self.solver._check(poses, (*valid.shape, 7), name)
                 graph = build(self, clips, poses, field, valid, clearance, maps=_maps)
                 if graph is not None:
                     graphs[name] = graph
@@ -544,9 +643,16 @@ class SurfaceMap:
                 pairs = tracked
         limits = {}
         support_gaps = {}
+        height_scale = table_support = None
+        motion_scales = {}
+        if scale_object_motion and moving_prop:
+            from eden.extensions.retargeting.surface.support import reach_scale, tabletop
+
+            height_scale = reach_scale(self, clips)
+            if on_table:
+                table_support = tabletop(table[0], object_meshes["table"])
         tracks = {}
         for name, (poses, field, fixed) in (objects or {}).items():
-            self.solver._check(poses, (*valid.shape, 7), name)
             if field is None:
                 raise ValueError("SurfaceMap.retarget needs a distance field for each object.")
             if fixed:
@@ -590,13 +696,65 @@ class SurfaceMap:
                     obj.prescribed = True
                     obj.hand_frame = hand_frame(self, raw, poses, obj.anchors)
 
+                    motion_scale = height_scale
+                    if motion_scale is not None:
+                        from eden.extensions.retargeting.surface.support import adaptive_scale, scale_motion
+
+                        prepared = None
+                        if scale_object_motion == "optimize":
+                            from eden.extensions.retargeting.surface.selection import select_scale
+                            from eden.extensions.retargeting.surface.support import motion_pivot
+
+                            prepared = motion_pivot(poses, q, floor, valid, object_meshes[name], table_support)
+                            motion_scale = select_scale(
+                                self,
+                                clips,
+                                obj,
+                                q,
+                                valid,
+                                height_scale,
+                                object_meshes[name],
+                                table_support,
+                                prepared,
+                                raw,
+                                goal.points,
+                                floor,
+                                fit_tool_height=fit_tool_height and sum(not v[2] for v in objects.values()) == 1,
+                            )
+                        elif scale_object_motion == "reach":
+                            motion_scale = adaptive_scale(
+                                self, clips, obj, q, valid, height_scale, object_meshes[name], table_support
+                            )
+                        motion_scales[name] = motion_scale
+                        # All grasp and semantic correspondences above are measured
+                        # in the original demonstration, before changing the path.
+                        obj.poses = scale_motion(
+                            poses,
+                            q,
+                            motion_scale,
+                            floor,
+                            valid,
+                            meshes=object_meshes[name],
+                            table=table_support,
+                            prepared=prepared,
+                        )
                     if adapt_lift and name in graphs:
                         adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
                     if fit_tool_height and self.tool_reach is not None and sum(not v[2] for v in objects.values()) == 1:
                         from eden.extensions.retargeting.surface.swing import fit_height
 
                         obj.poses = fit_height(self.solver, obj, valid, fps, floor, self.tool_reach)
-                    obj.poses, gap = supported_poses(name, objects, object_meshes, floor, valid, fps, obj.poses)
+                    obj.poses, gap = supported_poses(
+                        name,
+                        objects,
+                        object_meshes,
+                        floor,
+                        valid,
+                        fps,
+                        obj.poses,
+                        scale=motion_scale,
+                        adaptive=motion_scale is not None,
+                    )
                     support_gaps[name] = gap
                     if object_motion == "bounded" and max_object_shift > 0:
                         from eden.extensions.retargeting.surface.adjust import shift_limit
@@ -632,10 +790,15 @@ class SurfaceMap:
                 continue
             palm = raw[:, :, ids].mean((-3, -2))
             proximity = torch.zeros_like(palm[..., :1])
-            for obj in tracks.values():
+            for name, obj in tracks.items():
                 if obj.fixed:
                     continue
-                local = ((palm - obj.poses[..., :3]).unsqueeze(-2) @ quat_to_R(obj.poses[..., 3:])).squeeze(-2)
+                # A scaled target can be far outside the original palm's
+                # narrow band. Detect proximity on the demonstrated path.
+                path = obj.poses
+                if name in motion_scales:
+                    path = torch.where(motion_scales[name] < 1, objects[name][0], path)
+                local = ((palm - path[..., :3]).unsqueeze(-2) @ quat_to_R(path[..., 3:])).squeeze(-2)
                 d = (local - local.clamp(*field_bounds(obj.field, local))).norm(dim=-1, keepdim=True)
                 proximity = torch.maximum(proximity, (1.0 - d / 0.23).clamp(0.0, 1.0))
             height = torch.zeros_like(palm)
@@ -703,12 +866,15 @@ class SurfaceMap:
                 _before_adjust(result)
                 result = replace(result, object_poses=result.object_poses.copy())
             adjust(self, result, tracks, graphs, limits, fps)
+        stroke = None
         if prescribed and repair_passes == 2:
             moving = [name for name, obj in tracks.items() if not obj.fixed]
             if len(moving) == 1:
-                from eden.extensions.retargeting.surface.swing import follow_tool
+                from eden.extensions.retargeting.surface.swing import follow_tool, stroke_grasp
 
                 name = moving[0]
+                stroke = stroke_grasp(self.solver, tracks[name], valid, fps)
+            if stroke is not None:
                 guards = torch.cat((self.solver.collision_offsets, self.check_offsets), 1)
                 poses = {k: pose.flatten(0, 1) for k, pose in result.object_poses.items()}
                 before = result.qpos.flatten(0, 1)
@@ -722,6 +888,8 @@ class SurfaceMap:
                     guards,
                     result.checked_depth_m,
                     support_gaps[name],
+                    stroke=stroke,
+                    cuda_graphs=cuda_graphs and persistent_grasps,
                 )
                 if fitted is not before:
                     result = self.solver._evaluate(
@@ -738,7 +906,36 @@ class SurfaceMap:
         if ordered and result.checked_depth_m is not None:
             from eden.extensions.retargeting.surface.priority import prioritize_grasps
 
-            result = prioritize_grasps(self, result, tracks, goal, fps, floor, self_collision, cuda_graphs=cuda_graphs)
+            result = prioritize_grasps(
+                self,
+                result,
+                tracks,
+                goal,
+                fps,
+                floor,
+                self_collision,
+                cuda_graphs=cuda_graphs,
+                smooth=smooth_grasps and acceleration > 0,
+            )
+            if whole_body_refinement:
+                from eden.extensions.retargeting.surface.whole_body import refine_contacts
+
+                # Rank retry branches on their original source trajectories.
+                if not limits and _before_adjust is not None:
+                    _before_adjust(result)
+                result = refine_contacts(
+                    self,
+                    result,
+                    tracks,
+                    goal,
+                    fps,
+                    floor,
+                    self_collision,
+                    persistent=persistent_grasps,
+                    approach=grasp_approach,
+                    cuda_graphs=cuda_graphs and persistent_grasps,
+                    tool=(stroke, support_gaps[moving[0]]) if persistent_grasps and stroke is not None else None,
+                )
         return result
 
     def _paths(self):
@@ -755,23 +952,21 @@ class SurfaceMap:
         tx = self.rig.tensor
         h = tx(human.joint_pos[:, self.joints])
         D = tx(human.joint_rot[:, self.joints]) @ tx(human.rest_joint_rot[self.joints]).mT
-        parents = self.rig.index(np.maximum(self.parent, 0))
-        rest = tx(self.rest_p)
-        bones = mv(D.index_select(1, parents), rest - rest[parents])
-        p = (h[:, :1] if self.rig.floating else rest[0]) + self.path @ bones
+        bones = mv(D.index_select(1, self._parents), self._bones)
+        p = (h[:, :1] if self.rig.floating else tx(self.rest_p[0])) + self.path @ bones
         tri = tx(human.vertices)[:, self.triangles]
         raw = (tri * self.barycentric[..., None]).sum(-2)
         n = torch.nn.functional.normalize(
             torch.linalg.cross(tri[..., 1, :] - tri[..., 0, :], tri[..., 2, :] - tri[..., 0, :]), dim=-1
         )
-        idx = self.rig.index(self.anchor)
+        idx = self._anchors
         rot = D.index_select(1, idx).mT
-        y = (p - h).index_select(1, idx).unsqueeze(2) + raw + tx(self.delta) @ rot
-        n = torch.nn.functional.normalize(n + tx(self.normal_delta) @ rot, dim=-1)
+        y = (p - h).index_select(1, idx).unsqueeze(2) + raw + self._offset @ rot
+        n = torch.nn.functional.normalize(n + self._normal_offset @ rot, dim=-1)
         seed = h.new_zeros(len(h), self.rig.nq)
         if self.rig.floating:
             seed[:, :3] = p[:, 0]
-            seed[:, 3:7] = R_to_quat(D[:, 0] @ tx(self.rest_R[0]))
+            seed[:, 3:7] = R_to_quat(D[:, 0] @ self._root_rotation)
         return Targets(y[None], n[None]), raw[None], seed[None]
 
     def encode(self, human: HumanSurfaceMotion):
@@ -815,7 +1010,15 @@ class SurfaceMap:
             # Empty tile lanes repeat the previous clip. Reuse its encoded
             # tensors until pack() copies each lane into independent storage.
             repeat = i > 0 and c is clips[i - 1] and m is maps[i - 1]
-            items.append(items[-1] if repeat else m.encode(c))
+            if repeat:
+                items.append(items[-1])
+            elif _maps is not None and m.rig.device.type == "cuda":
+                # Mixed scheduling already matched each map by a digest of
+                # every template buffer. Avoid scanning the full skin matrix
+                # again on the solver thread before submitting the GPU work.
+                items.append(m._encode_device(c))
+            else:
+                items.append(m.encode(c))
 
         def pack(tensors):
             return torch.cat(
@@ -829,7 +1032,10 @@ class SurfaceMap:
             )
 
         goal = Targets(pack(t.points for t, _, _ in items), pack(t.normals for t, _, _ in items))
+        from eden.extensions.retargeting.surface.temporal import _register_prefix
+
         valid = torch.arange(width, device=self.rig.device)[None, :] < self.rig.index(lengths)[:, None]
+        _register_prefix(valid, lengths)
         return goal, pack(r for _, r, _ in items), pack(q for _, _, q in items), valid
 
 

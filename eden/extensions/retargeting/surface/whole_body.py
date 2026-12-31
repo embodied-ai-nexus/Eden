@@ -1,0 +1,395 @@
+"""Whole-body correction of residual contacts on a prescribed object trajectory."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import torch
+
+from eden.extensions.retargeting.surface.adjust import _safe, project
+from eden.extensions.retargeting.surface.constraints import _motion_safe, link_confidence
+from eden.extensions.retargeting.surface.priority import _clearance, _travel, _witnesses
+from eden.extensions.retargeting.surface.rig import mv
+from eden.extensions.retargeting.surface.solver import _solve
+from eden.extensions.retargeting.surface.temporal import TemporalFilter, contact_centers, contact_mask
+from eden.utils.geom import quat_to_R, skew
+
+
+def _locks(offset, rotation, witness, normal, depth, confidence, valid, demo):
+    """Attach one link-local point to the object from acquisition to release."""
+    # Start close to a demonstrated contact. Follow a separating link through
+    # a small gap, but clear the latch on source release or a padded frame.
+    active = contact_mask((depth >= -0.006) & (confidence > 0.15), (depth >= -0.022) & (confidence > 0), valid)
+    t = torch.arange(valid.shape[1], device=valid.device)[None, :, None]
+    start = active & ~torch.nn.functional.pad(active[:, :-1], (0, 0, 1, 0))
+    first = torch.where(start, t, 0).cummax(1).values
+
+    def onset(points):
+        return points.gather(1, first[..., None].expand_as(points))
+
+    locked = onset(witness)
+    location = offset + mv(rotation, locked)
+    # Project the initial contact onto the prop and keep it there even if
+    # the nearest collision vertex changes during finger rotation.
+    anchor = onset(location + normal * depth.clamp(-0.006, 0.005)[..., None])
+    strength = active.to(offset) * confidence
+    if demo is not None:
+        # A rolling or intentionally sliding demonstration should not be
+        # pulled back to its first contact after travelling across the prop.
+        slide = (demo - onset(demo)).norm(dim=-1)
+        strength = strength * ((0.035 - slide) / 0.025).clamp(0, 1)
+    return locked, project(anchor - location, 0.012), strength
+
+
+def _joint_step(rig, q, p, R, links, points, normal, depth, held, target, feet, *, lever=None):
+    """One linearization with two six-axis foot locks and a fixed pelvis orientation."""
+    linear, angular = rig.jacobian(q, p, R, links, points)
+    # Translations are in metres. All articulation variables are in radians.
+    # Solve for horizontal root motion only. A change in height can move the
+    # feet off the ground when a knee reaches its extension limit.
+    linear[..., 2:6] = 0
+    row = (normal.unsqueeze(-2) @ linear).squeeze(-2)
+    if lever is not None:
+        # The normal is evaluated at the deepest point. The no-slip rows
+        # act at the original grasp point, which has a different moment arm.
+        linear = linear - skew(lever) @ angular
+        free = 1 - rig.moves[links[feet]].amax(0)
+        linear = linear[..., 6:] * free
+        row = row[..., 6:] * free
+        push = (depth + 0.0006).clamp(0, 0.032)
+        strength = ((depth + 0.002) * 400).clamp(0, 6)
+        A = torch.cat(((linear * held[..., None, None]).flatten(1, 2), row * strength[..., None]), 1)
+        b = torch.cat(((target * held[..., None]).flatten(1), push * strength), 1)
+        gram = A.mT @ A
+        gram.diagonal(dim1=-2, dim2=-1).add_(0.024)
+        delta, info = _solve(gram, mv(A.mT, b), True)
+        ok = (info == 0) & delta.isfinite().all(1)
+        return torch.nn.functional.pad(torch.where(ok[:, None], delta, 0.0) * free, (6, 0))
+    angular = angular[:, feet].clone()
+    angular[..., :6] = 0
+    push = (depth + 0.001).clamp(0, 0.020)
+    strength = ((depth + 0.002) * 300).clamp(0, 4)
+    # Constrain the normal component even for nearby, inactive surfaces.
+    A = torch.cat(
+        (
+            (linear * held[..., None, None]).flatten(1, 2),
+            row * strength[..., None],
+            10 * linear[:, feet].flatten(1, 2),
+            1.5 * angular.flatten(1, 2),
+        ),
+        1,
+    )
+    b = torch.cat(((target * held[..., None]).flatten(1), push * strength, q.new_zeros(len(q), 12)), 1)
+    gram = A.mT @ A
+    diagonal = gram.diagonal(dim1=-2, dim2=-1)
+    diagonal.add_(0.006)
+    diagonal[:, :6] += 0.7
+    delta, info = _solve(gram, mv(A.mT, b), True)
+    ok = (info == 0) & delta.isfinite().all(1)
+    return torch.where(ok[:, None], delta, 0.0)
+
+
+def _refine(
+    mapping, result, tracks, fps, floor, self_collision, *, persistent=False, approach=False, cuda_graphs=False
+):
+    solver, rig = mapping.solver, mapping.rig
+    valid = result.valid
+    T = valid.shape[1]
+    moving = [name for name, obj in tracks.items() if not obj.fixed]
+    names = mapping.link_names
+    soles = ("left_ankle_roll_link", "right_ankle_roll_link")
+    if (
+        T < 4
+        or not rig.floating
+        or len(moving) != 1
+        or result.checked_depth_m is None
+        or not all(name in names for name in soles)
+    ):
+        return result.qpos, result.checked_depth_m
+    key = moving[0]
+    obj = tracks[key]
+    if obj.field is None or obj.anchors is None:
+        return result.qpos, result.checked_depth_m
+    # Canonicalize keys for graph reuse across differently named props.
+    # The state still carries each lane's poses, grids and correspondence weights.
+    feet = rig.index([names.index(n) for n in soles])
+    hand = rig.tensor([float(n.startswith(("l_", "r_"))) for n in names])
+    confidence = (link_confidence(obj.anchors, solver.k, len(solver.links)) / 5).clamp_max(1) * hand
+    canonical = {i: replace(x, anchors=None, hand_frame=None) for i, x in enumerate(tracks.values())}
+    transforms = {i: result.object_poses[k].flatten(0, 1) for i, k in enumerate(tracks)}
+    demo = obj.hand_frame[0] if obj.hand_frame is not None else None
+    filters = (
+        TemporalFilter(valid, result.qpos.dtype, fps, 2.0, velocity=0.1, jerk=40.0),
+        TemporalFilter(valid, result.qpos.dtype, fps, 0, velocity=0, jerk=0.5),
+        TemporalFilter(valid, result.qpos.dtype, fps, 0.5, velocity=0.1, jerk=6.0),
+    )
+    state = {
+        "solver": solver,
+        "guards": torch.cat((solver.collision_offsets, mapping.check_offsets), 1),
+        "feet": feet,
+        "confidence": confidence,
+        "demo": demo,
+        "q": result.qpos.clone(),
+        "checked": result.checked_depth_m.clone(),
+        "valid": valid,
+        "eligible": valid[:, 3:].any(1) & ~(result.failed | result.pair_overflow).any(1),
+        "tracks": canonical,
+        "transforms": transforms,
+        "fps": fps,
+        "floor": floor,
+        "self_collision": self_collision,
+        # inv_ex produces column-major matrices. Replay uses contiguous
+        # slots, so store each transpose to keep the eager GEMM layout.
+        "filters": tuple(f.matrix.mT for f in filters),
+        "persistent": persistent,
+    }
+    if cuda_graphs and result.qpos.is_cuda and result.qpos.dtype == torch.float32:
+        from eden.extensions.retargeting.surface.replay import run
+
+        run(_program, state, [(0, 1)], outputs=("q", "checked"))
+    else:
+        _program(**state)(0)
+    if approach and demo is not None:
+        from eden.extensions.retargeting.surface.approach import refine_approach
+
+        refine_approach(state, names, cuda_graphs=cuda_graphs)
+    return state["q"], state["checked"]
+
+
+def _program(*, q, checked, persistent, **kwargs):
+    def advance(_):
+        pose, depth = _step(q, checked, recover=False, **kwargs)
+        if persistent:
+            pose, depth = _step(pose, depth, recover=True, **kwargs)
+        q.copy_(pose)
+        checked.copy_(depth)
+
+    return advance
+
+
+def _step(
+    base,
+    checked,
+    *,
+    solver,
+    guards,
+    feet,
+    confidence,
+    demo,
+    valid,
+    eligible,
+    tracks,
+    transforms,
+    fps,
+    floor,
+    self_collision,
+    filters,
+    recover,
+):
+    rig = solver.rig
+    links = solver.links
+    B, T = valid.shape
+    key = next(i for i, x in tracks.items() if not x.fixed)
+    obj = tracks[key]
+    poses = transforms
+    pose = poses[key]
+    Q = quat_to_R(pose[:, 3:])
+    smooth, polish, taper = (m.mT for m in filters)
+    rows = torch.arange(len(links), device=valid.device)
+    q = base.flatten(0, 1)
+
+    def measure(x):
+        p, R = rig.fk(x, fused=True)
+        rot = R.index_select(1, links)
+        c = p.index_select(1, links) + mv(rot, solver.center)
+        depth, index, n = _witnesses(c, rot, guards, pose, obj.field)
+        gap = _clearance(solver, c, rot, guards, tracks, poses, floor, self_collision)
+        return p, R, c, rot, depth, index, n, gap
+
+    p, R, c, rot, depth, index, normal, gap = measure(q)
+    witness = guards[rows, index]
+    point = c + mv(rot, witness)
+    active = (confidence > 0) & (depth >= -0.020) & valid.flatten()[:, None]
+
+    def local(x, r):
+        return ((x - pose[:, None, :3]) @ Q).view(B, T, -1, 3), (Q.mT[:, None] @ r).view(B, T, -1, 3, 3)
+
+    offset, rotation = local(c, rot)
+    lever = None
+    if recover:
+        locked, error, grip = _locks(
+            offset,
+            rotation,
+            witness.view_as(offset),
+            normal.view_as(offset),
+            depth.view(B, T, -1),
+            confidence.view(B, T, -1),
+            valid,
+            demo,
+        )
+        lever = mv(rot, locked.flatten(0, 1) - witness)
+        target = error.flatten(0, 1) @ Q.mT
+        held = grip.flatten(0, 1) * 1.25
+        # Follow local changes in the demonstrated hold while tracking its
+        # material anchor. Keep the onset objective in the acceptance check.
+        grasp = depth.masked_fill(~active, -torch.inf).view(B, T, -1)
+        mean, _ = contact_centers(offset, grasp, valid, fps)
+        target = 0.35 * target + 0.65 * project((mean - offset).flatten(0, 1) @ Q.mT, 0.010)
+    else:
+        grasp = depth.masked_fill(~active, -torch.inf).view(B, T, -1)
+        mean, weight = contact_centers(offset, grasp, valid, fps)
+        target = project((mean - offset).flatten(0, 1) @ Q.mT, 0.006)
+        held = weight.flatten(0, 1) * confidence
+    step = _joint_step(rig, q, p, R, links, point, normal @ Q.mT, depth, held, target, feet, lever=lever)
+    step = step.view(B, T, -1)
+    step[..., :3] = project(step[..., :3], 0.005)
+    step[..., 6:].clamp_(-0.045, 0.045)
+    # Bias the displacement toward trapped poses before temporal filtering.
+    # On a clip with severe contact, retain a smaller background grip term.
+    peak = depth.amax(1).view(B, T, 1).clamp_min(0).masked_fill(~valid[..., None], 0)
+    severe = peak.amax(1, True) > 0.008
+    bias = 0.35 + 0.65 * ((peak - 0.004) * 250).clamp(0, 1)
+    step *= (1 + (peak * 150).clamp(0, 3)) * torch.where(severe, bias, 1)
+    step = smooth @ step
+    joints = base[..., 7:]
+    # Reserve the leg joints for compensating horizontal pelvis travel.
+    arm = 1 - rig.moves[links[feet]].amax(0)
+    damping = polish @ joints - joints
+    step *= 0.40 if recover else 0.5
+    step[..., 6:] += (1.18 if recover else 0.65) * damping.clamp(-0.007, 0.007) * arm
+    before = peak.squeeze(-1)
+    pairs = active.view(B, T, -1)
+    pairs = pairs[:, 1:] & pairs[:, :-1]
+    old_speed = _travel(offset, rotation, witness.view(B, T, -1, 3)).norm(dim=-1).masked_fill(~pairs, 0)
+    prior = old_speed.sum((1, 2))
+    eligible = eligible & ((prior > 0) | severe.flatten())
+    if recover:
+        eligible &= severe.flatten() | (grip > 0).any((1, 2))
+    # Estimate a safe fraction per frame, then limit its slope near constraints.
+    seed = base.clone()
+    seed[..., :3] += step[..., :3]
+    seed[..., 7:] = (joints + step[..., 6:]).clamp(rig.lower, rig.upper)
+    _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1))
+
+    def ratio(budget, change):
+        # Guards outside the narrow band have infinite clearance. Entering
+        # the field must not introduce an inf/inf into the time envelope.
+        limit = (budget.clamp_min(0) / change.clamp_min(1e-8)).clamp_max(1)
+        return torch.where((change > 1e-7) & budget.isfinite(), limit, 1).amin(-1).view(B, T)
+
+    radius = ratio(gap.clamp_min(0) + 0.00018, gap - pg) if gap.shape[1] else q.new_ones(B, T)
+    radius = torch.minimum(
+        radius, ratio((depth + 0.0065).masked_fill(~(active & (depth >= -0.005)), torch.inf), depth - pd)
+    )
+    radius = torch.minimum(
+        radius, ratio(torch.full_like(depth[:, :2], 0.0006), (pc[:, feet] - c[:, feet]).norm(dim=-1))
+    )
+    limit = before.amax(1, True).expand_as(before)
+    for threshold in (0.005, 0.010, 0.020) if recover else (0.005, 0.010):
+        limit = torch.where(before <= threshold, limit.clamp_max(threshold), limit)
+    radius = torch.minimum(radius, ratio(limit.reshape(-1, 1) - depth - 0.0001, pd - depth))
+    radius = radius.masked_fill(~valid, 1)
+    t = torch.arange(T, device=q.device, dtype=q.dtype)
+    # Every tight frame limits its neighbours too. Use a quadratic taper in
+    # seconds, then remeasure the assembled trajectory before acceptance.
+    envelope = (radius[:, :, None] + (t - t[:, None]).square() * (0.03 * (30.0 / fps) ** 2)).amin(1)
+    envelope = (taper @ envelope[..., None]).squeeze(-1).clamp(0, 1)
+    if recover:
+        # A convolution alone can overshoot at an isolated tight frame.
+        envelope = torch.minimum(envelope, radius)
+    step *= envelope[..., None]
+    step[..., :3] = project(step[..., :3], 0.005)
+    best = base
+    for scale in (1.0, 0.45, 0.18):
+        trial = base.clone()
+        trial[..., :3] += scale * step[..., :3]
+        trial[..., 7:] = (joints + scale * step[..., 6:]).clamp(rig.lower, rig.upper)
+        trial = torch.where(valid[..., None], trial, base)
+        _, _, tc, tr, td, ti, _, tg = measure(trial.flatten(0, 1))
+        after = td.amax(1).clamp_min(0).view(B, T).masked_fill(~valid, 0)
+        # Evaluate the same material points and their new nearest neighbours.
+        to, rt = local(tc, tr)
+        speed = _travel(to, rt, witness.view(B, T, -1, 3)).norm(dim=-1).masked_fill(~pairs, 0)
+        nearest = _travel(to, rt, guards[rows, ti].view(B, T, -1, 3)).norm(dim=-1).masked_fill(~pairs, 0)
+        travel = torch.maximum(speed.sum((1, 2)), nearest.sum((1, 2)))
+        foot = (tc[:, feet] - c[:, feet]).norm(dim=-1)
+        unsafe = (tg < gap.clamp_max(0) - (0.00023 if recover else 0.00025)).any(-1) | (foot > 0.00075).any(-1)
+        lost = active & (depth >= -0.005) & (td < -0.007)
+        safe = ~(((unsafe | lost.any(-1)).view(B, T)) & valid).any(1)
+        motion = _motion_safe(joints, trial[..., 7:], valid, step_slack=0.0008, check_peak=True)
+        better = (travel < 0.999 * prior) | (after.square().sum(1) < 0.999 * before.square().sum(1))
+        take = eligible & motion & safe & _safe(before, after) & (travel <= prior) & better
+        if recover:
+            take &= (after > 0.020).sum(1) <= (before > 0.020).sum(1)
+            # Keep the onset witness attached in object space after solving.
+            displacement = to - offset + mv(rt - rotation, locked)
+            anchor_cost = (error - displacement).square().sum(-1)
+            take &= (anchor_cost * grip).sum((1, 2)) <= (error.square().sum(-1) * grip).sum((1, 2)) + 1e-10
+        best = torch.where(take[:, None, None], trial, best)
+        checked = torch.where(take[:, None], after, checked)
+        eligible &= ~take
+    return best, checked
+
+
+def refine_contacts(
+    mapping,
+    result,
+    tracks,
+    goal,
+    fps,
+    floor,
+    self_collision,
+    *,
+    persistent=False,
+    approach=False,
+    cuda_graphs=False,
+    tool=None,
+):
+    """Accept or reject each corrected clip as a unit, leaving props unchanged."""
+    q, checked = _refine(
+        mapping,
+        result,
+        tracks,
+        fps,
+        floor,
+        self_collision,
+        persistent=persistent,
+        approach=approach,
+        cuda_graphs=cuda_graphs,
+    )
+    if tool is not None and checked is not None:
+        from eden.extensions.retargeting.surface.tool_grasp import stabilize
+
+        stroke, support = tool
+        arm, side, gain, held = stroke
+        eligible = ~(result.failed | result.pair_overflow).any(1)
+        q, checked = stabilize(
+            mapping.solver,
+            mapping.link_names,
+            torch.cat((mapping.solver.collision_offsets, mapping.check_offsets), 1),
+            q,
+            checked,
+            result.valid,
+            tracks,
+            result.object_poses,
+            fps,
+            floor,
+            self_collision,
+            support,
+            (arm, side, gain * eligible[:, None], held),
+            cuda_graphs=cuda_graphs,
+        )
+    if q is result.qpos:
+        return result
+    poses = {k: x.flatten(0, 1) for k, x in result.object_poses.items()}
+    return mapping.solver._evaluate(
+        q.flatten(0, 1),
+        goal,
+        tracks,
+        poses,
+        result.valid,
+        result.failed,
+        result.pair_overflow,
+        checked,
+        result.repaired,
+    )

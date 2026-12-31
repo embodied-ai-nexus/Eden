@@ -872,6 +872,26 @@ def _run_surface(extra_args: list[str]) -> None:
         default=0.020,
         help="Translation budget in metres relative to the supported path for --object-motion bounded",
     )
+    scaling = p.add_mutually_exclusive_group()
+    scaling.add_argument(
+        "--scale-object-motion",
+        action="store_true",
+        help="Shorten movable prop paths around the grounded pelvis by the robot to human height ratio",
+    )
+    scaling.add_argument(
+        "--scale-by-reach",
+        dest="scale_object_motion",
+        action="store_const",
+        const="reach",
+        help="Shorten compact prop trajectories only for grasps near the calibrated reach limit",
+    )
+    scaling.add_argument(
+        "--optimize-scale",
+        dest="scale_object_motion",
+        action="store_const",
+        const="optimize",
+        help="Choose a clip-wide prop scale using subsampled arm, grasp and clearance costs",
+    )
     p.add_argument(
         "--fit-tool-height",
         action="store_true",
@@ -914,6 +934,27 @@ def _run_surface(extra_args: list[str]) -> None:
         choices=(1, 2),
         help="Use two passes for ordered v4 knot fits by default, one otherwise",
     )
+    p.add_argument(
+        "--smooth-grasps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reduce joint jerk in recovered grasps while constraining object-relative slip",
+    )
+    p.add_argument(
+        "--whole-body-refinement",
+        action="store_true",
+        help="Refine ordered grasps with stance-constrained whole-body motion",
+    )
+    p.add_argument(
+        "--grasp-approach",
+        action="store_true",
+        help="Include persistent grasps and refine approach and digit placement around compact props",
+    )
+    p.add_argument(
+        "--persistent-grasps",
+        action="store_true",
+        help="Include whole-body refinement and retain object-relative grips during collision recovery",
+    )
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
     args = p.parse_args(extra_args)
@@ -924,11 +965,24 @@ def _run_surface(extra_args: list[str]) -> None:
         args.priority.replace("-", "_") if args.priority else None,
         args.object_motion,
         whole_body=args.rig.endswith("_wuji"),
+        scale_object_motion=args.scale_object_motion,
     )
     if priority == "object_hand_body" and (args.interactions != "v4" or args.object_motion == "adaptive"):
         p.error("--priority object-hand-body requires --interactions v4 and source or bounded object motion")
+    if (args.whole_body_refinement or args.persistent_grasps or args.grasp_approach) and (
+        priority != "object_hand_body" or args.acceleration <= 0 or args.contact_stability <= 0
+    ):
+        option = "--persistent-grasps" if args.persistent_grasps else "--whole-body-refinement"
+        if args.grasp_approach:
+            option = "--grasp-approach"
+        p.error(f"{option} requires ordered grasps, positive acceleration and positive contact stability")
     if args.repair_passes is None:
         args.repair_passes = _default_passes(priority, 30, args.keyframe_stride, args.acceleration)
+    if args.scale_object_motion and args.object_motion == "adaptive":
+        flag = {"reach": "--scale-by-reach", "optimize": "--optimize-scale"}.get(
+            args.scale_object_motion, "--scale-object-motion"
+        )
+        p.error(f"{flag} requires --object-motion source or bounded")
     if args.fit_tool_height and (args.object_motion == "adaptive" or args.repair_passes != 2):
         p.error("--fit-tool-height requires --object-motion source or bounded and --repair-passes 2")
     if args.object_motion == "bounded" and args.interactions != "v4":
@@ -991,9 +1045,14 @@ def _run_surface(extra_args: list[str]) -> None:
         tracks,
         object_motion=args.object_motion,
         priority=priority,
+        smooth_grasps=args.smooth_grasps,
+        whole_body_refinement=args.whole_body_refinement,
+        persistent_grasps=args.persistent_grasps,
+        grasp_approach=args.grasp_approach,
         max_object_shift=args.max_object_shift,
         adapt_lift=args.adapt_lift,
         fit_tool_height=args.fit_tool_height,
+        scale_object_motion=args.scale_object_motion,
         object_meshes={prop.name: [prop.mesh] for prop in objects},
         acceleration=args.acceleration,
         clearance=args.clearance,

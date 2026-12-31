@@ -86,7 +86,7 @@ def accept(old, new, valid, tolerance):
     return safe & (trial.square().sum(-1) < prior.square().sum(-1))
 
 
-def _motion_safe(old, new, valid, *, step_slack=0.003):
+def _motion_safe(old, new, valid, *, step_slack=0.003, check_peak=False):
     """Bound the extra pass's peak step and joint jerk on each valid prefix."""
     if valid.shape[1] < 2:
         return torch.ones(len(valid), dtype=torch.bool, device=valid.device)
@@ -95,11 +95,16 @@ def _motion_safe(old, new, valid, *, step_slack=0.003):
         x = q.reshape(*valid.shape, -1)
         speed = x.diff(dim=1).masked_fill(~valid[:, 1:, None], 0)
         jerk = speed.diff(n=2, dim=1).masked_fill(~valid[:, 3:, None], 0)
-        return speed.abs().amax((1, 2)), jerk.square().sum((1, 2))
+        energy = jerk.square()
+        peak = energy.sum(-1).amax(1) if check_peak and energy.shape[1] else None
+        return speed.abs().amax((1, 2)), energy.sum((1, 2)), peak
 
-    step, jerk = metrics(old)
-    new_step, new_jerk = metrics(new)
-    return (new_step <= step + step_slack) & (new_jerk <= jerk + 1e-10)
+    step, jerk, peak = metrics(old)
+    new_step, new_jerk, new_peak = metrics(new)
+    keep = (new_step <= step + step_slack) & (new_jerk <= jerk + 1e-10)
+    if peak is not None:
+        keep &= new_peak <= peak + 1e-10
+    return keep
 
 
 def _correction(J, error, active, damping, limit, *, bounds=None):

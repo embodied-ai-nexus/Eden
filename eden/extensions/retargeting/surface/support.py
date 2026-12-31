@@ -37,7 +37,200 @@ def above_table(poses, meshes, raw, valid, fps):
     return origin + 0.004 * normal, normal, active
 
 
-def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
+def reach_scale(mapping, clips):
+    """Use the same standing dimensions as the body landmarks. Never enlarge a motion."""
+    height = np.asarray([np.ptp(h.rest_vertices[:, 2]) for h in clips], dtype=np.float64)
+    if not np.isfinite(height).all() or (height <= 1e-6).any():
+        raise ValueError("scale_object_motion needs a positive, finite human rest height in every clip.")
+    if not np.isfinite(mapping.standing_height) or mapping.standing_height <= 1e-6:
+        raise ValueError("scale_object_motion needs a positive, finite calibrated robot height.")
+    return mapping.rig.tensor(np.minimum(mapping.standing_height / height, 1.0))[:, None, None]
+
+
+def _smooth(x):
+    x = x.clamp(0, 1)
+    return x.square() * (3 - 2 * x)
+
+
+def _reach_gain(shoulder, wrist, contact, span, valid, fps):
+    """Measure sustained extension, ignoring release, padding and short contact spikes."""
+    extension = (wrist - shoulder).norm(dim=-1) / span.clamp_min(1e-6)
+    demand = _smooth((extension - 0.94) / 0.34) * contact * valid[..., None]
+    width = min(valid.shape[1], max(1, round(0.15 * fps)))
+    return torch.nn.functional.avg_pool1d(demand.mT, width, 1).amax((1, 2))[:, None, None]
+
+
+def adaptive_scale(mapping, clips, obj, root, valid, ratio, meshes, table):
+    """Shorten only a sustained grasp that extends past the comfortable wrist radius.
+
+    Preserve the human wrist-to-grip offset. Predict the shoulder from the
+    grounded root and scaled torso before arm IK. One scalar per object and
+    lane keeps changes in finger confidence out of the prop trajectory.
+    """
+    joints = ("left_shoulder", "right_shoulder", "left_wrist", "right_wrist")
+    ids = [clips[0].joint_index(n) for n in joints]
+    hands = [next(i for i, n in enumerate(mapping.link_names) if n.startswith(s)) for s in ("l_", "r_")]
+    poses = obj.poses
+    xyz = np.empty((*valid.shape, 5, 3), dtype=np.float32 if poses.dtype == torch.float32 else np.float64)
+    pelvis = clips[0].joint_index(mapping.preset.human_root)
+    for lane, h in enumerate(clips):
+        xyz[lane, : h.num_frames] = h.joint_pos[:, [*ids, pelvis]]
+        xyz[lane, h.num_frames :] = xyz[lane, h.num_frames - 1]
+    points = mapping.rig.tensor(xyz)
+    shoulder = root[:, :, None, :3] + ratio[..., None] * (points[:, :, :2] - points[:, :, 4:])
+    return _reach_bound(
+        shoulder,
+        points[:, :, 2:4],
+        obj.hand_frame[1][:, :, hands],
+        mapping.arm_span,
+        valid,
+        clips[0].fps,
+        ratio,
+        poses,
+        meshes,
+        table,
+    )
+
+
+def _reach_bound(shoulder, wrist, contact, span, valid, fps, ratio, poses, meshes, table):
+    """Largest admissible factor for a sustained grasp on a compact object."""
+    gain = _reach_gain(shoulder, wrist, contact, span, valid, fps)
+
+    # Large carried props can already span both arms or surround the
+    # base. Shrinking the distance to their origin can trap the torso.
+    sizes = poses.new_tensor(np.stack([mesh.extents for mesh in meshes])).sort(-1).values
+    length = span.mean()
+    compact = _smooth((0.65 - sizes[:, 1] / length) / 0.20) * _smooth((1.2 - sizes[:, 2] / length) / 0.3)
+    # Reserve height scaling for an actual size mismatch.
+    gain = gain * compact[:, None, None] * _smooth((1 - ratio - 0.06) / 0.12)
+    if table is not None:
+        # A handoff below the table plane can cross its side. Do not
+        # pull that part of a demonstration back through the slab.
+        origin, normal, _, _ = table
+        rise = ((poses[..., :3] - origin) * normal).sum(-1)
+        lowest = rise.masked_fill(~valid, torch.inf).amin(1)
+        # Thin tools can rest with their origin only a centimetre above
+        # the top. Keep full reach authority for these pickups.
+        gain = gain * _smooth(lowest / 0.010)[:, None, None]
+    return 1 - (1 - ratio) * gain
+
+
+def _vertices(mesh, poses):
+    # Submit host geometry in stream order. Waiting for the GPU between
+    # individual meshes serializes every support query in a mixed batch.
+    return torch.as_tensor(np.asarray(mesh.vertices), dtype=poses.dtype).to(poses.device, non_blocking=True)
+
+
+def _pickup_height(poses, meshes, table, valid, floor):
+    """Keep the lowest resting surface in place without shrinking the mesh."""
+    row = torch.arange(len(poses), device=poses.device)
+    t = poses[..., 2].masked_fill(~valid, torch.inf).argmin(1)
+    p = poses[row, t]
+    rot = quat_to_R(p[:, 3:])
+    # Probe the full-size prop at its lowest valid origin. A high fly-by
+    # above a table should still scale from the floor.
+    if table is not None:
+        origin, normal, basis, half = table
+        offset = p[:, :3] - origin[row, t]
+        up = normal[row, t]
+        inside = ((offset[:, None] @ basis[row, t]).squeeze(1).abs() <= half).all(-1)
+        direction = (up[:, None] @ rot).squeeze(1)
+        height = (offset * up).sum(-1)
+        on_table = inside & (up[:, 2] > 0.9) & (height >= 0)
+        direction = torch.where(on_table[:, None], direction, rot[:, 2])
+        height = torch.where(on_table, height, p[:, 2] - floor)
+    else:
+        direction = rot[:, 2]
+        height = p[:, 2] - floor
+        on_table = torch.zeros_like(height, dtype=torch.bool)
+    low = torch.stack([(_vertices(m, poses) @ n).amin() for m, n in zip(meshes, direction, strict=True)])
+    resting = (height + low).abs() <= 0.015
+    return torch.where(resting, p[:, 2], floor)[:, None, None], resting & on_table
+
+
+def _table_shift(pos, delta, table, resting, start):
+    """Limit the reach change along its ray when a pickup is close to an edge."""
+    origin, normal, basis, half = table
+    local = ((pos - origin).unsqueeze(-2) @ basis).squeeze(-2)
+    outside = (local.abs() - half[:, None]).amax(-1)
+    shift = torch.nn.functional.pad(delta[..., :2], (0, 1))
+    direction = (shift.unsqueeze(-2) @ basis).squeeze(-2)
+    room = (half[:, None] - 0.003 - local * direction.sign()).clamp_min(0)
+    limit = torch.where(direction.abs() > 1e-8, room / direction.abs().clamp_min(1e-8), 1.0).amin(-1).clamp_max(1)
+    # Return smoothly to full reach scaling as the prop leaves the slab.
+    lift = ((pos[..., 2] - start[..., 0]) / 0.12).clamp(0, 1)
+    # Do not drop the edge constraint in one frame when the original
+    # centre leaves the slab. Fade by the travel of the intended shift.
+    width = shift.norm(dim=-1).clamp_min(0.08)
+    support = (1 - _smooth(lift)) * resting[:, None] * (1 - _smooth(outside / width))
+    shift = shift * (1 - (1 - limit) * support)[..., None]
+    slope = (shift * normal).sum(-1) / normal[..., 2].clamp_min(0.9)
+    shift[..., 2] = delta[..., 2] - support * slope
+    return shift
+
+
+def motion_pivot(poses, root, floor, valid, meshes, table):
+    """Compute the same travel-weighted pivot for selection and the full-rate fit."""
+    pos = poses[..., :3]
+    xy = root[..., :2]
+    step = pos.diff(dim=1).norm(dim=-1).masked_fill(~valid[:, 1:], 0)
+    distance = torch.nn.functional.pad(step.cumsum(1), (1, 0))
+    # Average root samples within 5 mm of path length. Weight by travel
+    # on both sides so the duration of a rest cannot bias the pickup.
+    travel = torch.nn.functional.pad(step, (1, 0)) + torch.nn.functional.pad(step, (0, 1))
+    separation = (distance[:, :, None] - distance[:, None, :]).abs()
+    kernel = (1 - separation / 0.005).clamp_min(0).square() * travel[:, None]
+    mass = kernel.sum(-1, keepdim=True)
+    center = torch.where(mass > 0, (kernel @ xy) / mass.clamp_min(1e-12), xy[:, :1])
+    z = torch.full_like(pos[..., 2:], floor)
+    resting = None
+    if meshes is not None:
+        z, resting = _pickup_height(poses, meshes, table, valid, floor)
+    pivot = torch.cat((center, z.expand_as(pos[..., 2:])), dim=-1)
+    return pivot, resting
+
+
+def scale_motion(poses, root, scale, floor, valid, *, meshes=None, table=None, prepared=None):
+    """Scale translations about the moving root projected onto the ground.
+
+    Parameterize the horizontal pivot by prop travel. During a pause the
+    pivot stays at the same point even if the actor bends or walks away.
+    The support check below still uses the full-size, rotated prop.
+    """
+    pos = poses[..., :3]
+    pivot, resting = motion_pivot(poses, root, floor, valid, meshes, table) if prepared is None else prepared
+    delta = (pivot - pos) * (1 - scale)
+    if table is not None and meshes is not None:
+        delta = _table_shift(pos, delta, table, resting, pivot[:, :1, 2:])
+    out = poses.clone()
+    out[..., :3] = torch.where(valid[..., None], pos + delta, pos)
+    return out
+
+
+def _footprint(pos, rot, meshes, table):
+    """Conservatively project rotated local mesh bounds into the finite tabletop."""
+    origin, _, basis, half = table
+    bounds = pos.new_tensor(np.stack([m.bounds for m in meshes]))
+    center = bounds.mean(1)
+    extent = 0.5 * (bounds[:, 1] - bounds[:, 0])
+    axes = rot.mT @ basis
+    local = ((pos - origin).unsqueeze(-2) @ basis).squeeze(-2)
+    offset = (center[:, None, None] @ axes).squeeze(-2)
+    radius = (extent[:, None, None] @ axes.abs()).squeeze(-2)
+    return ((local + offset).abs() - radius - half[:, None]).amax(-1)
+
+
+def _anticipate(lift, valid, fps):
+    """Least envelope above the required lift with bounded first differences."""
+    x = lift.masked_fill(~valid, 0)
+    t = torch.arange(x.shape[1], device=x.device, dtype=x.dtype) * (0.30 / fps)
+    forward = (x + t).cummax(1).values - t
+    backward = (x - t).flip(1).cummax(1).values.flip(1) + t
+    value = torch.maximum(forward, backward)
+    return torch.maximum(x, value).masked_fill(~valid, 0)
+
+
+def supported_poses(name, objects, meshes, floor, valid, fps, poses=None, *, scale=None, adaptive=False):
     """Only change height, by the clearance needed under the rotated mesh.
 
     GRAB's fixed table is a finite, possibly tilted rectangular slab. Its thin
@@ -57,10 +250,19 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
         inside = (local.abs() <= half[:, None]).all(-1)
         height = (normal * offset).sum(-1)
         direction = (normal.unsqueeze(-2) @ rot).squeeze(-2)
+        if scale is not None:
+            # A scaled centre can already lie below the slab. Preserve
+            # which side of the table the original demonstration occupied.
+            src_height = ((objects[name][0][..., :3] - origin) * normal).sum(-1)
+            outside = _footprint(pos, rot, meshes[name], (origin, normal, basis, half))
+            # Even a reachable demonstration can graze the slab. Keep the
+            # same support rule as the gain approaches zero in reach mode.
+            protect = torch.ones_like(valid[:, 0]) if adaptive else scale[:, 0, 0] < 1
+            from_top = ((src_height >= 0) & inside & valid).any(1)
     corrections = []
     gaps = []
     for i, mesh in enumerate(meshes[name]):
-        vertices = torch.as_tensor(np.asarray(mesh.vertices), device=poses.device, dtype=poses.dtype)
+        vertices = _vertices(mesh, poses)
         lift = pos.new_zeros(poses.shape[1])
         margin = torch.full_like(lift, torch.inf)
         if floor is not None:
@@ -70,8 +272,18 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
         if on_table:
             gap = height[i] + (direction[i] @ vertices.T).amin(-1)
             needed = -gap / normal[i, :, 2].clamp_min(0.9)
-            above = inside[i] & (height[i] >= 0) & (normal[i, :, 2] > 0.9)
-            lift = torch.where(above, torch.maximum(lift, needed), lift)
+            over = height[i] >= 0
+            above = inside[i] & over
+            if scale is not None:
+                # Support the complete projected footprint, including
+                # off-centre meshes. Taper only outside the slab.
+                # A prop descending past an edge may drop below the top
+                # before its rear clears. Continue support until it has
+                # cleared the slab, including on the way back up.
+                above = torch.where(protect[i], over | (src_height[i] >= 0) | from_top[i], above)
+                fade = 1 - _smooth((outside[i] - 0.004) / 0.12)
+                needed = torch.where(protect[i], needed * fade, needed)
+            lift = torch.where(above & (normal[i, :, 2] > 0.9), torch.maximum(lift, needed), lift)
             # Conservative even over an edge. A translation smaller than
             # this plane distance cannot carry any vertex through the top.
             margin = torch.minimum(margin, gap)
@@ -85,6 +297,8 @@ def supported_poses(name, objects, meshes, floor, valid, fps, poses=None):
     def average(x):
         return torch.nn.functional.avg_pool1d(x[:, None], 2 * radius + 1, 1, radius)[:, 0]
 
+    if scale is not None and on_table:
+        lift = torch.where(protect[:, None], _anticipate(lift, valid, fps), lift)
     mean = average(lift) / average(valid.to(lift)).clamp_min(1e-6)
     result = poses.clone()
     result[..., 2] += torch.maximum(lift, mean).masked_fill(~valid, 0)
@@ -96,9 +310,20 @@ def guide(source, delta, strength, valid, fps):
     z = source[..., 2]
     lift = z - z.masked_fill(~valid, torch.inf).amin(1, keepdim=True)
     weight = strength.square().masked_fill(~valid, 0)
+    # A 150-float row starts on alternating CUDA vector boundaries. Give
+    # every lane the same reduction alignment, including the final partial
+    # tile. One ulp in a face offset can change a later collision branch.
+    pad = (-weight.shape[1]) % 4
+    if pad:
+        weight = torch.nn.functional.pad(weight, (0, pad))
+        delta = torch.nn.functional.pad(delta, (0, 0, 0, pad))
+        lift = torch.nn.functional.pad(lift, (0, pad))
     weight = weight / weight.sum(1, keepdim=True).clamp_min(1.0)
     delta = (delta * weight[..., None]).sum(1, keepdim=True)
     high = (lift * weight).sum(1, keepdim=True)
+    if pad:
+        weight = weight[:, :-pad]
+        lift = lift[:, :-pad]
     fraction = (lift / high.clamp_min(0.20)).clamp(0, 1)
     amount = fraction.square() * (3 - 2 * fraction)
     # An unrelated lift in the same recording must not inherit this offset.
