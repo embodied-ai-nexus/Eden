@@ -26,6 +26,26 @@ def _single_lift(support, valid, held, fps):
     return first, last, ok
 
 
+def _lift_frame(held, first, last, speed, fps):
+    """Find a settled palm before a single fast lift and return its transport envelope."""
+    t = torch.arange(held.shape[1], device=held.device)[None]
+    motion = torch.nn.functional.pad(speed, (1, 0))
+    ascent = (t >= first) & (t < first + round(0.45 * fps))
+    # Displacement is measured in object coordinates. Rapid but coherent
+    # motion of both the hand and the prop needs no additional constraint.
+    sliding = (motion * ascent).sum(1) * fps > 0.32 * ascent.sum(1)
+    # Search only within the contiguous hold immediately before lift-off.
+    start = t.masked_fill(held | (t >= first), -1).amax(1, True) + 1
+    begin = torch.maximum(start, first - round(0.6 * fps))
+    stable = (t > begin) & (t < first - 0.1 * fps) & (motion * fps < 0.15)
+    key = motion.masked_fill(~stable, torch.inf).argmin(1)
+    active = sliding & stable.any(1) & ((first - begin)[:, 0] >= 0.3 * fps)
+    # Ramp into the constraint before the object leaves the table, then
+    # release the hand smoothly to the original pose for fine manipulation.
+    fade_in = _smooth((t - begin) / (first - 0.1 * fps - begin).clamp_min(1))
+    return active, key, fade_in * (t < last) * held
+
+
 def _carry(held, valid, fps):
     """Only a true grasp transition warrants a fade, not truncation of a clip."""
     t = torch.arange(held.shape[1], device=held.device)[None]
@@ -239,6 +259,36 @@ def _fit(
             output = torch.where(take[:, None, None], candidate, output)
             depth = torch.where(take[:, None], after[1], depth)
             keep |= take
+
+        if compact.any():
+            departure = t.masked_fill((support <= 0.01) | ~valid, T).amin(1, True)
+            active, key, ramp = _lift_frame(held, departure, last, speed, fps)
+            active &= compact & ~keep
+
+            # Try the quietest frame first. The shorter transport gives
+            # the arm room near the face. For an awkward wrist rotation,
+            # try the edges of the pre-lift grasp with softer angular IK.
+            def before(seconds):
+                return (departure[:, 0] - round(seconds * fps)).clamp_min(0)
+
+            # Reference, duration, release time, torso mobility, rotation weight, jerk penalty.
+            for ref, duration, fade, torso, weight, jerk in (
+                (key, 1.03, 0.6, 0.15, 0.04, 20.0),
+                (before(0.20), 0.77, 0.47, 0.5, 0.03, 18.0),
+                (before(1 / 6), 1.03, 0.6, 0.0, 0.02, 20.0),
+                (before(1 / 3), 1.03, 0.6, 0.5, 0.02, 20.0),
+            ):
+                if not active.any():
+                    break
+                end = torch.minimum(departure + round(duration * fps), last)
+                blend = ramp * _smooth((end - t) / max(1, round(fade * fps)))
+                candidate = carry(ref, blend, torso, weight, jerk, 6.0)
+                after, _ = evaluate(candidate)
+                take = active & (ramp.gather(1, ref[:, None])[:, 0] > 0) & _accept(base, after, valid, q, candidate)
+                output = torch.where(take[:, None, None], candidate, output)
+                depth = torch.where(take[:, None], after[1], depth)
+                active &= ~take
+                keep |= take
 
         if tool.any():
             # Establish a grip after lift-off, then fade before the strokes.

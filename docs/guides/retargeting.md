@@ -1200,6 +1200,19 @@ finger motion relative to the surface and poor opposition at lift-off.
 It transports the last airborne grip back through the lift and fades
 out by set-down. A release or second lift disables this proposal.
 
+If grip slip averages more than 0.32 m/s during the
+first 0.45 seconds after the prop clears the table by 10 mm, the solver
+can instead carry a settled grasp from just before lift-off. It tracks
+the wrist pose relative to
+the prop and preserves finger closure through ascent. The constraint
+fades within about a second so the hand can adjust near the mouth.
+A shorter retry gives the torso more freedom. Further retries can relax
+the orientation constraint at nearby grasp poses. All candidates leave
+the object path unchanged and must pass the existing grasp, collision,
+joint step and jerk checks. This recovery runs automatically with the
+compact-prop approach pass and requires a continuous one-handed lift
+from a table.
+
 For a striking tool held throughout the window, the check looks for
 more than 10 mm of early overlap with the surroundings. It raises the
 hands clear of the support and can use the spine to follow a slipping

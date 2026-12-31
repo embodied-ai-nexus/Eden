@@ -3122,3 +3122,29 @@ def test_wrist_branch_seed_respects_motion_padding_and_arm_independence():
     single = _branch_seed(arm[1:2, :12], normals[1:2, :12], valid[1:2, :12], 7.5, arm[1:2, :12])
     torch.testing.assert_close(single, out[1:2, :12])
     assert torch.equal(_branch_seed(arm[:, :2], normals[:, :2], valid[:, :2], 7.5, arm[:, :2]), arm[:, :2])
+
+
+def test_persistent_lift_frame_requires_slip_and_stable_hold():
+    from eden.extensions.retargeting.surface.tool_grasp import _lift_frame, _single_lift
+
+    t = torch.arange(105)
+    support = torch.zeros(5, 105)
+    support[:, 30:81] = 0.1
+    valid = (t < 95).expand_as(support)
+    held = ((t >= 12) & (t <= 85)).expand_as(support).clone()
+    speed = torch.full((5, 104), 0.003)
+    speed[:, 19] = 0.001
+    speed[:, 29:43] = 0.02
+    speed[1] = 0
+    speed[2, :30] = 0.02
+    held[3, 24] = False
+    support[4, 97:] = 10
+    first, last, single = _single_lift(support, valid, held, 30)
+    assert single.all()
+    active, key, blend = _lift_frame(held, first, last, speed, 30)
+    assert active.tolist() == [True, False, False, False, True]
+    assert (key[active] == 20).all()
+    assert not blend[~held].any() and not blend[3, :25].any()
+    assert (blend[active, 30:42] == 1).all()
+    assert not blend[:, 80:].any()
+    assert torch.equal(blend[0], blend[4])
