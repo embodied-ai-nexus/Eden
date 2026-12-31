@@ -16,12 +16,10 @@ import numpy as np
 import pytest
 import torch
 from genesis.utils.misc import tensor_to_array
-from PIL import Image
 
 from eden import metrics, observations
 from eden.entities.camera_overlays import (
     CAMERA_OVERLAY_REGISTRY,
-    BackgroundImageComposite,
     CameraOverlay,
     PaintedPlane,
     PlanePaintOverlay,
@@ -214,15 +212,12 @@ def _build_or_skip(config: EdenConfig) -> EnvBase:
 
 
 @pytest.fixture(scope="module")
-def env(tmp_path_factory):
+def env():
     """One env over a floor, each camera the same view.
 
     ``plain`` has no overlay, ``tinted`` paints the floor magenta, ``square`` paints the metric's floor square
-    (``bright`` in ink brighter than the floor), ``all_green`` paints whole images green, and ``composited`` replaces
-    the floor and the sky with magenta and paints whole images green on top.
+    (``bright`` in ink brighter than the floor), and ``all_green`` paints whole images green.
     """
-    background = tmp_path_factory.mktemp("overlays") / "background.png"
-    Image.new("RGB", (32, 24), MAGENTA_RGB).save(background)
     config = _config(
         plain=CameraOptions(**LOOK, debug=True),
         tinted=CameraOptions(**LOOK, debug=True, overlays=[FloorTintTestOverlay.configure()]),
@@ -231,14 +226,6 @@ def env(tmp_path_factory):
             **LOOK, debug=True, overlays=[PlanePaintOverlay.configure(metric_name="square", color=BRIGHT_INK)]
         ),
         all_green=CameraOptions(**LOOK, overlays=[TintAllTestOverlay.configure()]),
-        composited=CameraOptions(
-            **LOOK,
-            debug=True,
-            overlays=[
-                BackgroundImageComposite.configure(image_path=str(background), entities=["floor"]),
-                TintAllTestOverlay.configure(),
-            ],
-        ),
     )
     env = EnvBase.from_config(config, show_viewer=False)
     env.build()
@@ -418,16 +405,6 @@ def test_a_batched_camera_paints_each_env_s_image_for_that_env(batched):
     frames = batched.cameras["all_green"].render_rgb()
     assert frames.shape[0] == 2
     assert _green_fraction(frames[0]) == 0.0 and _green_fraction(frames[1]) == 1.0
-
-
-def test_the_overlays_leave_what_a_background_composite_replaced(env):
-    """The floor and sky are a magenta image there, no longer the sim surfaces the overlays locate marks on:
-    only the cube, still the sim's, is painted.
-    """
-    frame = env.cameras["composited"].render_rgb()[0]
-    assert _magenta_fraction(frame) > 0.5, "the composite stays where it replaced the floor and sky"
-    assert _green_fraction(frame) * frame.shape[0] * frame.shape[1] >= 10, "the cube, still the sim's, is painted"
-    assert _magenta_fraction(frame) + _green_fraction(frame) > 0.99
 
 
 @pytest.mark.parametrize("weight_dtype", ["bool", "float16"])

@@ -276,7 +276,6 @@ nav:
               - Robotics and Assets: api/utils/robotics.md
               - Teleoperation Devices: api/utils/devices.md
               - I/O: api/utils/io.md
-              - Rendering: api/utils/rendering.md
               - CLI Internals: api/utils/cli.md
   - Contributing:
       - contributing/index.md

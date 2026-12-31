@@ -19,7 +19,6 @@ from genesis.utils.video_encoder import VideoEncoder
 
 import eden as en
 from eden.entities.camera_overlays import (
-    BackgroundComposite,
     CameraOverlay,
     OverlayBuffers,
     build_camera_overlay,
@@ -259,13 +258,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         self._overlays: list[CameraOverlay] = [
             build_camera_overlay(self, overlay_options, i) for i, overlay_options in enumerate(self.overlays)
         ]
-        composites = [type(overlay).__name__ for overlay in self._overlays if isinstance(overlay, BackgroundComposite)]
-        if len(composites) > 1:
-            raise ValueError(
-                f"Camera {self.display_name}: CameraOptions.overlays declares {len(composites)} background composites "
-                f"({composites}); a camera has one background. Keep one, and list in its entities every entity it "
-                "should replace."
-            )
         self._overlays_built = False
         self._overlay_envs_idx: torch.Tensor | None = None
 
@@ -355,11 +347,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def display_name(self) -> str:
         """How error messages name the camera: its key in ``EnvBase.cameras``, quoted, or its uid without one."""
         return f"'{self.key}'" if self.key else f"(uid {self._uid})"
-
-    @property
-    def casts_shadows(self) -> bool:
-        """Whether this camera's Lux look shows shadows."""
-        return self._env.lux_wrapper.casts_shadows(self._group)
 
     @property
     def is_attached(self) -> bool:
@@ -717,10 +704,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def _paint_overlays(self, rgb: torch.Tensor, segmentation: torch.Tensor | None = None) -> torch.Tensor:
         """``rgb`` ``(N, H, W, 3)`` with every overlay painted on, in order.
 
-        Pixels an overlay replaced (:meth:`~eden.entities.camera_overlays.CameraOverlay.replaced_pixels`,
-        a background composite's) are left as they are by the overlays after it: they no longer show the
-        sim surface an overlay locates its marks on.
-
         Painting by the point cloud costs a second render of the view (its depth), once per frame however
         many overlays read it.
         """
@@ -742,7 +725,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 buffers, pointcloud=pointcloud.to(device=device, dtype=torch.float32), pointcloud_valid=valid.to(device)
             )
 
-        kept = None  # what an earlier overlay replaced, which the later ones leave as it is
         for overlay in self._overlays:
             before, painted = painted, overlay.paint(painted, buffers, envs_idx)
             if (painted.shape, painted.dtype) != (before.shape, before.dtype):
@@ -751,11 +733,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
                     f"{painted.dtype} for a {tuple(before.shape)} {before.dtype} frame. paint() returns the frame in "
                     "its own shape and dtype: blend in float if it must, then round and cast back to rgb.dtype."
                 )
-            if kept is not None:
-                painted = torch.where(kept[..., None], before, painted)
-            replaced = overlay.replaced_pixels(buffers)
-            if replaced is not None:
-                kept = replaced if kept is None else kept | replaced
 
         return painted.to(rgb.device)
 
@@ -844,15 +821,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             seg = _colorize_segmentation(seg)
         return images.get("rgb"), images.get("depth"), seg, images.get("normal")
 
-    def render_unshadowed_rgb(self) -> torch.Tensor:
-        """This view rendered again with the scene's shadows off, ``(N, H, W, 3)`` on the env's device, which lets
-        :func:`~eden.utils.background_shadows.background_shadow_factor` compare every pixel with its own unshadowed
-        brightness.
-        """
-        return self._env.lux_wrapper.unshadowed_rgb(self).to(self._env.device)
-
     def render_rgb(self):
-        """The camera's RGB frame, with its background composite and overlays painted on, recorded if recording."""
+        """The camera's RGB frame, with its overlays painted on, recorded if recording."""
         # The segmentation comes from the same render as the RGB, so an overlay that reads it costs no extra pass.
         segmentation = self._paints and any(overlay._needs_segmentation for overlay in self._overlays)
         rgb_out, _, segm, _ = self._render(rgb=True, segmentation=segmentation)

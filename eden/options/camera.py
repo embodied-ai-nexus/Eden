@@ -113,10 +113,9 @@ class CameraOptions(ConfigurableOptions):
         Quaternion of the camera from the link (w, x, y, z).
     overlays: list[CameraOverlayOptions]
         What :meth:`~eden.entities.camera.Camera.render_rgb` paints onto every frame after the renderer made it, in
-        order: a background composite (``BackgroundImageComposite`` for a backdrop image), then state the task tracks
-        but the scene does not render, such as the ink on a whiteboard. Reaches the recording and anything else built
-        on ``render_rgb``; an overlay leaves the pixels a composite before it replaced. An overlay that reads the point
-        cloud costs a second render of the view per frame. See :mod:`eden.entities.camera_overlays`.
+        order (for example task state such as ink on a whiteboard). Reaches the recording and anything else built on
+        ``render_rgb``. An overlay that reads the point cloud costs a second render of the view per frame. See
+        :mod:`eden.entities.camera_overlays`.
     renderer_options: LuxRendererOptions | None
         This camera's own Lux look; ``None`` inherits the scene's ``renderer_options``. A recording camera can render
         the ``"demo"`` or ``"pathtracer"`` look while the observation cameras stay fast: cameras of different looks

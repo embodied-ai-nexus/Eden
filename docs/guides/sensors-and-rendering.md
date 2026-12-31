@@ -210,9 +210,9 @@ Lux depth-composites the splat directly against the simulated meshes in every ca
 ## Camera overlays
 
 Some task state is visible in the real world but has no geometry in the scene: ink on a whiteboard, strokes of a
-brush. A camera overlay paints that state onto every RGB frame the camera produces, after the renderer made it. A
-background composite is an overlay too. Overlays apply in `render_rgb()`, so they reach the returned frame, the
-recording, `snapshot()` and any observation that reads the camera; `render()` stays the raw pass.
+brush. A camera overlay paints that state onto every RGB frame the camera produces, after the renderer made it.
+Overlays apply in `render_rgb()`, so they reach the returned frame, the recording, `snapshot()` and any observation
+that reads the camera; `render()` stays the raw pass.
 
 An overlay is declared by registry key on `CameraOptions.overlays`, with the overlay class's `configure()`, so it
 survives a saved `config.json`. From the whiteboard task (`eden/tasks/whiteboard/config.py`):
@@ -229,17 +229,14 @@ CameraOptions(
 )
 ```
 
-Eden ships two overlays (`eden.entities.camera_overlays`):
+Eden ships `PlanePaintOverlay` (`eden.entities.camera_overlays`):
 
 | Overlay | Paints |
 |---|---|
 | `PlanePaintOverlay(metric_name, color=None, max_gap=0.002, supersample=4)` | The marks a metric term returns (a `PaintedPlaneSource`, such as the whiteboard's drawing metric) where the camera sees the plane they lie on. Shaded like the surface, so marks keep its shadows. |
-| `BackgroundImageComposite(image_path, entities=[], shadow_strength=0.0)` | An image in place of the background: a real-image backdrop, or a green screen. |
 
 Rules:
 
-- **One background composite per camera, declared first.** The overlays after it leave its pixels alone, since
-  they no longer show the sim surface an overlay locates its marks on.
 - **Parameters are checked in the config.** An unknown parameter or a bad value raises when the
   `CameraOverlayOptions` is constructed, naming the overlay and its parameters.
 - **A point-cloud overlay costs a second render.** `PlanePaintOverlay` needs each pixel's world point, so the camera
@@ -248,18 +245,6 @@ Rules:
   an image-textured surface and tone-mapped looks (`"demo"`, `"pathtracer"`) are refused at build.
 - **Frames rendered before the managers exist are not painted**, for instance the one the observation manager
   renders while it loads to size its terms.
-
-### Shadows on a background
-
-By default a composited background receives no shadows: the objects seem to float. Set `shadow_strength` (0 to 1) to
-darken the background wherever the sim pass shows a shadow on the composite's `entities`; it needs at least one
-entity, since the shadows are read from them.
-
-Lux renders the view again with its lights' shadows off, once per step for all the cameras it draws, so any surface
-works in every look that casts shadows (`"rasterizer"` with `shadows=True`, `"lights"` with a
-light of `shadow=True`, `"demo"`, or `"pathtracer"`). The `"demo"` look's sky lights the shadowed floor too, so its
-shadows are lighter than the other looks'. Shading holds about `20 * N * H * W` bytes of temporaries per frame
-(about 1 GB at 1024 envs of 224x224).
 
 ### Writing an overlay
 

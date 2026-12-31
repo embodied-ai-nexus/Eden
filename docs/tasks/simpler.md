@@ -26,10 +26,6 @@ default to one env and SIMPLER's 5 Hz control. Every scene's objects are `source
 - **The frame.** The world frame is the arm's `base_link`, as in SIMPLER, which mounts its cameras on that link.
 - **The camera.** SIMPLER's base-mounted `3rd_view_camera` pose for each scene, with the Logitech C920 intrinsics
   the BridgeData V2 demonstrations were recorded with (`C920_INTRINSIC`).
-- **The real-image backdrop.** Each camera composites the scene over SIMPLER's real "inpainting" photo
-  (`real_inpainting/bridge_real_eval_1.png` for the table tasks, `real_inpainting/bridge_sink.png` for the sink),
-  through a `BackgroundImageComposite` camera overlay. The ground plane, and on the sink task the sink, are drawn by
-  the photo rather than rendered.
 - **The layouts.** The three table tasks place their objects from SIMPLER's own episode grids
   (`bridge_table.config.simpler_layouts`, applied by the `PlaceFromLayouts` event): every ordered pair of corners of
   a square round the grid centre, once per source yaw, in SIMPLER's episode order.
@@ -113,6 +109,5 @@ download on first use from the `eden_simpler` dataset into `simpler/` under the 
 ## See also
 
 - [Remote policies](../guides/remote-policies.md)
-- [Camera overlays](../guides/sensors-and-rendering.md) for `BackgroundImageComposite`
 - [PolaRiS](polaris.md), the DROID counterpart of this real-to-sim evaluation setup
 - [Task suites overview](index.md)

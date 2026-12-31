@@ -79,7 +79,6 @@ en.init(backend=gs.gpu)  # once per process, before building a scene; the defaul
 | [Robotics and assets](utils/robotics.md) | `eden.utils.actuator`, `eden.utils.terrains`, `eden.utils.assets`, ... | actuator math, meshes, terrain generators, asset download |
 | [Teleoperation devices](utils/devices.md) | `eden.utils.devices` | keyboard, gamepad, SpaceMouse, GELLO, Meta Quest, PICO, Wuji Glove |
 | [I/O](utils/io.md) | `eden.utils.file_handler`, `eden.utils.lerobot`, ... | episode files, LeRobot conversion, images |
-| [Rendering](utils/rendering.md) | `eden.utils.background_shadows` | background shadow transfer for composited backdrop images |
 | [CLI internals](utils/cli.md) | `eden.__main__`, `eden.utils.cli` | the command table and how to add a subcommand |
 
 ## What is not rendered

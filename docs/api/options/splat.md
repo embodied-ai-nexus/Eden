@@ -28,4 +28,3 @@ from eden.options.splat import SplatOptions
 
 - [Sensors and rendering guide](../../guides/sensors-and-rendering.md)
 - [Environments](../envs.md) and [configs](../configs.md)
-- [Rendering utilities](../utils/rendering.md)

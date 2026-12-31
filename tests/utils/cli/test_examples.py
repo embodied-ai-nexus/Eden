@@ -13,9 +13,7 @@ import eden.__main__ as m
 from eden.utils import example_smoke, examples_catalog
 from eden.utils.examples_catalog import ExampleCatalog, render_catalog_json
 
-_GREEN_SCREEN_SRC = (
-    Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "camera_green_screen.py"
-)
+_MOVING_CAMERA_SRC = Path(__file__).resolve().parents[3] / "examples" / "recipes" / "rendering" / "moving_camera.py"
 
 
 def _run_examples(monkeypatch, *argv: str) -> int | None:
@@ -30,10 +28,10 @@ def _run_examples(monkeypatch, *argv: str) -> int | None:
 
 @pytest.fixture
 def single_render_catalog(tmp_path, monkeypatch):
-    """Isolated checkout containing only ``examples/recipes/rendering/camera_green_screen.py``."""
-    dest = tmp_path / "examples" / "recipes" / "rendering" / "camera_green_screen.py"
+    """Isolated checkout containing only ``examples/recipes/rendering/moving_camera.py``."""
+    dest = tmp_path / "examples" / "recipes" / "rendering" / "moving_camera.py"
     dest.parent.mkdir(parents=True)
-    shutil.copy2(_GREEN_SCREEN_SRC, dest)
+    shutil.copy2(_MOVING_CAMERA_SRC, dest)
     monkeypatch.setattr(examples_catalog, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(examples_catalog, "EXAMPLES", tmp_path / "examples")
     monkeypatch.setattr(examples_catalog, "CATALOG", ExampleCatalog())
@@ -45,23 +43,23 @@ def single_render_catalog(tmp_path, monkeypatch):
     ("extra_args", "expected_count"),
     [
         (["--hardware", "cpu"], 0),
-        (["--search", "green_screen", "--hardware", "cpu"], 0),
-        (["--search", "green_screen", "--tier", "policy"], 0),
-        (["--search", "green_screen", "--capability", "sensor.lidar"], 0),
+        (["--search", "moving_camera", "--hardware", "cpu"], 0),
+        (["--search", "moving_camera", "--tier", "policy"], 0),
+        (["--search", "moving_camera", "--capability", "sensor.lidar"], 0),
         (
             [
                 "--search",
-                "green_screen",
+                "moving_camera",
                 "--hardware",
                 "gpu",
                 "--tier",
                 "recipe",
                 "--capability",
-                "render.green_screen",
+                "render.camera",
             ],
             1,
         ),
-        (["--search", "green_screen"], 1),
+        (["--search", "moving_camera"], 1),
         (["--capability", "render"], 1),
     ],
     ids=[
@@ -82,7 +80,7 @@ def test_search_intersects_all_filters_on_isolated_catalog(
     records = json.loads(capsys.readouterr().out)
     assert len(records) == expected_count
     if expected_count:
-        assert records[0]["key"] == "recipes/rendering/camera_green_screen"
+        assert records[0]["key"] == "recipes/rendering/moving_camera"
         assert records[0]["local_available"] is True
 
 
@@ -92,16 +90,16 @@ def test_search_intersects_all_filters_on_isolated_catalog(
         (["--search", "camera", "--hardware", "cpu"], lambda r: r["hardware"] == "cpu"),
         (["--search", "camera", "--tier", "recipe"], lambda r: r["tier"] == "recipe"),
         (
-            ["--search", "camera", "--capability", "render.green_screen"],
-            lambda r: "render.green_screen" in r["capabilities"],
+            ["--search", "camera", "--capability", "render.camera"],
+            lambda r: "render.camera" in r["capabilities"],
         ),
         (
             ["--search", "camera", "--capability", "sensor"],
             lambda r: any(c.startswith("sensor.") for c in r["capabilities"]),
         ),
         (
-            ["--search", "camera", "--hardware", "gpu", "--tier", "recipe", "--capability", "render.green_screen"],
-            lambda r: r["hardware"] == "gpu" and r["tier"] == "recipe" and "render.green_screen" in r["capabilities"],
+            ["--search", "camera", "--hardware", "gpu", "--tier", "recipe", "--capability", "render.camera"],
+            lambda r: r["hardware"] == "gpu" and r["tier"] == "recipe" and "render.camera" in r["capabilities"],
         ),
     ],
 )
@@ -155,7 +153,7 @@ def test_bundled_catalog_lists_examples_and_marks_locally_unrunnable(tmp_path, m
     """In a wheel install or sparse checkout without ``examples/``, the bundled catalog serves discovery while
     reporting ``local_available: false`` and refusing ``eden examples smoke`` with a clear checkout hint.
     """
-    live_specs = [examples_catalog.CATALOG.get("recipes/rendering/camera_green_screen")]
+    live_specs = [examples_catalog.CATALOG.get("recipes/rendering/moving_camera")]
     bundle = tmp_path / "examples_catalog.json"
     bundle.write_text(render_catalog_json(live_specs), encoding="utf-8")
 
@@ -165,16 +163,16 @@ def test_bundled_catalog_lists_examples_and_marks_locally_unrunnable(tmp_path, m
     monkeypatch.setattr(examples_catalog, "CATALOG", ExampleCatalog())
     monkeypatch.setattr(example_smoke, "REPO_ROOT", tmp_path)
 
-    assert _run_examples(monkeypatch, "list", "--json", "--search", "green_screen") is None
+    assert _run_examples(monkeypatch, "list", "--json", "--search", "moving_camera") is None
     captured = capsys.readouterr()
     records = json.loads(captured.out)
     assert len(records) == 1
-    assert records[0]["key"] == "recipes/rendering/camera_green_screen"
+    assert records[0]["key"] == "recipes/rendering/moving_camera"
     assert records[0]["local_available"] is False
     assert "bundled examples catalog" in captured.err
 
     # Available in the bundled catalog, but not locally runnable because the file is absent on disk.
-    assert _run_examples(monkeypatch, "smoke", "recipes/rendering/camera_green_screen") == 2
+    assert _run_examples(monkeypatch, "smoke", "recipes/rendering/moving_camera") == 2
     smoke_out = capsys.readouterr().out
     assert "example file not present locally" in smoke_out
     assert "sparse-checkout" in smoke_out

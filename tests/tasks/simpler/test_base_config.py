@@ -78,13 +78,11 @@ def test_tasks_do_not_share_mutable_robot_state(bridge_configs):
         robots[0].default_dofs_kp["waist"] = SYSID_KP["waist"]
 
 
-def test_the_real_image_backdrop_survives_a_saved_config(bridge_configs, tmp_path):
-    """``eden inference`` replays the run's ``config.json``: each camera's backdrop must come back as declared."""
+def test_the_c920_camera_survives_a_saved_config(bridge_configs, tmp_path):
+    """``eden inference`` replays the run's ``config.json``: each task's C920 camera must round-trip cleanly."""
     for name, cfg in bridge_configs.items():
         path = tmp_path / f"{name}.json"
         cfg.save_as_json(str(path), lock_config=False)
         loaded = EdenConfig.load_from_file(str(path))
-        (backdrop,) = cfg.cameras_options.camera.overlays
-        (reloaded,) = loaded.cameras_options.camera.overlays
-        assert backdrop.name == "background_image_composite" and backdrop.entities, f"{name} lost its backdrop"
-        assert reloaded == backdrop, f"{name}'s backdrop changed through config.json"
+        assert loaded.cameras_options.camera.cam_pos == cfg.cameras_options.camera.cam_pos
+        assert loaded.cameras_options.camera.cam_lookat == cfg.cameras_options.camera.cam_lookat

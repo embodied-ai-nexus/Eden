@@ -1,4 +1,4 @@
-"""``eden.entities.camera``: pose access, video recording, background replacement and shadows, and lens models."""
+"""``eden.entities.camera``: pose access, video recording, and lens models."""
 
 from __future__ import annotations
 
@@ -12,10 +12,9 @@ import pytest
 import torch
 from genesis.utils.geom import trans_quat_to_T, transform_by_quat
 from genesis.utils.misc import tensor_to_array
-from PIL import Image
 
 from eden.entities.camera import Camera, resolved_cam_fov
-from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay
+from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, LuxRendererOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -24,7 +23,6 @@ from eden.options.robots import FrankaEmikaPanda
 from eden.utils.configs import EdenConfig
 from tests.support.envs import build_env
 
-MAGENTA = (255, 0, 255)
 RES = (64, 48)
 LOOK = {"cam_pos": (1.5, 0.0, 1.0), "cam_lookat": (0.0, 0.0, 0.3), "cam_resolution": RES}
 
@@ -37,11 +35,6 @@ def _decode(path):
         return [frame.to_ndarray(format="rgb24") for frame in container.decode(stream)], rate
 
 
-def _magenta_fraction(frame):
-    """Share of pixels within codec tolerance of magenta."""
-    return float((np.abs(tensor_to_array(frame).astype(int) - np.array(MAGENTA)).max(axis=-1) < 60).mean())
-
-
 def _build_or_skip(config):
     env = build_env(config)
     try:
@@ -52,20 +45,12 @@ def _build_or_skip(config):
     return env
 
 
-def _backdrop(image_path, entities, **params):
-    """A ``BackgroundImageComposite`` entry: ``image_path`` replaces ``entities`` (and the empty background)."""
-    return BackgroundImageComposite.configure(image_path=str(image_path), entities=entities, **params)
-
-
 @pytest.fixture(scope="module")
-def env(tmp_path_factory):
+def env():
     """One env, a falling cube over a floor, and one camera per concern.
 
-    ``cam`` is a free camera, ``attached`` rides the cube, ``overlay`` replaces the floor with a magenta
-    image, and ``clipped`` sets near/far.
+    ``cam`` is a free camera, ``attached`` rides the cube, and ``clipped`` sets near/far.
     """
-    background = tmp_path_factory.mktemp("camera") / "background.png"
-    Image.new("RGB", (32, 24), MAGENTA).save(background)
     config = EdenConfig(
         env_options=EnvOptions(num_envs=1, sim_dt=0.005, decimation=4),
         renderer_options=LuxRendererOptions(shadows=False),
@@ -82,7 +67,6 @@ def env(tmp_path_factory):
                 attach_offset=(0.5, 0.0, 0.5),
                 attach_quat=(1.0, 0.0, 0.0, 0.0),
             ),
-            overlay=CameraOptions(**LOOK, debug=True, overlays=[_backdrop(background, ["floor"])]),
             clipped=CameraOptions(**LOOK, debug=True, cam_near=0.1, cam_far=7.0),
         ),
     )
@@ -295,26 +279,6 @@ def test_a_recording_that_renders_nothing_warns_and_writes_no_file(env, tmp_path
     assert "captured no frame" in eden_caplog.text
 
 
-def test_a_composited_frame_is_what_is_recorded(env, tmp_path):
-    """The video holds the frame with the background replaced, not the raw pass it was built from.
-
-    Magenta cannot come from the scene itself, so its presence tells the composite from the raw render.
-    """
-    name = "overlay"
-    cam = env.cameras[name]
-    raw, _, _, _ = cam.render()
-    assert _magenta_fraction(raw) == 0.0
-
-    out = tmp_path / f"{name}.mp4"
-    cam.start_recording(str(out))
-    composited = cam.render_rgb()
-    cam.stop_recording()
-
-    assert _magenta_fraction(composited) > 0.2
-    (frame,), _ = _decode(out)
-    assert np.abs(frame.astype(int) - tensor_to_array(composited[0]).astype(int)).mean() < 10.0
-
-
 def test_a_rejected_framerate_leaves_nothing_armed(env, tmp_path):
     """A bad framerate is rejected at the call, not by PyAV on the first frame of the render loop."""
     cam = env.cameras["cam"]
@@ -370,31 +334,6 @@ def test_teardown_finalizes_recordings_and_a_failed_video_does_not_cost_the_scen
     assert env.scene._sim is None  # Genesis' own marker of a destroyed scene
 
 
-# ===================================== background replacement =====================================
-
-
-def test_entity_level_mask_is_the_renderer_background_plus_the_entity(env):
-    """At the default ``segmentation_level="entity"`` an entity owns one id; id 0 is the renderer's background."""
-    floor_ids = env.entity_segmentation_ids[env.entities["floor"].idx]
-    assert len(floor_ids) == 1
-    assert env.cameras["overlay"]._overlays[0].background_ids == [0, *floor_ids]
-
-
-def test_the_composite_replaces_the_background_pixels_only(env):
-    """A batched torch frame is composited on its background pixels only and keeps its device and dtype."""
-    cam = env.cameras["overlay"]
-    background_id = cam._overlays[0].background_ids[1]
-    segm = torch.full((1, *RES[::-1]), background_id + 1000, dtype=torch.int32)
-    segm[:, :, : RES[0] // 2] = background_id  # the left half is background, the right half is not
-    rgb = torch.zeros((1, *RES[::-1], 3), dtype=torch.uint8)
-
-    out = cam._paint_overlays(rgb, segm)
-
-    assert isinstance(out, torch.Tensor) and out.dtype == torch.uint8 and out.device == rgb.device
-    out_np = tensor_to_array(out[0])
-    assert (out_np[:, : RES[0] // 2] == MAGENTA).all() and (out_np[:, RES[0] // 2 :] == 0).all()
-
-
 def test_a_camera_built_outside_an_env_is_named_by_its_uid():
     camera = Camera(None, CameraOptions())
     assert camera.display_name == f"(uid {camera._uid})"
@@ -419,153 +358,6 @@ def test_follow_and_attach_fields_are_checked_at_construction(fields, match):
     """Raised, not asserted, so the check holds under ``python -O``."""
     with pytest.raises(ValueError, match=match):
         Camera(None, CameraOptions(**fields), key="rec")
-
-
-def test_background_entity_not_in_the_scene_fails_at_build(tmp_path):
-    """A name that cannot be masked is a config error, raised at build naming the entity."""
-    Image.new("RGB", (32, 24), MAGENTA).save(tmp_path / "backdrop.png")
-    env = EnvBase.from_config(
-        EdenConfig(
-            env_options=EnvOptions(num_envs=1),
-            scene_options=SceneOptions(box=BoxOptions(size=(0.2, 0.2, 0.2))),
-            cameras_options=CamerasOptions(
-                cam=CameraOptions(**LOOK, debug=True, overlays=[_backdrop(tmp_path / "backdrop.png", ["plane"])])
-            ),
-        ),
-        show_viewer=False,
-    )
-    try:
-        with pytest.raises(
-            KeyError, match=r"No scene entity named 'plane'.*BackgroundImageComposite\(entities=\.\.\.\)"
-        ):
-            env.build()
-    finally:
-        env.destroy()
-
-
-# ====================================== background shadows ======================================
-
-GREY = (128, 128, 128)
-# Looking down at the cube from above and to the side, so its shadow on the floor is in view.
-SHADOW_LOOK = {"cam_pos": (1.2, 0.0, 2.0), "cam_lookat": (0.0, 0.0, 0.0), "cam_resolution": RES}
-
-
-@pytest.fixture(scope="module")
-def shadowed(tmp_path_factory):
-    """Two envs, a cube floating over a floor, scene shadows on.
-
-    The scene is never stepped, so the cube stays where it is put. Env 0's casts a shadow on the floor; env 1's is
-    moved out of view, so its floor is evenly lit. ``image`` replaces the floor with a grey image at strength 1, and
-    ``image_off`` does the same at the default strength 0.
-    """
-    grey = tmp_path_factory.mktemp("shadows") / "grey.png"
-    Image.new("RGB", (32, 24), GREY).save(grey)
-    config = EdenConfig(
-        env_options=EnvOptions(num_envs=2, sim_dt=0.005),
-        scene_options=SceneOptions(
-            floor=PlaneOptions(),
-            cube=BoxOptions(size=(0.3, 0.3, 0.3), default_root_pos=(0.0, 0.0, 0.4)),
-        ),
-        cameras_options=CamerasOptions(
-            image=CameraOptions(**SHADOW_LOOK, debug=True, overlays=[_backdrop(grey, ["floor"], shadow_strength=1.0)]),
-            image_off=CameraOptions(**SHADOW_LOOK, debug=True, overlays=[_backdrop(grey, ["floor"])]),
-        ),
-    )
-    env = EnvBase.from_config(config, show_viewer=False)
-    env.build()
-    env.entities["cube"].set_pos(torch.tensor([[0.0, 0.0, 0.4], [0.0, 20.0, 0.4]], device=env.device))
-    env.scene.visualizer.update()
-    yield env
-    env.destroy()
-
-
-def _floor(env, segm):
-    """Where the floor is in a segmentation."""
-    return np.isin(tensor_to_array(segm), env.entity_segmentation_ids[env.entities["floor"].idx])
-
-
-def test_the_sims_shadow_darkens_only_the_background_pixels_it_falls_on(shadowed):
-    """Every floor pixel the sim shadows is darkened, no other pixel changes, and env 1 (no shadow) is untouched."""
-    name, colour = "image", GREY
-    cam = shadowed.cameras[name]
-    out = tensor_to_array(cam.render_rgb()).astype(int)
-    raw, _, segm, _ = cam.render(rgb=True, segmentation=True)
-    raw = tensor_to_array(raw).astype(int)
-    unshadowed = tensor_to_array(cam.render_unshadowed_rgb()).astype(int)
-    floor = _floor(shadowed, segm)
-    in_shadow = floor & ((unshadowed - raw).max(-1) > 0)
-    clearly_in_shadow = floor & (raw.sum(-1) < 0.98 * unshadowed.sum(-1))  # so rounding cannot hide the darkening
-    darkened = floor & (out != colour).any(-1)
-
-    assert clearly_in_shadow[0].any() and not in_shadow[1].any(), "test premise: only env 0's floor is shadowed"
-    assert not (darkened & ~in_shadow).any()
-    assert (darkened | ~clearly_in_shadow).all()
-    assert out[0][clearly_in_shadow[0]].max(-1).min() < max(colour) - 30
-    np.testing.assert_array_equal(out[~floor], raw[~floor])
-
-
-def test_strength_zero_pastes_the_background_as_is(shadowed):
-    """The default strength is the composite from before the option existed, even over env 0's shadow."""
-    name, colour = "image_off", GREY
-    cam = shadowed.cameras[name]
-    out = tensor_to_array(cam.render_rgb())
-    raw, _, segm, _ = cam.render(rgb=True, segmentation=True)
-    raw = tensor_to_array(raw)
-    floor = _floor(shadowed, segm)
-
-    assert (out[floor] == colour).all()
-    np.testing.assert_array_equal(out[~floor], raw[~floor])
-
-
-def test_the_shadow_free_pass_leaves_the_scene_rendering_shadows(shadowed):
-    """The composite turns scene shadows off for one render; every render after it must have them again."""
-    cam = shadowed.cameras["image"]
-    before = tensor_to_array(cam.render()[0]).copy()
-    cam.render_rgb()
-    np.testing.assert_array_equal(tensor_to_array(cam.render()[0]), before)
-
-
-def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
-    Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
-    env = EnvBase.from_config(
-        EdenConfig(
-            env_options=EnvOptions(num_envs=1),
-            renderer_options=LuxRendererOptions(shadows=False),
-            scene_options=SceneOptions(floor=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
-            cameras_options=CamerasOptions(
-                cam=CameraOptions(
-                    **SHADOW_LOOK,
-                    debug=True,
-                    overlays=[_backdrop(tmp_path / "grey.png", ["floor"], shadow_strength=0.5)],
-                )
-            ),
-        ),
-        show_viewer=False,
-    )
-    try:
-        with pytest.raises(ValueError, match="shadows=True"):
-            env.build()
-    finally:
-        env.destroy()
-
-
-def test_a_camera_has_one_background_composite(tmp_path):
-    """Refusing two background composites names the camera by its key in the env's cameras."""
-    Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
-    backdrop = _backdrop(tmp_path / "grey.png", ["plane"])
-    config = EdenConfig(
-        env_options=EnvOptions(num_envs=1),
-        scene_options=SceneOptions(plane=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
-        cameras_options=CamerasOptions(
-            cam=CameraOptions(**SHADOW_LOOK, debug=True, overlays=[backdrop, _backdrop(tmp_path / "grey.png", ["box"])])
-        ),
-    )
-    with pytest.raises(
-        ValueError,
-        match=r"Camera 'cam': .*declares 2 background composites \(\['BackgroundImageComposite', "
-        r"'BackgroundImageComposite'\]\)",
-    ):
-        EnvBase.from_config(config, show_viewer=False)
 
 
 # ======================================= batched cameras =======================================
@@ -605,17 +397,6 @@ def batched():
     env.scene.visualizer.update()
     yield env
     env.destroy()
-
-
-def test_link_level_mask_covers_every_link_of_a_background_entity(batched, tmp_path):
-    """A mask keeping one id per entity would let most of the arm bleed through a replaced background."""
-    Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
-    cam = batched.cameras["cam"]
-    composite = BackgroundImageComposite(cam, _backdrop(tmp_path / "grey.png", ["robot"]))
-    composite.build()
-    robot_ids = batched.entity_segmentation_ids[batched.entities["robot"].idx]
-    assert len(robot_ids) > 1
-    assert set(composite.background_ids) == {0, *robot_ids}
 
 
 def test_batched_camera_records_one_video_per_env(batched, tmp_path):

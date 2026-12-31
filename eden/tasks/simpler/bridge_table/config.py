@@ -74,8 +74,6 @@ class BridgeTableBaseConfig(SimplerBridgeBaseConfig):
             # SIMPLER's real-evaluation camera for these tasks (WidowX "3rd_view_camera", base-mounted).
             cam_pos=(0.0, -0.16, 0.36),
             cam_lookat=(1.0, 0.393, -0.725),
-            background_image="real_inpainting/bridge_real_eval_1.png",
-            background_entities=["plane"],
         )
     )
 

@@ -1649,19 +1649,6 @@
     "optional_deps": []
   },
   {
-    "key": "recipes/rendering/camera_green_screen",
-    "path": "examples/recipes/rendering/camera_green_screen.py",
-    "tier": "recipe",
-    "purpose": "Green-screen (chroma-key) batch camera rendering over randomized object placement.",
-    "capabilities": [
-      "render.green_screen",
-      "sensor.camera"
-    ],
-    "hardware": "gpu",
-    "run": "uv run python examples/recipes/rendering/camera_green_screen.py -v",
-    "optional_deps": []
-  },
-  {
     "key": "recipes/rendering/follow_entity",
     "path": "examples/recipes/rendering/follow_entity.py",
     "tier": "recipe",
@@ -2035,10 +2022,11 @@
     "key": "recipes/sensors/sensors_lidar_go2",
     "path": "examples/recipes/sensors/sensors_lidar_go2.py",
     "tier": "recipe",
-    "purpose": "LiDAR / DepthCamera sensor on a Go2 robot surrounded by obstacle rings.",
+    "purpose": "Lux GPU LiDAR, Radar, and Ultrasonic sensors on a Go2 robot surrounded by obstacle rings.",
     "capabilities": [
       "sensor.lidar",
-      "sensor.depth_camera",
+      "sensor.radar",
+      "sensor.ultrasonic",
       "robot.go2"
     ],
     "hardware": "gpu",

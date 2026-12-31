@@ -185,11 +185,6 @@ class _CameraGroup:
     rendered_version: int = -1
     rendered_splat_version: int = -1
     rendered_lights_version: int = -1
-    # Counts the renders at a new scene state, so that the unshadowed RGB of a state is rendered once.
-    state: int = 0
-    unshadowed: torch.Tensor | None = None  # (N, n_cams, H, W, 3): the RGB of ``unshadowed_state`` without shadows
-    unshadowed_state: int = -1
-    buffers_unshadowed: bool = False  # the renderer's buffers hold the unshadowed render, not the images
 
 
 class LuxWrapper:
@@ -395,47 +390,6 @@ class LuxWrapper:
         scene.visualizer.update = update
         return viewer
 
-    def casts_shadows(self, group: _CameraGroup) -> bool:
-        """Whether ``group``'s look shows shadows."""
-        options = group.options
-        if not options.shadows:
-            return False
-        if options.look == "rasterizer":
-            return bool(self._env.scene.options.vis.lights)
-        if options.look == "lights":
-            return any(light.shadow for light in options.lights)
-        return options.look in ("demo", "pathtracer")
-
-    def unshadowed_rgb(self, camera: Camera) -> torch.Tensor:
-        """``camera``'s RGB at the scene's current state with the lights' shadows off, ``(N, H, W, 3)``.
-
-        The group's renderer renders it, with ``lux.Renderer.shadows`` set to False for that render, once per scene
-        state for every camera of the group. That render overwrites the renderer's buffers, so the next read of the
-        group's images renders them again.
-        """
-        group = camera._group
-        self.images(camera, frozenset({"rgb"}))
-        renderer = group.renderer
-        if not renderer.shadows:
-            return renderer.rgb[:, camera._group_index].clone()
-        if group.unshadowed_state != group.state:
-            renderer.shadows = False
-            try:
-                if not renderer.outputs.accumulate and renderer.render_index > 0:
-                    # Draw the random numbers of the shadowed render (the "demo" look's ambient occlusion), so that
-                    # the two renders differ by the lights' shadows alone. A mean draws the same numbers at every call.
-                    renderer.render_index -= 1
-                self._render(group)
-            finally:
-                renderer.shadows = True
-            # The temporary shadows toggle bumped lights_version twice; restore tracking so `buffers_unshadowed`
-            # alone triggers the shadowed buffer restore without advancing `group.state`.
-            group.rendered_lights_version = renderer.lights_version
-            group.unshadowed = renderer.rgb.clone()
-            group.unshadowed_state = group.state
-            group.buffers_unshadowed = True
-        return group.unshadowed[:, camera._group_index]
-
     @property
     def renderers(self) -> list[lux.Renderer]:
         """The renderers made so far, one per group that rendered."""
@@ -515,17 +469,13 @@ class LuxWrapper:
         for member in group.cameras:
             member._follow()
         renderer = group.renderer
-        stale = self._stale(group)
-        if stale or group.buffers_unshadowed:
+        if self._stale(group):
             self._render(group)
-            group.buffers_unshadowed = False
-        if stale:
             for tracker in group.trackers:
                 tracker.pull()
             group.rendered_version = renderer.pose_version
             group.rendered_splat_version = renderer.splat_version
             group.rendered_lights_version = renderer.lights_version
-            group.state += 1
         # Copies: the renderer's buffers are overwritten by its next render, and a caller may keep an image across a
         # step (a rollout storage, an observation group that keeps raw frames).
         idx = camera._group_index

@@ -10,11 +10,7 @@ so they survive a saved ``config.json``. They are applied in :meth:`Camera.rende
 recording, :meth:`~eden.entities.camera.Camera.snapshot`, and an observation that reads the camera.
 :meth:`~eden.entities.camera.Camera.render` stays the raw multi-output pass.
 
-A background composite is an overlay too: :class:`BackgroundImageComposite` replaces a camera's background with an
-image wherever the sim shows one of its ``entities`` or nothing at all, and reports those pixels through
-:meth:`CameraOverlay.replaced_pixels`; the overlays after it leave those pixels as composited, since they no longer
-show the sim surface an overlay locates its marks on. A camera takes at most one; declare it first, so the overlays
-after it paint over the composited frame. Gaussian-splat backgrounds do not use an overlay — Lux renders :class:`~eden.options.splat.SplatOptions` entries in
+Gaussian-splat backgrounds do not use an overlay — Lux renders :class:`~eden.options.splat.SplatOptions` entries in
 ``scene_options`` directly inside the same camera pass with depth occlusion and shadow casting.
 
 Writing one: subclass :class:`CameraOverlay`, declare its parameters as class attributes, register it with
@@ -41,10 +37,8 @@ import genesis as gs
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
 
 from eden.options.camera import CameraOverlayOptions
-from eden.utils.background_shadows import background_shadow_factor
 from eden.utils.common import ConfigurableMixin
 from eden.utils.params import validated_parameter_values
 from eden.utils.plane_grid import PlaneGrid
@@ -121,13 +115,6 @@ class CameraOverlay(ConfigurableMixin[CameraOverlayOptions]):
             ``(N,)`` the env each image shows, on the env's device.
         """
         raise NotImplementedError
-
-    def replaced_pixels(self, buffers: OverlayBuffers) -> torch.Tensor | None:
-        """``(N, H, W)`` the pixels :meth:`paint` replaced with something other than the simulated scene (a
-        background image), which the overlays after this one leave as they are; ``None`` (the default) when it only
-        paints over the scene.
-        """
-        return None
 
 
 def build_camera_overlay(camera: Camera, options: CameraOverlayOptions, index: int) -> CameraOverlay:
@@ -524,150 +511,3 @@ class PlanePaintOverlay(CameraOverlay):
         col = torch.floor((u - grid.u0) / grid.cell).long()
         on_grid = (row >= 0) & (row < rows) & (col >= 0) & (col < cols)
         return torch.where(on_grid, row * cols + col, 0), on_grid
-
-
-class BackgroundComposite(CameraOverlay):
-    """Replaces the pixels where the sim shows a background with another image: one of ``entities``, or nothing at
-    all (segmentation id 0, the renderer's own background). The overlays after it leave those pixels as composited
-    (:meth:`replaced_pixels`). Subclasses say where the background comes from (:meth:`background`).
-
-    With ``shadow_strength`` the background is darkened where the sim pass shows shadows on ``entities``
-    (:mod:`eden.utils.background_shadows`). Lux renders the view again with the lights' shadows off
-    (``lux.Renderer.shadows``), in every look that casts shadows. Shading holds about ``20 * N * H * W`` bytes of
-    temporaries per frame (about 1 GB at 1024 envs of 224x224).
-
-    Parameters
-    ----------
-    entities : list[str]
-        Scene entities whose pixels the background replaces, every link of each (``segmentation_level`` may give an
-        entity several ids). The renderer's empty background is always replaced.
-    shadow_strength : float
-        How strongly the sim's shadows on ``entities`` darken the background, in ``[0, 1]``: ``0`` pastes it as is,
-        so objects cast no shadow on it; ``1`` turns a background pixel that receives no light black. Needs at least
-        one entry in ``entities``, since the shadows are read from them.
-    """
-
-    _needs_segmentation = True
-
-    entities: list[str] = []
-    shadow_strength: float = 0.0
-
-    @classmethod
-    def check_parameters(cls, params: Mapping[str, Any]) -> None:
-        strength = params["shadow_strength"]
-        if not 0.0 <= strength <= 1.0:
-            raise ValueError(f"{cls.__name__} needs shadow_strength in [0, 1]; got {strength}.")
-        if strength > 0.0 and not params["entities"]:
-            raise ValueError(
-                f"{cls.__name__}(shadow_strength={strength}) needs at least one entry in entities: the shadows are "
-                "read from those entities in the sim pass. Name the surface the background stands in for, e.g. "
-                "entities=['plane']."
-            )
-
-    def build(self) -> None:
-        # Deferred: the env module imports the entities, so a module-scope import here would be a cycle.
-        from eden.utils.misc import resolve_named_entity
-
-        entity_seg_ids = self._env.entity_segmentation_ids
-        surface_ids = []
-        for entity_name in self.entities:
-            entity = resolve_named_entity(
-                self._env.entities,
-                entity_name,
-                hint=f"{type(self).__name__}(entities=...) lists it; list only those.",
-            )
-            # An entity owns one id per link/geom at segmentation_level="link"/"geom", and every one of them has to
-            # be listed or the entity is only partly treated as background.
-            seg_ids = entity_seg_ids.get(entity.idx)
-            if not seg_ids:
-                raise ValueError(
-                    f"{type(self).__name__}(entities=...) names entity '{entity_name}', but the scene assigns it no "
-                    "segmentation id, so it could not be masked as background."
-                )
-            surface_ids.extend(seg_ids)
-        #: The segmentation ids replaced: the renderer's empty background (0) and every id of ``entities``.
-        self.background_ids = [0, *surface_ids]
-        self._background_ids = torch.tensor(self.background_ids, device=self._env.device)
-        # The surfaces that receive shadows: every entity id, not the renderer's empty background.
-        self._shadow_surface_ids = torch.tensor(surface_ids, dtype=torch.long, device=self._env.device)
-        if self.shadow_strength > 0.0:
-            self._check_sim_pass_casts_shadows()
-
-    def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
-        """The image the background pixels of ``rgb`` take: ``(1, H, W, 3)`` for every image, or ``(N, H, W, 3)``
-        one per image, on the env's device, in any dtype holding ``[0, 255]``.
-        """
-        raise NotImplementedError
-
-    def replaced_pixels(self, buffers: OverlayBuffers) -> torch.Tensor:
-        return torch.isin(buffers.segmentation, self._background_ids)
-
-    def paint(self, rgb: torch.Tensor, buffers: OverlayBuffers, envs_idx: torch.Tensor) -> torch.Tensor:
-        background = self.background(rgb, envs_idx).to(self._env.device)
-        if self.shadow_strength > 0.0:
-            background = self._shade(background, rgb, buffers.segmentation)
-        return torch.where(self.replaced_pixels(buffers)[..., None], background.to(rgb.dtype), rgb)
-
-    def _shade(self, background: torch.Tensor, rgb: torch.Tensor, segmentation: torch.Tensor) -> torch.Tensor:
-        """``background`` darkened by the sim's shadows on the background entities, one image per image of ``rgb``.
-
-        Shading runs in float32, so at its peak it holds about ``20 * N * H * W`` bytes of temporaries (measured: a
-        float copy of the background plus a few single-channel buffers). At 1024 envs of 224x224 that is about 1 GB,
-        freed when the call returns.
-        """
-        unshadowed = self._camera.render_unshadowed_rgb()
-        factor = background_shadow_factor(
-            rgb,
-            segmentation,
-            self._shadow_surface_ids,
-            self.shadow_strength,
-            unshadowed_rgb=unshadowed,
-        )
-        shaded = background.float() * factor
-        del factor
-        return shaded if background.is_floating_point() else shaded.round_()
-
-    def _check_sim_pass_casts_shadows(self) -> None:
-        """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
-        camera = self._camera
-        if not camera.casts_shadows:
-            name = (
-                f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
-            )
-            raise ValueError(
-                f"{name} its Lux look casts no shadows. Use LuxRendererOptions(look='rasterizer', shadows=True), "
-                "look='lights' with a light of shadow=True, look='demo', or look='pathtracer'."
-            )
-
-
-@CAMERA_OVERLAY_REGISTRY.register()
-class BackgroundImageComposite(BackgroundComposite):
-    """Replaces the background with the image at ``image_path``, scaled to the camera's resolution: a SimplerEnv-style
-    real-image backdrop, or a green screen.
-
-    Parameters
-    ----------
-    image_path : str
-        The background image.
-    entities, shadow_strength
-        See :class:`BackgroundComposite`.
-    """
-
-    image_path: str = ""
-
-    @classmethod
-    def check_parameters(cls, params: Mapping[str, Any]) -> None:
-        super().check_parameters(params)
-        if not params["image_path"]:
-            raise ValueError(
-                "BackgroundImageComposite needs image_path, the background image: "
-                "BackgroundImageComposite.configure(image_path='backdrop.png', entities=['plane'])."
-            )
-
-    def __init__(self, camera: Camera, options: CameraOverlayOptions) -> None:
-        super().__init__(camera, options)
-        image = Image.open(self.image_path).convert("RGB").resize(tuple(camera.cam_resolution))
-        self._image = torch.as_tensor(np.array(image), device=self._env.device)[None]
-
-    def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
-        return self._image

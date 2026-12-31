@@ -72,8 +72,6 @@ class BridgeSinkBaseConfig(SimplerBridgeBaseConfig):
             # SIMPLER's sink camera (WidowXSinkCameraSetup "3rd_view_camera", base-mounted).
             cam_pos=(-0.003, -0.21, 0.39),
             cam_lookat=(0.997, 0.24, -0.66),
-            background_image="real_inpainting/bridge_sink.png",
-            background_entities=["plane", "target"],
         )
     )
 

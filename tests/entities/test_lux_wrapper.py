@@ -15,9 +15,7 @@ import pytest
 import torch
 from genesis.options.vis import ThinLens
 from genesis.utils.geom import quat_to_R, trans_quat_to_T
-from PIL import Image
 
-from eden.entities.camera_overlays import BackgroundImageComposite
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EnvOptions, LuxLightOptions, LuxRendererOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -34,7 +32,6 @@ DOWN = {"cam_pos": (0.0, 0.0, CAM_HEIGHT), "cam_lookat": (0.0, 0.0, 0.0), "cam_u
 YAW90 = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
 MOUNT_HEIGHT = 1.0  # the mounted camera's offset above the cube's centre
 FOLLOW_POS = (1.0, 1.0, 2.0)
-MAGENTA = (255, 0, 255)
 
 
 def _decode(path):
@@ -43,16 +40,14 @@ def _decode(path):
 
 
 @pytest.fixture(scope="module")
-def env(tmp_path_factory):
+def env():
     """Two envs of a floor and a resting cube, and one camera per concern.
 
     ``down`` looks straight down from 3 m (image right is world +x, image up world +y), ``side`` looks horizontally
-    along +x (its upper rows see the sky), ``mount`` rides the cube 1 m above its centre looking down, ``overlay``
-    replaces the floor with a magenta image, ``follow`` follows the cube, and ``kinds`` is ``down`` at a resolution of
-    its own, so that the renderer of its group sees only the images the kind test asks for.
+    along +x (its upper rows see the sky), ``mount`` rides the cube 1 m above its centre looking down, ``follow``
+    follows the cube, and ``kinds`` is ``down`` at a resolution of its own, so that the renderer of its group sees
+    only the images the kind test asks for.
     """
-    backdrop = tmp_path_factory.mktemp("lux") / "magenta.png"
-    Image.new("RGB", (8, 6), MAGENTA).save(backdrop)
     config = EdenConfig(
         env_options=EnvOptions(num_envs=N, sim_dt=0.005, decimation=4),
         scene_options=SceneOptions(
@@ -67,11 +62,6 @@ def env(tmp_path_factory):
                 attach_link_name="box_baselink",
                 attach_offset=(0.0, 0.0, MOUNT_HEIGHT),
                 attach_quat=YAW90,
-            ),
-            overlay=CameraOptions(
-                **DOWN,
-                cam_resolution=RES,
-                overlays=[BackgroundImageComposite.configure(image_path=str(backdrop), entities=["floor"])],
             ),
             follow=CameraOptions(
                 cam_pos=FOLLOW_POS, cam_lookat=(0.0, 0.0, 0.1), cam_resolution=(24, 16), follow_entity_name="cube"
@@ -178,19 +168,6 @@ def test_pointcloud_in_the_camera_frame_is_opencv(env):
     torch.testing.assert_close(points[..., 2], cam.render_depth())
     assert bool((points[:, :, -1, 0] > 0.1).all()) and bool((points[:, :, 0, 0] < -0.1).all())
     assert bool((points[:, -1, :, 1] > 0.1).all()) and bool((points[:, 0, :, 1] < -0.1).all())
-
-
-def test_an_overlay_paints_each_env_s_image(env, cube):
-    """The background composite reads the Lux segmentation and replaces the floor, in every env's image."""
-    rgb = env.cameras["overlay"].render_rgb().int()
-    magenta = torch.tensor(MAGENTA)
-    assert bool((rgb[:, 0, 0] == magenta).all())
-    assert not bool((_centre(rgb) == magenta).all(dim=-1).any())
-
-
-def test_the_unshadowed_pass_has_the_frame_s_shape(env):
-    unshadowed = env.cameras["down"].render_unshadowed_rgb()
-    assert (tuple(unshadowed.shape), unshadowed.dtype) == ((N, RES[1], RES[0], 3), torch.uint8)
 
 
 # ============================================ caching ============================================
@@ -418,99 +395,6 @@ def test_a_thin_lens_camera_blurs_what_lies_off_its_focus_and_keeps_the_floor_sh
 
 # ======================================= background shadows =======================================
 
-GREY = 128
-
-
-def _shadow_env(tmp_path, renderer_options, floor=None):
-    """One env: a cube floating over the floor, and ``down`` replacing the floor with grey at shadow strength 1."""
-    Image.new("RGB", (8, 6), (GREY,) * 3).save(tmp_path / "grey.png")
-    composite = BackgroundImageComposite.configure(
-        image_path=str(tmp_path / "grey.png"), entities=["floor"], shadow_strength=1.0
-    )
-    return EnvBase.from_config(
-        EdenConfig(
-            env_options=EnvOptions(num_envs=1),
-            scene_options=SceneOptions(
-                floor=floor or PlaneOptions(), cube=BoxOptions(size=(CUBE,) * 3, default_root_pos=(0.0, 0.0, 0.5))
-            ),
-            cameras_options=CamerasOptions(down=CameraOptions(**DOWN, cam_resolution=RES, overlays=[composite])),
-            renderer_options=renderer_options,
-        ),
-        show_viewer=False,
-    )
-
-
-@pytest.mark.parametrize(
-    ("renderer_options", "match"),
-    [
-        (LuxRendererOptions(look="unlit"), "its Lux look casts no shadows"),
-        (LuxRendererOptions(shadows=False), r"casts no shadows\. Use .*shadows=True"),
-        (
-            LuxRendererOptions(look="lights", lights=[LuxLightOptions(shadow=False)]),
-            r"casts no shadows. Use .*look='lights' with a light of shadow=True",
-        ),
-    ],
-    ids=["unlit", "rasterizer_shadows_off", "lights_without_shadow"],
-)
-def test_a_lux_look_with_no_shadows_to_carry_fails_at_build(tmp_path, renderer_options, match):
-    env = _shadow_env(tmp_path, renderer_options)
-    try:
-        with pytest.raises(ValueError, match=match):
-            env.build()
-    finally:
-        env.destroy()
-
-
-def test_the_lights_look_carries_the_cube_s_shadow_onto_the_background(tmp_path):
-    """A light slanting towards +x puts the cube's shadow on the floor 0.5 m along +x; the far side stays lit."""
-    light = LuxLightOptions(dir=(1.0, 0.0, -1.0))
-    env = _shadow_env(tmp_path, LuxRendererOptions(look="lights", lights=[light]))
-    try:
-        env.build()
-        rgb = env.cameras["down"].render_rgb()[0].int()
-        f = 0.5 * RES[1] / math.tan(math.radians(DOWN["cam_fov"]) / 2)
-        shadow_col, lit_col = (int(RES[0] / 2 + x * f / CAM_HEIGHT) for x in (0.5, -0.5))
-        row = RES[1] // 2
-        assert bool((rgb[row, lit_col] - GREY).abs().max() <= 3), rgb[row, lit_col].tolist()
-        assert bool((rgb[row, shadow_col] < 0.8 * GREY).all()), rgb[row, shadow_col].tolist()
-    finally:
-        env.destroy()
-
-
-def test_the_demo_look_carries_the_sun_s_shadow_onto_a_textured_background(tmp_path):
-    """The demo look's sun (direction (0.55, 0.25, -1)) puts the cube's shadow on the checkered floor about
-    (0.275, 0.125) m from the origin. The unshadowed pass measures it on the texture, and the far side stays the grey.
-    The look's sky lights the shadow too, so the sim pass is about 10% darker there (110 against 123 levels).
-    """
-    env = _shadow_env(tmp_path, LuxRendererOptions(look="demo"))
-    try:
-        env.build()
-        rgb = env.cameras["down"].render_rgb()[0].int()
-        f = 0.5 * RES[1] / math.tan(math.radians(DOWN["cam_fov"]) / 2)
-        shadow = (round(RES[1] / 2 - 0.125 * f / CAM_HEIGHT), round(RES[0] / 2 + 0.275 * f / CAM_HEIGHT))
-        lit = (RES[1] // 2, round(RES[0] / 2 - 0.5 * f / CAM_HEIGHT))
-        assert bool((rgb[lit] - GREY).abs().max() <= 3), rgb[lit].tolist()
-        assert bool((rgb[shadow] <= GREY - 6).all()), rgb[shadow].tolist()
-    finally:
-        env.destroy()
-
-
-def test_the_unshadowed_pass_leaves_the_shadowed_images_as_they_were(tmp_path):
-    """The unshadowed pass renders into the renderer's own buffers; the next read renders the shadows again."""
-    env = _shadow_env(tmp_path, LuxRendererOptions(look="lights", lights=[LuxLightOptions(dir=(1.0, 0.0, -1.0))]))
-    try:
-        env.build()
-        cam = env.cameras["down"]
-        first = cam.render_rgb().clone()
-        sim = cam._render(rgb=True)[0].clone()
-        unshadowed = cam.render_unshadowed_rgb()
-        assert (sim.float() - unshadowed.float()).abs().max() > 20, "test premise: the floor has a shadow"
-        assert torch.equal(cam._render(rgb=True)[0], sim)
-        assert torch.equal(cam.render_rgb(), first)
-    finally:
-        env.destroy()
-
-
 # ========================================== recording ==========================================
 
 
@@ -587,8 +471,8 @@ def test_arbitrary_pinhole_intrinsics_and_fisheye_unproject_pointcloud_onto_the_
         env.destroy()
 
 
-def test_pathtracer_look_renders_and_supports_unshadowed_pass():
-    """The multi-bounce ``pathtracer`` look renders RGB frames and supports toggling shadows for composites."""
+def test_pathtracer_look_renders_rgb():
+    """The multi-bounce ``pathtracer`` look renders RGB frames."""
     env = EnvBase.from_config(
         EdenConfig(
             env_options=EnvOptions(num_envs=1),
@@ -605,9 +489,7 @@ def test_pathtracer_look_renders_and_supports_unshadowed_pass():
         env.build()
         cam = env.cameras["down"]
         rgb = cam.render_rgb()
-        unshadowed = cam.render_unshadowed_rgb()
         assert (tuple(rgb.shape), rgb.dtype) == ((1, RES[1], RES[0], 3), torch.uint8)
-        assert (tuple(unshadowed.shape), unshadowed.dtype) == ((1, RES[1], RES[0], 3), torch.uint8)
         assert float(rgb.float().mean()) > 10.0
     finally:
         env.destroy()

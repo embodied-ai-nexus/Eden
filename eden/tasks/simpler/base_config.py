@@ -2,8 +2,8 @@
 
 Every SIMPLER task drives the same sysid'd WidowX250 at 5 Hz through the same
 DifferentialIK + binary-gripper stack, and renders through the same Logitech
-C920 intrinsics against a real-inpainting backdrop. Only the scene contents, the
-camera extrinsics/backdrop, and the reset placement differ per task.
+C920 intrinsics. Only the scene contents, the camera extrinsics, and the reset
+placement differ per task.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from __future__ import annotations
 import numpy as np
 
 import eden as en
-from eden.entities.camera_overlays import BackgroundImageComposite
 from eden.managers.terms.actions.binary_actions import BinaryJointController
 from eden.managers.terms.actions.task_space_actions import DifferentialIKController
 from eden.options.camera import CameraOptions
@@ -19,7 +18,6 @@ from eden.options.entities import SceneOptions
 from eden.options.envs import CudaGraphOptions, EnvOptions
 from eden.options.managers.actions import ActionManagerOptions
 from eden.options.materials import RigidMaterialOptions
-from eden.options.objects.simpler import SimplerObjectOptions
 from eden.utils.configs import EdenRLConfig
 
 # System-identified WidowX250: the kp/kd tables come from fitting the real BridgeV2
@@ -70,27 +68,13 @@ DEFAULT_ROBOT = en.robots.WidowX250(
 C920_INTRINSIC = np.array([[623.588, 0, 319.501], [0, 623.588, 239.545], [0, 0, 1]])
 
 
-def simpler_asset_path(rel_path: str) -> str:
-    """Resolve an ``eden_simpler`` dataset asset, downloading it on first use."""
-    return SimplerObjectOptions.fetch_family_asset(rel_path)
-
-
 def simpler_camera(
     *,
     cam_pos: tuple[float, float, float],
     cam_lookat: tuple[float, float, float],
-    background_image: str,
-    background_entities: list[str],
 ) -> CameraOptions:
-    """A C920 camera looking at the scene over a real-inpainting backdrop.
-
-    ``background_image`` is an ``eden_simpler``-relative path; per-task knobs are the
-    extrinsics and which entities are composited into the backdrop rather than rendered.
-    """
-    backdrop = BackgroundImageComposite.configure(
-        image_path=simpler_asset_path(background_image), entities=background_entities
-    )
-    return CameraOptions(cam_pos=cam_pos, cam_lookat=cam_lookat, cam_intrinsic=C920_INTRINSIC, overlays=[backdrop])
+    """A C920 camera looking at the SIMPLER scene."""
+    return CameraOptions(cam_pos=cam_pos, cam_lookat=cam_lookat, cam_intrinsic=C920_INTRINSIC)
 
 
 class SimplerBridgeBaseConfig(EdenRLConfig):
