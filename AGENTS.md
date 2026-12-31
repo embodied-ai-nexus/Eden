@@ -105,7 +105,7 @@ Track it with `squeue -j <id>` / `sacct -j <id>` and read `slurm/eden_<id>.out`;
 | Every `eden` command and flag; every environment variable Eden reads | `docs/reference/cli.md`, `docs/reference/environment-variables.md` |
 | The `eden` CLI command table and how to add a subcommand | module docstrings of `eden/__main__.py` and `eden/utils/cli/registry.py` |
 | Camera recording contract | `Camera.start_recording` in `eden/entities/camera.py` |
-| Painting task state the scene doesn't render (ink, marks) onto a camera's frames | module docstring of `eden/entities/camera_overlays.py` |
+| Dynamic surface state rendered natively in Lux (burner indicators, ink, paint, wear) | `DynamicTextureSurfaceOptions` in `eden/options/surfaces.py`, `PlanarDecalOptions` / `CylindricalPatchDecalOptions` in `eden/options/entities.py`, `docs/guides/sensors-and-rendering.md` |
 | Writing and running examples | `examples/AGENTS.md` |
 | Preflight diagnostics (`eden doctor`) and uniform `--result-json` CLI envelopes | `eden/utils/doctor.py`, `eden/utils/cli/result.py` |
 | Checking a robot, object, or composite rig for physics problems (`eden audit [--assembled]`: mass, armature fill, limits, welds, covers, self-contact, settle, hold) | `docs/reference/cli.md` ("eden audit"), `eden/utils/asset_audit.py` |

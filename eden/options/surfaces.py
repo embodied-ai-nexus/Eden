@@ -7,6 +7,7 @@ from typing import ClassVar, Literal, TypeAlias
 import genesis as gs
 from genesis.options.surfaces import Surface
 from genesis.typing import FArrayType, UnitInterval
+from pydantic import model_validator
 
 from eden.options.options import ConfigurableOptions
 
@@ -70,6 +71,49 @@ class DefaultSurfaceOptions(SurfaceOptions):
     """Options for ``gs.surfaces.Default``."""
 
     _genesis_surface_cls: ClassVar[type[Surface]] = gs.surfaces.Default
+
+
+class DynamicTextureSurfaceOptions(DefaultSurfaceOptions):
+    """Deferred, serializable surface backed by a ``gs.textures.DynamicTexture`` diffuse map.
+
+    Parameters
+    ----------
+    resolution : tuple[int, int]
+        Texture resolution as ``(width, height)`` in pixels, matching ``gs.textures.DynamicTexture``.
+    default_color : tuple[float, float, float, float]
+        RGBA colour of the initial ``default_variant`` shown at build and after resets.
+    default_variant : str
+        Name of the initial variant.
+    is_batched : bool
+        Whether each environment owns a writable pixel buffer for ``entity.set_texture(pixels)``.
+    opacity : float | Literal["opaque", "transparent"] | None
+        Defaults to ``"transparent"`` so per-texel alpha blends cleanly even when ``default_color`` is opaque.
+    """
+
+    resolution: tuple[int, int]
+    default_color: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    default_variant: str = "default"
+    is_batched: bool = True
+    opacity: UnitInterval | Literal["opaque", "transparent"] | None = "transparent"
+
+    @model_validator(mode="after")
+    def _validate_resolution(self):
+        w, h = self.resolution
+        if w <= 0 or h <= 0:
+            raise ValueError(
+                f"DynamicTextureSurfaceOptions.resolution must be positive (width, height), got {self.resolution}."
+            )
+        return self
+
+    def to_genesis_surface(self) -> Surface:
+        exclude = {"resolution", "default_color", "default_variant", "is_batched"}
+        kwargs = {key: value for key, value in self.dict().items() if value is not None and key not in exclude}
+        texture = gs.textures.DynamicTexture(
+            resolution=self.resolution,
+            variants={self.default_variant: gs.textures.ColorTexture(color=self.default_color)},
+            is_batched=self.is_batched,
+        )
+        return gs.surfaces.Default(diffuse_texture=texture, **kwargs)
 
 
 class PlasticSurfaceOptions(SurfaceOptions):

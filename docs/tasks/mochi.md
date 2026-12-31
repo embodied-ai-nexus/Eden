@@ -115,10 +115,11 @@ mounts, env-steps/s). The old page's numbers were measured before the arms colli
 
 ## Recording the wipe
 
-The stripe is the metric's ink, not geometry, so a plain camera shows a clean bar. `eden inference --rec` records the
-task's `recording_camera()`, whose `PlanePaintOverlay` paints each cell as dark as the ink it holds, in
-`STRIPE_COLOR`, shaded as the renderer shaded the bar. The training config declares no camera. See
-[Sensors and rendering](../guides/sensors-and-rendering.md) for camera overlays.
+The marker stripe is mirrored onto the scene's `bar_stripe` curved kinematic decal (`CylindricalPatchDecalOptions`
+backed by a batched Lux `DynamicTexture`) hugging the bar's crown, so every camera and `env.viewer` renders the stripe
+wearing off natively with full lighting and shadows. `eden inference --rec` records the task's `recording_camera()`.
+The training config declares no camera and skips per-step texture uploads during blind headless training. See
+[Sensors and rendering](../guides/sensors-and-rendering.md#dynamic-textures) for dynamic textures.
 
 ## Where Mochi differs from the demos' physics
 

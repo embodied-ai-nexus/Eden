@@ -1,10 +1,8 @@
 """Tests for the calligraphy terms on a built ``art_calligraphy_dai``: the held brush, the ink gate, the hand's count."""
 
-import numpy as np
 import pytest
 import torch
 
-from eden.tasks.art.calligraphy.grading import INK_COLOR
 from eden.tasks.art.calligraphy.custom_terms import CalligraphyWriting
 from eden.tasks.art.calligraphy.scripted_demos import ScriptedWriter
 from eden.tasks.art import workcell
@@ -143,52 +141,35 @@ def test_a_success_threshold_other_than_the_iou_is_refused(env):
         term.build()
 
 
-def test_the_painted_plane_is_the_ink_of_the_envs_asked_for_on_the_sheet(env):
-    env.reset()
-    writing = env.metric_manager.get_term("writing")
-    mark = torch.zeros(2, *writing.grid.shape, dtype=torch.bool)
-    mark[1, 10:20, 30:40] = True
-    writing.ink.paint(mark)
-    plane = writing.painted_plane(torch.tensor([1]))
-    assert torch.equal(plane.weight, mark[1:])
-    assert plane.grid == writing.grid
-    torch.testing.assert_close(plane.origin, torch.tensor(workcell.SHEET_CENTER))
-
-
 @pytest.fixture(scope="module")
 def recorded():
     """``art_calligraphy_dai`` with the ``rec`` camera ``eden inference --rec`` adds."""
     return build_task("art_calligraphy_dai", recording=True)
 
 
-def test_the_rec_camera_paints_the_ink_of_the_env_it_shows_on_the_sheet(recorded):
-    """The ink is the metric's, not geometry in the scene: the ``rec`` camera's overlay is what shows it."""
+def test_the_rec_camera_renders_each_envs_ink_on_the_sheet(recorded):
+    """``sheet_marks`` carries each env's ink via a batched Lux dynamic texture."""
     env = recorded
+    env.reset()
     writing, rec = env.metric_manager.get_term("writing"), env.cameras["rec"]
-    try:
-        clean = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
-        pytest.skip(f"offscreen rendering unavailable: {e}")
-    target = torch.as_tensor(writing.reference.target, dtype=torch.bool)
+    clean = rec.render_rgb().float()
+    target = torch.as_tensor(writing.reference.target, dtype=torch.bool, device=env.device)
 
+    # Ink only env 1: env 0 stays clean while env 1 shows 大 on the sheet.
     writing.ink.paint(torch.stack([torch.zeros_like(target), target]))
-    assert torch.equal(torch.tensor(rec.render_rgb(), dtype=torch.float32), clean), "rec shows env 0, which has no ink"
+    writing.sync_texture()
+    inked = rec.render_rgb().float()
+    assert torch.equal(inked[0], clean[0]), "env 0 has no ink"
 
-    writing.ink.paint(torch.stack([target, target]))
-    inked = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    changed = (inked - clean).abs().sum(dim=-1) > 30
+    changed = (inked[1] - clean[1]).abs().sum(dim=-1) > 30
     assert int(changed.sum()) > 1000, "大 should cover thousands of pixels of the sheet"
     points, _ = rec.render_pointcloud(world_frame=True)
-    on_sheet = writing.to_sheet(torch.as_tensor(points[changed.numpy()], dtype=torch.float32))
-    half = torch.tensor(writing.work_spec.sheet) / 2
-    assert bool((on_sheet[:, :2].abs() <= half + 0.002).all()), "painted off the sheet"
-    # The ink is shaded as the sheet is: a pixel a stroke covers whole is the clean sheet's pixel in the ink's colour,
-    # the sheet's rendered light (the tool's shadow included) times ink / sheet colour.
-    # The colour the renderer draws the sheet in, read off the built entity as the overlay reads it.
-    sheet = torch.tensor(
-        np.asarray(env.entities["sheet"].entity.vgeoms[0].surface.get_rgba().color, dtype=np.float32)[:3]
-    )
-    ink = clean[changed] * torch.tensor(INK_COLOR) / sheet
-    # Every painted pixel moved toward that, and where a stroke covers the whole pixel it is that.
-    assert bool(((inked[changed] - ink).norm(dim=-1) < (clean[changed] - ink).norm(dim=-1)).all())
-    assert float((inked[changed] - ink).abs().max(dim=-1).values.min()) <= 1.0
+    on_sheet = writing.to_sheet(points[1][changed].float())
+    half = torch.tensor(writing.work_spec.sheet, device=env.device) / 2
+    assert bool((on_sheet[:, :2].abs() <= half + 0.003).all()), "ink rendered off the sheet"
+    # Ink is much darker than the cream paper.
+    assert float(inked[1][changed].mean()) < float(clean[1][changed].mean()) - 80.0
+
+    # Resetting env 1 restores its sheet to clean.
+    writing.reset(torch.tensor([1], device=env.device))
+    assert torch.equal(rec.render_rgb()[1].float(), clean[1])

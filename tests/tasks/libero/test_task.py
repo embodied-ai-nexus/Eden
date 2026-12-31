@@ -21,6 +21,8 @@ import pytest
 import torch
 from genesis.utils.geom import transform_by_quat
 
+from eden.constants import EventMode
+from eden.options.camera import CameraOptions, CamerasOptions
 from eden.options.managers.events import EventManagerOptions
 from eden.options.robots.libero import LIBERO_ROBOT_ENTITY_NAME, LiberoPanda
 from eden.tasks import TASK_REGISTRY
@@ -39,7 +41,7 @@ _BUNDLE_INIT_IDS = (10, 11, 12)
 
 @pytest.fixture(scope="module")
 def built_env():
-    """The task's scene, OSC and gripper, and its stove events; no cameras and no bundle-backed reset."""
+    """The task's scene, OSC and gripper, stove events, and a stove-inspection camera (no bundle-backed reset)."""
     config = TASK_REGISTRY.build("libero", task_name=TASK_NAME, init_ids="0,1")
     events = {
         name: getattr(config.event_options, name)
@@ -52,6 +54,15 @@ def built_env():
             scene_options=config.scene_options,
             action_options=config.action_options,
             event_options=EventManagerOptions(**events),
+            cameras_options=CamerasOptions(
+                burner=CameraOptions(
+                    cam_pos=(0.0, 0.0, 0.5),
+                    cam_lookat=(0.0, 0.0, 0.0),
+                    cam_up=(0.0, 1.0, 0.0),
+                    cam_resolution=(64, 64),
+                    cam_fov=35.0,
+                )
+            ),
         ),
         reset=True,
     )
@@ -223,31 +234,75 @@ def test_fixed_state_rejects_a_fixture_descriptor_missing_a_joint(env, tmp_path)
 # --------------------------------------------------------------------------------------------------------------
 
 
-def test_stove_indicator_shows_at_the_burner_only_when_the_button_is_on(env):
-    stove, indicator = env.entities["flat_stove_1"], env.entities["flat_stove_1_burner_indicator"]
+def _indicator_term(env, mode=EventMode.RESET):
     term = LiberoStoveBurnerVisualization(
         env=env,
         options=LiberoStoveBurnerVisualization.configure(
-            stove_entity_name="flat_stove_1", indicator_entity_name="flat_stove_1_burner_indicator"
+            mode=mode, stove_entity_name="flat_stove_1", indicator_entity_name="flat_stove_1_burner_indicator"
         ),
     )
     term.build()
+    return term
+
+
+def _indicator_alpha(indicator) -> list[int]:
+    """The opacity at the centre of the texture each env's indicator shows: 255 lit, 0 off."""
+    texture = indicator.entity.get_texture()
+    return texture[:, texture.shape[1] // 2, texture.shape[2] // 2, 3].tolist()
+
+
+def test_stove_indicator_lies_on_the_burner_and_shows_the_button_state(env):
+    stove, indicator = env.entities["flat_stove_1"], env.entities["flat_stove_1_burner_indicator"]
     burner = torch.as_tensor(stove.find_named_links_idx_local(["burner"])[1], dtype=torch.int32)
 
-    _set_dofs(stove, ["button"], [[0.5], [0.5]])  # the on-threshold itself counts as on
-    term.compute()
-    visible = indicator.get_pos()
+    _set_dofs(stove, ["button"], [[0.5], [0.49]])  # the on-threshold itself counts as on
+    _indicator_term(env).compute()
     burner_pos, burner_quat = (
         stove.get_links_pos(ls_idx_local=burner)[:, 0],
         stove.get_links_quat(ls_idx_local=burner)[:, 0],
     )
-    torch.testing.assert_close(torch.linalg.vector_norm(visible - burner_pos, dim=1), torch.full((2,), 0.022))
+    torch.testing.assert_close(
+        torch.linalg.vector_norm(indicator.get_pos() - burner_pos, dim=1), torch.full((2,), 0.022)
+    )
     torch.testing.assert_close(indicator.get_quat(), burner_quat)
+    assert _indicator_alpha(indicator) == [255, 0]
 
-    _set_dofs(stove, ["button"], [[0.49], [0.49]])
-    term.compute(envs_idx=torch.tensor([1]))
-    torch.testing.assert_close(indicator.get_pos()[0], visible[0])  # env 0 was not selected
-    torch.testing.assert_close(indicator.get_pos()[1], visible[1] + torch.tensor([0.0, 0.0, -10.0]))
+    # Place the stove on the clear tabletop (unoccluded by the parked wine rack) and verify Lux renders the
+    # per-env DynamicTexture variant: bright red disc in env 0, transparent in env 1.
+    stove.set_pos(torch.tensor([[0.0, 0.0, 0.9], [0.0, 0.0, 0.9]], device=env.device), relative=True)
+    _indicator_term(env).compute()
+    cam = env.cameras["burner"]
+    target = indicator.get_pos()[0].cpu().numpy()
+    cam.set_pose(pos=target + np.array([0.0, 0.0, 0.25]), lookat=target)
+    rgb = cam.render_rgb().int()  # (2, 64, 64, 3)
+    red_pixels = ((rgb[..., 0] > 140) & (rgb[..., 1] < 80) & (rgb[..., 2] < 80)).sum(dim=(1, 2))
+    assert int(red_pixels[0]) > 200 and int(red_pixels[1]) == 0
+
+    _set_dofs(stove, ["button"], [[0.49], [0.5]])
+    _indicator_term(env, EventMode.INTERVAL).compute(envs_idx=torch.tensor([1]))
+    assert _indicator_alpha(indicator) == [255, 255]  # env 0 was not selected
+    rgb_both = cam.render_rgb().int()
+    red_both = ((rgb_both[..., 0] > 140) & (rgb_both[..., 1] < 80) & (rgb_both[..., 2] < 80)).sum(dim=(1, 2))
+    assert int(red_both[0]) > 200 and int(red_both[1]) > 200
+
+
+def test_switching_the_stove_indicator_leaves_the_robots_step_outputs_readable(env):
+    """The indicator switches a texture variant, which writes no pose: a rigid body moved after physics would zero the
+    robot's forces in its env until the next step (``eden.entities.step_outputs``).
+    """
+    stove, robot = env.entities["flat_stove_1"], env.entities[LIBERO_ROBOT_ENTITY_NAME]
+    term = _indicator_term(env, EventMode.INTERVAL)
+    _set_dofs(stove, ["button"], [[0.0], [0.5]])
+    # A torque the step applies, so the control force it reports is not zero (the command persists: undone below)
+    robot.control_dofs_force(torch.full((env.num_envs, robot.num_dofs), 1.0))
+    try:
+        env.scene.step()
+        before = robot.get_dofs_control_force()
+        assert before.abs().sum(dim=1).min() > 0
+        term.compute()
+        torch.testing.assert_close(robot.get_dofs_control_force(), before)
+    finally:
+        robot.control_dofs_force(torch.zeros((env.num_envs, robot.num_dofs)))
 
 
 # --------------------------------------------------------------------------------------------------------------

@@ -276,12 +276,10 @@ class EdenConfig(ConfigurableOptions):
 
         ``eden inference --rec`` adds it; so does any script that records the task and calls
         :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
-        builds it: a camera in the training config costs every training run its setup (and whatever its overlays
-        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default,
-        :func:`default_recording_camera`, follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot
-        stands at its default root pose, which suits a locomoting robot; a task whose subject is
-        elsewhere, or whose recording paints state the scene does not render (a camera overlay,
-        :mod:`eden.entities.camera_overlays`), overrides it.
+        builds it: a camera in the training config costs every training run its setup though nothing renders it, and a
+        checkpoint replays the config it was trained with. The default, :func:`default_recording_camera`, follows the
+        ``robot`` entity from 1.5 m out and 2 m up, measured while the robot stands at its default root pose, which
+        suits a locomoting robot; a task whose subject is elsewhere overrides it.
         """
         return default_recording_camera()
 
@@ -289,25 +287,12 @@ class EdenConfig(ConfigurableOptions):
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
-        would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
-        it lacks are named in a warning.
+        would silently discard the override.
         """
         if self.cameras_options is None:
             self.cameras_options = CamerasOptions()
-        declared = getattr(self.cameras_options, "rec", None)
-        if declared is None:
+        if getattr(self.cameras_options, "rec", None) is None:
             self.cameras_options.rec = self.recording_camera()
-            return
-        # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
-        # declared types again, so a tuple is not a list).
-        dropped = [overlay for overlay in self.recording_camera().overlays if overlay not in declared.overlays]
-        if dropped:
-            en.logger.warning(
-                f"The config declares its own `rec` camera, which replaces {type(self).__name__}.recording_camera() "
-                f"whole, so the recording leaves out that camera's overlays {[overlay.name for overlay in dropped]} "
-                "(task state the scene does not render, such as ink). To keep them, add them to "
-                "cameras_options.rec.overlays, e.g. the entries of config.recording_camera().overlays."
-            )
 
     def _serialize(self) -> dict:
         """

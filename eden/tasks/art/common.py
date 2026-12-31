@@ -1,9 +1,8 @@
 """The config pieces both art families build their tasks from (``calligraphy/config.py``, ``painting/config.py``).
 
 The timing (:func:`env_options`), the arm's action (:func:`arm_action`), the reset noise (:func:`reset_events`), the
-plan-following rewards (:func:`plan_rewards`), the training runner (:func:`ppo_runner`), and the lookup of the
-config's copy metric that a recording camera paints (:func:`copy_metric_key`). A family's config adds its work, its
-own terms and its camera.
+plan-following rewards (:func:`plan_rewards`), and the training runner (:func:`ppo_runner`). A family's config adds
+its work, its own terms and its camera.
 """
 
 from __future__ import annotations
@@ -20,10 +19,9 @@ from eden.options.learning.rsl_rl import (
     RslRlPpoAlgorithmOptions,
 )
 from eden.tasks.art import workcell
-from eden.tasks.art.terms import CopyMetric, PlanProgressGain, ReachNextPlanPoint
+from eden.tasks.art.terms import PlanProgressGain, ReachNextPlanPoint
 from eden.terms import EventTerm
-from eden.utils.configs import ActionManagerOptions, EdenRLConfig, EnvOptions, EventManagerOptions
-from eden.utils.misc import to_snake_case
+from eden.utils.configs import ActionManagerOptions, EnvOptions, EventManagerOptions
 
 CONTROL_HZ = 20
 SIM_DT = 0.005
@@ -109,19 +107,3 @@ def ppo_runner(experiment_name: str) -> RslRlOnPolicyRunnerOptions:
         experiment_name=experiment_name,
         run_name="",
     )
-
-
-def copy_metric_key(config: EdenRLConfig, term: type[CopyMetric], marks: str) -> str:
-    """The key of ``config``'s one ``term`` metric, whatever it is: the metric whose ``marks`` (``"ink"``,
-    ``"paint"``) its recording camera paints.
-    """
-    name = to_snake_case(term.__name__)
-    metrics = {key: getattr(config.metric_options, key).name for key in config.metric_options.keys()}
-    found = [key for key, metric in metrics.items() if metric == name]
-    if len(found) != 1:
-        raise ValueError(
-            f"{type(config).__name__}.recording_camera() paints the {marks} of the config's {term.__name__} metric "
-            f"('{name}'), but metric_options has {len(found)} of them (metrics: {metrics}). Keep exactly one, or "
-            f"override recording_camera() to name the metric whose {marks} to paint."
-        )
-    return found[0]

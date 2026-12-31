@@ -14,7 +14,6 @@ from genesis.utils.geom import trans_quat_to_T, transform_by_quat
 from genesis.utils.misc import tensor_to_array
 
 from eden.entities.camera import Camera, resolved_cam_fov
-from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, LuxRendererOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -476,13 +475,6 @@ def test_set_quat_names_a_bad_envs_idx_before_touching_the_pose(batched, envs_id
 def test_malformed_attach_transform_fails_fast(batched, offset_T, match):
     with pytest.raises(ValueError, match=match):
         batched.cameras["mount"].set_attach_transform(offset_T.to(batched.device))
-
-
-def test_a_camera_copies_its_mutable_options():
-    """Mutating the camera's list must not reach the options a config holds (no scene needed)."""
-    options = CameraOptions(overlays=[PlanePaintOverlay.configure(metric_name="ink", color=(0.0, 0.0, 0.0))])
-    camera = Camera(None, options)
-    assert camera.overlays == options.overlays and camera.overlays is not options.overlays
 
 
 def test_resolved_fov_comes_from_the_intrinsic_when_one_is_given():

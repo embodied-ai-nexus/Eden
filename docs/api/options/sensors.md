@@ -30,11 +30,6 @@ from eden.options.sensors import LidarOptions, RadarOptions, SensorOptions, Sens
 
 ::: eden.options.camera.CamerasOptions
 
-::: eden.options.camera.CameraOverlayOptions
-
-The overlay classes themselves (`PlanePaintOverlay`, ...) are on the
-[entities page](../entities.md#camera-overlays).
-
 ## See also
 
 - [Sensors and rendering guide](../../guides/sensors-and-rendering.md)

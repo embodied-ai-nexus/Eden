@@ -59,18 +59,22 @@ def test_unknown_parameter_names_passes_parameters_options_only_fields_metadata_
     assert unknown_parameter_names(extras, MetricObservation) == {"metric_nme", "class_name"}
 
 
-def test_validated_parameter_values_converts_to_declared_types_and_names_a_value_it_cannot():
-    from eden.entities.camera_overlays import PlanePaintOverlay
+class _SampleConfigurable(ConfigurableMixin):
+    color: tuple[float, float, float] | None = None
+    max_gap: float = 0.002
+    supersample: int = 4
 
-    values = {"color": [0, 1, 0], "max_gap": "0.003", "name": "plane_paint_overlay"}
-    validated = validated_parameter_values(PlanePaintOverlay, values, subject="PlanePaintOverlay")
-    assert validated == {"color": (0.0, 1.0, 0.0), "max_gap": 0.003, "name": "plane_paint_overlay"}
+
+def test_validated_parameter_values_converts_to_declared_types_and_names_a_value_it_cannot():
+    values = {"color": [0, 1, 0], "max_gap": "0.003", "name": "sample"}
+    validated = validated_parameter_values(_SampleConfigurable, values, subject="SampleConfigurable")
+    assert validated == {"color": (0.0, 1.0, 0.0), "max_gap": 0.003, "name": "sample"}
     with pytest.raises(
         ValueError,
-        match=r"^PlanePaintOverlay needs supersample as int; got None \(NoneType\): .*"
+        match=r"^SampleConfigurable needs supersample as int; got None \(NoneType\): .*"
         r"E\.g\. supersample=4 \(the default\)\.$",
     ):
-        validated_parameter_values(PlanePaintOverlay, {"supersample": None}, subject="PlanePaintOverlay")
+        validated_parameter_values(_SampleConfigurable, {"supersample": None}, subject="SampleConfigurable")
 
 
 class _TypeCheckingOnlyAttribute(ConfigurableMixin):

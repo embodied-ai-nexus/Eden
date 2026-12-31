@@ -88,23 +88,11 @@ Not ported:
 
 ## Recording the ink
 
-The ink lives in the metric, not in the scene, so a plain camera shows a clean board. `eden inference --rec` records
-the task's `recording_camera()`: the arm and the whole board from behind the robot's right shoulder, with a
-`PlanePaintOverlay` that paints the drawing's visible ink in the marker's colour where the camera sees the board's
-face. It shades the ink as the renderer shaded the board, so the arm's shadow falls across the strokes, and it uses
-the frame's point cloud, so the arm hides the strokes behind it. The training config declares no camera, so training
-builds none.
-
-To show the ink in another camera, give its `CameraOptions` the same overlay:
-
-```python
-from eden.entities.camera_overlays import PlanePaintOverlay
-from eden.options.camera import CameraOptions
-from eden.tasks.whiteboard import common
-
-ink = common.COLORS[config.scene_options.marker.ink]  # the marker's colour, the one place the task sets it
-camera = CameraOptions(cam_pos=..., cam_lookat=..., overlays=[PlanePaintOverlay.configure(metric_name="drawing", color=ink)])
-```
+The drawing's visible ink is mirrored onto the scene's `board_ink` kinematic decal (`PlanarDecalOptions` backed by a
+batched Lux `DynamicTexture`) whenever any camera or `env.viewer` is active, so every camera and the interactive viewer
+render the strokes natively with full lighting, shadows, and occlusion. `eden inference --rec` records the task's
+`recording_camera()` from behind the robot's right shoulder. The training configs declare no camera and skip per-step
+texture uploads during blind headless training.
 
 ## The policy's view
 
@@ -147,5 +135,5 @@ tasks (marked `slow`). See [Scripted demonstrations](../guides/scripted-demos.md
 ## See also
 
 - [Art: calligraphy and painting](art.md), which shares the "ink in the metric" design but welds its tool
-- [Sensors and rendering](../guides/sensors-and-rendering.md) for `PlanePaintOverlay`
+- [Sensors and rendering](../guides/sensors-and-rendering.md#dynamic-textures) for dynamic textures
 - [Task suites overview](index.md)

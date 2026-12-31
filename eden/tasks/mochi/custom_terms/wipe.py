@@ -14,9 +14,9 @@ and slides with its velocity across that normal. A sample stands for a patch as 
 ``reach`` is the half-diagonal of that spacing rather than RoboSimStudio's 4 mm (its samples are 2.5 mm apart).
 
 :class:`BarStripeWipe` owns the ink and is the success metric; the observation and reward terms read it through
-the metric manager, so the wear integral runs once per step. The stripe is not geometry in the scene: a camera
-shows it through a :class:`~eden.entities.camera_overlays.PlanePaintOverlay`, which paints
-:meth:`BarStripeWipe.painted_plane` onto its frames (the camera the task gives ``eden inference --rec`` has one).
+the metric manager, so the wear integral runs once per step. The ink is mirrored onto the scene's ``bar_stripe``
+curved dynamic-texture decal whenever a camera or viewer is active, so every camera and ``env.viewer`` renders it
+natively without per-camera overlays.
 """
 
 from __future__ import annotations
@@ -26,13 +26,15 @@ import math
 import numpy as np
 import torch
 
-from eden.entities.camera_overlays import PaintedPlane
 from eden.managers.metric_manager import METRIC_TERM_REGISTRY, MetricTerm
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.managers.reward_manager import REWARD_TERM_REGISTRY, RewardTerm
 from eden.managers.terms.utils import resolve_metric_manager, resolve_metric_term
-from eden.utils.plane_grid import PlaneGrid
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 from eden.utils.string import term_subject
+
+#: The stripe's ink colour (near-black navy, matching RoboSimStudio's wipe clip); rendering only.
+STRIPE_COLOR = (0.02, 0.03, 0.10)
 
 # Faces of a tetrahedron (vertex positions within it), wound outward for a positively oriented tet.
 _TET_FACES = ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))
@@ -93,6 +95,8 @@ class BarStripeWipe(MetricTerm):
 
     entity_name: str = "sponge"
     bar_name: str = "bar"
+    stripe_entity_name: str = "bar_stripe"
+    stripe_color: tuple[float, float, float] = STRIPE_COLOR
     bar_axis: tuple[float, float, float] = (0.0, 0.0, 0.0)
     radius: float = 0.0125
     half_length: float = 0.100
@@ -108,6 +112,7 @@ class BarStripeWipe(MetricTerm):
     def build(self) -> None:
         sponge = self.resolve_entity(self.entity_name)
         self.resolve_entity(self.bar_name)
+        self.resolve_entity(self.stripe_entity_name)
         if sponge.elems.shape[1] != 4:
             raise ValueError(
                 f"{term_subject(self)} needs a tetrahedral solid to wipe with, but the entity has "
@@ -117,6 +122,20 @@ class BarStripeWipe(MetricTerm):
         n_u = round(self.half_length / self.pitch)
         n_a = round(math.radians(self.half_angle_deg) * self.radius / self.pitch)
         self._n_u, self._n_a = n_u, n_a
+        stripe_options = getattr(self._env.config.scene_options, self.stripe_entity_name, None)
+        stripe_surface = getattr(stripe_options, "surface", None)
+        if isinstance(stripe_surface, DynamicTextureSurfaceOptions):
+            expected_res = (2 * n_u + 3, 2 * n_a + 3)
+            if stripe_surface.resolution != expected_res:
+                raise ValueError(
+                    f"{term_subject(self)}: stripe decal '{self.stripe_entity_name}' has DynamicTexture resolution "
+                    f"{stripe_surface.resolution}, but the padded stripe grid is {expected_res}."
+                )
+        self._has_visual = bool(self._env.cameras) or not self._env.headless
+        self._stripe_rgb = torch.tensor(
+            [round(c * 255) for c in self.stripe_color], dtype=torch.uint8, device=self.device
+        )
+        self._rgba_buf: torch.Tensor | None = None
         u = torch.arange(-n_u, n_u + 1, device=self.device, dtype=torch.float) * self.pitch
         angle = torch.arange(-n_a, n_a + 1, device=self.device, dtype=torch.float) * (self.pitch / self.radius)
         grid_u, grid_a = torch.meshgrid(u, angle, indexing="ij")
@@ -158,6 +177,8 @@ class BarStripeWipe(MetricTerm):
         wear = torch.where(nearest_d2 <= self.reach**2, rate.gather(1, nearest), 0.0) * self._env.dt
         before = self.ink.clone()
         self.ink.sub_(wear).clamp_(min=0.0)
+        if self._has_visual:
+            self.sync_texture()
         self.wiped_this_step.copy_((before - self.ink).mean(dim=-1))
         return self.cleaned
 
@@ -166,28 +187,19 @@ class BarStripeWipe(MetricTerm):
         """Share of the stripe's cells with ``cleaned_below`` of their ink or less, ``(num_envs,)``."""
         return (self.ink <= self.cleaned_below).float().mean(dim=-1)
 
-    def painted_plane(self, envs_idx: torch.Tensor) -> PaintedPlane:
-        """The ink left on the stripe of the envs ``envs_idx``, cell by cell, for a camera's
-        :class:`~eden.entities.camera_overlays.PlanePaintOverlay`, on the plane touching the crown: ``u`` along the bar,
-        ``v`` round it (toward +x), the arc length standing for the plane's distance.
-
-        It meets the overlay's rule for a curved surface: over the cells (the three round the bar reach 17 degrees at
-        the default pitch, wider than the nominal 9) the tube sags at most 0.6 mm from the plane, and arc and plane
-        distances differ by under 0.1 mm. Each cell is painted as wide as it is graded, as dark as the ink it holds.
-        """
-        pitch = self.pitch
-        ink = self.ink[envs_idx].view(-1, 2 * self._n_u + 1, 2 * self._n_a + 1)  # (K, along, round), cells' order
-        return PaintedPlane(
-            origin=self._axis + torch.tensor((0.0, 0.0, self.radius), device=self.device),
-            u_axis=torch.tensor((0.0, 1.0, 0.0), device=self.device),
-            v_axis=torch.tensor((1.0, 0.0, 0.0), device=self.device),
-            grid=PlaneGrid(
-                -(self._n_u + 0.5) * pitch, (self._n_a + 0.5) * pitch, pitch, 2 * self._n_a + 1, 2 * self._n_u + 1
-            ),
-            # Rows run round the bar from the largest angle (row 0 is the grid's top, its largest v), columns along it.
-            weight=ink.transpose(1, 2).flip(1),
-            entity_name=self.bar_name,
-        )
+    def sync_texture(self) -> None:
+        """Write the current stripe ink levels onto the scene's ``stripe_entity_name`` dynamic texture."""
+        # ink: (B, n_cells) -> (B, along, round) -> (B, rows=round_desc, cols=along), matching uv_cylindrical_patch.
+        weight = self.ink.view(self.num_envs, 2 * self._n_u + 1, 2 * self._n_a + 1).transpose(1, 2).flip(1)
+        rgba = self._rgba_buf
+        if rgba is None:
+            rgba = torch.zeros(
+                (weight.shape[0], weight.shape[1] + 2, weight.shape[2] + 2, 4), dtype=torch.uint8, device=self.device
+            )
+            rgba[:, 1:-1, 1:-1, :3] = self._stripe_rgb
+            self._rgba_buf = rgba
+        rgba[:, 1:-1, 1:-1, 3].copy_(weight.mul(255.0).clamp_(0.0, 255.0).round_().to(torch.uint8))
+        self.resolve_entity(self.stripe_entity_name).entity.set_texture(rgba)
 
     def cell_positions(self) -> torch.Tensor:
         """World positions of the stripe's cells on the tube's surface, ``(n_cells, 3)``."""
@@ -201,6 +213,9 @@ class BarStripeWipe(MetricTerm):
         self.ink[envs_idx] = 1.0
         self.wiped_this_step[envs_idx] = 0.0
         self.press[envs_idx] = 0.0
+        if self._has_visual:
+            target = None if isinstance(envs_idx, slice) and envs_idx == slice(None) else envs_idx
+            self.resolve_entity(self.stripe_entity_name).entity.set_texture(variant="default", envs_idx=target)
 
 
 @METRIC_TERM_REGISTRY.register()

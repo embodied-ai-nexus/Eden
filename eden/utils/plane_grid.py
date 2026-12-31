@@ -1,7 +1,8 @@
 """A grid of square cells over a plane: the layout of a task's per-env marks on a flat surface.
 
-A whiteboard's ink (``eden.tasks.whiteboard``) and a sheet's (``eden.tasks.art.calligraphy``) are kept on one, and a
-camera paints them through a :class:`~eden.entities.camera_overlays.PaintedPlane`, which carries the grid.
+A whiteboard's ink (``eden.tasks.whiteboard``) and a sheet's (``eden.tasks.art.calligraphy``,
+``eden.tasks.art.painting``) are kept on one, and mirrored onto a :class:`~eden.options.entities.PlanarDecalOptions`
+dynamic texture for rendering.
 """
 
 from __future__ import annotations

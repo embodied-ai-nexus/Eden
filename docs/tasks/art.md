@@ -301,24 +301,11 @@ it. It is float32 whatever Eden's precision.
 
 ## Recording the marks
 
-The ink and the paint live in the metric, not in the scene, so a plain camera shows a blank sheet. `eden inference
---rec` records each task's `recording_camera()`, which carries a `PlanePaintOverlay` painting the metric's marks
-where the camera sees the sheet, shaded as the renderer shaded the sheet (so the tool's shadow falls across them) and
-hidden by the tool and the hand in front of them. The calligraphy camera looks down from above the robot's right
-side; the painting camera from high over the arm, so the painting reads upright. The training configs declare no
-camera, so training builds none.
-
-To show the marks in another camera, give its `CameraOptions` the same overlay. Ink takes a colour; paint is drawn
-in its own colours, so the painting overlay takes none:
-
-```python
-from eden.entities.camera_overlays import PlanePaintOverlay
-from eden.options.camera import CameraOptions
-from eden.tasks.art.calligraphy.grading import INK_COLOR
-
-ink_camera = CameraOptions(cam_pos=..., cam_lookat=..., overlays=[PlanePaintOverlay.configure(metric_name="writing", color=INK_COLOR)])
-paint_camera = CameraOptions(cam_pos=..., cam_lookat=..., overlays=[PlanePaintOverlay.configure(metric_name="painting")])
-```
+The ink and the paint are mirrored onto the scene's `sheet_marks` kinematic decal (`PlanarDecalOptions` backed by a
+batched Lux `DynamicTexture`) whenever any camera or `env.viewer` is active, so every camera and the interactive viewer
+render the marks natively with full lighting, shadows, and occlusion. `eden inference --rec` records each task's
+`recording_camera()` (above the robot's right side for calligraphy; high over the arm for painting). The training
+configs declare no camera and skip per-step texture uploads during blind headless training.
 
 ## Scripted demonstrators
 
@@ -358,6 +345,6 @@ See [Scripted demonstrations](../guides/scripted-demos.md).
 ## See also
 
 - [Whiteboard drawing](whiteboard.md), the friction-held-marker counterpart
-- [Sensors and rendering](../guides/sensors-and-rendering.md) for `PlanePaintOverlay`
+- [Sensors and rendering](../guides/sensors-and-rendering.md#dynamic-textures) for dynamic textures
 - [Scripted demonstrations](../guides/scripted-demos.md)
 - [Task suites overview](index.md)

@@ -1,7 +1,7 @@
 # Sensors and rendering
 
 This page covers everything an Eden environment can observe besides its own state: cameras and the renderers behind
-them, Gaussian-splat backgrounds, camera overlays, video recording, and the Genesis sensors (IMU, contact, lidar,
+them, Gaussian-splat backgrounds, dynamic textures, video recording, and the Genesis sensors (IMU, contact, lidar,
 depth, tactile and the rest). Read it when you give a policy pixels, record a rollout, or attach a sensor to a robot.
 
 Cameras are declared in a config's `cameras_options`, sensors in its `sensors_options`, and the renderer in its
@@ -43,7 +43,6 @@ cameras_options = CamerasOptions(
 | `follow_entity_name` | `""` | Follow an entity, keeping the camera's orientation. `cam_pos` / `cam_lookat` are the camera's world pose while the entity stands at its default root pose, and the camera keeps that offset from the entity's position as it moves. |
 | `attach_entity_name`, `attach_link_name`, `attach_offset`, `attach_quat` | `""`, `""`, `None`, `None` | Mount the camera on a link. All four go together; the quaternion is wxyz. |
 | `debug` | `False` | Draw scene debug markers (lines, arrows, spheres, frames) in this camera's frames. |
-| `overlays` | `[]` | What is painted onto every RGB frame (see [Camera overlays](#camera-overlays)). |
 | `renderer_options` | `None` | Per-camera `LuxRendererOptions` (look, lights, samples); `None` inherits the scene's `renderer_options`. |
 
 `follow_entity_name` and the `attach_*` fields exclude each other. An entity name that does not exist raises at build
@@ -55,12 +54,12 @@ On a built env, a camera renders on demand:
 
 | Method | Returns |
 |---|---|
-| `render_rgb()` | The RGB frame, with the camera's overlays painted on. Recorded when the camera is recording. |
+| `render_rgb()` | The RGB frame. Recorded when the camera is recording. |
 | `render_depth()` | Depth. |
 | `render_segm()` | Segmentation ids. |
 | `render_normal()` | Surface normals. |
 | `render_pointcloud(world_frame=True)` | `(points, valid_mask)`, one 3D point per pixel. |
-| `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | The raw multi-output pass, `(rgb, depth, segmentation, normal)`. No overlays. |
+| `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | Multi-output pass, `(rgb, depth, segmentation, normal)`. |
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
 Every Eden camera renders every environment in one batched Lux launch and returns torch tensors on the env's device
@@ -207,53 +206,37 @@ Lux depth-composites the splat directly against the simulated meshes in every ca
 - `LuxRendererOptions.splat_cache` (default `True`) caches sorted splat order across frames; disable it when updating
   Gaussian buffers every frame.
 
-## Camera overlays
+## Dynamic textures
 
-Some task state is visible in the real world but has no geometry in the scene: ink on a whiteboard, strokes of a
-brush. A camera overlay paints that state onto every RGB frame the camera produces, after the renderer made it.
-Overlays apply in `render_rgb()`, so they reach the returned frame, the recording, `snapshot()` and any observation
-that reads the camera; `render()` stays the raw pass.
+Task state that changes on a surface — stove burner indicators, whiteboard ink, calligraphy strokes, acrylic paint, or
+a wiped marker stripe — renders natively through Genesis' `gs.textures.DynamicTexture` inside Lux (in every camera and
+in `env.viewer`, with full lighting, shadows, and per-environment isolation).
 
-An overlay is declared by registry key on `CameraOptions.overlays`, with the overlay class's `configure()`, so it
-survives a saved `config.json`. From the whiteboard task (`eden/tasks/whiteboard/config.py`):
+![Native Lux DynamicTexture across LIBERO, calligraphy, painting, whiteboard, and Mochi wipe-the-bar](../assets/rendering/lux-dynamic-textures.webp)
+
+Use `DynamicTextureSurfaceOptions` (`eden.options.surfaces`) with `PlanarDecalOptions` or
+`CylindricalPatchDecalOptions` (`eden.options.entities`) for collision-free kinematic decals that work identically in
+both rigid and Mochi scenes:
 
 ```python
-from eden.entities.camera_overlays import PlanePaintOverlay
+from eden.options.entities import PlanarDecalOptions
+from eden.options.surfaces import DynamicTextureSurfaceOptions
 
-CameraOptions(
-    cam_pos=(-0.30, -1.05, 1.68),
-    cam_lookat=(0.45, 0.02, 1.18),
-    cam_fov=42.0,
-    cam_resolution=(960, 540),
-    overlays=[PlanePaintOverlay.configure(metric_name="drawing", color=ink)],
+decal = PlanarDecalOptions(
+    width=0.18,
+    height=0.18,
+    default_root_pos=(0.50, 0.0, 0.7532),
+    surface=DynamicTextureSurfaceOptions(resolution=(360, 360)),
 )
 ```
 
-Eden ships `PlanePaintOverlay` (`eden.entities.camera_overlays`):
-
-| Overlay | Paints |
-|---|---|
-| `PlanePaintOverlay(metric_name, color=None, max_gap=0.002, supersample=4)` | The marks a metric term returns (a `PaintedPlaneSource`, such as the whiteboard's drawing metric) where the camera sees the plane they lie on. Shaded like the surface, so marks keep its shadows. |
-
-Rules:
-
-- **Parameters are checked in the config.** An unknown parameter or a bad value raises when the
-  `CameraOverlayOptions` is constructed, naming the overlay and its parameters.
-- **A point-cloud overlay costs a second render.** `PlanePaintOverlay` needs each pixel's world point, so the camera
-  renders the view's depth once more per frame (once for all its overlays).
-- **`PlanePaintOverlay` needs a plain-coloured surface** under Lux's `"unlit"`, `"rasterizer"`, or `"lights"` look;
-  an image-textured surface and tone-mapped looks (`"demo"`, `"pathtracer"`) are refused at build.
-- **Frames rendered before the managers exist are not painted**, for instance the one the observation manager
-  renders while it loads to size its terms.
-
-### Writing an overlay
-
-Subclass `CameraOverlay`, declare its parameters as class attributes, register it with
-`@CAMERA_OVERLAY_REGISTRY.register()`, and implement `paint(rgb, buffers, envs_idx)`. `rgb` is `(N, H, W, 3)` on the
-env's device in the renderer's dtype; return the same shape and dtype, and never write into `rgb` (it may be the
-renderer's own buffer). Set `_needs_segmentation = True` or `_needs_pointcloud = True` to receive those in `buffers`.
-Resolve whatever the overlay reads in `build()`, which runs after the managers are built, and check parameter values in
-the classmethod `check_parameters(params)`.
+- **Switch variants** (e.g. an indicator light): call `entity.entity.set_texture(variant="on", envs_idx=mask)` with
+  `is_batched=False` (see `LiberoStoveBurnerVisualization`).
+- **Write per-env pixels** (e.g. ink, paint, wear): pass a batched RGBA `uint8` tensor of shape
+  `(num_envs, height, width, 4)` to `entity.entity.set_texture(rgba)` with `is_batched=True`, and reset envs cheaply
+  back to the initial variant via `entity.entity.set_texture(variant="default", envs_idx=envs_idx)`.
+- **Headless training overhead**: gate per-step `set_texture` writes on `bool(env.cameras) or not env.headless` so blind
+  headless RL training pays zero texture-upload cost.
 
 ## Recording video
 
@@ -288,9 +271,8 @@ The contract:
 
 `eden inference --rec` records a run without any code: it calls `config.add_recording_camera()`, which adds
 `config.recording_camera()` as a camera named `rec`, and records it every step to the run's log directory. The default
-recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere, or that paints state
-through an overlay, overrides `recording_camera()`. A `rec` camera the config already declares is kept; if it lacks
-the overlays of the task's own recording camera, Eden warns and names them. The recording camera is a method rather
+recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere overrides
+`recording_camera()`. A `rec` camera the config already declares is kept. The recording camera is a method rather
 than a `cameras_options` entry so that training runs never pay for it.
 
 ## Sensors
@@ -458,5 +440,5 @@ finally:
 - [Scenes and terrains](scenes-and-terrains.md): splat scenes and real-to-sim assets.
 - [Engine add-ons](engine-addons.md): Eden's audio sensors and how out-of-tree sensors are hosted.
 - API: [camera and sensor options](../api/options/sensors.md), [splat options](../api/options/splat.md),
-  [`Camera` and overlays](../api/entities.md), [engine sensors](../api/engine.md),
+  [`Camera` and `Sensor`](../api/entities.md), [engine sensors](../api/engine.md),
   [visualization](../api/extensions/visualization.md).

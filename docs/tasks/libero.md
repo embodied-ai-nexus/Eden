@@ -26,6 +26,14 @@ policy on LIBERO in Eden, including a generalist policy served by a remote serve
 
 The task defines no rewards: it is an evaluation task, not an RL training task.
 
+### The stove indicator
+
+A task with a flat stove shows a red disc on the burner while the stove is on, as upstream LIBERO's indicator site
+does. It is a square (`LiberoBurnerIndicatorOptions`) whose dynamic texture (`gs.textures.DynamicTexture`) switches
+between a transparent (`off`) and a red-disc (`on`) variant per env (`LiberoStoveBurnerVisualization`), rendered
+natively by Lux across every camera and `env.viewer`. Because turning the stove on writes no pose, the robot's forces
+and contacts stay readable in the step a stove toggles.
+
 ## Fixed-state bundles
 
 LIBERO evaluates every task from a fixed set of initial states. Eden resets from a **fixed-state bundle** per task,

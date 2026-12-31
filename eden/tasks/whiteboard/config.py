@@ -18,9 +18,8 @@ drops).
 The arm acts through differential IK at the nib's tip, 20 times a second: up to 1 cm and 0.05 rad a step. The
 policy sees the arm's joints, the nib's pose and press, the drawing's grade and the next reference points to ink.
 ``eden inference --rec`` records :meth:`WhiteboardDrawingConfig.recording_camera`: the arm and the whole board from
-behind the robot's right shoulder, with the ink painted on the board (``PlanePaintOverlay``). The ink is the
-metric's, not geometry in the scene, so a camera without the overlay shows a clean board. The training config
-declares no camera.
+behind the robot's right shoulder. The ink is drawn directly onto the ``board_ink`` decal via a Lux dynamic texture, so
+every camera and ``env.viewer`` shows it natively. The training config declares no camera.
 
 Rewards pay for reference points first inked (100 for the whole drawing), charge visible ink off the drawing,
 pull the nib toward the next point on the board's face, and pay a bonus on success. Every per-step term but the
@@ -30,7 +29,6 @@ small penalties is positive, so dropping the marker, which ends the episode, for
 from __future__ import annotations
 
 from eden import EventMode, events, observations, rewards, terminations
-from eden.entities.camera_overlays import PlanePaintOverlay
 from eden.managers.terms.actions.task_space_actions import DifferentialIKController
 from eden.options import CameraOptions, ObservationGroupOptions
 from eden.options.learning.rsl_rl import (
@@ -106,7 +104,7 @@ class WhiteboardDrawingConfig(EdenRLConfig):
 
     env_options: EnvOptions = _env_options(90.0)
 
-    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("black"))
+    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("black", "hello"))
 
     metric_options: MetricManagerOptions = _drawing_metric("hello")
 
@@ -187,27 +185,12 @@ class WhiteboardDrawingConfig(EdenRLConfig):
     )
 
     def recording_camera(self) -> CameraOptions:
-        """Behind the robot's right shoulder: the arm and the whole board, with the drawing's ink painted on in the
-        marker's colour. The marker is the scene entity the drawing metric grades (its ``marker_name``), so the colour
-        has the one source the task sets it in.
-        """
-        marker_name = self.metric_options.drawing.marker_name
-        marker = getattr(self.scene_options, marker_name, None)
-        if not isinstance(marker, common.WhiteboardMarkerOptions):
-            raise ValueError(
-                f"{type(self).__name__}.recording_camera() paints the ink in the marker's colour, read from the scene "
-                f"entity the drawing metric grades (marker_name={marker_name!r}), but that entity is "
-                f"{type(marker).__name__ if marker is not None else 'missing'} (scene entities: "
-                f"{list(self.scene_options.keys())}). Make it a WhiteboardMarkerOptions, or override recording_camera() "
-                "to pass the overlay its color."
-            )
-        ink = common.COLORS[marker.ink]
+        """Behind the robot's right shoulder: the arm and the whole board (with live ink on ``board_ink``)."""
         return CameraOptions(
             cam_pos=(-0.30, -1.05, 1.68),
             cam_lookat=(0.45, 0.02, 1.18),
             cam_fov=42.0,
             cam_resolution=(960, 540),
-            overlays=[PlanePaintOverlay.configure(metric_name="drawing", color=ink)],
         )
 
 
@@ -215,7 +198,7 @@ class WhiteboardDrawingConfig(EdenRLConfig):
 class WhiteboardWriteTextConfig(WhiteboardDrawingConfig):
     """Write HELLO in black, where and as large as the reference shows (the original's ``write-text``)."""
 
-    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("black"))
+    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("black", "hello"))
     metric_options: MetricManagerOptions = _drawing_metric("hello")
 
 
@@ -224,7 +207,7 @@ class WhiteboardWriteInColourConfig(WhiteboardDrawingConfig):
     """Write WELCOME on the whiteboard in green (the original's ``write-in-colour``)."""
 
     env_options: EnvOptions = _env_options(120.0)
-    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("green"))
+    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("green", "welcome"))
     metric_options: MetricManagerOptions = _drawing_metric("welcome")
 
 
@@ -233,5 +216,5 @@ class WhiteboardDrawTableConfig(WhiteboardDrawingConfig):
     """Draw the blank table in blue: frame, header line, two column lines (the original's ``draw-table``)."""
 
     env_options: EnvOptions = _env_options(240.0)
-    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("blue"))
+    scene_options: SceneOptions = SceneOptions(**common.whiteboard_scene("blue", "table"))
     metric_options: MetricManagerOptions = _drawing_metric("table")

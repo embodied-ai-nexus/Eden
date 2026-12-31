@@ -144,22 +144,6 @@ def test_a_success_threshold_other_than_the_ssim_is_refused(env):
         term.build()
 
 
-def test_the_painted_plane_is_the_paint_of_the_envs_asked_for_in_its_colours(env):
-    env.reset()
-    copy = env.metric_manager.get_term("painting")
-    rgb = copy.canvas.rgb().clone()
-    rgb[1, 10:20, 30:40] = torch.tensor((0.2, 0.4, 0.6))
-    painted = torch.zeros(2, *copy.grid.shape, dtype=torch.bool)
-    painted[1, 10:20, 30:40] = True
-    copy.canvas.paint(rgb, painted)
-    plane = copy.painted_plane(torch.tensor([1]))
-    assert torch.equal(plane.weight, painted[1:])
-    assert plane.grid == copy.grid and plane.weight.shape == (1, *copy.grid.shape)
-    torch.testing.assert_close(plane.rgb[0, 15, 35], torch.tensor((0.2, 0.4, 0.6)))
-    torch.testing.assert_close(plane.origin, torch.tensor(workcell.SHEET_CENTER))
-    env.reset()
-
-
 def test_a_tool_that_is_no_held_paintbrush_is_refused_naming_both(env):
     term = PaintingCopy(env=env, options=PaintingCopy.configure(work="sunset", tool_name="palette"))
     with pytest.raises(
@@ -398,28 +382,30 @@ def recorded():
     return build_task("art_painting_sunset", recording=True)
 
 
-def test_the_rec_camera_paints_the_paint_of_the_env_it_shows_in_its_colours(recorded):
-    """The paint is the metric's, not geometry in the scene: the ``rec`` camera's overlay is what shows it."""
+def test_the_rec_camera_renders_each_envs_paint_in_its_colours(recorded):
+    """``sheet_marks`` carries each env's acrylic paint via a batched Lux dynamic texture."""
     env = recorded
+    env.reset()
     copy, rec = env.metric_manager.get_term("painting"), env.cameras["rec"]
-    try:
-        clean = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
-        pytest.skip(f"offscreen rendering unavailable: {e}")
+    clean = rec.render_rgb().float()
     target, painted = copy.reference.rgb, copy.reference.painted
     bare = torch.zeros_like(painted)
-    copy.canvas.paint(torch.stack([copy.canvas.rgb()[0], target]), torch.stack([bare, painted]))
-    assert torch.equal(torch.tensor(rec.render_rgb(), dtype=torch.float32), clean), "rec shows env 0, unpainted"
 
-    copy.canvas.paint(torch.stack([target, target]), torch.stack([painted, painted]))
-    shown = torch.tensor(rec.render_rgb(), dtype=torch.float32)
-    changed = (shown - clean).abs().sum(dim=-1) > 30
+    # Paint only env 1: env 0 stays clean while env 1 shows sunset colours on the sheet.
+    copy.canvas.paint(torch.stack([copy.canvas.rgb()[0], target]), torch.stack([bare, painted]))
+    copy.sync_texture()
+    shown = rec.render_rgb().float()
+    assert torch.equal(shown[0], clean[0]), "env 0 is unpainted"
+
+    changed = (shown[1] - clean[1]).abs().sum(dim=-1) > 30
     assert int(changed.sum()) > 1000, "the sea and the sky should cover thousands of pixels of the sheet"
     points, _ = rec.render_pointcloud(world_frame=True)
-    on_sheet = copy.to_sheet(torch.as_tensor(points[changed.numpy()], dtype=torch.float32))
-    assert bool((on_sheet[:, :2].abs() <= copy.half_sheet + 0.002).all()), "painted off the sheet"
-    # The sea's deep blue shows, shaded as the sheet is: some painted pixel is the clean sheet's pixel times sea / paper
-    # colour, which no paper pixel is.
-    sea = clean[changed] * torch.tensor(copy.work_spec.palette[1]) / torch.tensor(workcell.PAPER_COLOR)
-    assert float((shown[changed] - sea).norm(dim=-1).min()) < 3.0
-    assert float((clean[changed] - sea).norm(dim=-1).min()) > 40.0
+    on_sheet = copy.to_sheet(points[1][changed].float())
+    assert bool((on_sheet[:, :2].abs() <= copy.half_sheet + 0.003).all()), "paint rendered off the sheet"
+    # Deep sea blue pixels have strong blue-over-red contrast that the cream paper lacks.
+    blue_excess = shown[1][changed][:, 2] - shown[1][changed][:, 0]
+    assert float(blue_excess.max()) > 40.0
+
+    # Resetting env 1 restores its sheet to clean.
+    copy.reset(torch.tensor([1], device=env.device))
+    assert torch.equal(rec.render_rgb()[1].float(), clean[1])
