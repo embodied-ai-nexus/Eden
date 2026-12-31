@@ -23,6 +23,7 @@ otherwise.
 | `HF_HOME` | Read by `huggingface_hub`. Moves the Hugging Face cache, where motion datasets are downloaded (`$HF_HOME/hub`). | `~/.cache/huggingface` |
 | `HF_HUB_OFFLINE` | Read by `huggingface_hub`. `1` makes a missing file fail at once instead of after a network timeout; files already on disk are unaffected. | unset |
 | `HF_TOKEN` | Read by `huggingface_hub`. A Hub access token, the same as `hf auth login`. | unset |
+| `GS_HF_ASSETS_ACCEPT_DOWNLOAD` | Read by Genesis when a scene or texture requests a Genesis asset from `Genesis-Intelligence/assets` (for example `RayTracerOptions`'s default environment map or physics recipe meshes). Set `1` to approve downloads automatically in headless/CI runs instead of prompting interactively. | unset |
 | `QD_OFFLINE_CACHE_FILE_PATH` | Read by Quadrants, Genesis' kernel compiler: where compiled kernels are cached. In a multi-GPU run, `import eden` appends `rank_<LOCAL_RANK>` to it so that ranks do not contend for one cache lock. | `~/.cache/quadrants/qdcache/kernel_compilation_manager` |
 
 ## Multi-GPU runs

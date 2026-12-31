@@ -774,7 +774,11 @@ def get_cache_dir(*parts: str) -> str:
 
 
 def get_gs_assets_dir() -> str:
-    """Return the path to the installed ``genesis`` package's ``assets`` directory without importing Genesis."""
+    """Return the path to the installed ``genesis`` package's ``assets`` directory without importing Genesis.
+
+    Note that Genesis bundles only a small set of internal assets (such as ``textures/checker.png``) and
+    downloads its other demo/model assets on demand from Hugging Face via ``genesis.utils.assets.get_asset_path``.
+    """
     spec = importlib_util.find_spec("genesis")
     if spec is not None:
         roots: list[str] = []

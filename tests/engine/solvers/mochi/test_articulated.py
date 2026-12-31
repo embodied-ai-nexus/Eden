@@ -649,7 +649,7 @@ def _spherical_mjcf(tmp_path):
 def test_joint_dry_friction_stiction_breakaway_and_radial_return(pendulum_urdf_path, tmp_path, show_viewer):
     """Elasto-plastic dry joint friction on revolute and prismatic joints: holds sub-threshold loads without creep,
     breaks away cleanly above frictionloss, advances the anchor by radial return, matches across
-    pipeline/monolith/graph, and preserves preload across SolverCheckpoint restore.
+    pipeline/monolith/graph, and preserves preload across SystemCheckpoint restore.
     """
     dt = 0.005
     tau_f = 4.0
@@ -720,7 +720,7 @@ def test_joint_dry_friction_stiction_breakaway_and_radial_return(pendulum_urdf_p
     assert_allclose(res["monolith"], res["pipeline"], atol=1e-11, rtol=0.0)
     assert_allclose(res["graph"], res["pipeline"], atol=1e-11, rtol=0.0)
 
-    # 2) Prismatic joint + SolverCheckpoint continuity under active joint friction preload.
+    # 2) Prismatic joint + SystemCheckpoint continuity under active joint friction preload.
     scene = _mochi_scene(
         show_viewer,
         dt,

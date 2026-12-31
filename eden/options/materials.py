@@ -90,6 +90,9 @@ class RigidMaterialOptions(MaterialOptions):
         Softness of coupling interaction. Must be non-negative. Default is 0.002.
     coup_restitution : float, optional
         Restitution coefficient in collision coupling. Should be between 0 and 1. Default is 0.0.
+    sph_drop_retention : float, optional
+        Dimensionless resistance to sliding for isolated SPH liquid droplets in the legacy coupler.
+        Default is 0.0 (disabled).
     sdf_cell_size : float, optional
         Cell size in SDF grid in meters. Defines grid resolution. Default is 0.005.
     sdf_min_res : int, optional
@@ -135,6 +138,7 @@ class RigidMaterialOptions(MaterialOptions):
     coup_friction: float = 0.1
     coup_softness: float = 0.002
     coup_restitution: float = 0.0
+    sph_drop_retention: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     sdf_cell_size: float = 0.005
     sdf_min_res: int = 32
     sdf_max_res: int = 128
@@ -303,24 +307,32 @@ class SPHLiquidMaterialOptions(MaterialOptions):
     ----------
     rho: float, optional
         The rest density (kg/m^3) the material tends to maintain in equilibrium. Default is 1000.
+    bulk_modulus: float | None, optional
+        Bulk modulus of the liquid (Pa). If None, Genesis derives it from solver settings. Default is None.
     mu: float, optional
         The viscosity of the liquid. Default is 0.005.
+    slip_length: float | None, optional
+        Navier slip length (m) at rigid surfaces in the legacy coupler. ``None`` (the default) gives free slip;
+        ``0`` gives a no-slip wall, and a positive length gives partial slip.
     surface_tension: float, optional
         The surface tension of the liquid (N/m), which pulls a curved free surface toward its center of curvature, so
         droplets round up and jets break into drops. 0 leaves the free surface unconstrained. Default is 0.0728, water
         at 20 degrees Celsius. Genesis solves SPH with DFSPH alone since genesis-world#3778, which dropped the
         equation-of-state ``stiffness`` and ``exponent``; this replaced the unitless ``gamma`` in genesis-world#3755.
     sampler: str, optional
-        Particle sampler ('pbs', 'regular', 'random'). 'pbs' is only supported on Linux x86. Default is 'regular':
-        SPH is sensitive to the initial particle distribution, which sets the initial density and pressure fields.
-        Irregular samplers ('pbs', 'random') introduce local density fluctuations at initialization, which cause
-        large spurious pressure forces and can make the simulation unstable or diverge.
+        Particle sampler ('pbs', 'regular', 'regular-min-volume', 'random'). 'pbs' is only supported on Linux x86.
+        Default is 'regular-min-volume' (matching Genesis PR #4174): SPH is sensitive to the initial particle
+        distribution, which sets the initial density and pressure fields. Irregular samplers ('pbs', 'random')
+        introduce local density fluctuations at initialization, which cause large spurious pressure forces and can
+        make the simulation unstable or diverge.
     """
 
     rho: float = 1000.0
+    bulk_modulus: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     mu: float = 0.005
+    slip_length: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     surface_tension: float = 0.0728
-    sampler: str = "regular"
+    sampler: str = "regular-min-volume"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.SPH.Liquid
     _retired_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -352,7 +364,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     rho : float, optional
         Rest density of the fluid. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     density_relaxation : float, optional
         Relaxation factor for the density (incompressibility) constraint. Larger
@@ -363,7 +375,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular"] = "pbs"
+    sampler: Literal["pbs", "random", "regular", "regular-min-volume"] = "pbs"
     density_relaxation: float = 0.2
     viscosity_relaxation: float = 0.01
 
@@ -472,12 +484,12 @@ class PBDParticleMaterialOptions(MaterialOptions):
     rho : float, optional
         Material density. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular"] = "pbs"
+    sampler: Literal["pbs", "random", "regular", "regular-min-volume"] = "pbs"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.PBD.Particle
 

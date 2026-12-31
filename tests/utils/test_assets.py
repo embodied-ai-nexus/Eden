@@ -782,3 +782,40 @@ def test_model_checkpoints_lists_a_runs_checkpoints_by_iteration_not_by_name(tmp
 
     assert model_checkpoints(str(tmp_path)) == [(9, "model_9.pt"), (10, "model_10.pt"), (100, "model_100.pt")]
     assert find_latest_checkpoint(str(tmp_path)) == str(tmp_path / "model_100.pt")
+
+
+def test_genesis_assets_path_delegates_to_genesis_resolver_when_not_bundled(tmp_path, monkeypatch):
+    """Legacy callers pass ``os.path.join(get_gs_assets_dir(), ...)``; Genesis resolves those via HF on demand."""
+    import genesis.utils.assets as gs_assets
+
+    from eden.utils.misc import get_gs_assets_dir
+
+    fake_resolved = tmp_path / "cloth.obj"
+    fake_resolved.write_text("v 0 0 0\n")
+    legacy_path = os.path.join(get_gs_assets_dir(), "meshes", "cloth.obj")
+    seen: list[str] = []
+
+    def fake_resolve(path: str) -> str | None:
+        seen.append(path)
+        return str(fake_resolved) if path == legacy_path else None
+
+    monkeypatch.setattr(gs_assets, "resolve_asset_path", fake_resolve)
+
+    assert assets.get_asset_path(legacy_path) == str(fake_resolved)
+    assert seen == [legacy_path]
+
+    # ``registry=None`` / ``dataset=None`` stays strictly local/no-fetch and does not invoke Genesis's resolver.
+    assert assets.get_asset_path(legacy_path, registry=None, dataset=None) is None
+    assert seen == [legacy_path]
+
+    # Missing paths outside Genesis's assets dir fail fast without touching Genesis's resolver.
+    missing_elsewhere = str(tmp_path / "not_in_genesis.obj")
+    with pytest.raises(FileNotFoundError, match="An absolute path is read from disk"):
+        assets.get_asset_path(missing_elsewhere)
+    assert seen == [legacy_path]
+
+    # Missing paths under Genesis's assets dir check the manifest and report both locations.
+    missing_under_gs = os.path.join(get_gs_assets_dir(), "meshes", "does_not_exist_anywhere.obj")
+    with pytest.raises(FileNotFoundError, match="Genesis-Intelligence/assets"):
+        assets.get_asset_path(missing_under_gs)
+    assert seen == [legacy_path, missing_under_gs]

@@ -525,6 +525,13 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
         en._require_genesis_api()
     assert "1.7.0" in str(raised_151.value)
     (old / "engine" / "solvers" / "rigid" / "planner").mkdir(parents=True)
+    # Released 1.7.0 has the rigid planner but lacks the post-1.7.0 on-demand asset/checkpoint API.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_170:
+        en._require_genesis_api()
+    assert "genesis.utils.assets" in str(raised_170.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_170.value)
+    (old / "utils").mkdir(parents=True)
+    (old / "utils" / "assets.py").touch()
     en._require_genesis_api()
     sourceless.unlink()
     (old / "engine" / "render_context").mkdir()  # a package

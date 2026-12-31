@@ -66,6 +66,7 @@ All of them are dataset repositories. The repository an entity reads from is its
 | `haosulab/ReplicaCAD` | ReplicaCAD scenes | `eden/options/objects/replica_cad.py` |
 | `ember-lab-berkeley/AMASS_Retargeted_for_G1`, `lvhaidong/LAFAN1_Retargeting_Dataset`, `DAVIAN-Robotics/PHUMA`, `bones-studio/seed`, `appolyn/Weave`, `jose-barreiros-tri/hhi-assist`, `exptech/g1-moves` | retargeted motion data | `eden/datasets/`, the `beyondmimic_moves` policy |
 | `UW-Lab/uwlab-assets` (pinned revision) | OmniReset reset states and checkpoints | the `omnireset` tasks and policy |
+| `Genesis-Intelligence/assets` (pinned by Genesis) | Genesis's on-demand meshes, robots and textures (e.g. `textures/indoor_bright.png`) | Genesis itself when referenced; prompts once interactively unless `GS_HF_ASSETS_ACCEPT_DOWNLOAD=1` |
 
 A failed fetch names the repository and the file in its error, so you can look the file up on the Hub directly.
 

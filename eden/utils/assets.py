@@ -10,7 +10,7 @@ import yaml
 import json
 from huggingface_hub import HfApi, snapshot_download
 
-from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_cache_dir, resolve_local_dir
+from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_cache_dir, get_gs_assets_dir, resolve_local_dir
 from eden.utils.warning import warn_once
 
 
@@ -451,6 +451,30 @@ def _not_fetched_message(file: str, repo_file: str, repo_id: str, local_dir: str
     )
 
 
+def _resolve_genesis_asset(file: str) -> tuple[bool, str | None]:
+    """Resolve an absolute path under Genesis's ``assets/`` directory via Genesis's on-demand asset store.
+
+    Genesis moved its non-internal built-in assets out of ``genesis/assets/`` onto Hugging Face
+    (``Genesis-Intelligence/assets``) and kept compatibility for callers passing
+    ``os.path.join(get_gs_assets_dir(), ...)`` through ``genesis.utils.assets.resolve_asset_path``.
+    Delegate only when ``file`` points inside the installed ``genesis/assets/`` tree so arbitrary
+    missing absolute paths still fail fast without importing Genesis.
+
+    Returns ``(is_under_gs_assets, resolved_path)``.
+    """
+    if not os.path.isabs(file):
+        return False, None
+    try:
+        gs_assets_dir = get_gs_assets_dir()
+    except FileNotFoundError:
+        return False, None
+    if not _is_within(os.path.realpath(file), os.path.realpath(gs_assets_dir)):
+        return False, None
+    from genesis.utils.assets import resolve_asset_path
+
+    return True, resolve_asset_path(file)
+
+
 def get_asset_path(
     file: str,
     registry: str | None = "Kashu7100",
@@ -490,6 +514,14 @@ def get_asset_path(
     elif os.path.exists(file):
         return file
     elif os.path.isabs(file):
+        under_gs_assets, resolved_gs = _resolve_genesis_asset(file)
+        if resolved_gs is not None:
+            return resolved_gs
+        if under_gs_assets:
+            raise FileNotFoundError(
+                f"No such local file: {file!r}. It is neither bundled in Genesis's assets directory nor present "
+                f"in Genesis's on-demand asset manifest (`Genesis-Intelligence/assets`)."
+            )
         raise FileNotFoundError(
             f"No such local file: {file!r}. An absolute path is read from disk, never fetched; only a path "
             f"inside local_dir ({local_dir}) or a repo path names a file of the Hub repo {repo_id!r}."

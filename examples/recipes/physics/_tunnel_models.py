@@ -1,6 +1,4 @@
-"""Wind tunnel models from procedural solids and the installed Genesis assets."""
-
-from importlib.resources import files
+"""Wind tunnel models from procedural solids and Genesis's on-demand asset store."""
 
 import numpy as np
 import trimesh
@@ -17,9 +15,14 @@ GENESIS_MESHES = {
 
 def genesis_mesh(model):
     """Center each OBJ at its bounding box midpoint and face it into the wind."""
+    from genesis.utils.assets import get_asset_path
+    from genesis.utils.mesh import load_trimesh
+
     filename, size = GENESIS_MESHES[model]
-    path = files("genesis").joinpath("assets", "meshes", filename)
-    mesh = trimesh.load_mesh(str(path), process=False)
+    path = get_asset_path(f"meshes/{filename}")
+    # Hugging Face's snapshot cache symlinks assets into ../../blobs/, which stock trimesh's resolver
+    # skips when loading .mtl/texture siblings; Genesis's load_trimesh follows those symlinks.
+    mesh = load_trimesh(path, process=False, force="mesh")
     x, y, z = (mesh.vertices - mesh.bounds.mean(0)).T
     # Dragon faces -x in the source. The duck and airplane face +z.
     axes = (x, -z, y) if model == "dragon" else (-z, -x, y)

@@ -7,7 +7,7 @@ nested soft actors, and blended outer skins) across:
 
 1. All three step kernels (`pipeline`, `monolith`, `graph`).
 2. Both `fp64` (1e9 stiffness) and `fp32` (1e7 RL-style stiffness) precisions via Eden `EnvBase`.
-3. `env.reset()` and Genesis `SolverCheckpoint` capture/restore continuity.
+3. `env.reset()` and Genesis `SystemCheckpoint` capture/restore continuity.
 """
 
 from pathlib import Path

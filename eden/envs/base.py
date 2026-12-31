@@ -38,6 +38,7 @@ from genesis.engine.solvers.base_solver import _or_errno
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE
 from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE
+from genesis.engine.solvers.sph_solver import SPH_ERROR_CODE
 from genesis.typing import Vec2FType
 from genesis.utils.misc import qd_to_torch
 
@@ -145,6 +146,7 @@ _RECOVERABLE_ERRORS: dict[type, int] = {
     MochiErrorCode: MochiErrorCode.MOCHI_DIVERGED,
     FEM_ERROR_CODE: FEM_ERROR_CODE.INVALID_VERTEX_NAN,
     MPM_ERROR_CODE: MPM_ERROR_CODE.INVALID_VELOCITY_NAN,
+    SPH_ERROR_CODE: SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE | SPH_ERROR_CODE.INVALID_PARTICLE_STATE,
     SAP_ERROR_CODE: SAP_ERROR_CODE.INVALID_SOLVE,
 }
 

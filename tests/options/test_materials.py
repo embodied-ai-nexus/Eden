@@ -106,6 +106,38 @@ def test_a_negative_rigid_friction_axis_is_rejected_at_construction(field):
         RigidMaterialOptions(**{field: -1.0})
 
 
+def test_rigid_sph_drop_retention_forwards_and_validates():
+    """Genesis PR #4174 added Rigid.sph_drop_retention (non-negative finite)."""
+    assert RigidMaterialOptions(sph_drop_retention=0.5).to_genesis_material().sph_drop_retention == 0.5
+    with pytest.raises(ValidationError, match="greater_than_equal"):
+        RigidMaterialOptions(sph_drop_retention=-0.1)
+    with pytest.raises(ValidationError, match="finite"):
+        RigidMaterialOptions(sph_drop_retention=float("inf"))
+
+
+def test_sph_liquid_forwards_bulk_modulus_slip_length_and_defaults_to_regular_min_volume():
+    """Genesis PR #4174 added bulk_modulus/slip_length and switched the default SPH sampler to regular-min-volume."""
+    default_mat = SPHLiquidMaterialOptions().to_genesis_material()
+    assert default_mat.sampler == "regular-min-volume"
+
+    configured = SPHLiquidMaterialOptions(bulk_modulus=2.2e9, slip_length=1e-4).to_genesis_material()
+    assert configured.bulk_modulus == 2.2e9
+    assert configured.slip_length == 1e-4
+    assert SPHLiquidMaterialOptions(slip_length=0.0).to_genesis_material().slip_length == 0.0
+
+    for bad_modulus in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValidationError):
+            SPHLiquidMaterialOptions(bulk_modulus=bad_modulus)
+    for bad_slip in (-1e-3, float("inf")):
+        with pytest.raises(ValidationError):
+            SPHLiquidMaterialOptions(slip_length=bad_slip)
+
+
+@pytest.mark.parametrize("options_cls", [PBDLiquidMaterialOptions, PBDParticleMaterialOptions])
+def test_pbd_materials_accept_regular_min_volume_sampler(options_cls):
+    assert options_cls(sampler="regular-min-volume").to_genesis_material().sampler == "regular-min-volume"
+
+
 # --- Mochi (implicit multi-physics) materials -----------------------------------------------------------------
 
 MOCHI_MATERIAL_CASES = [

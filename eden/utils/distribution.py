@@ -145,7 +145,9 @@ def editable_checkout(dist: metadata.Distribution) -> Path | None:
 #: commit. A checkout's ``uv sync`` installs it through ``pyproject.toml``'s ``[tool.uv.sources]``, which a wheel does
 #: not carry: an install from PyPI, or ``pip install`` of a checkout, gets the release the requirement names instead,
 #: and ``import eden`` names this source in the error it raises then. ``tests/test_pyproject.py`` keeps the two equal.
-GENESIS_SOURCE: str | None = None
+GENESIS_SOURCE: str | None = (
+    "https://github.com/Genesis-Embodied-AI/genesis-world/archive/4b748cb9e11c58b78cb13c3e822d987aba575b4f.tar.gz"
+)
 
 
 #: Requirements an extra needs that are not on PyPI. PyPI refuses a wheel whose metadata holds a direct (``git+``)

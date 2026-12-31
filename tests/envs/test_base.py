@@ -1903,6 +1903,7 @@ def test_every_class_of_error_codes_of_genesis_and_eden_is_sorted_deliberately()
         ],
         "FEM_ERROR_CODE": ["INVALID_VERTEX_NAN"],
         "MPM_ERROR_CODE": ["INVALID_VELOCITY_NAN"],
+        "SPH_ERROR_CODE": ["INVALID_PARTICLE_STATE", "INVALID_PRESSURE_SOLVE"],
         "SAP_ERROR_CODE": ["INVALID_SOLVE", "OVERFLOW_BROAD_PAIRS", "OVERFLOW_CONTACTS", "OVERFLOW_CONTACT_CANDIDATES"],
         "BACKWARD_ERROR_CODE": ["INVALID_GRAD_NAN"],
     }
@@ -1921,9 +1922,10 @@ def test_each_class_of_error_codes_sorts_its_own_errors_and_an_unknown_class_is_
 
     from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
     from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE, ERROR_CODE
+    from genesis.engine.solvers.sph_solver import SPH_ERROR_CODE
 
     from eden.engine.solvers.mochi.error_codes import MochiErrorCode
-    from eden.envs.base import _misconfiguration_errors
+    from eden.envs.base import _misconfiguration_errors, _recoverable_errors
 
     class UnknownErrorCode(ERROR_CODE):
         INVALID_STATE_NAN = auto()
@@ -1944,6 +1946,9 @@ def test_each_class_of_error_codes_sorts_its_own_errors_and_an_unknown_class_is_
         _misconfiguration_errors(mochi)
         == MochiErrorCode.OVERFLOW_MOCHI_CONTACTS | MochiErrorCode.OVERFLOW_MOCHI_FRICTION_ANCHORS
     )
+    sph = system(SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE, SPH_ERROR_CODE.INVALID_PARTICLE_STATE)
+    assert _misconfiguration_errors(sph) == 0
+    assert _recoverable_errors(sph) == SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE | SPH_ERROR_CODE.INVALID_PARTICLE_STATE
     sap = system(SAP_ERROR_CODE.OVERFLOW_CONTACTS, SAP_ERROR_CODE.INVALID_SOLVE)
     assert _misconfiguration_errors(sap) == SAP_ERROR_CODE.OVERFLOW_CONTACTS
     assert _misconfiguration_errors(system(UnknownErrorCode.INVALID_STATE_NAN)) == UnknownErrorCode.INVALID_STATE_NAN

@@ -41,7 +41,7 @@ from genesis.engine.solvers.rigid.abd.misc import (
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.state_change import StateChange, Subscriber, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.options.morphs import Morph
 from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
 from genesis.utils.misc import (
@@ -3831,14 +3831,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if getattr(self, name, None) is not None:
                 yield from iter_data(self, name, DataKind.SCRATCH)
 
-    def save_checkpoint(self, *, boundary_only: bool = False) -> SolverCheckpoint:
+    def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
         if self.is_active:
             self._sync_external_state()
             if self._visual_skinned_dirty:
                 self._refresh_visual_skinned_verts()
         return super().save_checkpoint(boundary_only=boundary_only)
 
-    def set_state(self, state: SolverCheckpoint, envs_idx=None) -> None:
+    def set_state(self, state: SystemCheckpoint, envs_idx=None) -> None:
         """Restore the state `get_state` returned, in the given environments (all of them if None).
 
         The kinematic solver restores the arrays of kind STATE and runs the forward kinematics, which notifies the
@@ -3849,7 +3849,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         super().set_state(state, envs_idx)
         self._resume(self._sim.sanitize_envs_idx(envs_idx))
 
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         super().__setstate__(state)
         self._resume(self._envs_idx)
 
