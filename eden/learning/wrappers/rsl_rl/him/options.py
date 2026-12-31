@@ -22,7 +22,7 @@ class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
     algorithm-specific. The task supplies the two things that tie HIMPPO to an observation layout:
 
     - the observation groups: ``obs_groups["actor"]`` one group of stacked frames,
-      ``obs_groups["critic"]`` one group of a single frame + the true base linear velocity (3, last);
+      ``obs_groups["critic"]`` one group of a single frame followed by the privileged regression target;
     - the mirror, ``data_augmentation_func``.
 
     Parameters
@@ -40,6 +40,10 @@ class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
     target_skip_dim: int
         Leading entries of the next critic observation the SwAV target encoder leaves out (OpenHomie
         drops the three velocity commands a frame starts with).
+    target_dim: int
+        Width of the trailing privileged regression target in the critic observation group (default ``3``
+        for base linear velocity; set to another positive integer to regress custom privileged latents
+        such as payload wrench or musculoskeletal fatigue states).
     """
 
     class_name: str = "eden.learning.wrappers.rsl_rl.him.ppo:HIMPPO"
@@ -48,6 +52,7 @@ class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
     use_flip: bool = True
     symmetry_scale: float = 1.0
     target_skip_dim: int = 3
+    target_dim: int = 3
 
     @model_validator(mode="after")
     def _check_supported(self) -> HIMPPOAlgorithmOptions:
@@ -62,4 +67,6 @@ class HIMPPOAlgorithmOptions(RslRlPpoAlgorithmOptions):
                 f"data_augmentation_func must be a 'module:function' import path, got {self.data_augmentation_func!r} "
                 f"(e.g. 'eden.tasks.homie.symmetry:mirror_observations_and_actions')."
             )
+        if self.target_dim < 1:
+            raise ValueError(f"target_dim must be >= 1, got {self.target_dim!r}.")
         return self

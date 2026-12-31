@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+import pytest
 import torch
 
 from eden.extensions.policies.husky.constants import NUM_JOINTS
@@ -20,6 +22,22 @@ def test_motion_sampler_draws_physical_windows_from_the_clips():
     # Frames 0.02 s apart stay below the clips' max per-frame joint speed; values are joint angles.
     assert float((windows[:, 1:] - windows[:, :-1]).abs().max()) < 1.0
     assert float(windows.abs().max()) < 4.0
+
+
+@pytest.mark.parametrize("fps_field", ["fps", "mocap_framerate", "mocap_frame_rate"])
+def test_motion_sampler_loads_a_retargeted_qpos_clip(tmp_path, fps_field):
+    clip = tmp_path / "retargeted.npz"
+    frames = np.arange(20, dtype=np.float32)[:, None]
+    columns = np.arange(25, dtype=np.float32)
+    np.savez(clip, qpos=frames + columns, **{fps_field: np.float32(50.0)})
+
+    sampler = AmpMotionSampler(str(clip), num_frames=4, device="cpu", qpos_slice=(7, None))
+    assert sampler.frame_dim == 18
+    assert sampler.dt == pytest.approx(0.02)
+    windows = sampler.sample(batch_size=12)
+    assert windows.shape == (12, 4, 18)
+    torch.testing.assert_close(windows - windows[..., :1], torch.arange(18.0).expand_as(windows))
+    assert windows.min().item() >= 7
 
 
 def test_discriminator_style_reward_is_bounded_and_its_gradient_penalty_finite():
