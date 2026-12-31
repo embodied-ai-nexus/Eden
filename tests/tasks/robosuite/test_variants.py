@@ -79,6 +79,14 @@ def test_pick_place_requires_a_manipulator_in_the_robot_slot():
         cfg.check_bindings()
 
 
+def test_pick_place_cannot_use_a_welded_composite_body_as_its_object():
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    cfg.scene_options.remove_entity("can")
+    cfg.scene_options.robot.gripper_name = "can"
+    with pytest.raises(ValueError, match="lift 'can'"):
+        cfg.check_bindings()
+
+
 @pytest.mark.parametrize("fixed", [True, False])
 def test_pick_place_object_must_be_free_to_move(fixed):
     cfg = TASK_REGISTRY.build("robosuite_pick_place", object="milk")

@@ -9,6 +9,7 @@ import pytest
 
 from eden.envs.scene_plan import ScenePlan
 from eden.options import BoxOptions, GroupedEntityOptions, GroupedSceneOptions, SceneOptions, VariantSamplingOptions
+from eden.options.robots import PandaFrankaHand
 from eden.utils.configs import serialize_obj_with_metadata, to_options
 
 
@@ -29,6 +30,13 @@ def test_planning_leaves_scene_inputs_serializable_for_worker_processes():
     assert pickle.loads(pickle.dumps(scene)).named_entities().keys() == {"robot", "tool"}
     expected = options.plan(8)
     assert pickle.loads(pickle.dumps(options)).plan(8) == expected
+
+
+def test_planning_rejects_a_bank_added_over_a_composite_body_after_construction():
+    scene = SceneOptions(robot=PandaFrankaHand())
+    scene.gripper = _bank(2)
+    with pytest.raises(ValueError, match=r"grouped_scenes\[0\].*'gripper'.*collides.*'robot'"):
+        GroupedSceneOptions(grouped_scenes=[scene]).plan(2)
 
 
 def test_cartesian_and_tagged_choices_are_independent():

@@ -63,7 +63,6 @@ from eden.options import (
     CameraOptions,
     CamerasOptions,
     CommandManagerOptions,
-    CompositeEntityOptions,
     CurriculumManagerOptions,
     EnvOptions,
     EventManagerOptions,
@@ -111,7 +110,6 @@ if TYPE_CHECKING:
         RewardManager,
         TerminationManager,
     )
-    from eden.options.entities import EntityOptionsLike
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
 
@@ -580,26 +578,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             for light in self.renderer_options.lights:
                 self.scene.add_light(**light)
 
-        entity_data: dict[str, EntityOptionsLike] = {}
-        composite_attachments: dict[str, tuple[str, str]] = {}
-        for key in self.scene_options.keys():
-            if key == "attachments_dict":
-                continue
-            value = getattr(self.scene_options, key)
-            if isinstance(value, CompositeEntityOptions):
-                # A composite (e.g. a Droid manipulator) is stored in the scene as one
-                # unit and unfolds here into its sub-entities + welds. The scene stays the
-                # source of truth (it round-trips as the composite); expansion is local to
-                # the build. Name collisions / primary-key were checked in SceneOptions.
-                sub_entities, sub_attachments = value.expand()
-                entity_data.update(sub_entities)
-                composite_attachments.update(sub_attachments)
-            else:
-                entity_data[key] = value
-
-        # Composite welds join the scene's own attachments; both feed the topo sort below
-        # and the attach loop that welds children onto parents.
-        attachments_dict = {**(self.scene_options.attachments_dict or {}), **composite_attachments}
+        entity_data, attachments_dict = self.scene_options.resolve_entities(copy_composites=True)
         if attachments_dict:
             # Order so each attachment parent is immediately followed by its attached
             # subtree. genesis' ``attach`` requires a welded child to be instantiated
@@ -645,7 +624,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         self.entities: dict[str, Entity] = {}
         for entity_name in ordered_keys:
-            entity_options: EntityOptionsLike = entity_data[entity_name]
+            entity_options = entity_data[entity_name]
             if entity_name in self.scene_options._variant_slots:
                 if not isinstance(entity_options, GroupedEntityOptions):
                     raise ValueError(f"Scene plan expects a GroupedEntityOptions at {entity_name!r}.")

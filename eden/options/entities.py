@@ -1918,13 +1918,18 @@ class SceneOptions(DynamicConfigurableOptions):
 
     def model_post_init(self, context):
         super().model_post_init(context)
+        _validate_mochi_exclusivity(self.named_entities())
 
-        # Validate entity types and that the scene is self-consistent. Composites
-        # (e.g. a Droid manipulator) are kept as-is and round-trip through the config;
-        # the env build loop expands them into their sub-entities + welds. Here we only
-        # check, cheaply and without expanding, that: the placement key names the
-        # composite's primary body, and no two entities (plain or composite-produced)
-        # share a name. (Entity/DOF handle resolution stays deferred to build.)
+    def resolve_entities(
+        self, *, copy_composites: bool = False
+    ) -> tuple[dict[str, BaseEntityOptions], dict[str, AttachmentSpec]]:
+        """Resolve placements and welds, checking names again after any task edits.
+
+        Planning and task checks read the authored bodies. Environment construction
+        requests fresh composite bodies so multiple placements can share a rig.
+        """
+        entities: dict[str, BaseEntityOptions] = {}
+        attachments = dict(self.attachments_dict or {})
         owner_of: dict[str, str] = {}  # final entity name -> scene key that produces it
         for key, entity in self._entity_items():
             if isinstance(entity, CompositeEntityOptions):
@@ -1935,9 +1940,13 @@ class SceneOptions(DynamicConfigurableOptions):
                         f"'{entity.primary_name}=...'), or set the composite's names so its "
                         f"primary body matches the key."
                     )
-                names = entity.entity_names
+                if copy_composites:
+                    parts, welds = entity.expand()
+                else:
+                    parts, welds = entity.entity_options(), entity.attachments()
+                attachments.update(welds)
             elif isinstance(entity, BaseEntityOptions):
-                names = [key]
+                parts = {key: entity}
             elif key == "splat_options":
                 # splat_options lives on the config root, because it selects the env class and
                 # `env_class_for_config` cannot see into the scene. Extras land in this entity loop, so
@@ -1953,7 +1962,7 @@ class SceneOptions(DynamicConfigurableOptions):
                     f"Invalid entity type: {type(entity)}, expected BaseEntityOptions or "
                     f"CompositeEntityOptions (or subclass), got {type(entity)}"
                 )
-            for name in names:
+            for name, part in parts.items():
                 if name in owner_of:
                     raise ValueError(
                         f"Entity name '{name}' (from '{key}') collides with the entity from "
@@ -1961,18 +1970,13 @@ class SceneOptions(DynamicConfigurableOptions):
                         f"manipulator as Droid(arm_name='left', gripper_name='left_gripper')."
                     )
                 owner_of[name] = key
-
-        _validate_mochi_exclusivity(self.named_entities())
+                entities[name] = part
+        return entities, attachments
 
     def named_entities(self) -> dict[str, BaseEntityOptions]:
         """Every entity the scene will build, keyed by final entity name (composites expanded)."""
-        out: dict[str, BaseEntityOptions] = {}
-        for key, entity in self._entity_items():
-            if isinstance(entity, CompositeEntityOptions):
-                out.update(entity.entity_options())
-            elif isinstance(entity, BaseEntityOptions):
-                out[key] = entity
-        return out
+        entities, _ = self.resolve_entities()
+        return entities
 
     def remove_entity(self, name: str) -> None:
         """Remove the entity placed under scene key ``name``, together with its own attachment.

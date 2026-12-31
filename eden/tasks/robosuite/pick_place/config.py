@@ -312,7 +312,7 @@ class RobosuitePickPlaceConfig(RobosuiteTaskConfig):
     def check_bindings(self) -> None:
         """Check the scene against the objects this variant still needs to place."""
         super().check_bindings()
-        entities = self.scene_options.named_entities()
+        entities, attachments = self.scene_options.resolve_entities()
         # PickPlaceObjectMod drops each unused object's placement terms together with
         # the entity. Removing an entity alone must not silently change the task.
         metric_keys = self.metric_options.term_keys() if self.metric_options is not None else ()
@@ -336,8 +336,8 @@ class RobosuitePickPlaceConfig(RobosuiteTaskConfig):
                     "Provide a ManipulatorOptions rig with an arm and gripper."
                 )
         for name in targets:
-            if entities[name].is_fixed_base or name in self.scene_options.attachments_dict:
+            if entities[name].is_fixed_base or name in attachments:
                 raise ValueError(
                     f"{type(self).__name__} must be able to lift {name!r}. "
-                    f"Set scene_options.{name}.is_fixed_base=False and remove its attachment."
+                    f"Provide a free object named {name!r} with is_fixed_base=False and no attachment."
                 )
