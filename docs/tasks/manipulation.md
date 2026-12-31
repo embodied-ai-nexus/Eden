@@ -93,6 +93,8 @@ eden train --task manipulation_lift_box_rgb
 ```
 
 It renders batched wrist RGB frames directly with Lux (`eden-lux`, part of the core install).
+Both RGB lift tasks use a 1 cm near plane to keep the gripper in view. A warm directional light and a
+weaker cool fill preserve detail on the tabletop and object labels without casting shadows.
 
 !!! warning "Two vision-task traps this config avoids"
     Either one leaves the actor effectively blind, with no error. Under `LuxRendererOptions(look="lights", ...)` a scene

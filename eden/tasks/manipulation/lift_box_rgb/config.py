@@ -95,15 +95,18 @@ def _rgb_lift_scene() -> SceneOptions:
     return scene
 
 
-# Two shadow-free directional lights over the workspace in Lux, with linear material decoding, ambient 0.05, diffuse 1,
-# and opaque surfaces.
+# A warm key and a weaker cool fill keep the table and bright YCB labels from clipping to white.
 _WORKSPACE_LIGHTS = LuxRendererOptions(
     look="lights",
     lights=[
-        LuxLightOptions(kind="directional", dir=(0.0, 0.4, -1.0), intensity=3.0, shadow=False),
-        LuxLightOptions(kind="directional", dir=(0.0, -0.4, -1.0), intensity=3.0, shadow=False),
+        LuxLightOptions(
+            kind="directional", dir=(0.45, 0.55, -1.0), color=(1.0, 0.96, 0.9), intensity=0.78, shadow=False
+        ),
+        LuxLightOptions(
+            kind="directional", dir=(-0.6, -0.4, -0.65), color=(0.82, 0.91, 1.0), intensity=0.24, shadow=False
+        ),
     ],
-    ambient=(0.05, 0.05, 0.05),
+    ambient=(0.28, 0.30, 0.34),
     diffuse=1.0,
     materials="linear",
     transparency=False,
@@ -179,6 +182,7 @@ class ManipulationLiftBoxRGBConfig(ManipulationLiftBoxConfig):
         wrist=CameraOptions(
             cam_resolution=(128, 72),
             cam_fov=80,
+            cam_near=0.01,  # Keep the gripper body visible close to the wrist camera.
             attach_entity_name="robot",
             attach_link_name="attachment",
             attach_offset=(0.070, -0.026, 0.013),
