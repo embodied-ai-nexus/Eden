@@ -1,6 +1,7 @@
 """Scene planning without any built environments."""
 
 import itertools
+import pickle
 import random
 from collections import Counter
 
@@ -20,6 +21,14 @@ def _options(**policy):
         grouped_scenes=[SceneOptions(robot=_bank(2), tool=_bank(4))],
         sampling=[VariantSamplingOptions(**policy)],
     )
+
+
+def test_planning_leaves_scene_inputs_serializable_for_worker_processes():
+    options = _options()
+    scene = options.grouped_scenes[0]
+    assert pickle.loads(pickle.dumps(scene)).named_entities().keys() == {"robot", "tool"}
+    expected = options.plan(8)
+    assert pickle.loads(pickle.dumps(options)).plan(8) == expected
 
 
 def test_cartesian_and_tagged_choices_are_independent():

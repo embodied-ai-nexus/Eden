@@ -53,7 +53,7 @@ class GroupedSceneOptions(ConfigurableOptions):
         # config serialization, so revalidation preserves the replay fingerprint.
         fields = {
             name: getattr(self, name)
-            for name in self.keys()
+            for name in type(self).model_fields
             if name in self.model_fields_set or getattr(self, name) is not None
         }
         if isinstance(self.sampling, list):

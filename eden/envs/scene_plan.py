@@ -14,13 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from eden.options import (
-    CompositeEntityOptions,
-    GroupedEntityOptions,
-    GroupedSceneOptions,
-    SceneOptions,
-    VariantSamplingOptions,
-)
+from eden.options import GroupedEntityOptions, GroupedSceneOptions, SceneOptions, VariantSamplingOptions
 from eden.utils.configs import serialize_obj_with_metadata
 
 
@@ -51,15 +45,12 @@ def _allocate(n: int, count: int, weights: list[float] | None = None, rng: rando
 
 def _banks(scene: SceneOptions) -> dict[str, int]:
     sizes = {}
-    for key in scene.keys():
-        entity = getattr(scene, key)
-        parts = entity.entity_options() if isinstance(entity, CompositeEntityOptions) else {key: entity}
-        for name, part in parts.items():
-            if isinstance(part, GroupedEntityOptions):
-                if not part.grouped_entities:
-                    raise ValueError(f"Empty grouped_entities for {name!r}. Declare at least one variant.")
-                part.check_variants()
-                sizes[name] = len(part.grouped_entities)
+    for name, entity in scene.named_entities().items():
+        if isinstance(entity, GroupedEntityOptions):
+            if not entity.grouped_entities:
+                raise ValueError(f"Empty grouped_entities for {name!r}. Declare at least one variant.")
+            entity.check_variants()
+            sizes[name] = len(entity.grouped_entities)
     return sizes
 
 

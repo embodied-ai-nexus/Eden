@@ -264,6 +264,11 @@ def test_named_entities_expands_declared_composites_alongside_dynamic_entities()
     assert set(scene.named_entities()) == {"robot", "gripper", "cube"}
 
 
+def test_dynamic_entity_cannot_shadow_a_declared_composite_body():
+    with pytest.raises(ValueError, match="'gripper'.*collides.*'robot'"):
+        _SceneWithDeclaredEntities(gripper=BoxOptions())
+
+
 def test_a_declared_entity_is_not_removable():
     scene = _SceneWithDeclaredEntities(cube=BoxOptions())
 
