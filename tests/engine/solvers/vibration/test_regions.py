@@ -338,3 +338,49 @@ def test_membrane_materials_and_snare_wire_radiation(tmp_path):
     assert custom.areal_density == pytest.approx(1300.0 * 0.00028)
     with pytest.raises(ValueError, match="pan"):
         p_tom.listen(acc, force=force, pan=1.5)
+
+
+def test_curved_shell_stiffening_vs_flat_plate(tmp_path):
+    """Curved 3D cymbal shells receive Donnell-Mushtari membrane stiffening while flat plates stay unchanged."""
+    n_ang, n_rad, radius = 32, 10, 0.22
+    v_flat = [(0.0, 0.0, 0.0)]
+    v_dome = [(0.0, 0.0, 0.042)]
+    faces = []
+    for j in range(1, n_rad + 1):
+        s = j / n_rad
+        z = 0.024 / (1.0 + (s / 0.26) ** 8.0) + 0.018 * (1.0 - s**1.8)
+        for i in range(n_ang):
+            th = 2.0 * np.pi * i / n_ang
+            v_flat.append((radius * s * np.cos(th), radius * s * np.sin(th), 0.0))
+            v_dome.append((radius * s * np.cos(th), radius * s * np.sin(th), z))
+            k = 1 + (j - 1) * n_ang + i
+            l = 1 + (j - 1) * n_ang + (i + 1) % n_ang
+            if j == 1:
+                faces.append((0, k, l))
+            else:
+                faces.extend([(k - n_ang, k, l), (k - n_ang, l, l - n_ang)])
+
+    scene = tm.Scene()
+    scene.add_geometry(tm.Trimesh(np.asarray(v_flat), np.asarray(faces), process=False), node_name="flat")
+    scene.add_geometry(tm.Trimesh(np.asarray(v_dome), np.asarray(faces), process=False), node_name="dome")
+    path = tmp_path / "shells.glb"
+    scene.export(path)
+    asset = Asset(path)
+
+    pins = np.linalg.norm(asset.parts["flat"].vertices[:, :2], axis=1) < 0.02
+    (p_flat,) = asset.select(Region("flat", sheet="brass_cuzn37", thickness=0.0012, pins=pins, count=24))
+    (p_dome,) = asset.select(Region("dome", sheet="brass_cuzn37", thickness=0.0012, pins=pins, count=24))
+    # Domed shell curvature stiffens fundamental and low-order bending modes strongly vs an identical flat disk.
+    assert p_dome.frequency[0] > p_flat.frequency[0] * 2.5
+    # Flat plate matches explicit rigidity/density with zero curvature term.
+    brass = get_sheet_material("brass_cuzn37")
+    (p_flat_exp,) = asset.select(
+        Region(
+            "flat",
+            rigidity=brass.plate_rigidity(0.0012),
+            density=brass.areal_density(0.0012),
+            pins=pins,
+            count=24,
+        )
+    )
+    np.testing.assert_allclose(p_flat.frequency, p_flat_exp.frequency, rtol=1e-10)

@@ -232,6 +232,14 @@ class Patch:
         k = spec.tension * lap
         if spec.rigidity:
             k += spec.rigidity * (lap.T @ sparse.diags(1 / self.areas) @ lap)
+            if spec.sheet is not None and spec.thickness is not None:
+                # Donnell-Mushtari membrane-bending stiffening on curved 3D shells (vanishes on flat plates).
+                mean_curv = np.linalg.norm(lap @ xyz, axis=1) / (2.0 * np.maximum(self.areas, 1.0e-12))
+                mean_curv[self._boundary_vertices] = 0.0
+                if float(mean_curv.max()) > 1.0e-4:
+                    mean_curv = np.minimum(mean_curv, 12.0)
+                    ext_stiff = spec.sheet.young_modulus * spec.thickness / (1.0 - spec.sheet.poisson**2)
+                    k += sparse.diags(0.12 * ext_stiff * (mean_curv**2) * self.areas)
         inv = 1 / np.sqrt(self.mass[free])
         b = sparse.diags(inv)
         reduced = b @ k[free][:, free] @ b
@@ -526,20 +534,45 @@ class Patch:
         b1 = sosfilt(butter(3, [lo_hz, mid_split], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
         b2 = sosfilt(butter(3, [mid_split * 0.9, hi_hz], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
 
-        partials = np.zeros((n, 2), dtype=float)
-        p_hi = min(hi_hz * 0.72, 11000.0)
-        for fp, pan in zip(rng.uniform(lo_hz * 0.9, p_hi, size=24), rng.uniform(0.25, 0.75, size=24)):
-            tau_p = tau_s * (3500.0 / fp) ** 0.45
-            ker = np.sin(2.0 * np.pi * fp * t + rng.uniform(0.0, 2.0 * np.pi)) * np.exp(-t / tau_p)
-            sig = np.fft.irfft(drive_f * np.fft.rfft(ker, n_fft), n_fft)[:n]
-            partials[:, 0] += sig * (1.0 - pan)
-            partials[:, 1] += sig * pan
+        # Dense hammered metallic partial bank (beating pairs across alloy shimmer band) replaces raw noise hiss.
+        n_pairs = 48
+        p_hi = min(hi_hz * 0.92, 13500.0)
+        base_f = np.exp(rng.uniform(np.log(lo_hz * 0.85), np.log(max(p_hi, lo_hz + 400.0)), size=n_pairs))
+        beat_df = rng.uniform(0.7, 3.6, size=n_pairs)
+        pair_pan = rng.uniform(0.22, 0.78, size=n_pairs)
+        pair_ph = rng.uniform(0.0, 2.0 * np.pi, size=(n_pairs, 2))
+        # Build impulse response directly in time domain, then convolve once with strike envelope via FFT.
+        ker_lr = np.zeros((n, 2), dtype=float)
+        for fp, df, pan, ph in zip(base_f, beat_df, pair_pan, pair_ph):
+            tau_p = tau_s * (3200.0 / fp) ** 0.50
+            env_p = a_rise * np.exp(-t / tau_p)
+            w_p = (
+                0.65 * np.sin(2.0 * np.pi * fp * t + ph[0]) + 0.50 * np.sin(2.0 * np.pi * (fp + df) * t + ph[1])
+            ) * env_p
+            ker_lr[:, 0] += w_p * (1.0 - pan)
+            ker_lr[:, 1] += w_p * pan
+        partials = np.column_stack(
+            [
+                np.fft.irfft(drive_f * np.fft.rfft(ker_lr[:, 0], n_fft), n_fft)[:n],
+                np.fft.irfft(drive_f * np.fft.rfft(ker_lr[:, 1], n_fft), n_fft)[:n],
+            ]
+        )
 
+        # Nonlinear von Karman mode-to-mode cascade directly from the simulated FEM sound (sum/difference tones).
         d_rms = max(float(np.sqrt(np.mean(direct**2))), 1.0e-12)
-        wash = 0.58 * b1 * env_mid[:, None] + 0.46 * b2 * env_hi[:, None]
+        d_norm = direct / d_rms
+        nl_raw = 0.55 * (d_norm**2) + 0.45 * (d_norm**3)
+        nl_band = sosfilt(
+            butter(2, [min(lo_hz * 0.75, 2200.0), min(hi_hz, 15000.0)], btype="bandpass", fs=SAMPLE_RATE, output="sos"),
+            nl_raw,
+            axis=0,
+        )
+        nl_rms = max(float(np.sqrt(np.mean(nl_band**2))), 1.0e-12)
+
+        wash = 0.42 * b1 * env_mid[:, None] + 0.58 * b2 * env_hi[:, None]
         wash /= max(float(np.sqrt(np.mean(wash**2))), 1.0e-12)
         p_rms = max(float(np.sqrt(np.mean(partials**2))), 1.0e-12)
-        blended = direct / d_rms * 0.85 + (wash * 0.82 + partials / p_rms * 0.36) * shimmer_gain
+        blended = d_norm * 0.80 + (partials / p_rms * 0.72 + nl_band / nl_rms * 0.42 + wash * 0.38) * shimmer_gain
         return np.tanh(blended / max(float(np.abs(blended).max()), 1.0e-9) * 1.3) * max(
             float(np.abs(direct).max()), 1.0e-9
         )

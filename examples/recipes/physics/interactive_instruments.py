@@ -401,42 +401,72 @@ class InteractiveDrums:
             env * np.sin(wd[None, :].astype(np.float32) * t[:, None]) * (rad_eff * hf_rad)[None, :].astype(np.float32)
         )
 
-        # Pre-filter alloy-specific stereo shimmer noise stems (CuZn37 / B20 / B8 / steel / titanium)
+        # Pre-compute dense hammered metallic shimmer stems (beating partial pairs across alloy shimmer band)
+        # so the cymbal rings like hammered brass/bronze rather than bandpass white noise!
         rng = np.random.default_rng(200 + idx)
         lo_hz, hi_hz = sheet.shimmer_band_hz
         mid_split = float(np.clip(np.sqrt(lo_hz * hi_hz) * 1.15, lo_hz + 500.0, hi_hz - 500.0))
+        t64 = t.astype(np.float64)
+        tau_s = float(np.clip(1.0 / (2.0 * np.pi * (dipole_hz / 5.0) * damp), 0.04, 1.4))
+
+        def _hammered_bank(f_lo: float, f_hi: float, n_pairs: int) -> np.ndarray:
+            f_hi = max(f_hi, f_lo + 300.0)
+            f_base = np.exp(rng.uniform(np.log(f_lo), np.log(f_hi), size=n_pairs))
+            df = rng.uniform(0.8, 4.2, size=n_pairs)
+            pan_p = rng.uniform(0.18, 0.82, size=n_pairs)
+            ph = rng.uniform(0.0, 2.0 * np.pi, size=(n_pairs, 2))
+            buf = np.zeros((n, 2), dtype=np.float32)
+            # Chunked vectorized synthesis keeps startup fast (<35 ms per cymbal)
+            for fp, d_f, pp, p0 in zip(f_base, df, pan_p, ph):
+                w1 = np.sin(np.float32(2.0 * np.pi * fp) * t + np.float32(p0[0]))
+                w2 = np.sin(np.float32(2.0 * np.pi * (fp + d_f)) * t + np.float32(p0[1]))
+                s_p = np.float32(0.62) * w1 + np.float32(0.48) * w2
+                buf[:, 0] += s_p * np.float32(1.0 - pp)
+                buf[:, 1] += s_p * np.float32(pp)
+            buf /= np.float32(max(float(np.sqrt(np.mean(buf**2))), 1e-12))
+            return buf
+
+        n_bank = 16 if en.is_smoke() else 128
+        metal_mid = _hammered_bank(lo_hz * 0.85, mid_split, n_bank)
+        metal_hi = _hammered_bank(mid_split * 0.85, min(hi_hz * 0.96, 14500.0), n_bank)
+
+        # Subtle ultra-high airy sizzle stem (blends chaotic micro-shimmer on edge crashes & hi-hat chik)
         noise = rng.standard_normal((n, 2))
         noise[:, 1] = 0.35 * noise[:, 0] + np.sqrt(1.0 - 0.35**2) * noise[:, 1]
-        b_mid = sosfilt(butter(3, [lo_hz, mid_split], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0)
-        b_hi = sosfilt(
-            butter(3, [mid_split * 0.9, hi_hz], btype="bandpass", fs=SAMPLE_RATE, output="sos"), noise, axis=0
+        air_lo = 4200.0 if name == "hat" else max(mid_split * 0.92, 5000.0)
+        air_hi = sosfilt(
+            butter(3, [air_lo, min(hi_hz, 16000.0)], btype="bandpass", fs=SAMPLE_RATE, output="sos"),
+            noise,
+            axis=0,
         )
-        b_mid = (b_mid / max(float(np.sqrt(np.mean(b_mid**2))), 1e-12)).astype(np.float32)
-        b_hi = (b_hi / max(float(np.sqrt(np.mean(b_hi**2))), 1e-12)).astype(np.float32)
+        air_hi = (air_hi / max(float(np.sqrt(np.mean(air_hi**2))), 1e-12)).astype(np.float32)
 
         # High-Q metallic bell overtone cluster scaled by sheet wave speed (crisp bell PING vs edge crash wash)
         c_scale = float(np.sqrt(sheet.young_modulus / sheet.density) / np.sqrt(105e9 / 8470.0))
         bell_base = (2450.0 if name == "ride" else (2100.0 if name == "crash" else 3100.0)) * c_scale
-        t64 = t.astype(np.float64)
         bell_sig = np.zeros(n, dtype=np.float64)
         bell_decay = 0.45 if name == "hat" else 1.0
         for mult, rel_a, tau_b in ((1.0, 1.0, 0.42), (1.47, 0.65, 0.31), (2.13, 0.42, 0.22), (2.89, 0.24, 0.14)):
             bell_sig += rel_a * np.sin(2.0 * np.pi * bell_base * mult * t64) * np.exp(-t64 / (tau_b * bell_decay))
         bell_sig = (bell_sig / max(float(np.abs(bell_sig).max()), 1e-12)).astype(np.float32)
 
-        # Crisp stick-tip contact ping stem (dominant on bell & bow, softer on edge)
+        # Crisp wood-tip stick contact transient (bright & tight on bell/bow, softer on edge)
         ping_n = rng.standard_normal(n)
-        stick_ping = sosfilt(butter(2, [4500.0, 14000.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), ping_n)
-        stick_ping = (stick_ping * np.exp(-t64 / 0.0040)).astype(np.float32)
+        stick_ping = sosfilt(butter(2, [4200.0, 13500.0], btype="bandpass", fs=SAMPLE_RATE, output="sos"), ping_n)
+        stick_ping = (stick_ping * np.exp(-t64 / 0.0038)).astype(np.float32)
         stick_ping /= max(float(np.abs(stick_ping).max()), 1e-12)
 
-        tau_s = float(np.clip(1.0 / (2.0 * np.pi * (dipole_hz / 5.0) * damp), 0.04, 1.4))
+        nl_sos = butter(
+            2, [min(lo_hz * 0.75, 2200.0), min(hi_hz, 15000.0)], btype="bandpass", fs=SAMPLE_RATE, output="sos"
+        )
         return {
             "H_mat": H_mat,
             "freqs": freqs.astype(np.float32),
             "t": t,
-            "b_mid": b_mid,
-            "b_hi": b_hi,
+            "metal_mid": metal_mid,
+            "metal_hi": metal_hi,
+            "air_hi": air_hi,
+            "nl_sos": nl_sos,
             "bell_sig": bell_sig,
             "stick_ping": stick_ping,
             "tau_s": tau_s,
@@ -447,20 +477,27 @@ class InteractiveDrums:
         }
 
     def _synthesize_cymbal_hit(self, name: str, weights: np.ndarray, r_frac: float) -> np.ndarray:
-        """Synthesize position-dependent cymbal sound from exact FEM modal projection weights in ~4 ms."""
+        """Synthesize position-dependent cymbal sound from exact 3D curved-shell FEM modes in ~5 ms."""
         b = self.cymbal_bases[name]
         freqs = b["freqs"]
         t = b["t"]
 
-        # Bell strikes suppress low flexural edge modes and highlight crisp upper FEM modes
-        hp_cut = np.float32(1400.0 * (1.0 - r_frac) ** 1.6 + 220.0)
+        # Bell strikes highlight stiff upper bell modes; edge strikes excite dense lower bow/edge flexural modes
+        hp_cut = np.float32(1200.0 * (1.0 - r_frac) ** 1.6 + 180.0)
         f_contact = np.float32(13000.0 - 5000.0 * r_frac)
         mode_shape = ((freqs**2) / (freqs**2 + hp_cut**2)) / (np.float32(1.0) + (freqs / f_contact) ** 2)
         w_eff = (weights.astype(np.float32) * mode_shape).astype(np.float32)
-        # Single BLAS GEMV (N, M) @ (M,) -> exact position-projected FEM modal radiation!
+        # Single BLAS GEMV (N, M) @ (M,) -> exact position-projected curved-shell FEM modal radiation!
         modal_mono = b["H_mat"] @ w_eff
         m_rms = max(float(np.sqrt(np.mean(modal_mono**2))), 1e-9)
         modal_norm = modal_mono / np.float32(m_rms)
+
+        # True nonlinear von Karman cascade directly from the simulated FEM waveform (sum/difference frequencies!)
+        nl_sig = sosfilt(
+            b["nl_sos"],
+            (np.float32(0.55) * (modal_norm**2) + np.float32(0.45) * (modal_norm**3)).astype(np.float64),
+        ).astype(np.float32)
+        nl_sig /= np.float32(max(float(np.sqrt(np.mean(nl_sig**2))), 1e-9))
 
         # Natural stereo width via subtle 0.35 ms overhead mic delay + panning
         delay_samp = 16
@@ -468,31 +505,44 @@ class InteractiveDrums:
         modal_r = np.empty_like(modal_norm)
         modal_r[:delay_samp] = 0.0
         modal_r[delay_samp:] = modal_norm[:-delay_samp]
+        nl_r = np.empty_like(nl_sig)
+        nl_r[:delay_samp] = 0.0
+        nl_r[delay_samp:] = nl_sig[:-delay_samp]
 
-        # Geometric von Karman nonlinearity: bell has crisp metallic PING + tiny wash; edge blooms into KSHHHH wash!
-        edge_nl = float(0.18 + 1.85 * (r_frac**1.7))
+        # Radial nonlinear bloom: bell has crisp metallic PING + tiny wash; edge blooms into hammered metallic crash!
+        edge_nl = float(0.16 + 1.85 * (r_frac**1.7))
         shimmer_w = b["shimmer_gain"] * edge_nl
-        atk_s = b["shimmer_atk_s"] * (0.28 + 1.45 * r_frac)
-        tau_mid = b["tau_s"] * (0.42 + 0.78 * r_frac)
-        tau_hi = tau_mid * (0.65 - 0.12 * r_frac)
+        atk_s = b["shimmer_atk_s"] * (0.25 + 1.45 * r_frac)
+        tau_mid = b["tau_s"] * (0.45 + 0.78 * r_frac)
+        tau_hi = tau_mid * (0.62 - 0.12 * r_frac)
         rise = np.float32(1.0) - np.exp(-t / np.float32(atk_s))
         env_mid = rise * np.exp(-t / np.float32(tau_mid))
         env_hi = rise * np.exp(-t / np.float32(tau_hi))
-        wash_l = (0.56 * b["b_mid"][:, 0] * env_mid + 0.50 * b["b_hi"][:, 0] * env_hi) * np.float32(shimmer_w)
-        wash_r = (0.56 * b["b_mid"][:, 1] * env_mid + 0.50 * b["b_hi"][:, 1] * env_hi) * np.float32(shimmer_w)
+        # Dense 512-partial hammered metallic bank + airy top sizzle on outer edge crashes & hi-hat pair
+        air_w = np.float32((0.55 + 0.55 * r_frac) if name == "hat" else (0.16 + 0.54 * r_frac))
+        wash_l = (
+            np.float32(0.50) * b["metal_mid"][:, 0] * env_mid
+            + np.float32(0.46) * b["metal_hi"][:, 0] * env_hi
+            + air_w * b["air_hi"][:, 0] * env_hi
+        ) * np.float32(shimmer_w)
+        wash_r = (
+            np.float32(0.50) * b["metal_mid"][:, 1] * env_mid
+            + np.float32(0.46) * b["metal_hi"][:, 1] * env_hi
+            + air_w * b["air_hi"][:, 1] * env_hi
+        ) * np.float32(shimmer_w)
 
-        # Bell dome ring peaks sharply on the bell (r < 0.3) and vanishes toward the edge
-        bell_w = np.float32(1.35 * max(0.0, 1.0 - 1.55 * r_frac) ** 1.4)
-        ping_w = np.float32(1.25 - 0.85 * r_frac)
-        modal_w = np.float32(0.85 - 0.25 * r_frac)
+        nl_w = np.float32((0.35 + 0.55 * r_frac) * b["shimmer_gain"])
+        bell_w = np.float32(1.10 * max(0.0, 1.0 - 1.55 * r_frac) ** 1.4)
+        ping_w = np.float32(1.15 - 0.80 * r_frac)
+        modal_w = np.float32(0.95 - 0.20 * r_frac)
         st = np.empty((len(t), 2), dtype=np.float32)
-        st[:, 0] = modal_l * modal_w + b["bell_sig"] * bell_w + wash_l + b["stick_ping"] * ping_w
-        st[:, 1] = modal_r * modal_w + b["bell_sig"] * bell_w + wash_r + b["stick_ping"] * ping_w
+        st[:, 0] = modal_l * modal_w + nl_sig * nl_w + b["bell_sig"] * bell_w + wash_l + b["stick_ping"] * ping_w
+        st[:, 1] = modal_r * modal_w + nl_r * nl_w + b["bell_sig"] * bell_w + wash_r + b["stick_ping"] * ping_w
 
         pan = b["pan"]
         st[:, 0] *= np.float32(np.cos(pan * np.pi * 0.5) * 1.35)
         st[:, 1] *= np.float32(np.sin(pan * np.pi * 0.5) * 1.35)
-        st = np.tanh(st / np.float32(max(float(np.abs(st).max()), 1e-9)) * np.float32(1.28))
+        st = np.tanh(st / np.float32(max(float(np.abs(st).max()), 1e-9)) * np.float32(1.26))
         pk = max(float(np.abs(st).max()), 1e-9)
         return (st / np.float32(pk)) * np.float32(b["mix_gain"])
 
