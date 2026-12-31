@@ -1221,6 +1221,39 @@ the prior fit is kept. The object path, pelvis and legs stay fixed.
 These geometric checks cannot establish a stable grasp under gravity.
 For inactive objects in a mixed batch the result is unchanged.
 
+#### Final collision recovery and grip stabilization
+
+The full `grasp_approach` route runs two checks after pickup and tool
+recovery. Both hold the fitted object poses, floating base and planted
+leg joints fixed. A failed or overflowing clip keeps its previous motion.
+
+1. For penetration above 10 mm, the solver estimates an escape direction
+   from nearby link-center normals over time in the object frame. It
+   projects residual penetration onto free joints after accounting for
+   joint limits. A candidate must remove deep frames and cannot increase
+   either the 10 mm or 20 mm count on the sampled guards. This pass allows
+   a limited increase in total hand travel to escape an embedded grasp.
+2. Grip stabilization requires repeated sliding during demonstrated finger
+   contact. A frame counts when the same digit link moves faster than
+   20 mm/s relative to the prop on both adjacent intervals. The clip
+   needs about 0.15 seconds of such frames (at least two). Wrist motion,
+   isolated spikes and broken contacts cannot trigger the pass by themselves.
+   The solver moves material points toward their local mean over the hold.
+   Total travel must fall by more than 0.3% on both the original and new
+   nearest points. Two additional partial steps (30% and 8%) also require
+   lower median travel on the original finger contact pairs, taking the
+   worse of the two point measurements per pair.
+
+Both passes estimate local step limits from clearance and finger contact.
+A temporal filter spreads a tight limit to neighbouring frames. Acceptance
+applies to the whole clip and checks joint step, RMS and peak jerk,
+clearance, contact loss and collision depth. These checks use the solver's
+own samples. A denser mesh check can still find deeper contact, and
+individual fingers may slide even when total travel improves.
+
+Set `persistent_grasps=True, grasp_approach=False` to retain persistent
+holds without the compact-prop approach or these final passes.
+
 #### Repeated strikes with a handheld tool
 
 For a hammer swing, use `interactions="v4"`, `repair_passes=2` and

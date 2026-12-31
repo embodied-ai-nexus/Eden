@@ -135,6 +135,13 @@ def _residual_push(rig, joints, proposal, depth, row):
     return (direction * gain[:, None]).view_as(proposal)
 
 
+def _step_limit(valid, budget, change):
+    # Guards outside the narrow band have infinite clearance. Entering
+    # the field must not introduce an inf/inf into the time envelope.
+    limit = (budget.clamp_min(0) / change.clamp_min(1e-8)).clamp_max(1)
+    return torch.where((change > 1e-7) & budget.isfinite(), limit, 1).amin(-1).view_as(valid)
+
+
 def _refine(
     mapping,
     result,
@@ -161,11 +168,11 @@ def _refine(
         or result.checked_depth_m is None
         or not all(name in names for name in soles)
     ):
-        return result.qpos, result.checked_depth_m
+        return None
     key = moving[0]
     obj = tracks[key]
     if obj.field is None or obj.anchors is None:
-        return result.qpos, result.checked_depth_m
+        return None
     # Canonicalize keys for graph reuse across differently named props.
     # The state still carries each lane's poses, grids and correspondence weights.
     feet = rig.index([names.index(n) for n in soles])
@@ -219,7 +226,7 @@ def _refine(
     if approach and demo is not None:
         state.pop("settle_mask")
         refine_approach(state, names, cuda_graphs=cuda_graphs, compact=compact)
-    return state["q"], state["checked"]
+    return state
 
 
 def _program(*, q, checked, persistent, settle_mask, **kwargs):
@@ -389,23 +396,17 @@ def _step(
     seed[..., 7:] = (joints + step[..., 6:]).clamp(rig.lower, rig.upper)
     _, _, pc, _, pd, _, _, pg = measure(seed.flatten(0, 1), depth_only=True, trial_lanes=eligible)
 
-    def ratio(budget, change):
-        # Guards outside the narrow band have infinite clearance. Entering
-        # the field must not introduce an inf/inf into the time envelope.
-        limit = (budget.clamp_min(0) / change.clamp_min(1e-8)).clamp_max(1)
-        return torch.where((change > 1e-7) & budget.isfinite(), limit, 1).amin(-1).view(B, T)
-
-    radius = ratio(gap.clamp_min(0) + 0.00018, gap - pg) if gap.shape[1] else q.new_ones(B, T)
+    radius = _step_limit(valid, gap.clamp_min(0) + 0.00018, gap - pg) if gap.shape[1] else q.new_ones(B, T)
     radius = torch.minimum(
-        radius, ratio((depth + 0.0065).masked_fill(~(active & (depth >= -0.005)), torch.inf), depth - pd)
+        radius, _step_limit(valid, (depth + 0.0065).masked_fill(~(active & (depth >= -0.005)), torch.inf), depth - pd)
     )
     radius = torch.minimum(
-        radius, ratio(torch.full_like(depth[:, :2], 0.0006), (pc[:, feet] - c[:, feet]).norm(dim=-1))
+        radius, _step_limit(valid, torch.full_like(depth[:, :2], 0.0006), (pc[:, feet] - c[:, feet]).norm(dim=-1))
     )
     limit = before.amax(1, True).expand_as(before)
     for threshold in (0.005, 0.010, 0.020) if recover else (0.005, 0.010):
         limit = torch.where(before <= threshold, limit.clamp_max(threshold), limit)
-    radius = torch.minimum(radius, ratio(limit.reshape(-1, 1) - depth - 0.0001, pd - depth))
+    radius = torch.minimum(radius, _step_limit(valid, limit.reshape(-1, 1) - depth - 0.0001, pd - depth))
     radius = radius.masked_fill(~valid, 1)
     t = torch.arange(T, device=q.device, dtype=q.dtype)
     # Every tight frame limits its neighbours too. Use a quadratic taper in
@@ -471,7 +472,7 @@ def refine_contacts(
     support=None,
 ):
     """Accept or reject each corrected clip as a unit, leaving props unchanged."""
-    q, checked = _refine(
+    state = _refine(
         mapping,
         result,
         tracks,
@@ -483,6 +484,7 @@ def refine_contacts(
         cuda_graphs=cuda_graphs,
         stroke_gain=tool[0][2] if tool is not None else None,
     )
+    q, checked = (result.qpos, result.checked_depth_m) if state is None else (state["q"], state["checked"])
     if tool is not None and checked is not None:
         from eden.extensions.retargeting.surface.tool_grasp import stabilize
 
@@ -513,6 +515,26 @@ def refine_contacts(
         )
     if q is result.qpos:
         return result
+    if persistent and approach and state is not None:
+        digits = mapping.rig.tensor(
+            [
+                [
+                    name.startswith(tuple(prefix + finger for finger in ("thumb", "index", "middle", "ring", "pinky")))
+                    for name in mapping.link_names
+                ]
+                for prefix in ("l_", "r_")
+            ]
+        ).bool()
+        state.update(q=q, checked=checked, digits=digits)
+        state.pop("settle_mask", None)
+        state.pop("persistent")
+        if cuda_graphs and q.is_cuda and q.dtype == torch.float32:
+            from eden.extensions.retargeting.surface.replay import run
+
+            run(_project_contacts, state, [(0, 1)], outputs=("q", "checked"))
+        else:
+            _project_contacts(**state)(0)
+        q, checked = state["q"], state["checked"]
     poses = {k: x.flatten(0, 1) for k, x in result.object_poses.items()}
     return mapping.solver._evaluate(
         q.flatten(0, 1),
@@ -525,3 +547,207 @@ def refine_contacts(
         checked,
         result.repaired,
     )
+
+
+def _sliding_contacts(pairs, travel, fps):
+    """Find sustained sliding, ignoring isolated impacts and broken contact."""
+    # A spike at pickup or release cannot establish sliding by itself.
+    moving = pairs & (travel * fps > 0.020)
+    sustained = moving[:, 1:] & moving[:, :-1]
+    # Count time, so several links moving in one frame still count once.
+    return sustained.any(-1).sum(1) >= max(2, round(0.15 * fps))
+
+
+def _project_contacts(
+    *,
+    solver,
+    guards,
+    digits,
+    feet,
+    confidence,
+    demo,
+    q,
+    checked,
+    valid,
+    eligible,
+    tracks,
+    transforms,
+    fps,
+    floor,
+    self_collision,
+    filters,
+):
+    """Project persistent contacts after pickup and tool recovery, with fixed base and stance."""
+    rig, links = solver.rig, solver.links
+    key = next(k for k, obj in tracks.items() if not obj.fixed)
+    pose, field = transforms[key], tracks[key].field
+    B, T = valid.shape
+
+    def project_step(repair):
+        smooth, polish, taper = (f.mT for f in filters)
+        Q = quat_to_R(pose[:, 3:])
+        rows = torch.arange(len(links), device=q.device)
+        free = 1 - rig.moves[links[feet]].amax(0)
+        joints = q[..., 7:]
+
+        def measure(x, lanes=None, depth_only=False):
+            p, R = rig.fk(x.flatten(0, 1), fused=True)
+            rot = R.index_select(1, links)
+            c = p.index_select(1, links) + mv(rot, solver.center)
+            d, i, n = _witnesses(c, rot, guards, pose, field, depth_only=depth_only, trial_lanes=lanes)
+            gap = _clearance(solver, c, rot, guards, tracks, transforms, floor, self_collision, trial_lanes=lanes)
+            if depth_only:
+                return p, R, c, rot, None, None, d.view(B, T, -1), i, n, gap
+            offset = ((c - pose[:, None, :3]) @ Q).view(B, T, -1, 3)
+            rotation = (Q.mT[:, None] @ rot).view(B, T, -1, 3, 3)
+            return p, R, c, rot, offset, rotation, d.view(B, T, -1), i, n, gap
+
+        def peak(d):
+            return d.amax(-1).clamp_min(0).masked_fill(~valid, 0)
+
+        p, R, c, rot, offset, rotation, depth, index, normal, gap = measure(q)
+        before = peak(depth)
+        witness = guards[rows, index]
+        point = c + mv(rot, witness)
+        conf = confidence.view_as(depth)
+        active = (conf > 0) & (depth >= -0.020) & valid[..., None]
+        pairs = active[:, 1:] & active[:, :-1]
+
+        def travel(x, r, w):
+            speed = _travel(x, r, w.view_as(offset)).norm(dim=-1)
+            return speed.masked_fill(~pairs, 0)
+
+        original = travel(offset, rotation, witness)
+        prior = original.sum((1, 2))
+        severe = before.amax(1) > 0.010
+        if repair:
+            pending = eligible & severe
+            # The nearest guard may switch sides at the medial axis. Estimate
+            # a consistent escape direction from nearby link center normals
+            # in object space, independent of how the prop rotates in world space.
+            _, axis = field.query(offset.flatten(0, 1))
+            averaged = (smooth @ axis.reshape(B, T, -1)).view_as(offset)
+            stable = torch.nn.functional.normalize(averaged, dim=-1)
+            axis = torch.where((depth > 0.005)[..., None], stable, normal.view_as(offset))
+            linear, _ = rig.jacobian(q.flatten(0, 1), p, R, links, point)
+            world = axis.flatten(0, 1) @ Q.mT
+            row = (world.unsqueeze(-2) @ linear[..., 6:]).squeeze(-2) * free
+            focus = ((before[..., None] - 0.004) * 200).clamp(0, 1)
+            proposal = torch.zeros_like(joints)
+            for _ in range(4):
+                error = _residual_push(rig, joints, proposal, depth.flatten(0, 1), row)
+                proposal += 1.1 * (smooth @ (error * focus))
+            damping = (taper @ joints - joints).clamp(-0.008, 0.008) * free
+        else:
+            contacts = pairs & digits.any(0)
+            pending = eligible & _sliding_contacts(contacts, original, fps)
+            typical = original.masked_fill(~contacts, torch.nan).flatten(1).nanmedian(1).values
+            target, grip = _settle_target(
+                offset, rotation, witness.view_as(offset), normal.view_as(offset), depth, conf, valid, fps, demo
+            )
+            # Keep the material point close to the demonstrated hold while
+            # allowing it to move outward when the hand is embedded.
+            pull = (-depth - 0.002).clamp(0, 0.004)
+            target = target - normal.view_as(offset) * pull[..., None]
+            delta, row = _joint_step(
+                rig,
+                q.flatten(0, 1),
+                p,
+                R,
+                links,
+                point,
+                normal @ Q.mT,
+                depth.flatten(0, 1),
+                (grip * 1.8).flatten(0, 1),
+                target.flatten(0, 1) @ Q.mT,
+                feet,
+                settle=True,
+            )
+            proposal = delta[:, 6:].view_as(joints)
+            proposal *= (0.065 / proposal.abs().amax(-1, True).clamp_min(1e-7)).clamp_max(1)
+            proposal = smooth @ proposal
+            for _ in range(2):
+                error = _residual_push(rig, joints, proposal, depth.flatten(0, 1), row)
+                proposal += 0.78 * (smooth @ error)
+            damping = (polish @ joints - joints).clamp(-0.008, 0.008) * free
+            proposal += 0.7 * damping
+
+        def candidate(step):
+            corrected = (joints + step).clamp(rig.lower, rig.upper)
+            return torch.cat((q[..., :7], torch.where(valid[..., None] & free.bool(), corrected, joints)), -1)
+
+        # A support contact in one frame must not throttle the entire hold.
+        # Estimate local step bounds, spread restrictions to neighbours,
+        # then check each assembled trajectory against the nonlinear model.
+        *_, trial_depth, _, _, trial_gap = measure(candidate(proposal), pending, True)
+
+        clearance = 0.0005 if repair else 0.00025
+        separation = 0.014 if repair else 0.008
+        room = (before[..., None] - depth).clamp_min(0) + (0.006 if repair else 0.0015)
+        limit = _step_limit(valid, room, trial_depth - depth)
+        if gap.shape[-1]:
+            limit = torch.minimum(limit, _step_limit(valid, gap.clamp_min(0) + clearance, gap - trial_gap))
+        holding = active & (depth >= -0.005)
+        room = (depth + separation).masked_fill(~holding, torch.inf)
+        limit = torch.minimum(limit, _step_limit(valid, room, depth - trial_depth)).masked_fill(~valid, 1)
+        radius = max(1, round(fps / (30 if repair else 15)))
+        limit = -torch.nn.functional.max_pool1d(-limit[:, None], 2 * radius + 1, 1, radius).mT
+        step = taper @ (proposal * limit)
+        step += (0.5 if repair else 0.85) * damping
+        best = q
+
+        def nearest(d):
+            # Losing one finger need not mean losing the grasp. Preserve the
+            # nearest digit on each hand, including weak, approaching contacts.
+            return d.unsqueeze(-2).masked_fill(~digits, -torch.inf).amax(-1)
+
+        near = nearest(depth)
+        for scale in (1.0, 0.6, 0.3) if repair else (1.0, 0.5, 0.3, 0.2, 0.08):
+            trial = candidate(step * scale)
+            _, _, _, _, x, r, d, i, _, g = measure(trial, pending)
+            after = peak(d)
+            motion = _motion_safe(joints, trial[..., 7:], valid, step_slack=0.0008, check_peak=True)
+            unsafe = (g < gap.clamp_max(0) - (0.0006 if repair else 0.00042)).any(-1).view(B, T)
+            if any(obj.tabletop is not None for obj in tracks.values()):
+                # Leave a margin for differences in surface sampling near
+                # shallow support contacts.
+                crossing = (gap >= -0.001) & (g < -0.001)
+                unsafe |= crossing.any(-1).view(B, T)
+            lost = (holding & (d < -separation)).any(-1)
+            far = nearest(d)
+            lost |= ((near >= -0.020) & (far < -0.020)).any(-1)
+            lost |= ((near >= -0.022) & (far < -0.017) & (far < near - 0.001)).any(-1)
+            safe = ~((unsafe | lost) & valid).any(1)
+            fixed = travel(x, r, witness)
+            reselected = travel(x, r, guards[rows, i])
+            slip = torch.maximum(fixed.sum((1, 2)), reselected.sum((1, 2)))
+            deep = (before > 0.010).sum(1) - (after > 0.010).sum(1)
+            extreme = (before > 0.020).sum(1) - (after > 0.020).sum(1)
+            take = pending & motion & safe & (deep >= 0) & (extreme >= 0)
+            if repair:
+                # Only trade a small amount of travel for a measurable
+                # reduction in deep events, not a marginal threshold crossing.
+                take &= (deep >= 2) | (extreme > 0) | ((deep > 0) & (after.amax(1) < before.amax(1) - 0.0005))
+                take &= after.amax(1) <= before.amax(1) + 0.0005
+                take &= after.square().sum(1) <= before.square().sum(1)
+                take &= slip <= prior * 1.045 + 0.003
+            else:
+                # Grip stabilization may not consume the collision recovery.
+                take &= slip < prior * 0.997
+                if scale in (0.3, 0.08):
+                    # The extra partial steps must improve typical finger motion,
+                    # even if the nearest contact vertex changes.
+                    worst = torch.maximum(fixed, reselected).masked_fill(~contacts, torch.nan)
+                    take &= worst.flatten(1).nanmedian(1).values < typical
+                take &= after.amax(1) <= before.amax(1) + 0.00035
+                take &= after.square().sum(1) <= before.square().sum(1) * 1.015 + 1e-6
+            best = torch.where(take[:, None, None], trial, best)
+            checked.copy_(torch.where(take[:, None], after, checked))
+            pending = pending & ~take
+        q.copy_(best)
+
+    def advance(_):
+        project_step(True)
+        project_step(False)
+
+    return advance

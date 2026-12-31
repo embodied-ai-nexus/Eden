@@ -2556,6 +2556,15 @@ def test_whole_body_refinement_holds_stance_and_skips_failed_lane(kin):
     )
     _, final_slip, final_energy = metrics(recovered.qpos)
     assert final_slip <= now and final_energy <= energy + 1e-10
+    projected = refine_contacts(mapping, before, tracks, goal, 30, None, False, persistent=True, approach=True)
+    assert torch.equal(projected.object_poses["ball"], pose)
+    assert torch.equal(projected.qpos[..., :7], recovered.qpos[..., :7])
+    assert torch.equal(projected.qpos[1], original[1])
+    assert torch.equal(projected.qpos[~valid], original[~valid])
+    planted = rig.moves[links[:2]].bool().any(0)
+    assert torch.equal(projected.qpos[..., 7:][..., planted], recovered.qpos[..., 7:][..., planted])
+    _, projected_slip, projected_energy = metrics(projected.qpos)
+    assert projected_slip <= final_slip and projected_energy <= final_energy + 1e-10
 
     # A faster transverse sweep embeds one fingertip by over a centimetre
     # even after the first pass. Re-evaluate the final poses independently.
@@ -2579,6 +2588,41 @@ def test_whole_body_refinement_holds_stance_and_skips_failed_lane(kin):
     _, slip, jerk = metrics(first.qpos)
     _, updated_slip, updated_jerk = metrics(fixed.qpos)
     assert updated_slip < slip and updated_jerk <= jerk
+    projected = refine_contacts(mapping, initial, tracks, goal, 30, None, False, persistent=True, approach=True)
+    torch.testing.assert_close(depth(projected.qpos).clamp_min(0), projected.checked_depth_m[0, :-4])
+    assert depth(projected.qpos).max() <= depth(fixed.qpos).max() + 1e-6
+    assert torch.equal(projected.qpos[1], original[1])
+
+
+def test_sliding_contacts_require_motion_across_a_continuous_hold():
+    from eden.extensions.retargeting.surface.whole_body import _sliding_contacts
+
+    # Five displacements at 30 Hz give four consecutive sliding frames.
+    # A pickup spike across many links still counts as a single event.
+    travel = torch.full((5, 5, 6), 0.002)
+    travel[0] = 0.0003
+    travel[1, 2:] = 0
+    pairs = torch.ones_like(travel, dtype=torch.bool)
+    pairs[2, 2] = False
+    pairs[3, :, 1:] = False
+    pairs[4, 3:] = False
+    expected = torch.tensor([False, False, False, True, False])
+    torch.testing.assert_close(_sliding_contacts(pairs, travel, 30), expected)
+    torch.testing.assert_close(_sliding_contacts(pairs[3:4], travel[3:4], 30), expected[3:4])
+    torch.testing.assert_close(
+        _sliding_contacts(pairs.repeat_interleave(2, 1), travel.repeat_interleave(2, 1) / 2, 60), expected
+    )
+
+
+def test_projection_limits_handle_field_boundaries_and_keep_lanes_independent():
+    from eden.extensions.retargeting.surface.whole_body import _step_limit
+
+    valid = torch.ones((2, 2), dtype=torch.bool)
+    room = torch.tensor([[0.001, torch.inf], [0.002, 0.001], [0.001, 0.002], [torch.inf, 0.0]])
+    change = torch.tensor([[0.004, torch.inf], [-0.001, 0.0], [0.002, 0.001], [torch.nan, 0.002]])
+    limit = _step_limit(valid, room, change)
+    torch.testing.assert_close(limit, torch.tensor([[0.25, 1.0], [0.5, 0.0]]))
+    torch.testing.assert_close(_step_limit(valid[1:], room[2:], change[2:]), limit[1:])
 
 
 def test_persistent_material_witness_releases_and_resets():
