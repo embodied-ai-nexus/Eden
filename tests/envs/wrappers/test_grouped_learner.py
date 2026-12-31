@@ -97,6 +97,31 @@ def test_grouping_does_not_alias_the_source_task_or_selectors(tasks):
     assert repeated.tasks[0].env_options.decimation == tasks[0].env_options.decimation
 
 
+@pytest.mark.parametrize("build", [False, True])
+def test_resolving_a_locked_config_preserves_runner_locks(tasks, build):
+    cfg = grouped(tasks)
+    cfg.lock()
+    if build:
+        GroupedEnv.from_config(cfg)
+    else:
+        cfg.check_bindings()
+    for runner in (cfg.runner_options, cfg.tasks[0].runner_options):
+        with pytest.raises(RuntimeError, match="locked"):
+            runner.seed = 17
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("field", ["num_envs", "plan"])
+def test_live_batch_keeps_its_planned_topology(tasks, field):
+    replacement = 7 if field == "num_envs" else GroupedEnv.from_configs(tasks).plan
+    with GroupedEnv.from_config(grouped(tasks)) as batch:
+        with pytest.raises(AttributeError):
+            setattr(batch, field, replacement)
+        assert batch.num_envs == batch.gather(lambda child: child.episode_length_buf).numel() == 4
+        assert batch.plan.env_variant_idx == tuple(batch.env_variant_idx.tolist()) == (1, 0, 1, 0)
+        assert batch.state_dict()["scene_plan"] == batch.plan.fingerprint
+
+
 def test_editing_automatically_planned_snapshot_recompiles(tasks):
     batch = GroupedEnv.from_configs(tasks, weights=[1, 3])
     snapshot = batch.config
@@ -256,6 +281,38 @@ def test_grouped_clocks_and_final_observation_validity(tasks):
         assert env.episode_length_buf.tolist() == [1, 0, 4, 2]
         assert "log" in info
         assert not tasks[0].env_options.record_final_observations
+    finally:
+        learner.close()
+
+
+@pytest.mark.requires_genesis
+def test_grouped_masked_reset_logs_only_the_children_that_finished(tasks, tmp_path, monkeypatch):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    learner = RslRlVecEnvWrapper.from_config(grouped(tasks))
+    try:
+        # CUDA's masked reset emits zero-valued metrics on steps without a reset.
+        # Supply those steps to the real CPU logger with the CUDA paths marked active.
+        for child in learner.unwrapped.groups:
+            monkeypatch.setattr(child.env, "_masked_reset", object())
+        logger = make_rsl_rl_runner(learner, log_dir=str(tmp_path)).logger
+        logger.init_logging_writer()
+        try:
+            # Global rows [1, 3] belong to group 0, rows [0, 2] to group 1.
+            for dones, left, right, other in [
+                ([0, 0, 0, 0], 0.0, 0.0, 3.0),
+                ([0, 1, 0, 0], 4.0, 0.0, 0.0),
+                ([0, 0, 1, 0], 0.0, 8.0, 0.0),
+            ]:
+                log = {"group_0/return": left, "group_1/return": right, "run/other": other}
+                logger.process_env_step(torch.tensor(dones), {"log": log}, {})
+            logger.log(0, 0, 1, 0.1, 0.1, {}, {})
+        finally:
+            logger.writer.close()
+        events = EventAccumulator(str(tmp_path)).Reload()
+        assert events.Scalars("group_0/return")[0].value == 4.0
+        assert events.Scalars("group_1/return")[0].value == 8.0
+        assert events.Scalars("run/other")[0].value == 1.0
     finally:
         learner.close()
 

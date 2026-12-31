@@ -928,7 +928,18 @@ class MaskedResetLogFilterMixin:
         logger = getattr(self, "logger", None)
         env = getattr(self, "env", None)
         unwrapped = getattr(env, "unwrapped", None)
-        if logger is None or getattr(unwrapped, "_masked_reset", None) is None:
+        if logger is None:
+            return
+        masked_groups = {}
+        if isinstance(unwrapped, GroupedEnv):
+            # The runner can log on a different device from the simulator.
+            log_device = getattr(logger, "device", unwrapped.device)
+            masked_groups = {
+                f"group_{i}": group.envs_idx.to(log_device)
+                for i, group in enumerate(unwrapped.groups)
+                if getattr(group.env, "_masked_reset", None) is not None
+            }
+        if not masked_groups and getattr(unwrapped, "_masked_reset", None) is None:
             return
         orig_log = logger.log
 
@@ -942,8 +953,21 @@ class MaskedResetLogFilterMixin:
                     "may be diluted. Set CudaGraphOptions(fast_masked_reset=False) to disable fast masked reset."
                 )
             elif pending and ep_extras and len(pending) == len(ep_extras):
-                has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
-                logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
+                if masked_groups:
+                    # A reset in one child does not make another child's zero metrics valid.
+                    # Reduce global done masks per physical group, then sync once per iteration.
+                    masks = torch.stack([mask for mask, _ in pending])
+                    fired = torch.stack(
+                        [masks.index_select(1, rows).any(dim=1) for rows in masked_groups.values()], dim=1
+                    ).tolist()
+                    filtered = []
+                    for info, flags in zip(ep_extras, fired, strict=True):
+                        idle = {key for key, done in zip(masked_groups, flags, strict=True) if not done}
+                        filtered.append({k: v for k, v in info.items() if k.partition("/")[0] not in idle})
+                    logger.ep_extras = filtered
+                else:
+                    has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
+                    logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
             return orig_log(*log_args, **log_kwargs)
 
         logger.log = _filtered_log

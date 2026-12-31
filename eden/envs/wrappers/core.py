@@ -74,9 +74,11 @@ class LearnerEnv(Protocol):
     stay with the individual scenes. A physics-only batch cannot supply rewards.
     """
 
-    num_envs: int
     episode_length_buf: torch.Tensor
     common_step_counter: int
+
+    @property
+    def num_envs(self) -> int: ...
 
     @property
     def unwrapped(self) -> LearnerEnv: ...

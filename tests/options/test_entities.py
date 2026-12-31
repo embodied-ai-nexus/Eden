@@ -259,6 +259,11 @@ class _SceneWithDeclaredEntities(SceneOptions):
     robot: PandaFrankaHand = PandaFrankaHand()
 
 
+def test_named_entities_expands_declared_composites_alongside_dynamic_entities():
+    scene = _SceneWithDeclaredEntities(cube=BoxOptions())
+    assert set(scene.named_entities()) == {"robot", "gripper", "cube"}
+
+
 def test_a_declared_entity_is_not_removable():
     scene = _SceneWithDeclaredEntities(cube=BoxOptions())
 

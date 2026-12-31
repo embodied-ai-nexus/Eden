@@ -1965,9 +1965,9 @@ class SceneOptions(DynamicConfigurableOptions):
     def named_entities(self) -> dict[str, BaseEntityOptions]:
         """Every entity the scene will build, keyed by final entity name (composites expanded)."""
         out: dict[str, BaseEntityOptions] = {}
-        for key, entity in (self.__pydantic_extra__ or {}).items():
-            if key.startswith("_option_"):
-                continue
+        # Match EnvBase construction, including fields declared by a SceneOptions subclass.
+        for key in self.keys():
+            entity = getattr(self, key)
             if isinstance(entity, CompositeEntityOptions):
                 out.update(entity.entity_options())
             elif isinstance(entity, BaseEntityOptions):

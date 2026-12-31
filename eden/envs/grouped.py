@@ -139,7 +139,8 @@ class GroupedRLConfig(ConfigurableOptions):
                 env_options=task.env_options.updated(
                     record_final_observations=self.env_options.record_final_observations,
                 ),
-                runner_options=self.runner_options,
+                # updated() unlocks the result recursively, including replacement values.
+                runner_options=deepcopy(self.runner_options),
             )
             for task in self.tasks
         ]
@@ -265,7 +266,6 @@ class GroupedEnv:
     ):
         if not isinstance(scene_options, GroupedSceneOptions):
             raise TypeError("Pass GroupedSceneOptions to GroupedEnv. Use EnvBase for a single SceneOptions.")
-        self.num_envs = env_options.num_envs
         self._env_options = env_options.updated()
         self._scene_options = scene_options._validated().updated()
         self.training = True
@@ -275,9 +275,9 @@ class GroupedEnv:
         self.termination_manager = _Terminations(self)
         self.reward_manager = _Rewards(self)
         self._configs: tuple[EdenConfig, ...] = ()
-        self.plan = plan if plan is not None else self._scene_options.plan(self.num_envs)
+        self._plan = plan if plan is not None else self._scene_options.plan(self._env_options.num_envs)
         if plan is not None:
-            plan.validate_for(self._scene_options, self.num_envs)
+            plan.validate_for(self._scene_options, self._env_options.num_envs)
         if max_groups is not None:
             if type(max_groups) is not int or max_groups <= 0:
                 raise ValueError(f"max_groups must be a positive integer, got {max_groups!r}.")
@@ -367,6 +367,16 @@ class GroupedEnv:
         if not self.is_rl:
             raise TypeError("Training requires a batch of EdenRLConfig tasks.")
         return self
+
+    @property
+    def plan(self) -> ScenePlan:
+        """The assignment used for row routing and checkpoint identity throughout this batch."""
+        return self._plan
+
+    @property
+    def num_envs(self) -> int:
+        """Global row count fixed by the plan. Create a new batch to resize."""
+        return len(self._plan.env_variant_idx)
 
     @property
     def env_options(self) -> EnvOptions:

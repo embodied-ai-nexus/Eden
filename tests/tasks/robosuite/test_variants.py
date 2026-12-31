@@ -48,6 +48,22 @@ def test_pick_place_checks_only_the_remaining_object_bindings():
         cfg.check_bindings()
 
 
+def test_pick_place_accepts_a_target_declared_on_the_scene_class():
+    from eden.options import SceneOptions
+    from eden.options.objects.robosuite import RobosuiteCan
+
+    class CanScene(SceneOptions):
+        can: RobosuiteCan = RobosuiteCan()
+
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    scene = cfg.scene_options
+    cfg.scene_options = CanScene(**{name: getattr(scene, name) for name in scene.keys()})
+    cfg.check_bindings()
+    cfg.scene_options.can.is_fixed_base = True
+    with pytest.raises(ValueError, match="lift 'can'"):
+        cfg.check_bindings()
+
+
 @pytest.mark.parametrize("name", ["bin1", "bin2", "robot"])
 def test_pick_place_requires_the_rig_and_bins(name):
     cfg = TASK_REGISTRY.build("robosuite_pick_place", object="milk")
