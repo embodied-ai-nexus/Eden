@@ -29,9 +29,9 @@ envs_idx)``, a full checkpoint holds the INFO and CONSTANT ones too, and ``scene
 holding arrays of its own registers them (:meth:`NedoSolver.register_struct`), so the same holds for them: a reset of an
 environment restores its particles and its optimizer history together.
 
-Pins. A kinematic particle (``ACTIVE`` clear, or mass 0) does not stay put: it moves to its target,
-``nedo_state.particles.pin_target``, at the end of each ``scene.step``, linearly over the NeDO steps of the scene step,
-so its velocity is the target's displacement over the scene step. A stepper moves it with
+Pins. A kinematic particle (``ACTIVE`` clear, or mass 0) moves linearly to ``nedo_state.particles.pin_target``
+by the end of the scene step. A pin target callback can instead specify a target for the end of the current
+rigid substep. A stepper moves the pin with
 :func:`func_nedo_pinned_position` and :attr:`NedoSolver.pin_steps_left`. The target starts at the initial position and
 follows :meth:`NedoSolver.set_particles_pos`, so a pin nobody moves keeps its place, as in Newton.
 :meth:`NedoSolver.set_pin_targets` moves it; :meth:`NedoSolver.set_particles_pinned` pins or frees particles after the
@@ -78,6 +78,7 @@ from eden.engine.solvers.nedo.data import (
     NedoColliders,
     NedoCollidersInfo,
     NedoInfo,
+    NedoParticles,
     NedoRigidInfo,
     NedoSkin,
     NedoState,
@@ -178,6 +179,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         # The NeDO steps left in the current scene step, the running one included (see `pin_steps_left`)
         self._pin_steps_left = 1
         self._pin_target_callbacks: list[Callable[[], None]] = []
+        self._callback_pin_offset = 0
         # Set at build
         self.nedo_state: NedoState | None = None
         self.nedo_info: NedoInfo | None = None
@@ -800,6 +802,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         particles.external_force.fill(0.0)
         particles.pos_prev.from_numpy(np.ascontiguousarray(np.broadcast_to(pos[:, None], (len(pos), n_envs, 3))))
         particles.pin_target.from_numpy(np.ascontiguousarray(np.broadcast_to(pos[:, None], (len(pos), n_envs, 3))))
+        particles.pin_step_offset.fill(0)
 
     def _body_contact_overflow_message(self) -> str:
         n_body_shapes = 0
@@ -832,21 +835,29 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     def register_pin_target_callback(self, callback: Callable[[], None]) -> None:
         """Update pin targets after the rigid solver moves and before NeDO advances each Genesis substep.
 
-        Callbacks can read the new link poses and call `set_pin_targets`. Targets are still reached at
-        the end of the scene step, as for targets set before stepping.
+        Targets written by a callback are reached at the end of this substep. Other pins continue
+        interpolating toward their scene-step targets.
         """
         self._pin_target_callbacks.append(callback)
 
     def substep_post_coupling(self) -> None:
         if not self.is_active:
             return
-        for callback in self._pin_target_callbacks:
-            callback()
         subcycles, substeps = self._options.subcycles, self._sim.substeps
         i_substep = self._sim.cur_substep_global % substeps
+        later_steps = (substeps - 1 - i_substep) * subcycles
+        if self._pin_target_callbacks:
+            if substeps > 1 and self._n_particles:
+                self.nedo_state.particles.pin_step_offset.fill(0)
+            self._callback_pin_offset = later_steps
+            try:
+                for callback in self._pin_target_callbacks:
+                    callback()
+            finally:
+                self._callback_pin_offset = 0
         for i_subcycle in range(subcycles):
             self.step_colliders(i_subcycle)
-            self._pin_steps_left = (substeps - 1 - i_substep) * subcycles + (subcycles - i_subcycle)
+            self._pin_steps_left = later_steps + (subcycles - i_subcycle)
             self._stepper.step(self)
 
     def step_colliders(self, i_subcycle: int) -> None:
@@ -1009,8 +1020,8 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """Set where some particles are at the end of the next ``scene.step`` if they are kinematic (``ACTIVE``
         clear, or mass 0), in m, in the frame of each environment.
 
-        Over the step a kinematic particle moves linearly from where it is to its target, so its velocity is the
-        displacement over the step, and it ends on the target exactly. The target holds until it is set again: a pin
+        A target set inside a callback registered with :meth:`register_pin_target_callback` is due at the end of the current
+        rigid substep. The particle moves linearly to its target. The target holds until it is set again: a pin
         stays on it. A free particle keeps its target unused until it is pinned (:meth:`set_particles_pinned`). The
         targets are part of the state that ``scene.get_state()`` saves. The write launches no read back to the host.
 
@@ -1023,7 +1034,20 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_idx : None | int | array_like, shape (M,), optional
             The environments, all of them if None. Defaults to None.
         """
-        self._write_particles(self.nedo_state.particles.pin_target, pos, particles_idx, envs_idx)
+        particles = self.nedo_state.particles
+        self._write_particles(particles.pin_target, pos, particles_idx, envs_idx)
+        if self._callback_pin_offset:
+            self._write_data(
+                particles.pin_step_offset,
+                self._callback_pin_offset,
+                particles_idx,
+                self._n_particles,
+                "particles_idx",
+                envs_idx,
+                dtype=torch.int32,
+            )
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
 
     def get_particles_pinned(self, particles_idx=None) -> torch.Tensor:
         """Whether some particles are pinned (``ACTIVE`` clear), the same in every environment.
@@ -1568,14 +1592,15 @@ def kernel_nedo_step_colliders(
 
 
 @qd.func
-def func_nedo_pinned_position(pos, target, steps_left: qd.i32):
-    """Where a kinematic particle at `pos` is at the end of this NeDO step: on `target` when the scene step ends with
-    it (`steps_left` 1, see :attr:`NedoSolver.pin_steps_left`), else a `1 / steps_left` share of the way there. Over
-    the NeDO steps of a scene step that is a straight line at constant speed from where the particle started.
-    """
+def func_nedo_pinned_position(particles: NedoParticles, i_p, i_b, steps_left: qd.i32):
+    """Interpolate to the pin's substep or scene-step deadline, landing exactly on the last NeDO step."""
+    target = particles.pin_target[i_p, i_b]
     out = target
     if steps_left > 1:
-        out = pos + (target - pos) / qd.cast(steps_left, qd.f32)
+        remaining = steps_left - particles.pin_step_offset[i_p, i_b]
+        if remaining > 1:
+            pos = particles.pos_prev[i_p, i_b]
+            out = pos + (target - pos) / qd.cast(remaining, qd.f32)
     return out
 
 

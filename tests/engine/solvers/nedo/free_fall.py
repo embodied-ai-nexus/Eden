@@ -121,6 +121,6 @@ def kernel_nedo_free_fall(
             if not qd_isfinite(pos_new):
                 qd.atomic_or(errno[i_b], non_finite_code)
         else:
-            pos_new = func_nedo_pinned_position(pos, particles.pin_target[i_p, i_b], steps_left)
+            pos_new = func_nedo_pinned_position(particles, i_p, i_b, steps_left)
             particles.pos[i_p, i_b] = pos_new
             particles.vel[i_p, i_b] = (pos_new - pos) / dt

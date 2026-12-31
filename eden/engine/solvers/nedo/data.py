@@ -96,7 +96,8 @@ class NedoParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     the velocity update reads (Newton's `particle_q_prev`). `pin_target` is where a kinematic particle (``ACTIVE``
     clear, or mass 0) is at the end of the current `scene.step`, moving there linearly over the NeDO steps of the scene
     step (an Eden addition the PR does not have, spec 8.2); free particles keep one too, which they ignore until they
-    are pinned.
+    are pinned. For targets written in a rigid-substep callback, `pin_step_offset` excludes the NeDO
+    steps after that substep from the interpolation.
     """
 
     pos: qd.Tensor = field((qd.f32, 3), change=StateChange.GEOMETRY)
@@ -104,6 +105,7 @@ class NedoParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     external_force: qd.Tensor = field((qd.f32, 3), change=StateChange.DYNAMICS)
     pos_prev: qd.Tensor = field((qd.f32, 3), kind=DataKind.SCRATCH)
     pin_target: qd.Tensor = field((qd.f32, 3), change=StateChange.DYNAMICS)
+    pin_step_offset: qd.Tensor = field(qd.i32, kind=DataKind.SCRATCH)
 
 
 class NedoCollidersInfo(Data, kind=DataKind.CONSTANT, shape=(COLLIDERS,)):

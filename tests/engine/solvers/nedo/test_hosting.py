@@ -457,6 +457,25 @@ def test_a_pinned_corner_dragged_along_a_circle_is_on_its_target_at_the_end_of_e
     torch.testing.assert_close(cloth.get_particles_vel()[corner], torch.zeros(3), rtol=0.0, atol=0.0)
 
 
+def test_callback_and_scene_pins_reach_their_respective_deadlines():
+    scene, cloth, _, _ = _cloth_and_box(NedoOptions(subcycles=2), substeps=2)
+    follow, ordinary = cloth.fixed_particles[:2]
+    start = cloth.get_particles_pos()[[follow, ordinary]]
+    delta = torch.tensor([0.04, 0.0, 0.0])
+    cloth.set_pin_targets((start[1] + delta)[None], particle_idx=[ordinary])
+    positions = []
+
+    def follow_body():
+        positions.append(cloth.get_particles_pos()[[follow, ordinary]])
+        cloth.set_pin_targets((start[0] + len(positions) * delta)[None], particle_idx=[follow])
+
+    scene.nedo_solver.register_pin_target_callback(follow_body)
+    scene.step()
+    # The second callback sees the end of the first substep, before it writes its next target.
+    torch.testing.assert_close(positions[1], start + torch.stack((delta, delta / 2)))
+    torch.testing.assert_close(cloth.get_particles_pos()[[follow, ordinary]], start + torch.stack((2 * delta, delta)))
+
+
 def test_each_environment_follows_its_own_targets_as_a_scene_of_its_own():
     """Env b of a 3-env scene, each env dragging its corner along its own circle, equals a 1-env scene given env b's
     targets: every particle, bit for bit.
