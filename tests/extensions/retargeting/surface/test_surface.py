@@ -3221,3 +3221,51 @@ def test_persistent_lift_frame_requires_slip_and_stable_hold():
     assert (blend[active, 30:42] == 1).all()
     assert not blend[:, 80:].any()
     assert torch.equal(blend[0], blend[4])
+
+
+def test_sliding_target_uses_material_motion_within_each_hold():
+    from eden.extensions.retargeting.surface.whole_body import _sliding_target
+
+    offset = torch.zeros(1, 5, 1, 3)
+    offset[0, :, 0, 0] = torch.tensor([0, 0.001, 0.002, 0.8, 0.8])
+    offset[0, :, 0, 2] = torch.arange(5) * 0.002
+    normal = torch.zeros_like(offset)
+    normal[..., 2] = 1
+    rotation = torch.eye(3).expand(1, 5, 1, 3, 3).clone()
+    witness = torch.zeros_like(offset)
+    pairs = torch.tensor([True, True, False, False]).view(1, 4, 1)
+    expected = torch.zeros_like(offset)
+    expected[0, 0, 0, 0] = 0.009
+    expected[0, 2, 0, 0] = -0.009
+    torch.testing.assert_close(_sliding_target(offset, rotation, witness, normal, pairs, 30), expected)
+    # Rotation cancels translation for the first witness. Its neighbour's
+    # different choice of vertex must have no influence on that frame.
+    rotation[:, 1, :, :2, :2] *= -1
+    witness[:, 0, :, 0] = 0.0005
+    step = _sliding_target(offset, rotation, witness, normal, pairs, 30)
+    torch.testing.assert_close(step[:, 0], torch.zeros_like(step[:, 0]))
+
+
+def test_severe_retry_requires_fewer_deep_frames_and_preserves_prop_path():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface.offline import _prefer_severe_retry
+    from eden.extensions.retargeting.surface.solver import BatchResult
+
+    pose = torch.zeros(1, 8, 7)
+    pose[..., 3] = 1
+    prop = SimpleNamespace(name="prop", poses=pose[0].numpy())
+    valid = torch.ones(1, 8, dtype=torch.bool)
+    zero = torch.zeros(1, 8)
+    old = BatchResult(torch.zeros(1, 8, 10), {"prop": pose}, valid, zero, zero, ~valid, ~valid, zero + 0.032)
+    trial = replace(old, checked_depth_m=zero + 0.010)
+    assert _prefer_severe_retry(old, trial, prop, 7)
+    # Even a constant translation that passes the velocity test is bounded.
+    moved = pose.clone()
+    moved[..., 0] += 0.002
+    assert not _prefer_severe_retry(old, replace(trial, object_poses={"prop": moved}), prop, 7)
+    assert not _prefer_severe_retry(old, replace(trial, checked_depth_m=zero + 0.021), prop, 7)
+    spike = zero.clone()
+    spike[0, 3] = 0.029
+    assert not _prefer_severe_retry(old, replace(trial, checked_depth_m=spike), prop, 7)

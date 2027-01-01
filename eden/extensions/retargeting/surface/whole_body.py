@@ -567,6 +567,21 @@ def _median_improved(worst, contacts, typical):
     return (below > 0) & (2 * below >= samples.sum((1, 2)))
 
 
+def _sliding_target(offset, rotation, witness, normal, pairs, fps):
+    """Reduce relative velocity across consecutive frames of the same hold.
+
+    Use the current material point on both sides of a frame. The discrete
+    velocity gradient has a one-sided term at acquisition and release.
+    Only the tangential component is free to counter slip.
+    """
+    delta = torch.cat((offset, rotation.flatten(-2)), -1).diff(dim=1)
+    delta = delta.masked_fill(~pairs[..., None], 0)
+    gradient = torch.nn.functional.pad(delta, (0, 0, 0, 0, 1, 1)).diff(dim=1)
+    shift = gradient[..., :3] + mv(gradient[..., 3:].view_as(rotation), witness)
+    tangent = shift - normal * (shift * normal).sum(-1, True)
+    return project(tangent * (fps / 10) ** 2, 0.012)
+
+
 def _project_contacts(
     *,
     solver,
@@ -592,7 +607,10 @@ def _project_contacts(
     pose, field = transforms[key], tracks[key].field
     B, T = valid.shape
 
-    def project_step(repair, Q, rows, free):
+    def project_step(stage, Q, rows, free):
+        severe = stage == "severe"
+        repair = severe or stage == "repair"
+        sliding = stage == "sliding"
         smooth, polish, taper = (f.mT for f in filters)
         joints = q[..., 7:]
 
@@ -627,7 +645,7 @@ def _project_contacts(
         prior = original.sum((1, 2))
         max_depth = before.amax(1)
         if repair:
-            pending = eligible & (max_depth > 0.010)
+            pending = eligible & (max_depth > (0.020 if severe else 0.010))
             # The nearest guard may switch sides at the medial axis. Estimate
             # a consistent escape direction from nearby link center normals
             # in object space, independent of how the prop rotates in world space.
@@ -637,24 +655,42 @@ def _project_contacts(
             axis = torch.where((depth > 0.005)[..., None], stable, normal.view_as(offset))
             linear, _ = rig.jacobian(q.flatten(0, 1), p, R, links, point)
             world = axis.flatten(0, 1) @ Q.mT
+            if severe:
+                # A shared waist rotation can pull the other hand off a
+                # bimanual grasp. Keep only independent arm and digit axes.
+                hands = digits.to(q) @ rig.moves[links]
+                free = free * ((hands > 0).sum(0) == 1)
             row = (world.unsqueeze(-2) @ linear[..., 6:]).squeeze(-2) * free
-            focus = ((before[..., None] - 0.004) * 200).clamp(0, 1)
+            if severe:
+                focus = ((before[..., None] - 0.010) * 180).clamp(0, 1)
+                rounds, gain = 6, 1.6
+            else:
+                focus = ((before[..., None] - 0.004) * 200).clamp(0, 1)
+                rounds, gain = 4, 1.1
             proposal = torch.zeros_like(joints)
-            for _ in range(4):
+            for _ in range(rounds):
                 error = _residual_push(rig, joints, proposal, depth.flatten(0, 1), row)
-                proposal += 1.1 * (smooth @ (error * focus))
-            damping = (taper @ joints - joints).clamp(-0.008, 0.008) * free
+                proposal += gain * (smooth @ (error * focus))
+            if severe:
+                affected = proposal.abs().amax(1, True) > 0
+                damping = (polish @ joints - joints).clamp(-0.008, 0.008) * affected
+            else:
+                damping = (taper @ joints - joints).clamp(-0.008, 0.008) * free
         else:
             contacts = pairs & digits.any(0)
             pending = eligible & _sliding_contacts(contacts, original, fps)
             typical = original.masked_fill(~contacts, torch.nan).flatten(1).nanmedian(1).values
-            target, grip = _settle_target(
-                offset, rotation, witness.view_as(offset), normal.view_as(offset), depth, conf, valid, fps, demo
-            )
-            # Keep the material point close to the demonstrated hold while
-            # allowing it to move outward when the hand is embedded.
-            pull = (-depth - 0.002).clamp(0, 0.004)
-            target = target - normal.view_as(offset) * pull[..., None]
+            if sliding:
+                target = _sliding_target(offset, rotation, witness.view_as(offset), normal.view_as(offset), pairs, fps)
+                grip = conf.sqrt() * active
+            else:
+                target, grip = _settle_target(
+                    offset, rotation, witness.view_as(offset), normal.view_as(offset), depth, conf, valid, fps, demo
+                )
+                # Keep the material point close to the demonstrated hold while
+                # allowing it to move outward when the hand is embedded.
+                pull = (-depth - 0.002).clamp(0, 0.004)
+                target = target - normal.view_as(offset) * pull[..., None]
             delta, row = _joint_step(
                 rig,
                 q.flatten(0, 1),
@@ -689,7 +725,10 @@ def _project_contacts(
 
         clearance = 0.0005 if repair else 0.00025
         separation = 0.014 if repair else 0.008
-        room = (before[..., None] - depth).clamp_min(0) + (0.006 if repair else 0.0015)
+        budget = 0.006 if repair else 0.0015
+        if severe:
+            separation, budget = 0.030, 0.014
+        room = (before[..., None] - depth).clamp_min(0) + budget
         limit = _step_limit(valid, room, trial_depth - depth)
         if gap.shape[-1]:
             limit = torch.minimum(limit, _step_limit(valid, gap.clamp_min(0) + clearance, gap - trial_gap))
@@ -698,8 +737,11 @@ def _project_contacts(
         limit = torch.minimum(limit, _step_limit(valid, room, depth - trial_depth)).masked_fill(~valid, 1)
         radius = max(1, round(fps / (30 if repair else 15)))
         limit = -torch.nn.functional.max_pool1d(-limit[:, None], 2 * radius + 1, 1, radius).mT
-        step = taper @ (proposal * limit)
-        step += (0.5 if repair else 0.85) * damping
+        if severe:
+            step = smooth @ (proposal * limit) + 0.45 * damping
+        else:
+            step = taper @ (proposal * limit)
+            step += (0.5 if repair else 0.85) * damping
         best = q
 
         def nearest(d):
@@ -713,7 +755,12 @@ def _project_contacts(
         extreme_before = (before > 0.020).sum(1)
         energy = before.square().sum(1)
         gap_limit = gap.clamp_max(0) - (0.0006 if repair else 0.00042)
-        for scale in (1.0, 0.6, 0.3) if repair else (1.0, 0.5, 0.3, 0.2, 0.08):
+        scales = (1.0, 0.6, 0.3) if repair else (1.0, 0.5, 0.3, 0.2, 0.08)
+        if severe:
+            scales = (1.0, 0.83, 0.65, 0.45, 0.25, 0.12)
+        elif sliding:
+            scales = (1.0, 0.4, 0.15)
+        for scale in scales:
             trial = candidate(step * scale)
             # An inadmissible step cannot win this trial. Keep the lane
             # pending for smaller scales, but skip its CUDA field queries.
@@ -728,8 +775,16 @@ def _project_contacts(
                 unsafe |= crossing.any(-1).view(B, T)
             lost = (holding & (d < -separation)).any(-1)
             far = nearest(d)
-            lost |= ((near >= -0.020) & (far < -0.020)).any(-1)
-            lost |= ((near >= -0.022) & (far < -0.017) & (far < near - 0.001)).any(-1)
+            if severe:
+                # Guard the grasp as a whole while an embedded digit
+                # changes sides. Allow a small margin at the contact band.
+                lost |= ((near >= -0.018) & (far < -0.021)).any(-1)
+                lost |= ((near >= -0.022) & (far < -0.022) & (far < near - 0.004)).any(-1)
+            else:
+                lost |= ((near >= -0.020) & (far < -0.020)).any(-1)
+                lost |= ((near >= -0.022) & (far < -0.017) & (far < near - 0.001)).any(-1)
+                if sliding:
+                    lost |= ((near >= -0.022) & (far < -0.015) & (far < near - 0.0004)).any(-1)
             safe = ~((unsafe | lost) & valid).any(1)
             fixed = travel(x, r, witness)
             reselected = travel(x, r, guards[rows, i])
@@ -738,17 +793,19 @@ def _project_contacts(
             extreme = extreme_before - (after > 0.020).sum(1)
             take = viable & safe & (deep >= 0) & (extreme >= 0)
             if repair:
-                # Only trade a small amount of travel for a measurable
-                # reduction in deep events, not a marginal threshold crossing.
+                # Allow extra travel only for a measurable reduction in deep events.
                 take &= (deep >= 2) | (extreme > 0) | ((deep > 0) & (after.amax(1) < max_depth - 0.0005))
                 take &= after.amax(1) <= max_depth + 0.0005
                 take &= after.square().sum(1) <= energy
-                take &= slip <= prior * 1.045 + 0.003
+                if severe:
+                    take &= (extreme > 0) & (slip <= prior * 1.10 + 0.003)
+                else:
+                    take &= slip <= prior * 1.045 + 0.003
             else:
                 # Grip stabilization may not consume the collision recovery.
                 take &= slip < prior * 0.997
-                if scale in (0.3, 0.08):
-                    # The extra partial steps must improve typical finger motion,
+                if sliding or scale in (0.3, 0.08):
+                    # The sliding and partial steps must improve typical finger motion,
                     # even if the nearest contact vertex changes.
                     take &= _median_improved(torch.maximum(fixed, reselected), contacts, typical)
                 take &= after.amax(1) <= max_depth + 0.00035
@@ -764,7 +821,9 @@ def _project_contacts(
         Q = quat_to_R(pose[:, 3:])
         rows = torch.arange(len(links), device=q.device)
         free = 1 - rig.moves[links[feet]].amax(0)
-        project_step(True, Q, rows, free)
-        project_step(False, Q, rows, free)
+        project_step("repair", Q, rows, free)
+        project_step("settle", Q, rows, free)
+        project_step("severe", Q, rows, free)
+        project_step("sliding", Q, rows, free)
 
     return advance

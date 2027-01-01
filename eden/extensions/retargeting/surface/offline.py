@@ -85,6 +85,16 @@ def _prefer_retry(old, trial, prop, offset):
     return better & (drift(trial) <= drift(old) + 0.001)
 
 
+def _prefer_severe_retry(old, trial, prop, offset):
+    """A different arm path must also improve the final, adjusted motion."""
+    before, after = old.checked_depth_m, trial.checked_depth_m
+    better = (after > 0.020).sum() < (before > 0.020).sum()
+    better &= after.amax() < before.amax() - 0.005
+    displacement = trial.object_poses[prop.name][..., :3] - old.object_poses[prop.name][..., :3]
+    better &= displacement.norm(dim=-1).amax() <= 0.001
+    return better & _prefer_retry(old, trial, prop, offset)
+
+
 class SurfacePipeline:
     """Reuse maps and distance fields across an offline workload on one rig.
 
@@ -258,6 +268,13 @@ class SurfacePipeline:
         # lane's collision trigger a change to a successful clip.
         flags = torch.stack([f for _, f in risks]).tolist()
         groups = {}
+        full_grasp = kwargs.get("grasp_approach")
+        if full_grasp is None:
+            full_grasp = (
+                kwargs.get("persistent_grasps") is None
+                and kwargs.get("whole_body_refinement") is None
+                and _has_hands(self.kin.floating, self.kin.link_names)
+            )
         for (record, _), (peak, broad, thin) in zip(risks, flags, strict=True):
             _, h, objects, _, _ = record
             if h.num_frames < 4 or peak < 0.005:
@@ -269,6 +286,10 @@ class SurfacePipeline:
                 approach = "embedded" if peak >= 0.020 else "panel"
             elif thin and peak >= 0.008:
                 approach = "thin"
+            elif full_grasp and peak >= 0.030 and kwargs.get("object_motion") == "bounded":
+                # A finger that crosses a solid prop may need a different
+                # approach before the first impact. Retry the entire clip.
+                approach = "severe"
             elif (
                 kwargs.get("object_motion") not in ("source", "bounded")
                 and "jaw" in h.joint_names
@@ -281,9 +302,10 @@ class SurfacePipeline:
         for approach, selected in groups.items():
             opts = dict(kwargs)
             if approach != "release":
-                # Change the side from which the wrist approaches a thin
-                # wall. Return to the requested clearance for dense fitting.
+                # Change the approach for the seed only. Return to the
+                # requested clearance for dense fitting.
                 margin, palm, damping = {
+                    "severe": (0.004, 0.012, 2.25),
                     "embedded": (0.002, 0.012, 1.125),
                     "panel": (0.006, 0.024, 1.125),
                     "thin": (0.010, 0.0, 1.25),
@@ -305,7 +327,10 @@ class SurfacePipeline:
             for batch in self._tiles(selected, mode, size):
                 for i, trial in self._solve_batch(batch, mode, interactions, sources=trials, **opts):
                     old, new = (sources[i], trials[i]) if sources is not None else (results[i], trial)
-                    choices.append((i, trial, _prefer_retry(old, new, props[i], self.kin.n_base_q)))
+                    keep = _prefer_retry(old, new, props[i], self.kin.n_base_q)
+                    if approach == "severe":
+                        keep &= _prefer_severe_retry(results[i], trial, props[i], self.kin.n_base_q)
+                    choices.append((i, trial, keep))
             for (i, trial, _), keep in zip(choices, torch.stack([x[2] for x in choices]).tolist(), strict=True):
                 if keep:
                     results[i] = trial
