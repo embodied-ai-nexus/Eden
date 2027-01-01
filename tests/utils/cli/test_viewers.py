@@ -251,3 +251,57 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     assert pose_updates == [((1.0, 2.0, 3.0), (0.0, 0.0, 0.0))]
     assert shown == [("Eden Splat Viewer (Nyx)", (4, 6, 3))]
     assert closed == ["Eden Splat Viewer (Nyx)"]
+
+    # Non-threaded viewer (e.g. macOS): pumps viewer.update() on the main thread each tick.
+    updates: list[None] = []
+    alive_non_threaded = iter([True, False])
+
+    class _NonThreadedViewer(_FakeViewer):
+        _run_in_thread = False
+
+        def is_alive(self) -> bool:
+            return next(alive_non_threaded, False)
+
+        def update(self) -> None:
+            updates.append(None)
+
+    class _NonThreadedScene(_FakeScene):
+        def __init__(self, **kwargs):
+            self.visualizer = types.SimpleNamespace(viewer=_NonThreadedViewer())
+
+    monkeypatch.setattr(gs, "Scene", _NonThreadedScene)
+    view_splat(str(ply))
+    assert len(updates) == 1
+
+    # Fallback ImageWindow path when no viewer window is present: updates, dispatches events, exits when closed.
+    win_events: list[str] = []
+
+    class _FakeImageWindow:
+        def __init__(self, title: str):
+            self.title = title
+            self.is_open = True
+            win_events.append("init")
+
+        def update(self, rgb: np.ndarray) -> None:
+            win_events.append(f"update:{rgb.shape}")
+
+        def dispatch_events(self) -> None:
+            win_events.append("dispatch")
+            self.is_open = False
+
+        def close(self) -> None:
+            win_events.append("close")
+
+    class _NoViewerScene(_FakeScene):
+        def __init__(self, **kwargs):
+            self.visualizer = types.SimpleNamespace(viewer=None)
+
+    import genesis.vis.image_window as image_window_mod
+    import pyglet
+
+    monkeypatch.setattr(gs, "Scene", _NoViewerScene)
+    monkeypatch.setattr(image_window_mod, "ImageWindow", _FakeImageWindow)
+    monkeypatch.setattr(pyglet.app.platform_event_loop, "step", lambda dt: win_events.append("step"))
+    view_splat(str(ply))
+    assert "init" in win_events and "update:(4, 6, 3)" in win_events and "dispatch" in win_events
+    assert win_events[-1] == "close"

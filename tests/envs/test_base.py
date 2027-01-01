@@ -2337,6 +2337,18 @@ def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
     finally:
         env2.destroy()
 
+    # A custom RendererOptions subclass passes through unchanged instead of being replaced by Rasterizer
+    # (reaching Genesis's RENDERERS_MAP.create verbatim).
+    class _CustomRendererOptions(RendererOptions):
+        pass
+
+    with pytest.raises(gs.GenesisException, match="_CustomRendererOptions"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(),
+            renderer_options=_CustomRendererOptions(),
+        )
+
 
 def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path):
     """Genesis 1.8.0 material-pair friction works declaratively via ``EnvOptions.material_pairs`` and imperatively via
@@ -2369,6 +2381,14 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             material_pairs=[MaterialPairOptions(material_a="ice", friction=0.05)],
         )
 
+    # Imperative set_material_pair also rejects Mochi scenes before build.
+    mochi_env = EnvBase(env_options=EnvOptions(num_envs=1, mochi_options=MochiOptions()), scene_options=SceneOptions())
+    try:
+        with pytest.raises(ValueError, match="not supported when EnvOptions.mochi_options is set"):
+            mochi_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.1))
+    finally:
+        mochi_env.destroy()
+
     ice_mat = RigidMaterialOptions(name="ice", friction=0.05)
     ground_mat = RigidMaterialOptions(name="ground", friction=1.5)
     rough_mat = RigidMaterialOptions(name="rough", friction=1.5)
@@ -2378,8 +2398,16 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             num_envs=1,
             sim_dt=0.01,
             decimation=1,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
             material_pairs=[
-                MaterialPairOptions(material_a="ice", material_b="ground", friction=0.02),
+                MaterialPairOptions(
+                    material_a="ice",
+                    material_b="ground",
+                    friction=0.02,
+                    friction_torsional=0.001,
+                    friction_rolling=0.0002,
+                ),
                 # One-sided wildcard and class-class default are distinct unordered keys and coexist cleanly.
                 MaterialPairOptions(material_a="ice", material_b=None, friction=0.03),
                 MaterialPairOptions(material_a=None, material_b=None, friction=0.8),

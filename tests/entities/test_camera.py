@@ -1170,7 +1170,7 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         env.destroy()
 
 
-def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_path):
+def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_path, monkeypatch):
     """Genesis PR #4262 renders non-debug rasterizer cameras per env ``(N, H, W, 3)``; ``env_idx`` binds one env."""
     with pytest.raises(ValueError):
         CameraOptions(**LOOK, env_idx=-1)
@@ -1184,6 +1184,14 @@ def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_pa
                 cameras_options=CamerasOptions(
                     cam=CameraOptions(**LOOK, env_idx=0, sensor_options=RasterizerCameraOptions())
                 ),
+            )
+        )
+    with pytest.raises(gs.GenesisException, match="rendered_envs_idx"):
+        build_env(
+            EdenConfig(
+                env_options=EnvOptions(num_envs=2),
+                scene_options=SceneOptions(floor=PlaneOptions()),
+                cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, env_idx=2)),
             )
         )
 
@@ -1205,6 +1213,9 @@ def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_pa
         assert env.cameras["batched"].render_rgb().shape == (2, RES[1], RES[0], 3)
         assert env.cameras["bound"].render_rgb().shape == (RES[1], RES[0], 3)
         assert env.cameras["bound"]._cam.env_idx == 1
+        assert env.cameras["bound"]._frame_envs_idx(1, batched=False) == [1]
+        # Unbatched custom-renderer cameras also honor env_idx in _frame_envs_idx.
+        monkeypatch.setattr(type(env.cameras["bound"]), "renderer_kind", property(lambda self: "custom"))
         assert env.cameras["bound"]._frame_envs_idx(1, batched=False) == [1]
     finally:
         env.destroy()
