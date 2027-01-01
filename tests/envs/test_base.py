@@ -2300,3 +2300,21 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
             renderer_options=br_renderer,
         )
     assert not scene_created
+
+
+def test_bare_renderer_options_normalizes_to_rasterizer():
+    """Legacy saved configs from before Genesis PR #4262 carry bare ``RendererOptions()``; EnvBase maps it to
+    ``Rasterizer()`` so ``RENDERERS_MAP.create`` succeeds while custom ``RendererOptions`` subclasses pass through.
+    """
+    from genesis.options.renderers import Rasterizer, RendererOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=RendererOptions(),
+    )
+    try:
+        assert isinstance(env.renderer_options, Rasterizer)
+        assert isinstance(env.scene.options.renderer, Rasterizer)
+    finally:
+        env.destroy()

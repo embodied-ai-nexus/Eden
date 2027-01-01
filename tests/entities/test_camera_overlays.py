@@ -505,7 +505,9 @@ def test_the_batch_renderer_shows_every_env_and_a_count_it_cannot_explain_is_ref
     with pytest.raises(RuntimeError, match=r"rendered 2 image\(s\).*rendered_envs_idx.*\(1\)"):
         cam._frame_envs_idx(2, batched=True)
 
-    monkeypatch.setattr(cam._cam, "_batch_renderer", object())
+    from genesis.vis.batch_renderer import BatchRenderer as GenesisBatchRenderer
+
+    monkeypatch.setattr(cam._cam, "_renderer", object.__new__(GenesisBatchRenderer))
     assert cam._frame_envs_idx(2, batched=True) == [0, 1]
 
 

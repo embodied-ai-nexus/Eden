@@ -16,6 +16,7 @@ import pytest
 import torch
 from genesis.options.sensors import RasterizerCameraOptions, RaytracerCameraOptions
 from genesis.utils.geom import trans_quat_to_T, transform_by_quat
+from genesis.vis.batch_renderer import BatchRenderer as GenesisBatchRenderer
 from PIL import Image
 
 from eden.entities.camera import (
@@ -723,14 +724,20 @@ def test_a_camera_has_one_background_and_a_splat_needs_a_splat_env(tmp_path):
             EnvBase.from_config(config, show_viewer=False)
 
 
-class _BatchRendererLights:
+class _BatchRendererLights(GenesisBatchRenderer):
     """Stands in for Genesis' ``BatchRenderer``, which needs gs-madrona and a GPU the suite does not build on.
 
     It carries only the lights, the one thing the camera's build check reads from it.
     """
 
     def __init__(self, *castshadow):
-        self.lights = [type("Light", (), {"castshadow": flag})() for flag in castshadow]
+        self._lights = [type("Light", (), {"castshadow": flag})() for flag in castshadow]
+
+
+class _RaytracerStandIn:
+    """Stands in for Genesis' ``Raytracer``, which needs LuisaRenderPy that the suite does not build with."""
+
+    _options = gs.renderers.RayTracer()
 
 
 @pytest.mark.parametrize(
@@ -745,11 +752,12 @@ def test_a_renderer_that_draws_no_shadows_to_carry_is_refused(shadowed, monkeypa
     """None of these can be built on the suite's machine, so the one Genesis boundary each needs is stood in for."""
     cam = shadowed.cameras["image"]
     if boundary == "software_gl":  # rasterizer drops shadows on llvmpipe whatever the scene asks for
-        monkeypatch.setattr(type(shadowed.scene.visualizer), "is_software", property(lambda self: True))
+        offscreen = shadowed.scene.visualizer.rasterizer._renderer
+        monkeypatch.setattr(type(offscreen), "is_software", property(lambda self: True))
     elif boundary == "batch_renderer_without_shadow_light":
-        monkeypatch.setattr(cam._cam, "_batch_renderer", _BatchRendererLights(False, False))
+        monkeypatch.setattr(cam._cam, "_renderer", _BatchRendererLights(False, False))
     else:
-        monkeypatch.setattr(cam._cam, "_raytracer", object())
+        monkeypatch.setattr(cam._cam, "_renderer", _RaytracerStandIn())
     with pytest.raises(ValueError, match=match):
         cam._overlays[0].build()
 
@@ -761,7 +769,7 @@ def test_the_batch_renderer_refuses_an_image_textured_background(shadowed, monke
     ``cube_image`` replaces the plain-coloured cube instead, which the estimate handles exactly.
     """
     cam = shadowed.cameras[name]
-    monkeypatch.setattr(cam._cam, "_batch_renderer", _BatchRendererLights(True))
+    monkeypatch.setattr(cam._cam, "_renderer", _BatchRendererLights(True))
     if refused:
         with pytest.raises(ValueError, match=r"background entity 'floor' is image-textured.*PlaneOptions\(color="):
             cam._overlays[0].build()
@@ -799,13 +807,17 @@ def test_the_shadow_free_pass_raises_when_genesis_reworks_the_viewer():
     """A flag nothing reads would leave the viewer path silently unshaded, so a reworked Genesis must raise."""
     import inspect
 
+    from genesis.vis.rasterizer.offscreen import OffscreenRenderer
     from genesis.vis.rasterizer.viewer import Viewer as RasterizerViewer
     from genesis.vis.viewer import Viewer as GenesisViewer
 
-    # Pin the real Genesis contract behind ``_VisualizerWithViewer`` so an upstream rename fails headlessly.
+    # Pin the real Genesis contract behind ``_VisualizerWithViewer`` and ``_is_software_rasterizer`` so an upstream
+    # rename fails headlessly.
     assert "_window" in inspect.getsource(GenesisViewer)
     assert "shadow" in inspect.signature(RasterizerViewer.__init__).parameters
     assert "self.shadow" in inspect.getsource(RasterizerViewer.__init__)
+    assert isinstance(getattr(RasterizerViewer, "is_software", None), property)
+    assert isinstance(getattr(OffscreenRenderer, "is_software", None), property)
 
     with (
         pytest.raises(RuntimeError, match="re-point `_rasterizer_shadows_off`"),
@@ -1154,5 +1166,37 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         assert isinstance(cam.lens, gs.options.ThinLens)
         assert cam.lens.aperture == pytest.approx(4.0)
         assert not any("thinlens" in w or "aperture" in w for w in warnings_logged), warnings_logged
+    finally:
+        env.destroy()
+
+
+def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx():
+    """Genesis PR #4262 renders non-debug rasterizer cameras per env ``(N, H, W, 3)``; ``env_idx`` binds one env."""
+    with pytest.raises(ValueError, match="env_idx must be non-negative"):
+        CameraOptions(**LOOK, env_idx=-1)
+    with pytest.raises(ValueError, match="does not support binding to a single env_idx"):
+        build_env(
+            EdenConfig(
+                env_options=EnvOptions(num_envs=2),
+                scene_options=SceneOptions(floor=PlaneOptions()),
+                cameras_options=CamerasOptions(
+                    cam=CameraOptions(**LOOK, env_idx=0, sensor_options=RasterizerCameraOptions())
+                ),
+            )
+        )
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(
+            batched=CameraOptions(**LOOK),
+            bound=CameraOptions(**LOOK, env_idx=1),
+        ),
+    )
+    env = _build_or_skip(config)
+    try:
+        assert env.cameras["batched"].render_rgb().shape == (2, RES[1], RES[0], 3)
+        assert env.cameras["bound"].render_rgb().shape == (RES[1], RES[0], 3)
+        assert env.cameras["bound"]._cam.env_idx == 1
     finally:
         env.destroy()

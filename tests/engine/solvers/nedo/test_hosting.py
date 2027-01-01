@@ -90,7 +90,6 @@ def test_the_nedo_solver_sits_ahead_of_the_rigid_solver_and_takes_the_nedo_mater
     assert solvers.index(solver) + 1 == solvers.index(scene.sim.rigid_solver)
     active = scene.sim.active_solvers
     assert active.index(solver) < active.index(scene.sim.rigid_solver)
-    assert not scene.sim._rigid_only
     assert list(solver.entities) == [cloth, solid] and list(scene.sim.rigid_solver.entities) == [box]
     # The solver took the scene's gravity, which SceneOptions hands only to the solvers it declares
     np.testing.assert_allclose(solver.options.gravity, GRAVITY)
@@ -102,8 +101,11 @@ def test_the_nedo_solver_sits_ahead_of_the_rigid_solver_and_takes_the_nedo_mater
 
 def test_a_genesis_spec_of_a_nedo_material_a_morph_a_spec_cannot_simulate_and_a_missing_particle_are_refused():
     scene = _scene()
-    # Genesis' own specs refuse a NeDO material as they are constructed
-    with pytest.raises(gs.GenesisException, match="No entity spec class admits material NedoCloth"):
+    # Genesis' own specs refuse a NeDO material as they are constructed (ENTITY_SPECS_MAP records NedoClothSpec).
+    with pytest.raises(
+        gs.GenesisException,
+        match=r"gs\.entities\.FEM cannot take material NedoCloth of another solver\. Pass it to .*NedoClothSpec",
+    ):
         gs.entities.FEM(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=NedoCloth())
     with pytest.raises(gs.GenesisException, match="NedoClothSpec takes a morph among"):
         NedoClothSpec(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)))

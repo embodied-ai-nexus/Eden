@@ -30,7 +30,7 @@ from typing import Annotated, Any, Union, get_args, get_origin
 import numpy as np
 import torch
 import yaml
-from genesis.options.renderers import RendererOptions
+from genesis.options.renderers import Rasterizer, RendererOptions
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import eden as en
@@ -254,7 +254,7 @@ class EdenConfig(ConfigurableOptions):
     sensors_options: SensorsOptions | None = SensorsOptions()
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
-    renderer_options: RendererOptions | None = RendererOptions()
+    renderer_options: RendererOptions | None = Rasterizer()
 
     language_instructions: list[str] = []
 

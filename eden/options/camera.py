@@ -99,6 +99,10 @@ class CameraOptions(ConfigurableOptions):
         Far clipping plane in meters. ``None`` leaves Genesis's default (rasterizer/batch renderer only).
     debug: bool
         Whether to enable debug mode.
+    env_idx: int | None
+        Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
+        from that environment instead of a batched ``(N, H, W, 3)`` frame. Required by Genesis's ``RayTracer`` when
+        several environments are rendered; unsupported on sensor-backed cameras. Defaults to ``None``.
     follow_entity_name: str
         Name of the entity to follow.
     attach_entity_name: str
@@ -140,6 +144,7 @@ class CameraOptions(ConfigurableOptions):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
+    env_idx: int | None = None
 
     follow_entity_name: str = ""
     attach_entity_name: str = ""
@@ -153,7 +158,9 @@ class CameraOptions(ConfigurableOptions):
 
     @model_validator(mode="after")
     def _validate_clipping_planes(self):
-        """Fail fast if the near/far clipping planes are non-positive or inverted."""
+        """Fail fast if the near/far clipping planes are non-positive or inverted, or env_idx is negative."""
+        if self.env_idx is not None and self.env_idx < 0:
+            raise ValueError(f"env_idx must be non-negative, got {self.env_idx}")
         if self.cam_near is not None and self.cam_near <= 0.0:
             raise ValueError(f"cam_near must be positive, got {self.cam_near}")
         if self.cam_far is not None and self.cam_far <= 0.0:

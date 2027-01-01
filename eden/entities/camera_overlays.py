@@ -60,6 +60,19 @@ if TYPE_CHECKING:
 CAMERA_OVERLAY_REGISTRY = Registry("CAMERA_OVERLAY")
 
 
+def _is_software_rasterizer(visualizer) -> bool:
+    """Whether the rasterizer's active OpenGL context is a software renderer (e.g. llvmpipe, Apple Software Renderer).
+
+    Genesis PR #4262 removed ``Visualizer.is_software``; the flag now lives on the active OpenGL backend
+    (``viewer._window.is_software`` with a viewer open, or ``rasterizer._renderer.is_software`` offscreen).
+    """
+    if visualizer.viewer is not None:
+        window = getattr(visualizer.viewer, "_window", None)
+        return bool(window is not None and window.is_software)
+    offscreen = getattr(visualizer.rasterizer, "_renderer", None)
+    return bool(offscreen is not None and offscreen.is_software)
+
+
 @dataclass(frozen=True)
 class OverlayBuffers:
     """What the camera rendered for its overlays alongside one RGB frame, one entry per image ``(N, ...)``.
@@ -649,10 +662,15 @@ class BackgroundComposite(CameraOverlay):
                 )
             self._check_background_untextured(name)
             return
+        if camera.renderer_kind != "rasterizer":
+            raise ValueError(
+                f"{name} its RGB comes from {camera.renderer_kind}. Background shadows need the rasterizer or the "
+                "batch renderer."
+            )
         visualizer = self._env.scene.visualizer
         if not visualizer.context.shadow:
             raise ValueError(f"{name} the rasterizer renders no shadows. Set EnvOptions.rasterizer_shadows=True.")
-        if visualizer.is_software:
+        if _is_software_rasterizer(visualizer):
             # Genesis' rasterizer drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
             # whatever `context.shadow` says, so both passes would match and nothing would be shaded.
             raise ValueError(

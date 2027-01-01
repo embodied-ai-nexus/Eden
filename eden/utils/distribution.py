@@ -146,7 +146,7 @@ def editable_checkout(dist: metadata.Distribution) -> Path | None:
 #: not carry: an install from PyPI, or ``pip install`` of a checkout, gets the release the requirement names instead,
 #: and ``import eden`` names this source in the error it raises then. ``tests/test_pyproject.py`` keeps the two equal.
 GENESIS_SOURCE: str | None = (
-    "https://github.com/Genesis-Embodied-AI/genesis-world/archive/c5c7499ed91fb41123d6414afdc6cc32433cb3a4.tar.gz"
+    "https://github.com/Genesis-Embodied-AI/genesis-world/archive/8a61efdaf602a06783c7f4fbb611540b0065ca01.tar.gz"
 )
 
 

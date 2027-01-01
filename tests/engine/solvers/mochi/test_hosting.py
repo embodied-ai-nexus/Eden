@@ -72,7 +72,10 @@ def test_a_mochi_spec_reaches_the_mochi_solver_and_a_genesis_spec_of_a_mochi_mat
     assert plane in scene.mochi_solver.entities and cube in scene.mochi_solver.soft_entities
     assert cube.surface.vis_mode is None and not scene.sim.rigid_solver.entities
 
-    with pytest.raises(gs.GenesisException, match="Pass a spec of `eden.engine.solvers.mochi.specs` instead"):
+    with pytest.raises(
+        gs.GenesisException,
+        match=r"gs\.entities\.Rigid cannot take material MochiRigid of another solver\. Pass it to .*MochiRigidSpec",
+    ):
         scene.add_entity(spec=gs.entities.Rigid(morph=gs.morphs.Plane(), material=mochi_materials.Rigid()))
     with pytest.raises(gs.GenesisException, match="contact parameters of its bodies from their material"):
         MochiRigidSpec(morph=gs.morphs.Plane()).select(gs.indices.Link.named("*"))

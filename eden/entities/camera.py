@@ -13,12 +13,15 @@ from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 import genesis as gs
 import numpy as np
 import torch
+from genesis.options.renderers import RayTracer as RayTracerOptionsBase
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import Vec2IType, Vec3FType
 from genesis.utils.geom import T_to_pos_lookat_up, trans_quat_to_T
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
+from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
+from genesis.vis.rasterizer import Rasterizer as RasterizerBackend
 
 import eden as en
 from eden.entities.camera_overlays import (
@@ -187,6 +190,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
+    env_idx: int | None = None
     follow_entity_name: str = ""
     attach_entity_name: str = ""
     attach_link_name: str = ""
@@ -338,6 +342,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             extra_kwargs["lens"] = lens
         if not isinstance(lens, FisheyeLens):
             extra_kwargs["fov"] = self.cam_fov
+        if self.env_idx is not None:
+            extra_kwargs["env_idx"] = self.env_idx
         self._cam = self._env.scene.add_camera(
             model=model,
             pos=self.cam_pos,
@@ -370,6 +376,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_sensor(self):
         """Build camera using the sensor API (scene.add_sensor())."""
+        if self.env_idx is not None:
+            raise ValueError(
+                f"Camera {self.display_name} sets env_idx={self.env_idx} on a sensor-backed camera "
+                f"({type(self._sensor_options).__name__}), which always renders every rendered environment and does "
+                "not support binding to a single env_idx. Remove env_idx, or drop sensor_options to use a legacy "
+                "scene.add_camera() camera."
+            )
         # Shallow, not deep: every write below assigns a whole field, so nothing nested is ever
         # mutated in place and the caller's options stay untouched either way. A deep copy would
         # additionally have to *copy* whatever a backend's options carry, and a renderer's own
@@ -537,20 +550,28 @@ class Camera(ConfigurableMixin[CameraOptions]):
         return f"'{self.key}'" if self.key else f"(uid {self._uid})"
 
     @property
-    def renderer_kind(self) -> Literal["sensor", "raytracer", "batch_renderer", "rasterizer"]:
+    def renderer_kind(self) -> Literal["sensor", "raytracer", "batch_renderer", "rasterizer", "custom"]:
         """Which renderer makes this camera's frames. A debug camera rasterizes even in a batch-rendered scene."""
         if self._uses_sensor_backend:
             return "sensor"
-        if self._cam._raytracer is not None:
+        renderer = self._cam._renderer
+        if isinstance(renderer, RasterizerBackend):
+            return "rasterizer"
+        if isinstance(renderer, BatchRendererBackend):
+            return "batch_renderer"
+        if (
+            isinstance(getattr(renderer, "_options", None), RayTracerOptionsBase)
+            or type(renderer).__name__ == "Raytracer"
+        ):
             return "raytracer"
-        return "batch_renderer" if self._cam._batch_renderer is not None else "rasterizer"
+        return "custom"
 
     @property
     def batch_renderer_casts_shadows(self) -> bool:
         """Whether this camera's batch renderer has a light that casts shadows; ``False`` for any other renderer."""
         if self.renderer_kind != "batch_renderer":
             return False
-        return any(light.castshadow for light in self._cam._batch_renderer.lights)
+        return any(light.castshadow for light in self._cam._renderer.lights)
 
     @property
     def splat_single_view(self) -> bool | None:
@@ -651,7 +672,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             if not self._cam._is_batched:
                 raise ValueError(
                     f"offset_T is batched ({shape}) but camera {self.display_name} is not batched — "
-                    "batched mounts need the batch renderer or env_separate_rigid."
+                    "batched mounts need a batched camera (a non-debug camera without env_idx, the batch renderer, "
+                    "or env_separate_rigid on a debug camera)."
                 )
             n_rendered = len(self._env.scene.visualizer._context.rendered_envs_idx)
             if shape[0] != n_rendered:

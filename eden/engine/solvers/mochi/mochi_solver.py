@@ -2758,7 +2758,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return "monolith"
         return "pipeline"
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int = 0):
         if not self.is_active:
             return
         self._sync_external_state()
@@ -3686,7 +3686,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._envs_idx, e.v_start, v.contiguous(), self.soft_state, self.rigid_config
             )
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int = 0):
         if self.aero is not None:
             if self.aero.strong:
                 self._solve_strong_air()
@@ -3801,21 +3801,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         yield from super().data
         if getattr(self, "aero", None) is not None:
+            # Non-negative `envs_axis=0`: Genesis `BoundaryItems` computes `n_trailing = view.ndim - envs_axis - 1`
+            # for zero-copy `torch.Tensor` views, which requires a non-negative axis. All AERO state tensors are
+            # batch-first (`(B, ...)`), so yielding them directly with `envs_axis=0` keeps views contiguous too.
             yield ArrayItem("aero.grid.origin", DataKind.STATE, self.aero.grid._origin, envs_axis=None)
-            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity, envs_axis=0)
             if self.aero.grid.maps is not None:
                 for name, field in zip(("displacement", "reference", "deposit", "age"), self.aero.grid.maps.state):
-                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field.movedim(0, -1), envs_axis=-1)
-            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
-            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
+                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field, envs_axis=0)
+            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse, envs_axis=0)
+            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip, envs_axis=0)
             if self.aero.strong:
                 yield ArrayItem("aero.sweeps", DataKind.STATE, self.aero.sweeps, envs_axis=0)
                 yield ArrayItem("aero.residual", DataKind.STATE, self.aero.residual, envs_axis=0)
             if self.aero.rigid is not None:
-                yield ArrayItem(
-                    "aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse.movedim(0, -1), envs_axis=-1
-                )
-                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip.movedim(0, -1), envs_axis=-1)
+                yield ArrayItem("aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse, envs_axis=0)
+                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip, envs_axis=0)
         if getattr(self, "mochi_config", None) is not None:
             yield from iter_data(self, "mochi_config")
         for name in _STRUCTS:

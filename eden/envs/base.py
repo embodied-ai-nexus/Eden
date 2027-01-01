@@ -33,6 +33,7 @@ import numpy as np
 import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
 from genesis.repr_base import RBC
+from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
 from genesis.engine.light import Light
 from genesis.engine.solvers.base_solver import _or_errno
@@ -427,7 +428,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_options = recorder_options or RecorderManagerOptions()
         self.cameras_options = cameras_options or CamerasOptions()
         self.sensors_options = sensors_options or SensorsOptions()
-        self.renderer_options = renderer_options or Rasterizer()
+        # Legacy saved configs from before Genesis PR #4262 serialized a bare ``RendererOptions()`` sentinel for
+        # the default rasterizer; Genesis now dispatches renderers through ``RENDERERS_MAP``, which only registers
+        # concrete subclasses. Normalize the bare base class to ``Rasterizer()`` while passing subclasses through.
+        self.renderer_options = (
+            Rasterizer() if renderer_options is None or type(renderer_options) is RendererOptions else renderer_options
+        )
 
         if self.env_options.cuda_graph_options is not None and not self._HAS_GRADED_PHASE:
             raise ValueError(
@@ -862,7 +868,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 f"got {type(options).__name__!r}. Migrate deprecated gs.options.vis.*Light classes to gs.lights.*, "
                 "or pass legacy Madrona light dicts on BatchRendererOptions(lights=[...])."
             )
-        br = getattr(getattr(self.scene, "visualizer", None), "batch_renderer", None)
+        renderer = getattr(getattr(self.scene, "visualizer", None), "renderer", None)
+        br = renderer if isinstance(renderer, BatchRendererBackend) else None
         br_lights = getattr(br, "lights", None) or ()
         declared_br_lights = (
             self.renderer_options.lights if isinstance(self.renderer_options, BatchRendererOptions) else ()

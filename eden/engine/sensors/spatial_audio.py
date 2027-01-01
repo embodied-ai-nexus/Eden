@@ -23,6 +23,7 @@ from typing import Literal
 
 import genesis as gs
 import torch
+from genesis.engine.attachment import SolverLinkGroup
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.sensors.base_sensor import (
     FieldSpec,
@@ -53,6 +54,7 @@ require_members(
         ),
         LinkPoseSensorMixin: ("set_pos_offset",),
         KinematicSensorArrayMixin: ("build",),
+        SolverLinkGroup: ("items_idx", "get_links_pose"),
     },
 )
 
@@ -161,11 +163,8 @@ class SpatialAudioSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[Spati
         """``(B, n_listeners, 3)`` world position of every microphone."""
         pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True).clone()
         for group in self.solver_groups:
-            links_pos = group.solver.get_links_pos(links_idx=group.links_idx)
-            links_quat = group.solver.get_links_quat(links_idx=group.links_idx)
-            if group.solver.n_envs == 0:
-                links_pos, links_quat = links_pos[None], links_quat[None]
-            cols = group.sensor_cols.long()
+            links_pos, links_quat = group.get_links_pose()
+            cols = group.items_idx.long()
             pos[:, cols] = links_pos + transform_by_quat(pos[:, cols], links_quat)
         return pos
 

@@ -543,7 +543,23 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     fisheye_shader = old / "vis" / "rasterizer" / "shaders" / "fisheye.vert"
     fisheye_shader.parent.mkdir(parents=True)
     fisheye_shader.touch()
+    # A commit with `genesis.vis.rasterizer` but without `genesis.utils.registry` (PR #4262) is still rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_reg:
+        en._require_genesis_api()
+    assert "genesis.utils.registry" in str(raised_reg.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_reg.value)
+    registry_py = old / "utils" / "registry.py"
+    registry_py.touch()
     en._require_genesis_api()
+    registry_py.unlink()
+    registry_pyc = old / "utils" / "registry.pyc"
+    registry_pyc.touch()
+    en._require_genesis_api()
+    registry_pyc.unlink()
+    (old / "utils" / "registry").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "utils" / "registry").rmdir()
+    registry_py.touch()
     lights_py.unlink()
     lights_pyc = old / "options" / "lights.pyc"
     lights_pyc.touch()

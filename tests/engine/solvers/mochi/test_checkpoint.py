@@ -132,11 +132,12 @@ def test_data_declares_every_array_the_solver_holds(tmp_path, use_sleeping):
             for key, member in value.items():
                 yield from arrays(member, f"{path}[{key!r}]")
 
-    # ``_sim_state`` is a borrowed reference to ``Simulator.sim_state`` injected on every ``Solver`` at build.
+    # ``_sim_state`` and ``_sim_info`` are borrowed references to ``Simulator.sim_state`` / ``sim_info`` injected on
+    # every ``TimeBasedMixin`` solver at build.
     held = [
         (path, array)
         for name, value in vars(solver).items()
-        if name not in ("data_manager", "kinematics_scratch", "_sim_state")
+        if name not in ("data_manager", "kinematics_scratch", "_sim_state", "_sim_info")
         for path, array in arrays(value, name)
     ]
     assert len(held) > 300

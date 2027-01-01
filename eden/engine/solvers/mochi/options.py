@@ -7,14 +7,14 @@ its options class lives here and :func:`eden.engine.solvers.mochi.hosting.instal
 from typing import Annotated, Any, Literal
 
 import genesis as gs
-from genesis.options.solvers import GravityMixin, KinematicVisOptions, TimeBasedMixin
+from genesis.options.solvers import GravityMixin, KinematicVisOptions, SolverOptions, TimeBasedMixin
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt
 from pydantic import Field, StrictBool
 
 from eden.engine.solvers.aero.options import AeroOptions
 
 
-class MochiOptions(GravityMixin, TimeBasedMixin):
+class MochiOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the MochiSolver.
 
