@@ -40,6 +40,11 @@ from genesis.engine.solvers.rigid.abd.misc import (
     kernel_init_vert_fields,
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.solvers.rigid.rigid_solver import (
+    DEFAULT_FRICTION,
+    DEFAULT_FRICTION_ROLLING,
+    DEFAULT_FRICTION_TORSIONAL,
+)
 from genesis.engine.state_change import StateChange, Tracker, mutates
 from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.options.morphs import Morph
@@ -886,6 +891,14 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         for geom in geoms:
             tmesh = geom.mesh.trimesh
             geoms_center.append(tmesh.center_mass if tmesh.is_watertight else np.mean(tmesh.vertices, axis=0))
+        geoms_friction, geoms_friction_torsional, geoms_friction_rolling = (
+            np.array([default if value is None else value for value in values], dtype=gs.np_float)
+            for values, default in (
+                ([geom.desc.friction for geom in geoms], DEFAULT_FRICTION),
+                ([geom.desc.friction_torsional for geom in geoms], DEFAULT_FRICTION_TORSIONAL),
+                ([geom.desc.friction_rolling for geom in geoms], DEFAULT_FRICTION_ROLLING),
+            )
+        )
         kernel_init_geom_fields(
             np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
             np.array([geom.vert_start for geom in geoms], dtype=gs.np_int),
@@ -899,9 +912,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             np.array(geoms_center, dtype=gs.np_float),
             np.array([geom.init_quat for geom in geoms], dtype=gs.np_float),
             np.array([geom.type for geom in geoms], dtype=gs.np_int),
-            np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
-            np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
-            np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
+            geoms_friction,
+            geoms_friction_torsional,
+            geoms_friction_rolling,
             np.array([geom.desc.sol_params for geom in geoms], dtype=gs.np_float),
             np.array([geom.data for geom in geoms], dtype=gs.np_float),
             np.array([geom.is_convex for geom in geoms], dtype=gs.np_bool),
@@ -988,7 +1001,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     geom.entity.material.penalty_coefficient,
                     geom.entity.material.penalty_smoothing_half_distance,
                     geom.entity.material.penalty_threshold,
-                    geom.desc.friction,
+                    DEFAULT_FRICTION if geom.desc.friction is None else geom.desc.friction,
                     geom.entity.material.friction_falloff_vel,
                     geom.entity.material.viscous_friction,
                     geom.entity.material.normal_viscous_damping,

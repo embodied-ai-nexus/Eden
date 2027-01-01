@@ -134,7 +134,7 @@ is constructed.
 | Rasterizer | `gs.renderers.Rasterizer()` (the default) | included | Everything by default: debugging, recordings, small vision tasks. |
 | Batch renderer (Madrona) | `BatchRendererOptions` (`eden.options`) | `gs-madrona`, Linux x86-64 only | Training from pixels: one batched render of every environment. |
 | Ray tracer | `RayTracerOptions` (`eden.options`) | Genesis' ray tracer | Offline, high-quality stills. |
-| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `pip install 'eden-world[nyx]'` / `uv sync --inexact --extra nyx`; no macOS build; CUDA only | Photoreal renders and Nyx splat scenes. |
+| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `uv sync --inexact --extra nyx` (in a checkout); no macOS build; CUDA only | Photoreal renders and Nyx splat scenes. |
 
 ### Rasterizer
 

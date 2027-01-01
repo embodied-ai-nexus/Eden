@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from eden.utils.image import resize_with_pad, to_chw_uint8, to_uint8_hwc
+from eden.utils.image import resize_uint8, resize_with_pad, to_chw_uint8, to_uint8_hwc
 
 
 def _rand_uint8(h, w, c=3, seed=0):
@@ -52,3 +52,11 @@ def test_resize_with_pad_letterboxes_without_distortion():
     assert out.shape == (20, 20, 3)
     # 10x20 -> 10x20 content centred vertically in a 20x20 zero canvas.
     assert out[:5].max() == 0 and out[15:].max() == 0 and out[5:15].min() == 255
+
+
+def test_resize_uint8_resizes_without_cv2_and_preserves_matching_size():
+    img = _rand_uint8(12, 16)
+    same = resize_uint8(img, (12, 16))
+    np.testing.assert_array_equal(same, img)
+    resized = resize_uint8(img, (6, 8))
+    assert resized.shape == (6, 8, 3) and resized.dtype == np.uint8

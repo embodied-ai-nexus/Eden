@@ -1889,6 +1889,7 @@ def test_every_class_of_error_codes_of_genesis_and_eden_is_sorted_deliberately()
             "INVALID_ACC_NAN",
             "INVALID_CONTACT_NAN",
             "INVALID_FORCE_NAN",
+            "INVALID_LINE_SEARCH",
             "OVERFLOW_BROAD_PAIRS",
             "OVERFLOW_CONTACTS",
             "OVERFLOW_PLANNER_EXCLUSIONS",
@@ -2316,5 +2317,74 @@ def test_bare_renderer_options_normalizes_to_rasterizer():
     try:
         assert isinstance(env.renderer_options, Rasterizer)
         assert isinstance(env.scene.options.renderer, Rasterizer)
+    finally:
+        env.destroy()
+
+
+def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path):
+    """Genesis 1.8.0 material-pair friction works declaratively via ``EnvOptions.material_pairs`` and imperatively via
+    ``EnvBase.set_material_pair``, overrides ``max(geom_a, geom_b)``, round-trips through JSON, and fails fast when
+    torsional/rolling switches are off or when called after ``build()``.
+    """
+    from eden.options import BoxOptions, MaterialPairOptions, PlaneOptions
+    from eden.options.materials import RigidMaterialOptions
+
+    with pytest.raises(ValueError, match="enable_torsional_friction is False"):
+        EnvOptions(material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_torsional=0.01)])
+    with pytest.raises(ValueError, match="enable_rolling_friction=True"):
+        EnvOptions(
+            enable_torsional_friction=True,
+            material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_rolling=0.01)],
+        )
+
+    ice_mat = RigidMaterialOptions(name="ice", friction=0.05)
+    ground_mat = RigidMaterialOptions(name="ground", friction=1.5)
+    rough_mat = RigidMaterialOptions(name="rough", friction=1.5)
+
+    config = EdenConfig(
+        env_options=EnvOptions(
+            num_envs=1,
+            sim_dt=0.01,
+            decimation=1,
+            material_pairs=[
+                MaterialPairOptions(material_a="ice", material_b="ground", friction=0.02),
+            ],
+        ),
+        scene_options=SceneOptions(
+            ground=PlaneOptions(material=ground_mat),
+            ice_box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05), material=ice_mat),
+            rough_box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(1.0, 0.0, 0.05), material=rough_mat),
+        ),
+    )
+    # Declarative material_pairs survive EdenConfig save/load cleanly.
+    saved = tmp_path / "material_pairs.json"
+    config.save_as_file(str(saved))
+    restored = EdenConfig.load_from_file(str(saved))
+    assert restored.env_options.material_pairs == config.env_options.material_pairs
+
+    env = EnvBase.from_config(restored)
+    try:
+        # Unnamed MaterialOptions or wrong options type fail fast before build.
+        with pytest.raises(ValueError, match="unnamed RigidMaterialOptions"):
+            env.set_material_pair(RigidMaterialOptions(), "ground", gs.options.RigidContact(friction=0.1))
+        with pytest.raises(TypeError, match="gs.options.RigidContact"):
+            env.set_material_pair("ice", "ground", {"friction": 0.1})  # ty: ignore[invalid-argument-type]
+        # Named MaterialOptions unwraps cleanly and updates the pair.
+        env.set_material_pair(ice_mat, ground_mat, gs.options.RigidContact(friction=0.02))
+
+        env.build()
+        with pytest.raises(Exception, match="built"):
+            env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.5))
+
+        # Launch both boxes horizontally with the same velocity: the ice box slides much farther than the rough box
+        # even though the ground itself has friction=1.5 (which would dominate under max(0.05, 1.5) without the pair).
+        env.reset()
+        env.entities["ice_box"].set_dofs_vel(torch.tensor([[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], device=env.device))
+        env.entities["rough_box"].set_dofs_vel(torch.tensor([[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], device=env.device))
+        for _ in range(30):
+            env.step()
+        ice_dx = float(env.entities["ice_box"].get_pos()[0, 0])
+        rough_dx = float(env.entities["rough_box"].get_pos()[0, 0]) - 1.0
+        assert ice_dx > rough_dx + 0.15, f"expected ice ({ice_dx:.3f}) to slide farther than rough ({rough_dx:.3f})"
     finally:
         env.destroy()

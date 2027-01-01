@@ -47,13 +47,13 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
 
     Builds a minimal Genesis scene (just a far-away plane for TLAS allocation
     plus a Nyx camera sensor), exposes WASD navigation through Genesis's own
-    viewer, and renders the corresponding Nyx frame into a cv2 window each
-    tick. Press ESC to quit, SPACE to pause/resume.
+    viewer, and renders the corresponding Nyx frame into a lightweight pyglet
+    window each tick. Close the Nyx window or press Ctrl-C to quit.
     """
     import time
 
-    import cv2
     import genesis as gs
+    from genesis.vis.image_window import ImageWindow
 
     if not os.path.isfile(ply_path):
         raise FileNotFoundError(f"PLY file not found: {ply_path}")
@@ -122,16 +122,19 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
     scene.build(n_envs=1)
     scene.step()
 
-    window = "Eden Splat Viewer (Nyx)"
-    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL)
+    image_window = ImageWindow("Eden Splat Viewer (Nyx)")
     print(f"viewing {ply_path}  bbox center={center}  extent={extent:.3f}  multiplier={multiplier}")
-    print("WASD/QE in the Genesis viewer to move the camera. ESC in the cv2 window quits.")
+    print("WASD/QE in the Genesis viewer to move the camera. Close the Nyx window or press Ctrl-C to quit.")
 
     last_render = 0.0
     try:
         while True:
+            image_window.dispatch_events()
+            if last_render > 0.0 and not image_window.is_open:
+                break
             now = time.time()
             if now - last_render < 0.05:
+                time.sleep(0.005)
                 continue
 
             viewer = scene.visualizer.viewer
@@ -143,14 +146,12 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
 
             data = nyx_cam.read()
             rgb = data.rgb[0].cpu().numpy()
-            cv2.imshow(window, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-            if cv2.waitKey(1) == 27:
-                break
+            image_window.update(rgb)
             last_render = now
     except KeyboardInterrupt:
         pass
     finally:
-        cv2.destroyAllWindows()
+        image_window.close()
 
 
 def _viewer_scene_entities(options_cls, *, show_collision: bool, fixed_base: bool, hold_pose: bool):

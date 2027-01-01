@@ -145,9 +145,7 @@ def editable_checkout(dist: metadata.Distribution) -> Path | None:
 #: commit. A checkout's ``uv sync`` installs it through ``pyproject.toml``'s ``[tool.uv.sources]``, which a wheel does
 #: not carry: an install from PyPI, or ``pip install`` of a checkout, gets the release the requirement names instead,
 #: and ``import eden`` names this source in the error it raises then. ``tests/test_pyproject.py`` keeps the two equal.
-GENESIS_SOURCE: str | None = (
-    "https://github.com/Genesis-Embodied-AI/genesis-world/archive/8a61efdaf602a06783c7f4fbb611540b0065ca01.tar.gz"
-)
+GENESIS_SOURCE: str | None = None
 
 
 #: Requirements an extra needs that are not on PyPI. PyPI refuses a wheel whose metadata holds a direct (``git+``)
@@ -180,6 +178,10 @@ REINSTALLED_PACKAGES: dict[str, str] = {"onnx": "onnxruntime", "onnx-gpu": "onnx
 #: ``pip install`` of one written anywhere in the package, docs or examples. An entry goes once the conflict is gone
 #: upstream (then its override goes too).
 UV_ONLY_EXTRAS: dict[str, str] = {
+    "nyx": (
+        "gs-nyx-plugin 0.2.1 declares genesis-world~=1.7.0 while Eden pins genesis-world==1.8.0, and only the "
+        "checkout's uv override reconciles them"
+    ),
     "soma-retargeter": (
         "eden-soma-retargeter 0.4.0 pins trimesh==4.11.3 while genesis-world needs trimesh>=5, and only the "
         "checkout's uv override reconciles them"

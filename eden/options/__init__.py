@@ -26,6 +26,7 @@ from eden.options.entities import (
     TerrainOptions,
 )
 from eden.options.envs import CudaGraphOptions, EnvOptions
+from eden.options.materials import MaterialPairOptions
 from eden.options.managers.base import ManagerOptions
 from eden.options.managers.actions import ActionManagerOptions, ActionTermOptions
 from eden.options.managers.commands import CommandManagerOptions, CommandTermOptions
@@ -62,6 +63,7 @@ __all__ = [
     "CurriculumTermOptions",
     "CudaGraphOptions",
     "EnvOptions",
+    "MaterialPairOptions",
     "SplatOptions",
     "CameraOptions",
     "CamerasOptions",

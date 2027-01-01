@@ -145,7 +145,8 @@ _R = TypeVar("_R")
 _RECOVERABLE_ERRORS: dict[type, int] = {
     RIGID_ERROR_CODE: RIGID_ERROR_CODE.INVALID_CONTACT_NAN
     | RIGID_ERROR_CODE.INVALID_FORCE_NAN
-    | RIGID_ERROR_CODE.INVALID_ACC_NAN,
+    | RIGID_ERROR_CODE.INVALID_ACC_NAN
+    | RIGID_ERROR_CODE.INVALID_LINE_SEARCH,
     MochiErrorCode: MochiErrorCode.MOCHI_DIVERGED,
     FEM_ERROR_CODE: FEM_ERROR_CODE.INVALID_VERTEX_NAN,
     MPM_ERROR_CODE: MPM_ERROR_CODE.INVALID_VELOCITY_NAN,
@@ -593,6 +594,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.scene = gs.Scene(**scene_kwargs)
         for light_options in self.env_options.lights:
             self.add_light(light_options)
+        for pair in self.env_options.material_pairs:
+            self.set_material_pair(
+                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
+                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
+                pair.to_genesis_contact(),
+            )
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
         # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
@@ -891,6 +898,64 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "expected a Light handle."
             )
         return light
+
+    @assert_unbuilt
+    def set_material_pair(
+        self,
+        material_a: str | gs.materials.Rigid | type[gs.materials.Material] | Any,
+        material_b: str | gs.materials.Rigid | type[gs.materials.Material] | Any,
+        options: gs.options.RigidContact,
+    ) -> None:
+        """Set rigid contact friction overrides between two materials before :meth:`build` (Genesis 1.8.0+).
+
+        Each side may be a material name (``str``), a named :class:`~eden.options.materials.MaterialOptions` or
+        ``gs.materials.Rigid`` instance, or a Genesis material class (e.g. ``gs.materials.Rigid``). For declarative
+        config-time pairs that survive save/load, prefer :attr:`EnvOptions.material_pairs`.
+
+        Parameters
+        ----------
+        material_a : str | MaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+            First material side (order is irrelevant).
+        material_b : str | MaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+            Second material side.
+        options : gs.options.RigidContact
+            Pairwise friction overrides (at least one of ``friction``, ``friction_torsional``, ``friction_rolling``).
+        """
+        from eden.options.materials import MaterialOptions
+
+        if not isinstance(options, gs.options.RigidContact):
+            raise TypeError(
+                f"EnvBase.set_material_pair(..., options) expects gs.options.RigidContact, "
+                f"got {type(options).__name__!r}."
+            )
+        if options.friction_torsional is not None and not self.env_options.enable_torsional_friction:
+            raise ValueError(
+                f"set_material_pair sets friction_torsional={options.friction_torsional}, but "
+                "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
+                "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
+            )
+        if options.friction_rolling is not None and not (
+            self.env_options.enable_rolling_friction and self.env_options.enable_torsional_friction
+        ):
+            raise ValueError(
+                f"set_material_pair sets friction_rolling={options.friction_rolling}, but rolling friction requires "
+                "both EnvOptions.enable_rolling_friction=True and EnvOptions.enable_torsional_friction=True (the "
+                "solver would ignore it). Enable both switches on EnvOptions, or leave friction_rolling=None."
+            )
+
+        resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []
+        for label, side in (("material_a", material_a), ("material_b", material_b)):
+            if isinstance(side, MaterialOptions):
+                if side.name is None:
+                    raise ValueError(
+                        f"set_material_pair({label}=...) received an unnamed {type(side).__name__}. "
+                        "Pass `name='...'` on the material options, or pass a material name string / "
+                        "`gs.materials.Rigid` class directly."
+                    )
+                resolved.append(side.name)
+            else:
+                resolved.append(side)
+        self.scene.set_material_pair(resolved[0], resolved[1], options)
 
     @assert_unbuilt
     def register_pre_build_hook(self, hook: Callable[[], None]) -> None:

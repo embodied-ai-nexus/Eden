@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, TypeAlias
 
 import genesis as gs
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, Field, StrictStr, model_validator
 
 from eden.engine.solvers.mochi import materials as mochi_materials
 from eden.options.options import ConfigurableOptions
@@ -38,6 +38,11 @@ class MaterialOptions(ConfigurableOptions):
 
     Parameters
     ----------
+    name : str | None, optional
+        Optional name identifying this material in ``EnvOptions.material_pairs`` or
+        ``env.set_material_pair(...)`` (Genesis 1.8.0+). Entities whose materials share a
+        name match the same material pairs and must use the same material class.
+        Default is None.
     use_visual_raycasting : bool, optional
         If True, the entity's visual mesh is included in the raycaster BVH used by
         Lidar / DepthCamera sensors, and by a viewer plugin casting against visual
@@ -47,6 +52,7 @@ class MaterialOptions(ConfigurableOptions):
         ``scene.build()``. Default is False.
     """
 
+    name: Annotated[StrictStr, Field(min_length=1)] | None = None
     use_visual_raycasting: bool = False
 
     _genesis_material_cls: ClassVar[type | None] = None
@@ -166,6 +172,56 @@ class RigidMaterialOptions(MaterialOptions):
     contact_resistance: float | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.Rigid
+
+
+class MaterialPairOptions(ConfigurableOptions):
+    """Contact friction overrides between a pair of rigid materials (Genesis 1.8.0+).
+
+    Maps to ``gs.Scene.set_material_pair(material_a, material_b, gs.options.RigidContact(...))``.
+    Each side is either a non-empty material name matching ``RigidMaterialOptions(name=...)`` or
+    ``None`` to stand for ``gs.materials.Rigid`` (matching any rigid material). Resolution order
+    per coefficient: two named materials > one named material and ``None`` (class) > two ``None``
+    sides (class-class default, applied only when neither geom states its own coefficient) >
+    ``max(geom_a, geom_b)``.
+
+    Parameters
+    ----------
+    material_a : str | None, optional
+        First material name, or ``None`` for ``gs.materials.Rigid``. Default is None.
+    material_b : str | None, optional
+        Second material name, or ``None`` for ``gs.materials.Rigid``. Default is None.
+    friction : float | None, optional
+        Sliding friction coefficient in ``[0.0, 5.0]``. Default is None.
+    friction_torsional : float | None, optional
+        Torsional friction coefficient in meters (requires ``EnvOptions.enable_torsional_friction=True``).
+        Default is None.
+    friction_rolling : float | None, optional
+        Rolling friction coefficient in meters (requires ``EnvOptions.enable_rolling_friction=True``
+        and ``enable_torsional_friction=True``). Default is None.
+    """
+
+    material_a: Annotated[StrictStr, Field(min_length=1)] | None = None
+    material_b: Annotated[StrictStr, Field(min_length=1)] | None = None
+    friction: Annotated[float, Field(ge=0.0, le=5.0)] | None = None
+    friction_torsional: Annotated[float, Field(ge=0.0)] | None = None
+    friction_rolling: Annotated[float, Field(ge=0.0)] | None = None
+
+    @model_validator(mode="after")
+    def _validate_any_coefficient(self):
+        if self.friction is None and self.friction_torsional is None and self.friction_rolling is None:
+            raise ValueError(
+                "MaterialPairOptions sets no friction coefficient. Provide at least one of "
+                "`friction`, `friction_torsional`, or `friction_rolling`."
+            )
+        return self
+
+    def to_genesis_contact(self) -> gs.options.RigidContact:
+        """Convert to Genesis's ``gs.options.RigidContact``."""
+        return gs.options.RigidContact(
+            friction=self.friction,
+            friction_torsional=self.friction_torsional,
+            friction_rolling=self.friction_rolling,
+        )
 
 
 class MPMElasticMaterialOptions(MaterialOptions):

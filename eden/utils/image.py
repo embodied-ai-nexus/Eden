@@ -6,7 +6,7 @@ differ only in layout (HWC vs CHW) and in how they want the image resized, so th
 the two axes exposed here:
 
 * :func:`to_uint8_hwc` / :func:`to_chw_uint8` — layout, no resampling.
-* :func:`resize_uint8` — plain resize (cv2 bilinear; Isaac-GR00T's SimplerEnv eval).
+* :func:`resize_uint8` — plain bilinear resize (Pillow; Isaac-GR00T's SimplerEnv eval).
 * :func:`resize_with_pad` — aspect-preserving letterbox resize, a bit-exact port of
   ``openpi_client.image_tools.resize_with_pad`` (pinned by ``tests/utils/test_image.py``)
   so OpenPI-family clients do not need ``openpi_client`` installed.
@@ -51,17 +51,17 @@ def to_chw_uint8(image: torch.Tensor | np.ndarray) -> np.ndarray:
 
 
 def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarray:
-    """Resize an ``(H, W, 3)`` ``uint8`` image to ``image_size=(h, w)`` with cv2 bilinear filtering.
+    """Resize an ``(H, W, 3)`` ``uint8`` image to ``image_size=(h, w)`` with bilinear filtering.
 
     No-op when the size already matches. Matches ``gr00t/eval/sim/SimplerEnv/simpler_env.py``.
     """
-    import cv2
+    from PIL import Image
 
-    h, w = image_size
-    if image_np.shape[:2] != (h, w):
-        image_np = cv2.resize(image_np, (w, h))
     if image_np.dtype != np.uint8:
         image_np = image_np.astype(np.uint8)
+    h, w = image_size
+    if image_np.shape[:2] != (h, w):
+        image_np = np.asarray(Image.fromarray(image_np).resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)
     return image_np
 
 

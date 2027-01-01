@@ -550,7 +550,23 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_reg.value)
     registry_py = old / "utils" / "registry.py"
     registry_py.touch()
+    # A commit with `genesis.utils.registry` but without `genesis.options.contacts` (1.8.0, PR #4263) is rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_contacts:
+        en._require_genesis_api()
+    assert "genesis.options.contacts" in str(raised_contacts.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_contacts.value)
+    contacts_py = old / "options" / "contacts.py"
+    contacts_py.touch()
     en._require_genesis_api()
+    contacts_py.unlink()
+    contacts_pyc = old / "options" / "contacts.pyc"
+    contacts_pyc.touch()
+    en._require_genesis_api()
+    contacts_pyc.unlink()
+    (old / "options" / "contacts").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "options" / "contacts").rmdir()
+    contacts_py.touch()
     registry_py.unlink()
     registry_pyc = old / "utils" / "registry.pyc"
     registry_pyc.touch()

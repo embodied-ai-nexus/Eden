@@ -7,6 +7,7 @@ from genesis.typing import UnitIntervalVec3Type, Vec2FType, Vec3FType
 from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
 
 from eden.engine.solvers.mochi.options import MochiOptions
+from eden.options.materials import MaterialPairOptions
 from eden.options.options import ConfigurableOptions
 
 LightOption: TypeAlias = gs.lights.DirectionalLight | gs.lights.PointLight | gs.lights.SpotLight | gs.lights.AreaLight
@@ -150,9 +151,14 @@ class EnvOptions(ConfigurableOptions):
     enable_rolling_friction: bool
         Opt-in rolling friction: whether contacts also resist rolling about their tangent axes
         (two extra constraint axes per contact). Requires ``enable_torsional_friction``. Strength
-        is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling`` or
-        ``default_geoms_friction_rolling``. Defaults to False. Enable it when rolling resistance
-        matters (e.g. a ball settling on a plane).
+        is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling``,
+        ``default_geoms_friction_rolling``, or ``material_pairs``. Defaults to False. Enable it when
+        rolling resistance matters (e.g. a ball settling on a plane).
+    material_pairs: list[MaterialPairOptions]
+        Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before
+        ``scene.build()`` (Genesis 1.8.0+). Lets a slippery object slide on a rough ground without lowering
+        the ground's friction for other entities. Match materials by setting ``RigidMaterialOptions(name=...)``
+        (or leave a side ``None`` to match any ``gs.materials.Rigid``). Defaults to empty.
     friction_cone: Literal["pyramidal", "elliptic"] | None
         Shape of the friction cone. ``"pyramidal"`` is robust and easy to solve; ``"elliptic"``
         is the exact isotropic cone, harder to solve but the only one that supports
@@ -322,6 +328,7 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
+    material_pairs: list[MaterialPairOptions] = Field(default_factory=list)
     friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
     noslip_iterations: int = 0
@@ -377,6 +384,23 @@ class EnvOptions(ConfigurableOptions):
             raise ValueError(
                 "`requires_grad` must be False when using MochiOptions: the MochiSolver is not differentiable."
             )
+
+        for i, pair in enumerate(self.material_pairs):
+            if pair.friction_torsional is not None and not self.enable_torsional_friction:
+                raise ValueError(
+                    f"EnvOptions.material_pairs[{i}] sets friction_torsional={pair.friction_torsional}, but "
+                    "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
+                    "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
+                )
+            if pair.friction_rolling is not None and not (
+                self.enable_rolling_friction and self.enable_torsional_friction
+            ):
+                raise ValueError(
+                    f"EnvOptions.material_pairs[{i}] sets friction_rolling={pair.friction_rolling}, but "
+                    "rolling friction requires both EnvOptions.enable_rolling_friction=True and "
+                    "EnvOptions.enable_torsional_friction=True (the solver would ignore it). "
+                    "Enable both switches on EnvOptions, or leave friction_rolling=None."
+                )
 
         if isinstance(self.coupler_options, gs.options.IPCCouplerOptions):
             if self.batch_dofs_info:

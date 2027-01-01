@@ -415,3 +415,24 @@ def test_kinematic_with_use_visual_raycasting_still_rejects_visualize_contact():
             env.build()
     finally:
         env.destroy()
+
+
+def test_material_name_forwards_to_genesis_and_material_pair_options_validates():
+    from eden.options.materials import MaterialPairOptions
+
+    named = RigidMaterialOptions(name="ice", friction=0.05).to_genesis_material()
+    assert named.name == "ice" and named.friction == pytest.approx(0.05)
+    assert RigidMaterialOptions().to_genesis_material().name is None
+
+    with pytest.raises(ValidationError):
+        RigidMaterialOptions(name="")
+    with pytest.raises(ValidationError, match="sets no friction coefficient"):
+        MaterialPairOptions(material_a="ice", material_b="ground")
+    with pytest.raises(ValidationError):
+        MaterialPairOptions(material_a="", friction=0.2)
+
+    pair = MaterialPairOptions(material_a="ice", friction=0.05)
+    contact = pair.to_genesis_contact()
+    assert isinstance(contact, gs.options.RigidContact)
+    assert contact.friction == pytest.approx(0.05)
+    assert contact.friction_torsional is None and contact.friction_rolling is None
