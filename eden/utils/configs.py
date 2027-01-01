@@ -907,11 +907,20 @@ def _unwrap_annotated(annotation):
     return annotation
 
 
+def _annotations_equal(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except (ValueError, TypeError):
+        return False
+
+
 def _dedupe_annotations(arms: list[Any]) -> tuple[Any, ...]:
     """Deduplicate annotations in order without requiring hashability (``Annotated`` metadata may be unhashable)."""
     unique: list[Any] = []
     for arm in arms:
-        if not any(existing is arm or existing == arm for existing in unique):
+        if not any(_annotations_equal(existing, arm) for existing in unique):
             unique.append(arm)
     return tuple(unique)
 
@@ -989,14 +998,20 @@ def _validate_enum_choices(value, choices: _AnnotationChoices):
     """Validate ``value`` against an ``_AnnotationChoices`` containing at least one enum arm.
 
     Enum-bearing arms run first (preserving any ``Annotated`` validators on them) so serialized
-    enum strings coerce to their enum even alongside ``str``. Non-enum arms are checked next so
-    valid sibling values (e.g. ``int`` in ``list[Mode] | list[int]``) pass quietly without a warning.
+    enum strings coerce to their enum even alongside ``str``. Non-enum arms are checked strictly
+    next so valid sibling values (e.g. ``bool``/``int``/``float``/``str``) keep their exact type
+    without lax cross-coercion or spurious warnings.
     """
     enum_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is not None]
     other_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is None]
-    for arm in (*enum_arms, *other_arms):
+    for arm in enum_arms:
         try:
             return _type_adapter(arm).validate_python(value)
+        except (ValidationError, ValueError, TypeError):
+            continue
+    for arm in other_arms:
+        try:
+            return _type_adapter(arm).validate_python(value, strict=True)
         except (ValidationError, ValueError, TypeError):
             continue
     en.logger.warning(f"Could not validate {value!r} against {choices.arms!r}; leaving value as-is.")
@@ -1042,7 +1057,7 @@ def _option_class_from_annotation(annotation, value=None):
             qualified = ", ".join(f"{cls.__module__}.{cls.__name__}" for cls in winners)
             tag_hint = f"add '_option_module_' and '_option_class_' for one of [{qualified}]"
         raise ValueError(
-            f"Ambiguous untagged option dict with keys {sorted(keys)!r}: equally matches [{names}]. "
+            f"Ambiguous untagged option dict with keys {sorted(keys, key=str)!r}: equally matches [{names}]. "
             f"Disambiguate it by adding class tags ({tag_hint})."
         )
     return None

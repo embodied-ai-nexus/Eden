@@ -476,10 +476,14 @@ def _resolve_hf_hub_cache_dir() -> str | None:
     for env_var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
         raw = os.environ.get(env_var)
         if raw:
-            return os.path.expanduser(os.path.expandvars(raw))
+            expanded = os.path.expanduser(os.path.expandvars(raw))
+            if expanded:
+                return expanded
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
-        return os.path.join(os.path.expanduser(os.path.expandvars(hf_home)), "hub")
+        expanded = os.path.expanduser(os.path.expandvars(hf_home))
+        if expanded:
+            return os.path.join(expanded, "hub")
     return None
 
 

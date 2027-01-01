@@ -851,9 +851,16 @@ def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, mon
     assert hit["transitive_deps_status"] == "unknown"
     assert seen_cache_dirs == [str(tmp_path / "custom_hf_cache")]
 
-    # Empty HF_HUB_CACHE falls through to HF_HOME/hub rather than searching cwd ("").
-    monkeypatch.setenv("HF_HUB_CACHE", "")
+    # Empty HF_HUB_CACHE falls through to HUGGINGFACE_HUB_CACHE (with $VAR expansion), then HF_HOME/hub.
+    monkeypatch.setenv("HF_HUB_CACHE", "$EMPTY_HF_VAR")
+    monkeypatch.setenv("EMPTY_HF_VAR", "")
+    monkeypatch.setenv("HUGGINGFACE_HUB_CACHE", "$CUSTOM_HF_ROOT/hub_legacy")
+    monkeypatch.setenv("CUSTOM_HF_ROOT", str(tmp_path))
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf_home"))
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] == str(tmp_path / "hub_legacy")
+
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
     assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
     assert seen_cache_dirs[-1] == str(tmp_path / "hf_home" / "hub")
 

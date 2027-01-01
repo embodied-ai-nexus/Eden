@@ -1109,11 +1109,34 @@ def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions(eden_
     # NamedTuple inside union-of-containers deduplicates cleanly instead of collapsing to list
     assert _convert_value([[1, 2.5], [3, 4.5]], list[Row] | tuple[Row, ...]) == [Row(1, 2.5), Row(3, 4.5)]
 
-    # Enum + Annotated BeforeValidator inside multi-arm container unions keep validators and don't warn on sibling ints
+    # Enum + Annotated BeforeValidator inside multi-arm container unions keep validators and preserve sibling types
     lower_op = Annotated[NoiseOperation, BeforeValidator(lambda v: v.lower() if isinstance(v, str) else v)]
     eden_caplog.clear()
     assert _convert_value(["SCALE", 42], list[lower_op] | list[int]) == [NoiseOperation.SCALE, 42]
+    mixed = _convert_value(
+        ["scale", True, 3.0, "42"], list[NoiseOperation] | list[int] | list[float] | list[bool] | list[str]
+    )
+    assert mixed == [NoiseOperation.SCALE, True, 3.0, "42"]
+    assert [type(v) for v in mixed] == [NoiseOperation, bool, float, str]
     assert "Could not validate" not in eden_caplog.text
+
+    # Unmatched value in _AnnotationChoices warns leniently and stays raw (no silent bool->int coercion).
+    eden_caplog.clear()
+    assert _convert_value([True], list[NoiseOperation] | list[int]) == [True]
+    assert "Could not validate" in eden_caplog.text
+
+    # Array-bearing Annotated metadata does not crash deduplication.
+    arr_a = Annotated[int, np.array([1, 2])]
+    arr_b = Annotated[int, np.array([3, 4])]
+    assert _convert_value([1, 2], list[arr_a] | tuple[arr_b, ...]) == [1, 2]
+
+    # Multi-module untagged union tie names both module-qualified classes (and handles mixed-type dict keys safely).
+    from eden.options.surfaces import SurfaceOptions
+
+    with pytest.raises(
+        ValueError, match=r"eden\.options\.surfaces\.SurfaceOptions.*genesis\.options\.surfaces\.Surface"
+    ):
+        _convert_value({"color": (1.0, 0.0, 0.0), 1: "extra"}, SurfaceOptions | gs.surfaces.Surface)
 
     # Annotated NamedTuple, Enum, dict[int, V] | None, and Options
     assert _convert_value([3, 4.5], Annotated[Row, unhashable_meta] | None) == Row(3, 4.5)
