@@ -281,6 +281,8 @@ def test_template_transfer_and_padded_batch():
     for (human, objects), result in zip(jobs, got, strict=True):
         solo = pipe.retarget_many([(human, objects)], repair_passes=2, **opts)[0]
         assert set(result.object_poses) == {objects[0].name}
+        assert not result.qpos.is_inference()
+        assert not result.object_poses[objects[0].name].is_inference()
         assert result.valid.shape == (1, human.num_frames)
         assert not result.failed.any() and torch.isfinite(result.qpos).all()
         torch.testing.assert_close(result.object_poses, solo.object_poses, atol=1e-5, rtol=1e-5)
@@ -3269,3 +3271,27 @@ def test_severe_retry_requires_fewer_deep_frames_and_preserves_prop_path():
     spike = zero.clone()
     spike[0, 3] = 0.029
     assert not _prefer_severe_retry(old, replace(trial, checked_depth_m=spike), prop, 7)
+
+
+def test_retry_compares_shared_material_points_and_keeps_each_hand():
+    from eden.extensions.retargeting.surface.offline import _grip_improves
+
+    pairs = torch.ones(10, 5, dtype=torch.bool)
+    hands = torch.ones(11, 2, dtype=torch.bool)
+    travel = torch.full(pairs.shape, 0.003)
+    before = (travel, pairs, hands)
+    assert _grip_improves(before, (0.8 * travel, pairs, hands))
+    assert not _grip_improves(before, (1.1 * travel, pairs, hands))
+    released = hands.clone()
+    released[4, 0] = False
+    assert not _grip_improves(before, (0.8 * travel, pairs, released))
+    assert not _grip_improves(before, (0.8 * travel, ~pairs, hands))
+    fewer = pairs.clone()
+    fewer[:, 2] = False
+    assert not _grip_improves(before, (0.8 * travel, fewer, hands))
+    # Faster motion on newly acquired contacts cannot distort the comparison.
+    new = 0.8 * travel
+    new[:, 2:] = 0.1
+    prior = pairs.clone()
+    prior[:, 2:] = False
+    assert _grip_improves((travel, prior, hands), (new, pairs, hands))

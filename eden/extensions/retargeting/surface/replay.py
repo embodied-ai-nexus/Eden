@@ -99,7 +99,8 @@ def run(factory, state, schedule, *, outputs=("q", "failed", "overflow")):
     """
     q = state["q"]
     inputs = []
-    signature = (factory, tuple(schedule), _visit(state, inputs))
+    # Inference-mode slots cannot be updated by an ordinary no-grad replay.
+    signature = (factory, torch.is_inference_mode_enabled(), tuple(schedule), _visit(state, inputs))
     with torch.cuda.device(q.device):
         stores = _cache.__dict__
         if q.device not in stores:

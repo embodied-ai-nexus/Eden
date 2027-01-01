@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import fields
 
 import numpy as np
@@ -95,6 +96,65 @@ def _prefer_severe_retry(old, trial, prop, offset):
     return better & _prefer_retry(old, trial, prop, offset)
 
 
+def _retry_contacts(mapping, field, prop, result, fingers):
+    """Measure travel of the same finger vertex between adjacent prop poses."""
+    from eden.extensions.retargeting.surface.priority import _travel, _witnesses
+    from eden.extensions.retargeting.surface.rig import mv
+    from eden.utils.geom import quat_to_R
+
+    q = result.qpos[0]
+    solver = mapping.solver
+    pose = result.object_poses[prop.name][0]
+    p, rotation = solver.rig.fk(q, fused=True)
+    rot = rotation.index_select(1, solver.links)
+    centers = p.index_select(1, solver.links) + mv(rot, solver.center)
+    guards = torch.cat((solver.collision_offsets, mapping.check_offsets), 1)
+    depth, index, _ = _witnesses(centers, rot, guards, pose, field)
+    witness = guards[torch.arange(len(solver.links), device=q.device), index]
+    frame = quat_to_R(pose[:, 3:])
+    local = (centers - pose[:, None, :3]) @ frame
+    orientation = frame.mT[:, None] @ rot
+    travel = _travel(local[None], orientation[None], witness[None])[0].norm(dim=-1)
+    contact = (depth >= -0.020) & result.valid[0, :, None]
+    hands = (contact[:, None] & fingers).any(-1)
+    return travel, contact[1:] & contact[:-1] & fingers.any(0), hands
+
+
+def _grip_improves(before, after):
+    """Compare a shared contact sample and disallow dropping a whole hand."""
+    travel, pairs, hands = before
+    updated, other, held = after
+    common = pairs & other
+    typical = travel.masked_fill(~common, torch.nan).nanmedian()
+    candidate = updated.masked_fill(~common, torch.nan).nanmedian()
+    keep = (common.sum() >= 8) & (candidate < 0.97 * typical)
+    return keep & ~(hands & ~held).any() & (other.sum() >= 0.98 * pairs.sum())
+
+
+def _prefer_grip_retry(old, trial, prop, mapping, field):
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+    before, after = old.checked_depth_m, trial.checked_depth_m
+    # For a wall crossing, the peak can saturate at half the thickness.
+    # Require a shorter crossing or a shallower peak with no severe events.
+    better = (after > 0.020).sum() < (before > 0.020).sum()
+    better |= (after.amax() < 0.020) & (after.amax() < before.amax() - 0.002)
+    displacement = trial.object_poses[prop.name][..., :3] - old.object_poses[prop.name][..., :3]
+    better &= displacement.norm(dim=-1).amax() <= 0.001
+    better &= _motion_safe(old.qpos[..., 7:], trial.qpos[..., 7:], old.valid, step_slack=0.0008, check_peak=True).all()
+    fingers = mapping.rig.tensor(
+        [
+            [
+                name.startswith(tuple(side + f for f in ("thumb", "index", "middle", "ring", "pinky")))
+                for name in mapping.link_names
+            ]
+            for side in ("l_", "r_")
+        ]
+    ).bool()
+    contacts = [_retry_contacts(mapping, field, prop, result, fingers) for result in (old, trial)]
+    return better & _grip_improves(*contacts) & _prefer_retry(old, trial, prop, 7)
+
+
 class SurfacePipeline:
     """Reuse maps and distance fields across an offline workload on one rig.
 
@@ -149,29 +209,34 @@ class SurfacePipeline:
 
     @staticmethod
     def _schedule(items, mode, batch_size):
-        def describe(item):
+        def validate(item):
             i, (h, objects) = item
             objects = tuple(objects)
             if not h.num_frames or len({obj.name for obj in objects}) != len(objects):
                 raise ValueError(f"Clip {i} needs frames and distinct object names.")
-            signature = []
             for obj in objects:
                 if obj.demo_mesh is not None or obj.weight != 1.0:
                     raise ValueError(f"Clip {i} object {obj.name!r} requires direct geometry and unit weight.")
                 if obj.poses.shape != (h.num_frames, 7):
                     raise ValueError(f"Clip {i} object {obj.name!r} needs {h.num_frames} xyz+wxyz frames.")
-                signature.append((obj.name, obj.fixed, ObjectField.mesh_key(obj.mesh)))
-            template = _template_key(h)
-            return i, h, objects, template, signature
+            return i, h, objects, None, None
 
-        # Hash independent host buffers in parallel. Keep cache updates and
-        # calibration in submission order on the caller's CUDA stream.
+        def describe(record):
+            i, h, objects, _, _ = record
+            signature = [(obj.name, obj.fixed, ObjectField.mesh_key(obj.mesh)) for obj in objects]
+            return i, h, objects, _template_key(h), signature
+
+        records = map(validate, enumerate(items))
         if mode == "mixed" and hasattr(items, "__len__") and len(items) >= 12:
+            # Mixed tiles depend only on layout and timing. Hash in tile
+            # order so the GPU can start while later inputs are prepared.
+            tiles = list(SurfacePipeline._tiles(records, mode, batch_size))
             with ThreadPoolExecutor(max_workers=4) as pool:
-                records = list(pool.map(describe, enumerate(items)))
+                ready = pool.map(describe, (record for tile in tiles for record in tile))
+                for tile in tiles:
+                    yield [next(ready) for _ in tile]
         else:
-            records = map(describe, enumerate(items))
-        yield from SurfacePipeline._tiles(records, mode, batch_size)
+            yield from SurfacePipeline._tiles(map(describe, records), mode, batch_size)
 
     @staticmethod
     def _tiles(records, mode, batch_size):
@@ -226,16 +291,20 @@ class SurfacePipeline:
         # trajectory. Score retry eligibility and both IK branches on the
         # same supported path used in source mode.
         original = []
-        out = mapping.retarget(
-            [h for _, h, *_ in batch],
-            tracks,
-            batch_mode="packed" if mixed or mode == "packed" else "stable",
-            interactions=interactions,
-            _maps=maps if mixed else None,
-            _width=width,
-            _before_adjust=original.append if sources is not None else None,
-            **kwargs,
-        )
+        # Mixed CUDA tiles are offline fits. Suppress autograd view tracking
+        # during the solve, then trim outside the scope for mutable results.
+        inference = mixed and mapping.rig.device.type == "cuda"
+        with torch.inference_mode() if inference else nullcontext():
+            out = mapping.retarget(
+                [h for _, h, *_ in batch],
+                tracks,
+                batch_mode="packed" if mixed or mode == "packed" else "stable",
+                interactions=interactions,
+                _maps=maps if mixed else None,
+                _width=width,
+                _before_adjust=original.append if sources is not None else None,
+                **kwargs,
+            )
         reference = original[0] if original else out
         if risks is not None and reference.checked_depth_m is not None:
             free = [field for _, field, fixed in tracks.values() if not fixed]
@@ -245,11 +314,15 @@ class SurfacePipeline:
                 field = free[0]
                 broad = field.broad_surface().expand(len(batch))
                 thin = (field.thin_surface_boost() > 0).expand(len(batch))
-                flags = torch.stack((reference.checked_depth_m.amax(1), broad, thin), -1)
+                flags = torch.stack((reference.checked_depth_m.amax(1), broad, thin, out.checked_depth_m.amax(1)), -1)
                 risks.extend(zip(jobs, flags[: len(jobs)]))
 
         def unpack(result, row, h, objects):
-            item = result if len(batch) == 1 and h.num_frames == width else _trim(result, row, h.num_frames)
+            item = (
+                result
+                if not inference and len(batch) == 1 and h.num_frames == width
+                else _trim(result, row, h.num_frames)
+            )
             if mixed:
                 item.object_poses = {o.name: item.object_poses[key] for o, key in zip(objects, tracks, strict=True)}
             return item
@@ -275,7 +348,7 @@ class SurfacePipeline:
                 and kwargs.get("whole_body_refinement") is None
                 and _has_hands(self.kin.floating, self.kin.link_names)
             )
-        for (record, _), (peak, broad, thin) in zip(risks, flags, strict=True):
+        for (record, _), (peak, broad, thin, residual) in zip(risks, flags, strict=True):
             _, h, objects, _, _ = record
             if h.num_frames < 4 or peak < 0.005:
                 continue
@@ -290,6 +363,11 @@ class SurfacePipeline:
                 # A finger that crosses a solid prop may need a different
                 # approach before the first impact. Retry the entire clip.
                 approach = "severe"
+            elif full_grasp and len(objects) == 1 and peak > 0.020 and kwargs.get("object_motion") == "bounded":
+                # For an isolated prop, distinguish a remaining crossing
+                # from slip after recovery. Keep the original approach and
+                # try a modest increase in acceleration regularization.
+                approach = "crossing" if residual > 0.020 else "grip"
             elif (
                 kwargs.get("object_motion") not in ("source", "bounded")
                 and "jaw" in h.joint_names
@@ -305,6 +383,8 @@ class SurfacePipeline:
                 # Change the approach for the seed only. Return to the
                 # requested clearance for dense fitting.
                 margin, palm, damping = {
+                    "grip": (0.0, 0.0, 1.125),
+                    "crossing": (0.0, 0.0, 74 / 64),
                     "severe": (0.004, 0.012, 2.25),
                     "embedded": (0.002, 0.012, 1.125),
                     "panel": (0.006, 0.024, 1.125),
@@ -323,9 +403,19 @@ class SurfacePipeline:
             # No source buffer changed while selecting the retry branch.
             props = {i: next(o for o in obs if not o.fixed) for i, _, obs, _, _ in selected}
             choices = []
-            trials = {} if sources is not None else None
+            trials = {} if sources is not None and approach not in ("grip", "crossing") else None
             for batch in self._tiles(selected, mode, size):
-                for i, trial in self._solve_batch(batch, mode, interactions, sources=trials, **opts):
+                for record, (i, trial) in zip(
+                    batch, self._solve_batch(batch, mode, interactions, sources=trials, **opts), strict=True
+                ):
+                    if approach in ("grip", "crossing"):
+                        _, h, _, template, signature = record
+                        mapping = self._mapping(template, h)
+                        key = next(key for _, fixed, key in signature if not fixed)
+                        field = self._field(props[i], key, mapping.rig)
+                        keep = _prefer_grip_retry(results[i], trial, props[i], mapping, field)
+                        choices.append((i, trial, keep))
+                        continue
                     old, new = (sources[i], trials[i]) if sources is not None else (results[i], trial)
                     keep = _prefer_retry(old, new, props[i], self.kin.n_base_q)
                     if approach == "severe":

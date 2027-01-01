@@ -759,7 +759,7 @@ def _project_contacts(
         if severe:
             scales = (1.0, 0.83, 0.65, 0.45, 0.25, 0.12)
         elif sliding:
-            scales = (1.0, 0.4, 0.15)
+            scales = (1.0, 0.4, 0.15, 0.075)
         for scale in scales:
             trial = candidate(step * scale)
             # An inadmissible step cannot win this trial. Keep the lane
