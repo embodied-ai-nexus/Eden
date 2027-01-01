@@ -97,17 +97,6 @@ class SceneGroupingKwargs(TypedDict, total=False):
     asset_revision: str
 
 
-def normalize_scene_ids(updates: dict) -> dict:
-    """Canonicalize partial overrides before merging them with saved scene IDs."""
-    if "env_scene_idx" not in updates:
-        return updates
-    if "env_variant_idx" in updates:
-        raise ValueError("Pass only env_scene_idx. The legacy env_variant_idx names the same scene IDs.")
-    updates = updates.copy()
-    updates["env_variant_idx"] = updates.pop("env_scene_idx")
-    return updates
-
-
 class SceneGroupingOptions(_SelectorOptions):
     """Layout selection and entity sampling shared by physics and learning configs."""
 
@@ -136,6 +125,19 @@ class SceneGroupingOptions(_SelectorOptions):
             rules[index] = rule
         return rules
 
+    @classmethod
+    def normalize_overrides(cls, updates: dict) -> dict:
+        """Use the same field names and scene IDs as the live config before a partial merge."""
+        updates = updates.copy()
+        if "env_scene_idx" in updates:
+            if "env_variant_idx" in updates:
+                raise ValueError("Pass only env_scene_idx. The legacy env_variant_idx names the same scene IDs.")
+            updates["env_variant_idx"] = updates.pop("env_scene_idx")
+        if "sampling" in updates:
+            # A JSON patch for "1" must update the existing integer key 1, preserving the rest of that rule.
+            updates["sampling"] = cls._sampling_indices(updates["sampling"])
+        return updates
+
     @property
     def env_scene_idx(self) -> list[int] | None:
         """Explicit declared scene IDs in global row order, before automatic assignment."""
@@ -147,7 +149,7 @@ class SceneGroupingOptions(_SelectorOptions):
 
     def updated(self, **updates) -> Self:
         """Copy the selectors, accepting either spelling of the layout IDs."""
-        return super().updated(**normalize_scene_ids(updates))
+        return super().updated(**self.normalize_overrides(updates))
 
 
 class GroupedSceneOptions(SceneGroupingOptions):

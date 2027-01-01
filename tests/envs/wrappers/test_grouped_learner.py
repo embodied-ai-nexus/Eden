@@ -755,6 +755,18 @@ def test_sparse_sampling_config_replays_and_locks(tasks, tmp_path):
         restored.check_bindings()
 
 
+def test_json_sampling_override_merges_into_the_existing_scene_rule(tasks, tmp_path):
+    cfg = GroupedRLConfig.from_configs(
+        tasks, sampling={1: VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})}
+    )
+    override = tmp_path / "override.json"
+    override.write_text('{"grouping": {"sampling": {"1": {"variant_weights": {"item": [1, 0]}}}}}')
+    changed = cfg.with_overrides_from_file(str(override))
+    assert changed.grouping.sampling[1].mode == "random"
+    assert GroupedEnv.from_config(changed).plan.layouts[1].choices == ((0,), (0,))
+    assert GroupedEnv.from_config(cfg).plan.layouts[1].choices == ((1,), (1,))
+
+
 @pytest.mark.requires_genesis
 @pytest.mark.parametrize("operation", ["step", "reset"])
 def test_interrupted_batch_is_destroyed(tasks, operation, monkeypatch):

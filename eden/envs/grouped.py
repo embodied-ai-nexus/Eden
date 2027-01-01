@@ -19,7 +19,7 @@ from eden.entities.rigid import RigidEntity
 from eden.envs.base import EnvBase, RLEnvBase, env_class_for_config
 from eden.envs.scene_plan import ScenePlan
 from eden.options import EnvOptions, GroupedSceneOptions
-from eden.options.grouped import SceneGroupingKwargs, SceneGroupingOptions, normalize_scene_ids
+from eden.options.grouped import SceneGroupingKwargs, SceneGroupingOptions
 from eden.options.options import ConfigurableOptions
 from eden.types import LearnerAction, LearnerStep, VecEnvReset, VecEnvStep
 from eden.utils.configs import (
@@ -276,7 +276,7 @@ class GroupingOptions(SceneGroupingOptions):
 
     def update(self, changes: dict) -> None:
         """Apply mapping edits with the same validation and locking as attribute writes."""
-        changes = normalize_scene_ids(changes)
+        changes = self.normalize_overrides(changes)
         validated = type(self).model_validate({**self.as_kwargs(), **changes})
         for name in changes:
             setattr(self, name, getattr(validated, name))
@@ -336,7 +336,7 @@ class GroupedRLConfig(SavedConfig):
     def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> Self:
         """Merge scene IDs under the saved field name, regardless of the input spelling."""
         if isinstance(grouping := data_dict.get("grouping"), dict):
-            data_dict = {**data_dict, "grouping": normalize_scene_ids(grouping)}
+            data_dict = {**data_dict, "grouping": GroupingOptions.normalize_overrides(grouping)}
         return super().with_overrides_from_dict(data_dict, source=source)
 
     @property
