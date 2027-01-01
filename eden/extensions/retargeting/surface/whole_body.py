@@ -470,6 +470,7 @@ def refine_contacts(
     cuda_graphs=False,
     tool=None,
     support=None,
+    arm_targets=None,
 ):
     """Accept or reject each corrected clip as a unit, leaving props unchanged."""
     state = _refine(
@@ -535,6 +536,11 @@ def refine_contacts(
         else:
             _project_contacts(**state)(0)
         q, checked = state["q"], state["checked"]
+    if arm_targets is not None:
+        from eden.extensions.retargeting.surface.arm_tracking import follow
+
+        clips, wrists = arm_targets
+        q = follow(mapping, replace(result, qpos=q), clips, tracks, wrists, fps, floor, cuda_graphs)
     poses = {k: x.flatten(0, 1) for k, x in result.object_poses.items()}
     return mapping.solver._evaluate(
         q.flatten(0, 1),

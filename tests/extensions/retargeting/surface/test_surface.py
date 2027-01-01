@@ -547,6 +547,30 @@ def test_canonical_surface_mappings(kin):
             )
             assert search_out.qpos.isfinite().all() and not search_out.failed.any()
             torch.testing.assert_close(search_out.object_poses["prop"], far[None], atol=1e-6, rtol=0)
+            # Hold the left arm and inject noise only into the free right arm.
+            from eden.extensions.retargeting.surface.arm_tracking import follow
+
+            neutral = start.clone()
+            neutral[:, 7:] = neutral[:, 7:].clamp(m.rig.lower, m.rig.upper)
+            pos = m.rig.fk(neutral)[0]
+            reach = replace(targets, target=(pos[:, wrists] - pos[:, :1])[None])
+            pitch = 7 + m.rig.joints.index("right_shoulder_pitch_joint")
+            noisy = neutral.clone()
+            noisy[1::2, pitch] += 0.08
+            result = replace(search_out, qpos=noisy[None])
+
+            def project_arm():
+                return follow(m, result, [sequence], {"prop": prop}, reach, 30, None, False)
+
+            corrected = project_arm()
+            arm = m.wrist_branches[0][1]
+            fixed = torch.ones(m.rig.nq, dtype=torch.bool, device=arm.device)
+            fixed[arm] = False
+            assert torch.equal(corrected[..., fixed], result.qpos[..., fixed])
+            assert corrected[0, :, pitch].diff().norm() < noisy[:, pitch].diff().norm()
+            locks.weight[:, 2, 1] = 1
+            assert torch.equal(project_arm(), result.qpos)
+            locks.weight[:, 2, 1] = 0
             # Thin tools resting just above the slab keep their full
             # correction. A crossing below the slab suppresses scaling.
             normal = start.new_tensor([0.0, 0.0, 1.0])
@@ -632,6 +656,59 @@ def test_canonical_surface_mappings(kin):
     torch.testing.assert_close(ref_goal.points, goal.points, atol=1e-5, rtol=0)
     torch.testing.assert_close(ref_goal.normals, goal.normals, atol=1e-4, rtol=0)
     torch.testing.assert_close(ref_seed, seed, atol=1e-5, rtol=0)
+
+
+def test_arm_contact_envelope():
+    from eden.extensions.retargeting.surface.arm_tracking import _envelope
+
+    valid = torch.arange(80)[None] < torch.tensor([[72], [80]])
+    held = torch.zeros(2, 80, 2, dtype=torch.bool)
+    held[:, 33:37, 0] = True
+    held[0, 72:] = True
+    weight = _envelope(held, valid, 30, torch.float32)
+    assert not weight[:, 30:40, 0].any()
+    assert (weight[:, :6, 0] == 1).all()
+    assert (weight[:, 6:33, 0].diff(dim=1) <= 0).all()
+    assert torch.equal(weight[..., 1], valid.float())
+    assert torch.equal(weight[0, :72], weight[1, :72])
+    assert not weight[0, 72:].any()
+
+
+def test_arm_clearance_respects_per_clip_thin_support():
+    from eden.extensions.retargeting.surface.arm_tracking import _near_support
+    from eden.extensions.retargeting.surface.field import ObjectField
+
+    # Two clips share a wrist trajectory but only one has a support under
+    # the hand. The patch center clears the top while the pad crosses it.
+    low = torch.tensor([[-1.0, -0.5, -0.015], [1.0, -0.5, -0.015]])
+    high = low + torch.tensor([2.0, 1.0, 0.03])
+    field = ObjectField(torch.ones(2, 4, 6, 6, 6), low, high)
+    center = torch.tensor([[[0.0, 0.0, 0.030]], [[0.0, 0.0, 0.09]]]).expand(2, -1, -1, -1)
+    radius = torch.tensor([0.02])
+    near = _near_support(center, radius, field)
+    assert near[..., 0].tolist() == [[True, False], [False, False]]
+    for row in range(2):
+        assert torch.equal(near[row : row + 1], _near_support(center[row : row + 1], radius, field.for_clip(row, 2)))
+
+
+def test_arm_fraction_bounds_each_valid_prefix():
+    from eden.extensions.retargeting.surface.arm_tracking import _fraction
+    from eden.extensions.retargeting.surface.constraints import _motion_safe
+
+    # The first arm reverses direction too far. The second tries to amplify
+    # an existing oscillation. Only a fraction of the former is safe.
+    x = torch.tensor([0, 1, 0, 1, 0, 1, 0, 1], dtype=torch.float64)
+    arms = x[None, :, None, None].expand(2, -1, 2, 7).clone()
+    arms[1, 5:] = 100
+    valid = torch.arange(8)[None] < torch.tensor([[8], [5]])
+    change = arms * torch.tensor([-4.0, 2.0])[None, None, :, None]
+    joints = arms.flatten(2)
+    fraction = _fraction(joints, arms, change, valid)
+    assert ((fraction[:, 0] > 0) & (fraction[:, 0] < 0.5)).all()
+    assert not fraction[:, 1].any()
+    torch.testing.assert_close(fraction[0], fraction[1])
+    corrected = arms + fraction[:, None, :, None] * change
+    assert _motion_safe(joints, corrected.flatten(2), valid, step_slack=0, check_peak=True).all()
 
 
 def test_temporal_projection_mask_and_sign():

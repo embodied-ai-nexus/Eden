@@ -454,8 +454,10 @@ class SurfaceMap:
         across the body, or persistent_grasps=True to also lock material
         witnesses during holds and carry the wrist and fingers with tools.
         Set grasp_approach=True for both passes plus finger placement on
-        compact props. Explicit refinement requires ordered grasps and
-        temporal filtering.
+        compact props. On the two-pass Wuji path this also tracks arm motion
+        outside contact intervals. The last correction must improve rotation
+        tracking while preserving wrist reach, clearance and jerk bounds.
+        Explicit refinement requires ordered grasps and temporal filtering.
 
         On standalone floating bodies without objects or paired dexterous
         hands, mapped segment frames and pelvis-relative limb positions supplement surface tracking. Positive
@@ -1024,6 +1026,7 @@ class SurfaceMap:
                     self_collision,
                     persistent=persistent_grasps,
                     approach=grasp_approach,
+                    arm_targets=(clips, wrists) if grasp_approach and wrists is not None else None,
                     cuda_graphs=cuda_graphs and persistent_grasps,
                     support=next(iter(support_gaps.values())) if len(support_gaps) == 1 else None,
                     tool=(stroke, support_gaps[moving[0]]) if persistent_grasps and stroke is not None else None,
