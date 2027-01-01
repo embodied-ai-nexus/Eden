@@ -10,11 +10,11 @@ import numpy as np
 import torch
 import trimesh
 
-from eden.extensions.retargeting.otretarget.human import HumanSurfaceMotion
-from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
-from eden.extensions.retargeting.otretarget.presets import RigPreset
-from eden.extensions.retargeting.otretarget.probes import sample_human_probes, sample_rig_probes
-from eden.extensions.retargeting.otretarget.transport import normalize_cloud, transport_correspondence
+from eden.extensions.retargeting.common.human import HumanSurfaceMotion
+from eden.extensions.retargeting.common.kinematics import RigKinematics
+from eden.extensions.retargeting.common.presets import RigPreset
+from eden.extensions.retargeting.common.probes import sample_human_probes, sample_rig_probes
+from eden.extensions.retargeting.common.transport import normalize_cloud, transport_correspondence
 from eden.extensions.retargeting.surface.contact import SelfCollision
 from eden.extensions.retargeting.surface.field import field_bounds
 from eden.extensions.retargeting.surface.rig import SurfaceRig
@@ -1134,7 +1134,7 @@ def mesh_track(raw, poses, field, *, fixed=True, threshold=0.008, weight=0.5):
 
 def wuji_hand_preset(side: str, entity_name="robot"):
     """A wrist-rooted Wuji hand for a registered SMPL-X or equivalently named hand surface."""
-    from eden.extensions.retargeting.otretarget.presets import G1_WUJI
+    from eden.extensions.retargeting.common.presets import G1_WUJI
 
     if side not in ("left", "right"):
         raise ValueError(f"Expected side 'left' or 'right', got {side!r}.")

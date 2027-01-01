@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from eden.extensions.retargeting.common.kinematics import RigKinematics
+from eden.extensions.retargeting.common.tracks import RetargetResult
 from eden.extensions.retargeting.surface.field import ObjectField
 from eden.extensions.retargeting.surface.rig import SurfaceRig, mv
 from eden.extensions.retargeting.surface.temporal import TemporalFilter, contact_centers
@@ -71,6 +73,42 @@ class BatchResult:
     checked_depth_m: Tensor | None = None
     repaired: Tensor | None = None
 
+    def to_result(self, kin: RigKinematics, fps: float, *, row: int = 0) -> RetargetResult:
+        """Export one valid clip using its original rig and frame rate, omitting batch padding."""
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError("Expected a positive finite frame rate.")
+        if not 0 <= row < len(self.valid):
+            raise IndexError("Clip row is outside the result batch.")
+        if kin.n_q != self.qpos.shape[-1]:
+            raise ValueError("Expected the rig used for the surface fit.")
+        n = int(self.valid[row].sum())
+        if not n or not self.valid[row, :n].all():
+            raise ValueError("Expected a nonempty prefix of valid frames.")
+        failed = int(self.failed[row, :n].sum())
+        if failed:
+            raise RuntimeError(f"Surface solve failed on {failed} frames.")
+
+        def frames(x):
+            return x[row, :n].detach().cpu().numpy()
+
+        q = frames(self.qpos)
+        result = RetargetResult(
+            qpos=q,
+            entity_qpos=dict(zip(kin.entity_names, kin.entity_qpos(q), strict=True)),
+            object_poses={k: frames(v) for k, v in self.object_poses.items()},
+            fps=fps,
+            info={
+                "position_rmse_m": frames(self.position_rmse_m),
+                "normal_error_deg": frames(self.normal_error_deg),
+                "pair_overflow": frames(self.pair_overflow),
+            },
+        )
+        if self.checked_depth_m is not None:
+            result.info["checked_depth_m"] = frames(self.checked_depth_m)
+        if self.repaired is not None:
+            result.stats["repaired"] = float(self.repaired[row])
+        return result
+
 
 def _pose_step(pose, delta):
     r = quat_mul(quat_from_axis_angle(delta[..., 3:6]), pose[..., 3:7])
@@ -86,8 +124,42 @@ def _align(pose):
     return torch.cat((pose[..., :3], quat, pose[..., 7:]), -1)
 
 
+class _InputChecks:
+    """Keep shape errors immediate and read CUDA value checks back together before solving."""
+
+    def __init__(self, rig):
+        self.rig = rig
+        self.pending = []
+
+    def require(self, ok, message):
+        if ok.is_cuda:
+            self.pending.append((ok, message))
+        elif not ok:
+            raise ValueError(message)
+
+    def tensor(self, x, shape, name):
+        message = f"{name} must be finite {self.rig.dtype} {tuple(shape)} on {self.rig.device}."
+        if x.device != self.rig.device or x.dtype != self.rig.dtype or x.shape != shape:
+            raise ValueError(message)
+        self.require(torch.isfinite(x).all(), message)
+
+    def pose(self, pose):
+        self.require(_unit_pose(pose), "Expected unit pose quaternions in wxyz order.")
+
+    def finish(self):
+        if self.pending:
+            flags, messages = zip(*self.pending, strict=True)
+            for ok, message in zip(torch.stack(flags).tolist(), messages, strict=True):
+                if not ok:
+                    raise ValueError(message)
+
+
+def _unit_pose(pose):
+    return torch.isclose(pose[..., 3:7].norm(dim=-1), torch.ones_like(pose[..., 0]), atol=1e-4).all()
+
+
 def _check_pose(pose):
-    if not torch.allclose(pose[..., 3:7].norm(dim=-1), torch.ones_like(pose[..., 0]), atol=1e-4):
+    if not _unit_pose(pose):
         raise ValueError("Expected unit pose quaternions in wxyz order.")
 
 
@@ -199,8 +271,9 @@ class SurfaceRetargeter:
         self.inertia = C.diagonal(dim1=-2, dim2=-1).sum(-1)[:, None, None] * rig.eye - C
 
     def _check(self, x, shape, name):
-        if x.device != self.rig.device or x.dtype != self.rig.dtype or x.shape != shape or not torch.isfinite(x).all():
-            raise ValueError(f"{name} must be finite {self.rig.dtype} {tuple(shape)} on {self.rig.device}.")
+        checks = _InputChecks(self.rig)
+        checks.tensor(x, shape, name)
+        checks.finish()
 
     def _moments(self, target):
         y = target.points.flatten(0, 1)
@@ -524,13 +597,16 @@ class SurfaceRetargeter:
         if initial.ndim != 3 or min(initial.shape) < 1:
             raise ValueError("Expected nonempty [B,T,Q] initial configurations.")
         B, T, _ = initial.shape
-        self._check(initial, (B, T, rig.nq), "initial")
+        checks = _InputChecks(rig)
+        checks.tensor(initial, (B, T, rig.nq), "initial")
         if rig.floating:
-            _check_pose(initial)
+            checks.pose(initial)
         for name, x in (("points", target.points), ("normals", target.normals)):
-            self._check(x, (B, T, *self.local.shape), name)
-        if not torch.allclose(target.normals.norm(dim=-1), torch.ones_like(target.normals[..., 0]), atol=1e-3):
-            raise ValueError("Target normals must be unit vectors, including finite padding.")
+            checks.tensor(x, (B, T, *self.local.shape), name)
+        checks.require(
+            torch.isclose(target.normals.norm(dim=-1), torch.ones_like(target.normals[..., 0]), atol=1e-3).all(),
+            "Target normals must be unit vectors, including finite padding.",
+        )
         if (
             not isinstance(iterations, int)
             or iterations < 1
@@ -543,14 +619,12 @@ class SurfaceRetargeter:
             raise ValueError("Use iterations >= 1, finite damping > 0, smooth >= 0 and a finite floor height.")
         if valid is None:
             valid = torch.ones((B, T), device=rig.device, dtype=torch.bool)
-        if (
-            valid.shape != (B, T)
-            or valid.dtype != torch.bool
-            or valid.device != rig.device
-            or not valid[:, 0].all()
-            or (valid[:, 1:] & ~valid[:, :-1]).any()
-        ):
+        if valid.shape != (B, T) or valid.dtype != torch.bool or valid.device != rig.device:
             raise ValueError("valid must be a boolean [B,T] mask with a nonempty prefix per clip.")
+        checks.require(
+            valid[:, 0].all() & ~(valid[:, 1:] & ~valid[:, :-1]).any(),
+            "valid must be a boolean [B,T] mask with a nonempty prefix per clip.",
+        )
         if self_collision and self.self_collision is None:
             raise ValueError("Calibrate SurfaceMap first to provide self-collision capsules.")
         if not isinstance(polish, int) or polish < 0:
@@ -565,16 +639,13 @@ class SurfaceRetargeter:
             raise ValueError("Provide positive fps and finite nonnegative clearance and contact_stability.")
         if finger_pose is not None:
             cols, bend = finger_pose
-            if (
-                cols.ndim != 1
-                or cols.dtype != torch.long
-                or cols.device != rig.device
-                or (cols < 0).any()
-                or (cols >= len(rig.joints)).any()
-                or len(cols.unique()) != len(cols)
-            ):
+            if cols.ndim != 1 or cols.dtype != torch.long or cols.device != rig.device:
                 raise ValueError("Use distinct actuated joint indices for finger_pose on the rig device.")
-            self._check(bend, (B, T, len(cols)), "finger_pose")
+            checks.require(
+                ((cols >= 0) & (cols < len(rig.joints))).all() & (cols.sort().values.diff() != 0).all(),
+                "Use distinct actuated joint indices for finger_pose on the rig device.",
+            )
+            checks.tensor(bend, (B, T, len(cols)), "finger_pose")
         temporal = (
             TemporalFilter(valid, rig.dtype, fps, acceleration, boost=boost)
             if acceleration and not _polish_only
@@ -588,28 +659,27 @@ class SurfaceRetargeter:
         prior_scale = rig.tensor([1, 1, 1, 0.01, 0.01, 0.01]) if free else None
         poses = {}
         for name, obj in objects.items():
-            self._check(obj.poses, (B, T, 7), name)
-            _check_pose(obj.poses)
+            checks.tensor(obj.poses, (B, T, 7), name)
+            checks.pose(obj.poses)
             if not math.isfinite(obj.prior) or obj.prior <= 0:
                 raise ValueError("Object prior must be finite and positive.")
             if obj.half_extents is not None:
-                self._check(obj.half_extents, (3,), "half_extents")
-                if (obj.half_extents <= 0).any():
-                    raise ValueError("Box half_extents must be positive.")
+                checks.tensor(obj.half_extents, (3,), "half_extents")
+                checks.require((obj.half_extents > 0).all(), "Box half_extents must be positive.")
             if obj.field is not None:
                 if obj.half_extents is not None:
                     raise ValueError("Specify either box half_extents or an object field.")
                 field = obj.field
                 batch = (B,) if field.grid.ndim == 5 else ()
-                self._check(field.low, (*batch, 3), "low")
-                self._check(field.high, (*batch, 3), "high")
-                if (
-                    field.grid.shape[:-3] != (*batch, 4)
-                    or min(field.grid.shape[-3:]) < 2
-                    or (field.high <= field.low).any()
-                ):
+                checks.tensor(field.low, (*batch, 3), "low")
+                checks.tensor(field.high, (*batch, 3), "high")
+                if field.grid.shape[:-3] != (*batch, 4) or min(field.grid.shape[-3:]) < 2:
                     raise ValueError("Specify an ordered grid extent and [4,X,Y,Z] distance/gradient grid.")
-                self._check(field.grid, field.grid.shape, "grid")
+                checks.require(
+                    (field.high > field.low).all(),
+                    "Specify an ordered grid extent and [4,X,Y,Z] distance/gradient grid.",
+                )
+                checks.tensor(field.grid, field.grid.shape, "grid")
             poses[name] = obj.poses.flatten(0, 1)
         if pairs is not None:
             other = pairs.relative_to
@@ -618,31 +688,31 @@ class SurfaceRetargeter:
                 or other.shape != pairs.sample.shape
                 or other.dtype != torch.long
                 or other.device != rig.device
-                or (other < 0).any()
-                or (other >= len(self.links) * self.k).any()
             ):
                 raise ValueError("Relative anchors require a second vector of sample indices.")
+            checks.require(
+                ((other >= 0) & (other < len(self.links) * self.k)).all(),
+                "Relative anchors require a second vector of sample indices.",
+            )
         for a in [x for x in (landmarks, pairs) if x is not None] + [o.anchors for o in objects.values()]:
             if a is not pairs and a.relative_to is not None:
                 raise ValueError("Use pairs for relative anchors.")
-            if (
-                a.sample.dtype != torch.long
-                or a.sample.ndim != 1
-                or a.sample.device != rig.device
-                or (a.sample < 0).any()
-                or (a.sample >= len(self.links) * self.k).any()
-            ):
+            if a.sample.dtype != torch.long or a.sample.ndim != 1 or a.sample.device != rig.device:
                 raise ValueError("Anchor sample must index the flattened patch samples on the rig device.")
+            checks.require(
+                ((a.sample >= 0) & (a.sample < len(self.links) * self.k)).all(),
+                "Anchor sample must index the flattened patch samples on the rig device.",
+            )
             if a.offsets is not None:
-                self._check(a.offsets, (B, T, len(a.sample), 3), "anchor offsets")
+                checks.tensor(a.offsets, (B, T, len(a.sample), 3), "anchor offsets")
             if a.relative_offsets is not None:
                 if a.relative_to is None:
                     raise ValueError("Specify relative_to when providing relative_offsets.")
-                self._check(a.relative_offsets, (B, T, len(a.sample), 3), "relative offsets")
-            self._check(a.target, (B, T, len(a.sample), 3), "anchor target")
-            self._check(a.weight, (B, T, len(a.sample)), "anchor weight")
-            if (a.weight < 0).any():
-                raise ValueError("Anchor weights must be nonnegative.")
+                checks.tensor(a.relative_offsets, (B, T, len(a.sample), 3), "relative offsets")
+            checks.tensor(a.target, (B, T, len(a.sample), 3), "anchor target")
+            checks.tensor(a.weight, (B, T, len(a.sample)), "anchor weight")
+            checks.require((a.weight >= 0).all(), "Anchor weights must be nonnegative.")
+        checks.finish()
         center, cross = self._moments(target)
         q = initial.flatten(0, 1).clone()
         q[:, rig.offset :] = q[:, rig.offset :].clamp(rig.lower, rig.upper)

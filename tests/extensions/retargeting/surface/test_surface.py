@@ -193,6 +193,17 @@ def test_template_transfer_and_padded_batch():
         keyframe_stride=3,
         **opts,
     )
+    exported = mixed.to_result(kin, demo.fps, row=1)
+    np.testing.assert_array_equal(exported.qpos, mixed.qpos[1, :2].cpu().numpy())
+    np.testing.assert_array_equal(exported.entity_qpos["robot"], exported.qpos)
+    np.testing.assert_array_equal(exported.object_poses["fixed"], fixed[1, :2].cpu().numpy())
+    assert all(len(x) == 2 for x in exported.info.values())
+    with pytest.raises(IndexError):
+        mixed.to_result(kin, demo.fps, row=2)
+    with pytest.raises(ValueError, match="frame rate"):
+        mixed.to_result(kin, 0)
+    with pytest.raises(RuntimeError, match="failed"):
+        replace(mixed, failed=mixed.valid).to_result(kin, demo.fps)
     # Nonuniform motion between knots, including a non-knot extremum. Keep
     # it even with grasp detection, full-rate collision checking and repair.
     prescribed = fixed.clone()
@@ -729,6 +740,24 @@ def test_field_removes_degenerate_faces_but_rejects_open_surfaces():
         ObjectField.bake(trimesh.Trimesh(vertices, faces[:-1], process=False), torch, resolution=8)
 
 
+def test_solver_rejects_invalid_batch_inputs_before_fitting(kin):
+    from eden.extensions.retargeting.surface import Anchors, Targets
+
+    rig, solver, q, target = _problem(kin)
+    invalid = torch.ones(q.shape[:2], device=q.device, dtype=torch.bool)
+    invalid[1, 1] = False
+    with pytest.raises(ValueError, match="nonempty prefix"):
+        solver.retarget_motion(target, q, valid=invalid)
+    points = target.points.clone()
+    points[1, -1, 0, 0, 0] = torch.nan
+    with pytest.raises(ValueError, match="points must be finite"):
+        solver.retarget_motion(Targets(points, target.normals), q)
+    anchors = Anchors(rig.index([0]), q.new_zeros(2, 3, 1, 3), q.new_ones(2, 3, 1))
+    anchors.weight[1, -1] = -1
+    with pytest.raises(ValueError, match="weights must be nonnegative"):
+        solver.retarget_motion(target, q, landmarks=anchors)
+
+
 @pytest.mark.parametrize(("steady_grip", "constrained"), [(False, False), (True, False), (False, True)])
 def test_contact_polish_respects_clip_boundaries(kin, steady_grip, constrained):
     import trimesh
@@ -1131,7 +1160,10 @@ def test_fused_trajectory_fk(kin):
         (16, 12, [72, 43], 11, 1),
         (16, 12, [72, 68], 3, 2),
         (32, 12, [59], 12, 0),
-        (48, 32, [59], 31, 0),
+        (32, 32, [59], 31, 0),
+        (48, 32, [59], 32, 0),
+        (48, 48, [59], 47, 0),
+        (48, 48, [72, 43], 47, 1),
         (48, 32, [72, 68], 3, 2),
     ],
 )

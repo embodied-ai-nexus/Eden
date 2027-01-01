@@ -44,7 +44,7 @@ Every subcommand's `--help` works without its backend; a missing backend fails w
 |---|---|
 | `omniretarget` | `all` (it needs `cvxpy`, which only that extra brings) |
 | `otretarget` | `ot-retargeter` |
-| `surface` | `ot-retargeter` for geometry and source loading, plus Triton for CUDA |
+| `surface` | `surface-retargeter` for geometry and source loading, plus Triton for CUDA |
 | `soma` | `soma-retargeter` (checkout only, see below) |
 | `dex` | `dex-retargeter` |
 | `flashdex` | `flashdexretarget` |
@@ -52,6 +52,7 @@ Every subcommand's `--help` works without its backend; a missing backend fails w
 === "uv (checkout)"
 
     ```bash
+    uv sync --inexact --extra surface-retargeter
     uv sync --inexact --extra ot-retargeter
     uv sync --inexact --extra soma-retargeter
     uv sync --inexact --extra dex-retargeter
@@ -62,6 +63,7 @@ Every subcommand's `--help` works without its backend; a missing backend fails w
 === "pip"
 
     ```bash
+    pip install 'eden-world[surface-retargeter]'
     pip install 'eden-world[ot-retargeter]'
     pip install 'eden-world[dex-retargeter]'
     pip install 'eden-world[flashdexretarget]'
@@ -88,9 +90,9 @@ Batch flags:
 
 | flag | subcommands | effect |
 |---|---|---|
-| `--skip-existing` | `omniretarget`, `otretarget`, `soma`, `dex` | skip a clip whose output exists, so a long batch can resume |
-| `--num-frames N` | `omniretarget`, `otretarget`, `soma` | keep the first `N` frames of each clip (quick tests) |
-| `--cpu` | `otretarget`, `soma` | run on the CPU backend instead of the GPU |
+| `--skip-existing` | `omniretarget`, `otretarget`, `soma`, `dex`, `surface` | skip a clip whose output exists, so a long batch can resume |
+| `--num-frames N` | `omniretarget`, `otretarget`, `soma`, `surface` | keep the first `N` frames of each clip (quick tests) |
+| `--cpu` | `otretarget`, `soma`, `surface` | run on the CPU backend instead of the GPU |
 
 ## `omniretarget`: OMOMO human motion → G1
 
@@ -387,6 +389,15 @@ object keys as `RetargetResult.save`. Use 30 Hz start and stop indices, includin
 120 Hz GRAB release. The stop index is exclusive. A long capture in which the table moves
 must be split into segments with stationary support.
 
+Use `--num-frames N` in place of `--stop` to process up to N frames from `--start`.
+With `--skip-existing`, the CLI skips any existing output file without checking its contents.
+Choose a new path when changing the rig or solver settings.
+
+Surface and OTRetarget share the motion readers in `eden.extensions.retargeting.common.sources`,
+the rig presets, and the `InteractionObject` and `RetargetResult` types in
+`eden.extensions.retargeting.common`. Existing OT imports remain available.
+The Surface path does not require the OT solver or ProxQP.
+
 ```bash
 eden retarget surface --source omomo --src "$OMOMO/sequences_canonical/sub3_largebox_003" \
     --objects "$OMOMO/objects" --body-model-path "$SMPLX" --rig g1_wuji --out box.npz
@@ -401,8 +412,8 @@ frame rate and object meshes. Register everything in one metric z-up frame. Pad 
 trajectories to the longest clip by repeating the last valid 7-vector (xyz, wxyz).
 
 ```python
-from eden.extensions.retargeting.otretarget import PRESETS
-from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+from eden.extensions.retargeting.common import PRESETS
+from eden.extensions.retargeting.common.kinematics import RigKinematics
 from eden.extensions.retargeting.surface import ObjectField, SurfaceMap
 
 preset = PRESETS["g1_wuji"]
@@ -503,17 +514,23 @@ outputs and one OMOMO reader output. The OMOMO reader returns one prop.
 Wrap it in a list. For human-only captures pass an empty list.
 
 ```python
-from eden.extensions.retargeting.surface import SurfacePipeline
+from eden.extensions.retargeting import SurfacePipeline
 from eden.utils.misc import get_cache_dir
 
 pipeline = SurfacePipeline(kin, preset, device="cuda", cache_dir=get_cache_dir("surface", "fields"))
 jobs = [(grab_a, objects_a), (grab_b, objects_b), (omomo, [prop])]
 results = pipeline.retarget_many(jobs, batch_mode="packed", batch_size=4)
-for (motion, _), result in zip(jobs, results):
+for i, ((motion, _), result) in enumerate(zip(jobs, results, strict=True)):
     assert result.qpos.shape[:2] == (1, motion.num_frames)
     if result.failed.any():
         raise ArithmeticError("Inspect the failed frame mask before exporting")
+    result.to_result(kin, motion.fps).save(f"clip_{i}.npz")
 ```
+
+For padded `SurfaceMap` batches, use `result.to_result(kin, fps, row=i)` to export
+one clip. The conversion removes padding, splits robot configurations by entity
+and includes the solver diagnostics for valid frames. Use the same rig that
+produced the fit.
 
 The pipeline defaults to v4. Stable and packed modes group by template, frame rate, ordered
 object names, geometry and fixed flags. It sorts each group by length and
@@ -579,9 +596,10 @@ CUDA float32 uses fused guard and Jacobian projection kernels. Builds with
 PyTorch's NVRTC kernel launcher also use shared memory for forward kinematics
 on rigs under 256 links and for damped positive definite systems up to 96
 variables. Other sizes use the tensor implementation. The replay cache
-retains up to 12 stage programs per host thread and device, or up to 32
-on GPUs with at least 32 GiB of memory. Before
-capturing a new shape, it releases unused allocator blocks if reservations
+retains up to 12 stage programs per host thread and device on GPUs below
+32 GiB, 32 programs from 32 to under 40 GiB, and 48 programs from 40 GiB up.
+This lets short clips and full-length clips reuse their own graphs across
+successive batches. Before capturing a new shape, it releases unused allocator blocks if reservations
 exceed 60% of device memory. If pressure persists, it keeps only the three
 most recent stages before adding the new one. Memory usage can exceed that threshold.
 Reduce batch size for large clips. The cache copies

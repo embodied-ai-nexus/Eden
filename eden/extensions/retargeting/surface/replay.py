@@ -74,11 +74,12 @@ def _make_room(programs, device):
     # A private pool can remain reserved after its last graph is destroyed.
     # A long run with many batch shapes can exhaust the device during capture,
     # where the allocator cannot collect retired pools. Trim on misses only.
-    # A mixed wrist, IK and repair workload can cycle through more than
-    # twelve shapes. Keep those stages resident on larger devices so a
-    # second pass need not rebuild them. The pressure check still applies.
     capacity = torch.cuda.get_device_properties(device).total_memory
-    limit = 32 if capacity >= 32 * (1 << 30) else 12
+    # The two-hand schedule with full and short tiles exceeds 32 graphs.
+    # Reserve extra entries only on large GPUs. Retain the same allocator
+    # pressure limit even when the entry limit is higher.
+    gib = capacity / (1 << 30)
+    limit = 48 if gib >= 40 else 32 if gib >= 32 else 12
     if len(programs) >= limit:
         programs.popitem(last=False)
     threshold = capacity * 0.60

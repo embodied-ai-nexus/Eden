@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
+from eden.extensions.retargeting.common.kinematics import RigKinematics
 from eden.utils.geom import quat_from_axis_angle, quat_to_R, skew
 
 

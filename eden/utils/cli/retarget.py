@@ -29,6 +29,7 @@ import sys
 import traceback
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from eden.utils.cli.paths import iter_src_files, resolve_out
 from eden.utils.distribution import install_hint
@@ -850,7 +851,10 @@ def _run_surface(extra_args: list[str]) -> None:
     p.add_argument("--rig", choices=_OTR_RIGS, default="g1_wuji")
     p.add_argument("--out", type=Path, required=True, help="Destination .npz file")
     p.add_argument("--start", type=int, default=0, help="First 30 Hz frame")
-    p.add_argument("--stop", type=int, help="Exclusive end at 30 Hz")
+    end = p.add_mutually_exclusive_group()
+    end.add_argument("--stop", type=int, help="Exclusive end at 30 Hz")
+    end.add_argument("--num-frames", type=int, help="Maximum number of 30 Hz frames from --start")
+    p.add_argument("--skip-existing", action="store_true", help="Skip a clip if the output file exists")
     p.add_argument(
         "--interactions",
         choices=("v2", "graph", "v4"),
@@ -1003,10 +1007,16 @@ def _run_surface(extra_args: list[str]) -> None:
             p.error("--keyframe-stride must be at least 1")
         if args.keyframe_stride > 1 and args.interactions != "v4":
             p.error("--keyframe-stride above 1 requires --interactions v4")
+    if args.num_frames is not None:
+        if args.num_frames < 1:
+            p.error("--num-frames must be positive")
+        args.stop = args.start + args.num_frames
     if args.start < 0 or (args.stop is not None and args.stop <= args.start):
         p.error("Provide a nonempty interval with a nonnegative start")
     if args.out.suffix != ".npz":
         p.error("--out must name a .npz file")
+    if args.skip_existing and args.out.is_file():
+        return
     if args.source == "grab" and not args.src.is_file():
         p.error("Expected a raw GRAB .npz file")
     if args.source == "omomo" and not args.src.is_dir():
@@ -1014,9 +1024,9 @@ def _run_surface(extra_args: list[str]) -> None:
 
     import torch
 
-    from eden.extensions.retargeting.otretarget import PRESETS, RetargetResult
-    from eden.extensions.retargeting.otretarget.kinematics import RigKinematics
-    from eden.extensions.retargeting.otretarget.sources import load_grab_sequence, load_omomo_sequence
+    from eden.extensions.retargeting.common import PRESETS
+    from eden.extensions.retargeting.common.kinematics import RigKinematics
+    from eden.extensions.retargeting.common.sources import load_grab_sequence, load_omomo_sequence
     from eden.extensions.retargeting.surface import ObjectField, SurfaceMap
     from eden.utils.misc import get_cache_dir
 
@@ -1066,22 +1076,10 @@ def _run_surface(extra_args: list[str]) -> None:
         keyframe_stride=args.keyframe_stride,
         repair_passes=args.repair_passes,
     )
-    if fitted.failed.any():
-        raise RuntimeError(f"Surface solve failed on {int(fitted.failed.sum())} frames.")
-    q = fitted.qpos[0].cpu().numpy()
-    result = RetargetResult(
-        qpos=q,
-        entity_qpos=dict(zip(kin.entity_names, kin.entity_qpos(q))),
-        object_poses={k: v[0].cpu().numpy() for k, v in fitted.object_poses.items()},
-        fps=human.fps,
-        info={
-            "position_rmse_m": fitted.position_rmse_m[0].cpu().numpy(),
-            "normal_error_deg": fitted.normal_error_deg[0].cpu().numpy(),
-            "pair_overflow": fitted.pair_overflow[0].cpu().numpy(),
-        },
-    )
-    if fitted.checked_depth_m is not None:
-        result.info["checked_depth_m"] = fitted.checked_depth_m[0].cpu().numpy()
-        result.stats["repaired"] = float(fitted.repaired[0])
+    result = fitted.to_result(kin, human.fps)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    result.save(str(args.out))
+    # Keep interrupted exports out of the resume path, including on shared filesystems.
+    with TemporaryDirectory(dir=args.out.parent) as staging:
+        tmp = Path(staging) / args.out.name
+        _with_io_retries(lambda: result.save(str(tmp)))
+        _with_io_retries(lambda: _replace(tmp, args.out))

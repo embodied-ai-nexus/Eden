@@ -313,3 +313,29 @@ def test_surface_bounded_motion_options(capsys, args, message):
         _run_surface([*base, *args])
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
+
+
+def test_surface_resume_and_frame_range(tmp_path):
+    out = tmp_path / "result.npz"
+    out.write_bytes(b"completed")
+    args = [
+        "--source",
+        "grab",
+        "--objects",
+        "objects",
+        "--body-model-path",
+        "model",
+        "--src",
+        "missing.npz",
+        "--out",
+        str(out),
+        "--skip-existing",
+        "--start",
+        "3",
+    ]
+    _run_surface([*args, "--num-frames", "5"])
+    assert out.read_bytes() == b"completed"
+    for invalid in (["--num-frames", "0"], ["--num-frames", "3", "--stop", "6"]):
+        with pytest.raises(SystemExit) as exc:
+            _run_surface([*args, *invalid])
+        assert exc.value.code == 2

@@ -38,7 +38,7 @@ class ObjectField:
     @classmethod
     def from_mesh(cls, mesh, rig, *, resolution=80, margin=0.038, voxel=0.004, cache_dir=None):
         """Close open scans and optionally reuse the baked grid across runs and robots."""
-        from eden.extensions.retargeting.otretarget.channels import watertight_solid
+        from eden.extensions.retargeting.common.solid import watertight_solid
 
         if not np.isfinite(voxel) or voxel <= 0:
             raise ValueError("Use a positive finite voxel size for object shells.")

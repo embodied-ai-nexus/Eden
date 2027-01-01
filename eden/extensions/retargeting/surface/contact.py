@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from eden.extensions.retargeting.otretarget.capsules import build_link_capsules
+from eden.extensions.retargeting.common.capsules import build_link_capsules
 from eden.extensions.retargeting.surface.rig import mv
 from eden.extensions.retargeting.surface.temporal import contact_mask, stick_intervals
 from eden.utils.geom import quat_to_R, segment_closest_points, skew
