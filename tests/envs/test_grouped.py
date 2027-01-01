@@ -148,7 +148,9 @@ def test_unused_scene_keeps_later_variant_ids():
         scene_options=GroupedSceneOptions(grouped_scenes=_scenes(), env_variant_idx=[1, 1, 1]),
     ) as batch:
         (group,) = batch.groups
-        assert group.variant_idx == 1
+        assert group.variant_idx == group.scene_idx == 1
+        assert group.log_key == "group_1"
+        assert batch.env_scene_idx.tolist() == list(batch.plan.env_scene_idx) == [1, 1, 1]
         assert group.envs_idx.tolist() == [0, 1, 2]
         assert group.env.entities["item"].env_variant_idx.tolist() == [0, 1, 2]
     assert not batch.is_built
@@ -219,6 +221,7 @@ def test_skewed_explicit_rows_route_between_physical_children():
     )
     with GroupedEnv(env_options=EnvOptions(num_envs=5), scene_options=options) as batch:
         assert [g.variant_idx for g in batch.groups] == [0, 0]
+        assert [g.log_key for g in batch.groups] == ["group_0_part_0", "group_0_part_1"]
         assert batch.env_group_idx.tolist() == [0, 1, 0, 0, 0]
         assert batch.env_local_idx.tolist() == [0, 0, 1, 2, 3]
         batch.reset()
@@ -308,3 +311,25 @@ def test_empty_forward_and_backward_slices_skip_reset():
         for selector in (slice(3, 1), slice(0, 2, -1)):
             batch.reset(selector)
             assert batch.gather(lambda env: env.episode_length_buf).tolist() == [1] * 4
+
+
+@pytest.mark.requires_genesis
+def test_grouped_diagnostics_name_authored_slots_after_lowering():
+    stiff = (0.01, 1.0, 0.9, 0.95, 0.001, 0.5, 2.0)
+    bank = GroupedEntityOptions(
+        grouped_entities=[BoxOptions(), BoxOptions(), BoxOptions(default_geoms_sol_params={"*": stiff})]
+    )
+    scene = SceneOptions(item=bank)
+    scenes = GroupedSceneOptions(
+        grouped_scenes=[scene], sampling=[VariantSamplingOptions(combinations=[{"item": 2}, {"item": 0}])]
+    )
+    with GroupedEnv(env_options=EnvOptions(num_envs=2), scene_options=scenes) as batch:
+        child = batch.groups[0].env
+        assert child.scene_options == scene
+        assert child.config.scene_options == scene
+        item = child.entities["item"]
+        targets = item._geom_field_targets("default_geoms_sol_params")
+        assert [scope for _, _, scope in targets] == [
+            " in scene_options.item.grouped_entities [2]",
+            " in scene_options.item.grouped_entities [0]",
+        ]

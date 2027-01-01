@@ -298,7 +298,10 @@ class ScenePlan(_Record):
     @staticmethod
     def _fingerprint(options: GroupedSceneOptions, layouts: tuple[LayoutPlan, ...], assignment: tuple[int, ...]) -> str:
         # Include the actual rows, bank order, concrete option types and asset revision in replay identity.
-        payload = [serialize_obj_with_metadata(options), [layout.model_dump() for layout in layouts], assignment]
+        # Keep the version 1 order even when selectors are inherited from a common base.
+        data = serialize_obj_with_metadata(options)
+        data = {"grouped_scenes": data.pop("grouped_scenes"), **data}
+        payload = [data, [layout.model_dump() for layout in layouts], assignment]
         return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
 
     @classmethod
@@ -352,12 +355,21 @@ class ScenePlan(_Record):
     def validate_for(self, options: GroupedSceneOptions, num_envs: int) -> None:
         """Reject a stale or edited assignment before any simulation state is touched."""
         options = options._validated()
-        if len(self.env_variant_idx) != num_envs or self.fingerprint != self._fingerprint(
-            options, self.layouts, self.env_variant_idx
-        ):
+        if len(self.env_variant_idx) != num_envs:
             raise ValueError(
-                "ScenePlan does not match these layouts, assignments, asset revision or environment count."
+                f"ScenePlan does not match num_envs={num_envs}. It has {len(self.env_variant_idx)} rows. "
+                "Remove the explicit plan to replan or restore the original batch size."
             )
+        if self.fingerprint != self._fingerprint(options, self.layouts, self.env_variant_idx):
+            raise ValueError(
+                "ScenePlan does not match these layouts, assignments or asset revision. "
+                "Restore the original options or remove the explicit plan to replan."
+            )
+
+    @property
+    def env_scene_idx(self) -> tuple[int, ...]:
+        """Declared layout IDs in global row order."""
+        return self.env_variant_idx
 
     @property
     def groups(self) -> tuple[SceneGroupPlan, ...]:

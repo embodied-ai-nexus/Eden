@@ -72,7 +72,7 @@ or topology changes within one bank are unsupported.
 **Across layouts**, balanced assignment gives each layout the same share by default.
 `weights` divides the batch in proportion to the given values, with largest
 remainders and ties resolved in declaration order. Use `assignment="random"` for
-seeded draws with replacement. For exact membership, supply `env_variant_idx`
+seeded draws with replacement. For exact membership, supply `env_scene_idx`
 instead of weights or random assignment. The list contains one layout ID per global
 row, for example `[1, 0, 1, 0]`. A layout with no rows keeps its ID and costs no build.
 
@@ -83,7 +83,9 @@ tuples. It cycles through each independent axis to cover individual variants fir
 Small batches can still miss pairs. Inspect `plan.coverage()` for allowed and selected
 tuple counts, per-bank counts, unused IDs and the number of distinct pairs.
 
-To customize this policy, pass one `VariantSamplingOptions` per layout in `sampling`.
+To customize just one layout, pass a mapping such as
+`sampling={1: VariantSamplingOptions(mode="random")}`. Unlisted layouts use the
+default Cartesian policy. You can also pass one `VariantSamplingOptions` per layout in a list.
 The example below fixes two pairs in the open layout. In the walled layout, only
 objects with matching tags can pair. The two right objects tagged `"a"` both remain
 eligible for the left object tagged `"a"`.
@@ -123,7 +125,8 @@ an error before any scene allocation.
 
 | Lookup | Meaning |
 | --- | --- |
-| `batch.env_variant_idx[i]` | Declared layout ID for global row `i` |
+| `batch.env_scene_idx[i]`, `plan.env_scene_idx[i]` | Declared layout ID for global row `i`. The original `env_variant_idx` spelling still works. |
+| `batch.groups[g].scene_idx` | Layout ID for physical child `g`. Several children can share a layout. |
 | `batch.env_group_idx[i]`, `batch.env_local_idx[i]` | Physical child index and native row within that child |
 | `batch.groups[g].envs_idx` | Global row IDs in child `g`'s native order |
 | `batch.groups[g].env.entities[name].env_variant_idx` | Original bank IDs in child order, even if native slots repeat |
@@ -163,18 +166,41 @@ Use `TASK_REGISTRY.build("robosuite_pick_place", object="can")` to select the
 can together with its observations, rewards, placement events and success metrics.
 
 Eden checks every declared task before allocating a scene, including tasks
-assigned zero rows. It then checks that the tasks can share a learner. You can
-run these config checks early with `cfg.check_bindings()`. Two valid tasks can
-still have different policy interfaces. For instance, the single-can and
-single-milk PickPlace tasks name different observation and reward terms.
+assigned zero rows. Run `cfg.check_bindings()` to check the task requirements
+and planning settings before building. Eden checks tensor dimensions and
+joint order as it builds the active children.
 
 Use `GroupedEnv.from_configs([open_cfg, walled_cfg], num_envs=10, weights=[2, 3])`
 as the context manager for complete Eden task configs. Each child keeps its
-managers, cameras, sensors and events. A shared dense policy requires the same
-environment class, simulation clock, final-observation setting and matching action,
-observation, command, reward and termination definitions. Eden also checks built
-action and observation dimensions, observation update intervals and named joint order. The caller is responsible
-for consistent physical units and frame conventions across assets.
+managers, cameras, sensors and events. Both compatibility modes require the same
+environment class, clock and final-observation setting. An unused articulated
+prop such as a door can exist in just one layout.
+
+**Strict compatibility** is the default. Eden compares action, observation,
+command, reward and termination definitions, including term parameters and
+order. This catches accidental changes to scales and targets before building.
+
+**Interface compatibility** lets each task define its own commands, rewards,
+terminations and observations. Use it when the same policy can interpret
+the tensors in each layout. For example, these tasks use different objects
+and reward terms in the same observation and action positions.
+
+```python
+from eden.envs import GroupedRLConfig
+from eden.tasks import TASK_REGISTRY
+
+tasks = [
+    TASK_REGISTRY.build("robosuite_pick_place", object=name)
+    for name in ("can", "milk")
+]
+cfg = GroupedRLConfig.from_configs(tasks, num_envs=8, compatibility="interface")
+```
+
+Eden checks action term names, widths and joint order, observation group
+names, nested keys, shapes, term dtypes and update intervals, and reward group
+names. Terms inside a concatenated observation can have different names.
+Keep the units, coordinate frames and meaning of each position consistent.
+Inspect each child's managers for its specific term names.
 
 `step(action)` scatters global action rows and returns observations, rewards, done
 flags and timeouts in global order. Recorded terminal observations appear in
@@ -258,9 +284,15 @@ flags. An observation group can be a tensor or a dictionary of tensors.
 Pass a dense action tensor or a dictionary keyed by action term. Each supplied
 term takes one row per environment in global order. Omitted terms keep their
 previous commands. Solver errors and writable episode counters use the same
-row order. Child log keys have a `group_0/`,
-`group_1/`, … prefix in `extras["log"]`. A grouped training checkpoint
-restores schedule counters for the same task classes and scene plan.
+row order. Child log keys use the declared layout ID. For example, layout 1
+keeps `group_1/` when layout 0 receives no rows. A split layout produces
+`group_1_part_0/`, `group_1_part_1/` and so on. Read `child.log_key` for the prefix.
+
+With matching task classes and scene plan, a training checkpoint restores the
+schedule counters. If either changes, rsl_rl and rl_games warn and keep the
+new run's schedule while loading compatible policy weights. Direct
+`batch.load_state_dict(state)` still requires an exact match. Malformed
+checkpoint state raises an error.
 
 ### Edit and replay a learner configuration
 
@@ -271,12 +303,17 @@ environment. Set shared options such as `decimation`, `episode_length_s`,
 options on the unbuilt environment before calling `build()`. A grouped spacing
 of `None` preserves each task's spacing.
 
-`batch.config` returns an independent snapshot. Save either kind of config as
+An RL batch's `batch.config` returns an independent snapshot. Keep the original
+scene options for physics-only batches. The grouped config owns a separate copy
+of the runner defaults. Make shared clock edits on `cfg.env_options`. Conflicting
+edits to the task copies raise an error. Use `cfg.grouping.weights` and
+`cfg.grouping.sampling` to edit the selectors before locking the config.
+Save either kind of learner config as
 JSON or YAML and use `load_learner_config` to restore it and check its bindings.
 Eden recomputes automatic plans when constructing a new batch. An explicit
 replay plan still requires the same layouts and size. To replan, remove it
-with `snapshot.grouping.pop("plan", None)` and update any explicit
-`env_variant_idx` list to match the new row count.
+with `snapshot.grouping.plan = None` and update any explicit
+`env_scene_idx` list to match the new row count.
 
 ### Training considerations
 

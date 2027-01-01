@@ -40,6 +40,10 @@ See [Grouped scenes](../guides/grouped-scenes.md) for planning, replay and globa
 
 ::: eden.envs.grouped.GroupedRLConfig
 
+::: eden.envs.grouped.BatchEnvOptions
+
+::: eden.envs.grouped.GroupingOptions
+
 ## Gaussian-splat environments
 
 Environments that composite a Gaussian-splat background behind the simulated scene, with the gsplat backend

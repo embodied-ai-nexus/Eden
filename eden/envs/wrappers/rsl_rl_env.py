@@ -33,7 +33,13 @@ from tensordict import TensorDict
 import eden as en
 from eden.envs.base import MimicRLEnvBase
 from eden.envs.grouped import GroupedEnv
-from eden.envs.wrappers.core import EnvWrapperMixin, action_space, observation_space, time_outs
+from eden.envs.wrappers.core import (
+    EnvWrapperMixin,
+    action_space,
+    observation_space,
+    restore_runner_env_state,
+    time_outs,
+)
 from eden.envs.wrappers.rsl_rl_compat import (
     FINAL_OBS_KEY,
     current_iteration,
@@ -370,7 +376,7 @@ class MotionWeightCurriculumMixin:
     def learn(self, *args, **kwargs):  # type: ignore[no-untyped-def]
         env_unwrapped = self.env.unwrapped
         if isinstance(env_unwrapped, GroupedEnv):
-            scenes = [(f"group_{i}/", group.env) for i, group in enumerate(env_unwrapped.groups)]
+            scenes = [(f"{group.log_key}/", group.env) for group in env_unwrapped.groups]
         else:
             scenes = [("", env_unwrapped)]
         managers = [
@@ -802,7 +808,7 @@ class EnvStateCheckpointMixin:
                 f"module or class name, keep their schedule: {keep_schedule}"
             )
             return
-        env.load_state_dict(record["env"])
+        restore_runner_env_state(env, record["env"], f"Checkpoint {path}")
 
     def _derive_step_counter(self, env: Any, iteration: int, path: str, restarts: str) -> None:
         """Set the counter of a resumed checkpoint saved before the env-state record: ``iteration * num_steps_per_env``.
@@ -935,8 +941,8 @@ class MaskedResetLogFilterMixin:
             # The runner can log on a different device from the simulator.
             log_device = getattr(logger, "device", unwrapped.device)
             masked_groups = {
-                f"group_{i}": group.envs_idx.to(log_device)
-                for i, group in enumerate(unwrapped.groups)
+                group.log_key: group.envs_idx.to(log_device)
+                for group in unwrapped.groups
                 if getattr(group.env, "_masked_reset", None) is not None
             }
         if not masked_groups and getattr(unwrapped, "_masked_reset", None) is None:

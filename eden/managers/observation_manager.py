@@ -515,6 +515,11 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         return self._group_obs_dim
 
     @property
+    def group_obs_term_dtypes(self) -> dict[str, list[torch.dtype]]:
+        """Dtypes from the same build-time probes that determine observation widths."""
+        return self._group_obs_term_dtypes
+
+    @property
     def group_obs_term_dim(self) -> dict[str, list[tuple[int, ...]]]:
         return self._group_obs_term_dim
 
@@ -780,6 +785,7 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         # The class terms only — the ones with lifecycle hooks (``reset`` / ``post_physics_refresh``). A
         # function term's wrapper has nothing to dispatch to; it is stateless by construction.
         self._group_obs_class_terms: dict[str, list[tuple[str, ObservationTerm]]] = defaultdict(list)
+        self._group_obs_term_dtypes: dict[str, list[torch.dtype]] = defaultdict(list)
         self._group_obs_term_dim: dict[str, list[tuple[int, ...]]] = defaultdict(list)
         # The *raw* compute() shape per term, batch dim included — unlike ``_group_obs_term_dim``, which is
         # history-expanded and batch-stripped. Kept because that is the shape a vector ``scale`` is matched
@@ -922,6 +928,7 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
                 self._group_obs_class_terms[group_name].append((term_name, term))
 
             probe = term.compute()
+            self._group_obs_term_dtypes[group_name].append(probe.dtype)
             obs_dims = tuple(probe.shape)
             self._build_term_modifiers(group_name, term_name, term, probe)
             self._group_obs_term_raw_dim[group_name].append(obs_dims)

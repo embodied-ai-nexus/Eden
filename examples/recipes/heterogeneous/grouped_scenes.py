@@ -59,7 +59,7 @@ def main():
         batch.reset()
         for _ in range(5 if en.is_smoke() else args.steps):
             batch.step()
-        print("Layout by global row", batch.env_variant_idx.tolist())
+        print("Layout by global row", batch.env_scene_idx.tolist())
         for name in ("left", "right"):
             ids = batch.gather(lambda child, key=name: child.entities[key].env_variant_idx)
             print(f"{name} variant by global row", ids.tolist())

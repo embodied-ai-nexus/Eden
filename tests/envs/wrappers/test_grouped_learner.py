@@ -185,8 +185,8 @@ def test_learner_entry_points_refuse_physics_only_configs(tmp_path):
 )
 def test_check_bindings_revalidates_edited_selectors_before_build(tasks, edit, match):
     cfg = GroupedRLConfig.from_configs(tasks)
-    cfg.grouping.update(edit)
     with pytest.raises(ValueError, match=match):
+        cfg.grouping.update(edit)
         cfg.check_bindings()
 
 
@@ -560,3 +560,172 @@ def test_physics_only_group_does_not_qualify_as_an_rl_task(tasks):
     )
     with pytest.raises(TypeError, match="EdenRLConfig"):
         GymnasiumVecEnvWrapper(env)
+
+
+@pytest.mark.requires_genesis
+def test_passive_articulation_does_not_change_the_policy_contract(tasks):
+    tasks[1].scene_options.door = tasks[0].scene_options.pendulum.updated(default_root_pos=(0.0, 2.0, 0.0))
+    with make_learner_env(grouped(tasks)) as env:
+        env.reset()
+        assert env.action_manager.active_terms == ["hinge"]
+        assert env.step(torch.zeros(4, 1))[1].shape == (4,)
+
+
+@pytest.mark.requires_genesis
+def test_grouped_ppo_warm_start_with_different_batch_size(tasks, tmp_path, eden_caplog):
+    checkpoint = str(tmp_path / "model_1.pt")
+    original = RslRlVecEnvWrapper.from_config(grouped(tasks))
+    try:
+        runner = make_rsl_rl_runner(original, log_dir=str(tmp_path / "original"))
+        runner.learn(num_learning_iterations=2)
+        runner.save(checkpoint)
+        state = original.unwrapped.state_dict()
+    finally:
+        original.close()
+    resized = RslRlVecEnvWrapper.from_config(GroupedRLConfig.from_configs(tasks, num_envs=8))
+    try:
+        make_rsl_rl_runner(resized, checkpoint=checkpoint, log_dir=str(tmp_path / "resized"))
+        assert resized.unwrapped.common_step_counter == 0
+        assert "scene plan" in eden_caplog.text and "warm start" in eden_caplog.text
+        with pytest.raises(ValueError, match="scene plan"):
+            resized.unwrapped.load_state_dict(state)
+    finally:
+        resized.close()
+
+
+@pytest.mark.requires_genesis
+def test_rl_games_warm_start_skips_only_incompatible_grouped_state(tasks, eden_caplog):
+    wrapper, kwargs = _wrapper("rl_games")
+    from eden.options.learning.rl_games import RlGamesPpoRunnerOptions
+
+    for task in tasks:
+        task.runner_options = RlGamesPpoRunnerOptions(device="cpu")
+    learner = wrapper.from_config(grouped(tasks), **kwargs)
+    try:
+        env = learner.unwrapped
+        env.common_step_counter = 7
+        saved = learner.get_env_state()
+        env.common_step_counter = 0
+        other = {**saved["env"], "task_classes": ["other.Task", "other.Task"]}
+        learner.set_env_state({**saved, "env": other})
+        assert env.common_step_counter == 0
+        assert "tasks" in eden_caplog.text and "warm start" in eden_caplog.text
+        with pytest.raises(ValueError, match="Checkpoint"):
+            learner.set_env_state({**saved, "env": {**saved["env"], "children": []}})
+        learner.set_env_state(saved)
+        assert env.common_step_counter == 7
+    finally:
+        learner.close()
+
+
+def test_grouping_lock_and_runner_ownership(tasks):
+    cfg = GroupedRLConfig.from_configs(tasks, weights=[1, 3])
+    seed = cfg.tasks[0].runner_options.seed
+    cfg.runner_options.seed = seed + 1
+    assert cfg.tasks[0].runner_options.seed == seed
+    cfg.lock()
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping["weights"] = [3, 1]
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping.seed = 92
+    cfg.unlock()
+    cfg.grouping.weights = [3, 1]
+    assert GroupedEnv.from_config(cfg).plan.env_variant_idx == (0, 0, 0, 1)
+
+
+def test_load_legacy_grouped_config_with_plain_selectors_and_private_batch_options():
+    from eden.envs import BatchEnvOptions, GroupingOptions
+
+    task = TASK_REGISTRY.build("reacher")
+    cfg = GroupedRLConfig.from_configs([task, task], num_envs=4, weights=[1, 3])
+    data = cfg._serialize()
+    data["config"]["env_options"]["_option_class_"] = "_BatchOptions"
+    data["config"]["grouping"] = {"weights": [1, 3]}
+    restored = GroupedRLConfig.load_from_data(data)
+    assert isinstance(restored.env_options, BatchEnvOptions)
+    assert isinstance(restored.grouping, GroupingOptions)
+    assert GroupedEnv.from_config(restored).plan == GroupedEnv.from_config(cfg).plan
+
+
+def test_equal_edits_to_child_clocks_cannot_be_silently_lost(tasks):
+    cfg = grouped(tasks)
+    for child in cfg.tasks:
+        child.env_options.decimation = 3
+    with pytest.raises(ValueError, match=r"env_options.decimation"):
+        cfg.check_bindings()
+    cfg.env_options.decimation = 3
+    cfg.check_bindings()
+    assert GroupedEnv.from_config(cfg).dt == 3 * cfg.env_options.sim_dt
+
+
+def test_scene_id_spelling_preserves_legacy_plan_and_changes_only_the_outer_assignment(tasks):
+    legacy = GroupedEnv.from_config(grouped(tasks)).plan
+    cfg = GroupedRLConfig.from_configs(tasks, env_scene_idx=[1, 0, 1, 0], plan=legacy)
+    assert GroupedEnv.from_config(cfg).plan == legacy
+    cfg.grouping.plan = None
+    cfg.grouping.env_scene_idx = [0, 0, 1, 1]
+    assert GroupedEnv.from_config(cfg).plan.env_scene_idx == (0, 0, 1, 1)
+    with pytest.raises(ValueError, match="env_scene_idx"):
+        GroupedRLConfig.from_configs(tasks, env_variant_idx=[1, 1, 0, 0], env_scene_idx=[0, 0, 1, 1])
+
+
+@pytest.mark.requires_genesis
+def test_interface_compatibility_keeps_local_rewards_and_rejects_wrong_shapes(tasks):
+    tasks[1].reward_options.action.weight = 2.0
+    tasks[1].curriculum_options.action_weight.weight_stages = [(0, 2.0)]
+    with pytest.raises(ValueError, match="reward_options"):
+        grouped(tasks).check_bindings()
+    cfg = GroupedRLConfig.from_configs(tasks, env_variant_idx=[1, 0, 1, 0], compatibility="interface")
+    with make_learner_env(cfg) as env:
+        env.reset()
+        _, reward, *_ = env.step(torch.ones(4, 1))
+        assert reward[1] > 0
+        torch.testing.assert_close(reward[::2], 2 * reward[1::2])
+        assert env.config.grouping.compatibility == "interface"
+    cfg.tasks[1].observation_options.policy.dofs_pos.history_length = 3
+    with pytest.raises(ValueError, match=r"Scene 1 has incompatible observation .*Expected .*scene 0"):
+        with make_learner_env(cfg):
+            pytest.fail("Mismatched policy tensors must be rejected before reset.")
+
+
+@pytest.mark.requires_genesis
+def test_interface_compatibility_allows_two_pick_place_objects():
+    configs = [TASK_REGISTRY.build("robosuite_pick_place", object=name) for name in ("can", "milk")]
+    cfg = GroupedRLConfig.from_configs(configs, num_envs=4, compatibility="interface")
+    with make_learner_env(cfg) as env:
+        obs, _ = env.reset()
+        assert obs["policy"].shape[0] == 4
+        assert env.step(torch.zeros_like(env.action_manager.action))[1].shape == (4,)
+
+
+def test_sparse_sampling_config_replays_and_locks(tasks, tmp_path):
+    cfg = GroupedRLConfig.from_configs(
+        tasks, sampling={1: VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})}
+    )
+    plan = GroupedEnv.from_config(cfg).plan
+    assert plan.layouts[0].choices == ((0,), (1,))
+    assert plan.layouts[1].choices == ((1,), (1,))
+    path = str(tmp_path / "sparse.json")
+    cfg.save_as_json(path)
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping.seed = 1
+    restored = load_learner_config(path)
+    assert GroupedEnv.from_config(restored).plan == plan
+    restored.grouping.sampling = {2: VariantSamplingOptions()}
+    with pytest.raises(ValueError, match="sampling scene index 2"):
+        restored.check_bindings()
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("operation", ["step", "reset"])
+def test_interrupted_batch_is_destroyed(tasks, operation, monkeypatch):
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with make_learner_env(grouped(tasks)) as env:
+        env.reset()
+        children = env.groups
+        monkeypatch.setattr(children[1].env, operation, interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            getattr(env, operation)()
+        assert not env.is_built and all(not group.env.is_built for group in children)

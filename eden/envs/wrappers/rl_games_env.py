@@ -32,7 +32,7 @@ import torch
 from rl_games.common.ivecenv import IVecEnv
 
 import eden as en
-from eden.envs.wrappers.core import EnvWrapperMixin, action_space, time_outs
+from eden.envs.wrappers.core import EnvWrapperMixin, action_space, restore_runner_env_state, time_outs
 from eden.options.learning.rl_games.rl import check_agents_options
 from eden.options.learning.rl_games.translate import translate_runner_dict
 from eden.utils.configs import config_qualname, same_config_class
@@ -386,7 +386,7 @@ class RlGamesVecEnvWrapper(EnvWrapperMixin, IVecEnv):
                 f"by subtracting {saved} from each stage's `step` with --override."
             )
             return
-        env.load_state_dict(env_state["env"])
+        restore_runner_env_state(env, env_state["env"], "The rl_games checkpoint")
 
     def close(self) -> None:
         """Destroy the env's scene if :meth:`from_config` built it; an env passed to ``__init__`` stays the caller's."""

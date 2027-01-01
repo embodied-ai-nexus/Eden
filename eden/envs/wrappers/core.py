@@ -35,6 +35,19 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
+def restore_runner_env_state(env: LearnerEnv, state: dict[str, Any], source: str) -> None:
+    """A different batch can reuse policy weights. Malformed state must still fail."""
+    from eden.envs.grouped import GroupedCheckpointMismatch
+
+    try:
+        env.load_state_dict(state)
+    except GroupedCheckpointMismatch as exc:
+        en.logger.warning(
+            f"{source} is a warm start. {exc} Keeping this run's schedule at "
+            f"common_step_counter={env.common_step_counter} instead of restoring {state['common_step_counter']}."
+        )
+
+
 class EnvWrapperMixin:
     """Building and owning the wrapped env, and clamping its actions: the part of a wrapper that holds state.
 

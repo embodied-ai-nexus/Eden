@@ -10,7 +10,7 @@ import torch
 
 import eden as en
 from eden.envs.base import env_class_for_config
-from eden.envs.grouped import GroupedEnv, GroupedRLConfig, _BatchOptions
+from eden.envs.grouped import BatchEnvOptions, GroupedEnv, GroupedRLConfig
 from eden.options import EnvOptions
 from eden.types import LearnerAction, LearnerStep, VecEnvObs, VecEnvReset
 from eden.utils.configs import EdenRLConfig, SavedConfig
@@ -90,7 +90,7 @@ class LearnerEnv(Protocol):
     def max_episode_length(self) -> int: ...
 
     @property
-    def env_options(self) -> EnvOptions | _BatchOptions: ...
+    def env_options(self) -> EnvOptions | BatchEnvOptions: ...
 
     @property
     def config(self) -> LearnerConfig: ...
