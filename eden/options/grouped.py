@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal, Self, Unpack
+from typing import TYPE_CHECKING, Annotated, Literal, Never, Self, Unpack
 from typing_extensions import TypedDict
 
-from pydantic import AliasChoices, ConfigDict, Field, StrictInt
+from pydantic import AliasChoices, ConfigDict, Field, StrictInt, field_validator
 
 from eden.options.entities import SceneOptions
 from eden.options.options import ConfigurableOptions
@@ -16,7 +16,59 @@ if TYPE_CHECKING:
 Weight = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 
 
-class VariantSamplingOptions(ConfigurableOptions):
+def _refuse_edit(*args, **kwargs) -> Never:
+    raise RuntimeError("Scene selectors are locked. Use cfg.updated() to edit an independent copy.")
+
+
+class _LockedList(list):
+    """Keep list equality and serialization while disallowing in-place edits."""
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse_edit
+    append = clear = extend = insert = pop = remove = reverse = sort = _refuse_edit
+
+    def __reduce__(self):
+        # Reconstruct in one call. Pickle's default would append to an empty locked list.
+        return type(self), (list(self),)
+
+
+class _LockedDict(dict):
+    __setitem__ = __delitem__ = __ior__ = _refuse_edit
+    clear = pop = popitem = setdefault = update = _refuse_edit
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+
+def _selector_container(value, locked: bool):
+    if isinstance(value, list):
+        return (_LockedList if locked else list)(_selector_container(v, locked) for v in value)
+    if isinstance(value, dict):
+        return (_LockedDict if locked else dict)((k, _selector_container(v, locked)) for k, v in value.items())
+    return value
+
+
+class _SelectorOptions(ConfigurableOptions):
+    """Detach mutable selector containers on lock. The base class handles nested options."""
+
+    def lock(self) -> None:
+        if not self._locked:
+            super().lock()
+            self._set_container_lock(True)
+
+    def unlock(self) -> None:
+        if self._locked:
+            super().unlock()
+            self._set_container_lock(False)
+
+    def _set_container_lock(self, locked: bool) -> None:
+        # Change representation only, without marking any default field explicitly set.
+        for name in type(self).model_fields:
+            value = self.__dict__[name]
+            if isinstance(value, (list, dict)):
+                self.__dict__[name] = _selector_container(value, locked)
+
+
+class VariantSamplingOptions(_SelectorOptions):
     """Choose named variants inside one scene. Each combination names every bank exactly once.
 
     Cartesian sampling covers the full product when it fits. Paired sampling aligns each bank's
@@ -45,7 +97,18 @@ class SceneGroupingKwargs(TypedDict, total=False):
     asset_revision: str
 
 
-class SceneGroupingOptions(ConfigurableOptions):
+def normalize_scene_ids(updates: dict) -> dict:
+    """Canonicalize partial overrides before merging them with saved scene IDs."""
+    if "env_scene_idx" not in updates:
+        return updates
+    if "env_variant_idx" in updates:
+        raise ValueError("Pass only env_scene_idx. The legacy env_variant_idx names the same scene IDs.")
+    updates = updates.copy()
+    updates["env_variant_idx"] = updates.pop("env_scene_idx")
+    return updates
+
+
+class SceneGroupingOptions(_SelectorOptions):
     """Layout selection and entity sampling shared by physics and learning configs."""
 
     # Preserve the serialized name so version 1 scene plans keep their replay identity.
@@ -58,6 +121,21 @@ class SceneGroupingOptions(ConfigurableOptions):
     sampling: list[VariantSamplingOptions] | dict[int, VariantSamplingOptions] | None = None
     asset_revision: str = ""
 
+    @field_validator("sampling", mode="before")
+    @classmethod
+    def _sampling_indices(cls, value):
+        if not isinstance(value, dict):
+            return value
+        # JSON object keys are strings. Accept only their canonical integer spelling,
+        # and reject collisions before Pydantic can silently overwrite a sampling rule.
+        rules = {}
+        for key, rule in value.items():
+            index = int(key) if isinstance(key, str) and key.isascii() and key.isdecimal() else key
+            if type(index) is not int or str(index) != str(key) or index in rules:
+                raise ValueError(f"Invalid or duplicate sampling scene index {key!r}. Use one integer ID per layout.")
+            rules[index] = rule
+        return rules
+
     @property
     def env_scene_idx(self) -> list[int] | None:
         """Explicit declared scene IDs in global row order, before automatic assignment."""
@@ -69,11 +147,7 @@ class SceneGroupingOptions(ConfigurableOptions):
 
     def updated(self, **updates) -> Self:
         """Copy the selectors, accepting either spelling of the layout IDs."""
-        if "env_scene_idx" in updates:
-            if "env_variant_idx" in updates:
-                raise ValueError("Pass only env_scene_idx. The legacy env_variant_idx names the same scene IDs.")
-            updates["env_variant_idx"] = updates.pop("env_scene_idx")
-        return super().updated(**updates)
+        return super().updated(**normalize_scene_ids(updates))
 
 
 class GroupedSceneOptions(SceneGroupingOptions):

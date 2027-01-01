@@ -217,3 +217,12 @@ def test_edited_sampling_mappings_are_resolved_before_use():
     plan = edited.plan(8)
     assert plan == _options(mode="paired").plan(8)
     ScenePlan.model_validate_json(plan.model_dump_json()).validate_for(edited, 8)
+
+
+@pytest.mark.parametrize("keys", [(True,), (1.0,), ("01",), ("1", 1)])
+def test_sparse_sampling_rejects_ambiguous_scene_ids(keys):
+    with pytest.raises(ValueError, match="sampling"):
+        GroupedSceneOptions(
+            grouped_scenes=[SceneOptions(), SceneOptions()],
+            sampling={index: VariantSamplingOptions() for index in keys},
+        )

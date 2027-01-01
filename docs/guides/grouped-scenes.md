@@ -199,6 +199,7 @@ cfg = GroupedRLConfig.from_configs(tasks, num_envs=8, compatibility="interface")
 Eden checks action term names, widths and joint order, observation group
 names, nested keys, shapes, term dtypes and update intervals, and reward group
 names. Terms inside a concatenated observation can have different names.
+Their dimensions, dtypes and refresh intervals must match in tensor order.
 Keep the units, coordinate frames and meaning of each position consistent.
 Inspect each child's managers for its specific term names.
 
@@ -290,7 +291,9 @@ keeps `group_1/` when layout 0 receives no rows. A split layout produces
 
 With matching task classes and scene plan, a training checkpoint restores the
 schedule counters. If either changes, rsl_rl and rl_games warn and keep the
-new run's schedule while loading compatible policy weights. Direct
+new run's schedule while loading compatible policy weights. A grouped rsl_rl
+runner also keeps its current schedule when an older checkpoint has no
+environment state, since the task list and scene plan cannot be verified. Direct
 `batch.load_state_dict(state)` still requires an exact match. Malformed
 checkpoint state raises an error.
 
@@ -300,16 +303,22 @@ Set `num_envs` and `sim_dt` on `cfg.env_options` before constructing either
 environment. Set shared options such as `decimation`, `episode_length_s`,
 `env_spacing` and `record_final_observations` there too. With the lower-level
 `env_class_for_config(cfg).from_config(cfg)` API you can still edit these latter
-options on the unbuilt environment before calling `build()`. A grouped spacing
-of `None` preserves each task's spacing.
+options on the unbuilt environment before calling `build()`. By default,
+`GroupedRLConfig` leaves `env_spacing` and `center_envs_at_origin` at `None`
+so each layout keeps its own settings. Set either field on `cfg.env_options`
+to override it for every layout.
 
 An RL batch's `batch.config` returns an independent snapshot. Keep the original
 scene options for physics-only batches. The grouped config owns a separate copy
 of the runner defaults. Make shared clock edits on `cfg.env_options`. Conflicting
 edits to the task copies raise an error. Use `cfg.grouping.weights` and
 `cfg.grouping.sampling` to edit the selectors before locking the config.
-Save either kind of learner config as
-JSON or YAML and use `load_learner_config` to restore it and check its bindings.
+Use `cfg.grouping.env_scene_idx` for explicit layout IDs, including in dictionary
+overrides. Locking also protects nested selector lists and dictionaries from
+in-place edits. Use `cfg.updated()` to make an independent, editable copy.
+
+Save either kind of learner config as JSON or YAML and use
+`load_learner_config` to restore it and check its bindings.
 Eden recomputes automatic plans when constructing a new batch. An explicit
 replay plan still requires the same layouts and size. To replan, remove it
 with `snapshot.grouping.plan = None` and update any explicit

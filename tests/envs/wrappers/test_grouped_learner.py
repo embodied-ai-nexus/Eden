@@ -10,7 +10,15 @@ from eden.envs.base import RLEnvBase, env_class_for_config
 from eden.envs.grouped import GroupedEnv, GroupedRLConfig
 from eden.envs.wrappers.gymnasium_env import GymnasiumVecEnvWrapper
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
-from eden.options import BoxOptions, GroupedEntityOptions, GroupedSceneOptions, SphereOptions, VariantSamplingOptions
+from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
+from eden.options import (
+    BoxOptions,
+    GroupedEntityOptions,
+    GroupedSceneOptions,
+    ObservationGroupOptions,
+    SphereOptions,
+    VariantSamplingOptions,
+)
 from eden.tasks import TASK_REGISTRY
 from tests.envs.wrappers.conftest import gym_pendulum_config, rsl_rl_runner_options
 
@@ -698,6 +706,37 @@ def test_interface_compatibility_allows_two_pick_place_objects():
         assert env.step(torch.zeros_like(env.action_manager.action))[1].shape == (4,)
 
 
+@OBSERVATION_TERM_REGISTRY.register()
+class GroupedObservationClock(ObservationTerm):
+    """A scalar that advances every update_interval steps."""
+
+    update_interval: int = 1
+
+    def compute(self) -> torch.Tensor:
+        ticks = self._env.common_step_counter // self.update_interval
+        return torch.full((self.num_envs, 1), float(ticks), device=self.device)
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("swap", [False, True])
+def test_concatenated_observation_intervals_follow_tensor_positions(tasks, swap):
+    fast = GroupedObservationClock.configure(update_interval=1)
+    slow = GroupedObservationClock.configure(update_interval=2)
+    tasks[0].observation_options.policy = ObservationGroupOptions(concatenate_terms=True, fast=fast, slow=slow)
+    terms = {"slow": slow, "fast": fast} if swap else {"first": fast, "second": slow}
+    tasks[1].observation_options.policy = ObservationGroupOptions(concatenate_terms=True, **terms)
+    cfg = GroupedRLConfig.from_configs(tasks, compatibility="interface")
+    if swap:
+        with pytest.raises(ValueError, match="incompatible observation update intervals"):
+            with make_learner_env(cfg):
+                pytest.fail("The first observation column has different refresh rates.")
+    else:
+        with make_learner_env(cfg) as env:
+            env.reset()
+            obs, *_ = env.step(torch.zeros_like(env.action_manager.action))
+            torch.testing.assert_close(obs["policy"], torch.tensor([[1.0, 0.0]]).expand(4, -1))
+
+
 def test_sparse_sampling_config_replays_and_locks(tasks, tmp_path):
     cfg = GroupedRLConfig.from_configs(
         tasks, sampling={1: VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})}
@@ -729,3 +768,97 @@ def test_interrupted_batch_is_destroyed(tasks, operation, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             getattr(env, operation)()
         assert not env.is_built and all(not group.env.is_built for group in children)
+
+
+@pytest.mark.requires_genesis
+def test_recordless_grouped_checkpoint_cannot_impose_another_plans_schedule(tasks, tmp_path, eden_caplog):
+    from eden.envs.wrappers.rsl_rl_env import ENV_STATE_INFOS_KEY
+
+    path = str(tmp_path / "model_7.pt")
+    source = RslRlVecEnvWrapper.from_config(grouped(tasks))
+    try:
+        runner = make_rsl_rl_runner(source, log_dir=str(tmp_path / "source"))
+        runner.current_learning_iteration = 7
+        runner.save(path)
+        source.unwrapped.config.save_as_json(str(tmp_path / "config.json"))
+        state = torch.load(path, weights_only=False)
+        del state["infos"][ENV_STATE_INFOS_KEY]
+        torch.save(state, path)
+    finally:
+        source.close()
+
+    target = RslRlVecEnvWrapper.from_config(GroupedRLConfig.from_configs(tasks, num_envs=8))
+    try:
+        resumed = make_rsl_rl_runner(target, checkpoint=path, log_dir=str(tmp_path / "target"))
+        assert resumed.current_learning_iteration == 7
+        assert target.unwrapped.common_step_counter == 0
+        assert "scene plan" in eden_caplog.text
+    finally:
+        target.close()
+
+
+def test_locked_selectors_protect_nested_containers_and_release_on_copy(tasks):
+    import pickle
+
+    cfg = GroupedRLConfig.from_configs(
+        tasks,
+        env_scene_idx=[1, 0, 1, 0],
+        sampling={1: VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})},
+    )
+    expected = GroupedEnv.from_config(cfg).plan
+    ids = cfg.grouping.env_scene_idx
+    cfg.lock()
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping.env_scene_idx.reverse()
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping.sampling[1].variant_weights["item"][0] = 1
+    with pytest.raises(RuntimeError, match="locked"):
+        cfg.grouping.sampling.clear()
+    ids.reverse()
+    assert GroupedEnv.from_config(cfg).plan == expected
+    saved = pickle.loads(pickle.dumps(cfg.grouping))
+    with pytest.raises(RuntimeError, match="locked"):
+        saved.env_scene_idx[0] = 0
+    copy = cfg.updated()
+    copy.grouping.sampling[1].variant_weights["item"][0] = 1
+    copy.grouping.env_scene_idx.reverse()
+    assert GroupedEnv.from_config(cfg).plan == expected
+    cfg.unlock()
+    cfg.grouping.sampling.pop(1)
+    cfg.grouping.env_scene_idx.reverse()
+    assert cfg.grouping.env_scene_idx == [0, 1, 0, 1]
+
+
+def test_scene_id_alias_in_mapping_and_partial_config_overrides():
+    task = TASK_REGISTRY.build("reacher")
+    cfg = GroupedRLConfig.from_configs([task, task], num_envs=4, env_scene_idx=[1, 0, 1, 0])
+    changed = cfg.with_overrides_from_dict({"grouping": {"env_scene_idx": [0, 1, 0, 1]}})
+    assert changed.grouping["env_scene_idx"] == [0, 1, 0, 1]
+    assert cfg.grouping.env_variant_idx == [1, 0, 1, 0]
+    changed.grouping["env_scene_idx"] = [1, 1, 0, 0]
+    assert GroupedEnv.from_config(changed).plan.env_scene_idx == (1, 1, 0, 0)
+    assert changed.grouping.pop("env_scene_idx") == [1, 1, 0, 0]
+    assert changed.grouping.env_variant_idx is None
+    with pytest.raises(ValueError, match="env_scene_idx"):
+        cfg.with_overrides_from_dict({"grouping": {"env_scene_idx": [1, 0], "env_variant_idx": [1, 0]}})
+
+
+def test_expanding_selectors_keeps_replay_identity(tasks):
+    cfg = GroupedRLConfig.from_configs(tasks, weights=[1, 3])
+    expected = GroupedEnv.from_config(cfg).plan
+    cfg.grouping.plan = expected
+    assert GroupedEnv.from_configs(tasks, **cfg.grouping).plan == expected
+
+
+@pytest.mark.requires_genesis
+def test_editing_one_layouts_spacing_survives_a_grouped_snapshot(tasks):
+    cfg = grouped(tasks)
+    cfg.tasks[1].env_options.env_spacing = (2.0, 3.0)
+    cfg.tasks[1].env_options.center_envs_at_origin = not tasks[0].env_options.center_envs_at_origin
+    snapshot = GroupedEnv.from_config(cfg).config
+    assert snapshot.tasks[1].env_options.center_envs_at_origin == cfg.tasks[1].env_options.center_envs_at_origin
+    with GroupedEnv.from_config(snapshot) as env:
+        assert tuple(env.groups[0].env.scene.env_spacing) == tuple(tasks[0].env_options.env_spacing)
+        assert tuple(env.groups[1].env.scene.env_spacing) == (2.0, 3.0)
+    cfg.env_options.env_spacing = (5.0, 4.0)
+    assert all(tuple(task.env_options.env_spacing) == (5.0, 4.0) for task in GroupedEnv.from_config(cfg).config.tasks)

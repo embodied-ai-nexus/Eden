@@ -820,6 +820,14 @@ class EnvStateCheckpointMixin:
         earlier resume re-ran the iteration it loaded.
         """
         known = f"Checkpoint {path} records no env state (it was saved before Eden recorded one)"
+        if isinstance(env, GroupedEnv):
+            # All grouped runs share a config class. Its name cannot identify a task list or assignment.
+            en.logger.warning(
+                f"Checkpoint {path} records no env state. The grouped task list and scene plan cannot be verified, "
+                f"so this warm start keeps common_step_counter={env.common_step_counter}. "
+                "Use a checkpoint with grouped env state to resume its schedule."
+            )
+            return
         keep_schedule = "subtract the steps the checkpoint trained for from each stage's `step` with --override."
         task = config_qualname(env.config)
         saved_task, unreadable = _sibling_config_qualname(path)

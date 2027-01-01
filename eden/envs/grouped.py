@@ -19,7 +19,7 @@ from eden.entities.rigid import RigidEntity
 from eden.envs.base import EnvBase, RLEnvBase, env_class_for_config
 from eden.envs.scene_plan import ScenePlan
 from eden.options import EnvOptions, GroupedSceneOptions
-from eden.options.grouped import SceneGroupingKwargs, SceneGroupingOptions
+from eden.options.grouped import SceneGroupingKwargs, SceneGroupingOptions, normalize_scene_ids
 from eden.options.options import ConfigurableOptions
 from eden.types import LearnerAction, LearnerStep, VecEnvReset, VecEnvStep
 from eden.utils.configs import (
@@ -79,6 +79,8 @@ def _built_contract(env: EnvBase) -> dict[str, object]:
     """Describe policy-visible tensors and the joint order of the entities they use."""
     actions = env.action_manager
     observations = env.observation_manager
+    group_terms = observations.group_term_names
+    intervals = observations.update_intervals
     action_terms = [actions.get_term(name) for name in actions.active_terms]
     terms = [*action_terms, *(term for _, _, term in observations.iter_terms())]
     referenced = set()
@@ -102,14 +104,15 @@ def _built_contract(env: EnvBase) -> dict[str, object]:
         ],
         "observation groups": list(observations.group_obs_dim),
         "nested observation keys": {
-            name: keys
-            for name, keys in observations.group_term_names.items()
-            if isinstance(observations.group_obs_dim[name], list)
+            name: keys for name, keys in group_terms.items() if isinstance(observations.group_obs_dim[name], list)
         },
         "observation dimensions": observations.group_obs_dim,
         "observation term dimensions": observations.group_obs_term_dim,
         "observation dtypes": observations.group_obs_term_dtypes,
-        "observation update intervals": observations.update_intervals,
+        # The policy sees concatenated columns by position. Only nested keys must match by name.
+        "observation update intervals": {
+            group: [intervals.get((group, name)) for name in names] for group, names in group_terms.items()
+        },
         "joint order": joints,
         "reward groups": list(env.reward_manager.group_term_names) if isinstance(env, RLEnvBase) else [],
     }
@@ -191,7 +194,7 @@ class BatchEnvOptions(ConfigurableOptions):
     center_envs_at_origin: bool | None = None
 
     @classmethod
-    def from_tasks(cls, tasks: Sequence[EdenConfig], size: int) -> Self:
+    def from_tasks(cls, tasks: Sequence[EdenConfig], size: int, *, inherit_layout: bool = False) -> Self:
         first = tasks[0].env_options
         return cls(
             num_envs=size,
@@ -200,10 +203,11 @@ class BatchEnvOptions(ConfigurableOptions):
             decimation=first.decimation,
             episode_length_s=first.episode_length_s,
             env_spacing=first.env_spacing
-            if all(tuple(t.env_options.env_spacing) == tuple(first.env_spacing) for t in tasks)
+            if not inherit_layout and all(tuple(t.env_options.env_spacing) == tuple(first.env_spacing) for t in tasks)
             else None,
             center_envs_at_origin=first.center_envs_at_origin
-            if all(t.env_options.center_envs_at_origin == first.center_envs_at_origin for t in tasks)
+            if not inherit_layout
+            and all(t.env_options.center_envs_at_origin == first.center_envs_at_origin for t in tasks)
             else None,
         )
 
@@ -244,38 +248,43 @@ class GroupingOptions(SceneGroupingOptions):
 
         def __init__(self, **selectors: Unpack[_GroupingKwargs]): ...
 
+    def keys(self) -> tuple[str, ...]:
+        """Keep omitted selectors distinct from explicit nulls when expanding **grouping."""
+        return tuple(
+            key for key in type(self).model_fields if key in self.model_fields_set or getattr(self, key) is not None
+        )
+
     def as_kwargs(self) -> _GroupingKwargs:
-        # Keep concrete types and distinguish omitted selectors from explicit nulls for replay.
-        fields = {
-            key: getattr(self, key)
-            for key in type(self).model_fields
-            if key in self.model_fields_set or getattr(self, key) is not None
-        }
+        fields = {key: getattr(self, key) for key in self.keys()}
         # updated() and in-place list edits bypass construction-time field validation.
         checked = type(self).model_validate(fields)
         return cast(_GroupingKwargs, {key: getattr(checked, key) for key in fields})
 
     def __getitem__(self, key: str):
+        if key == "env_scene_idx":
+            key = "env_variant_idx"
         if key not in type(self).model_fields:
             raise KeyError(key)
         return getattr(self, key)
 
     def __setitem__(self, key: str, value) -> None:
+        if key == "env_scene_idx":
+            key = "env_variant_idx"
         if key not in type(self).model_fields:
             raise KeyError(key)
         setattr(self, key, value)
 
     def update(self, changes: dict) -> None:
         """Apply mapping edits with the same validation and locking as attribute writes."""
-        fields = self.as_kwargs()
-        if "env_scene_idx" in changes:
-            fields.pop("env_variant_idx", None)
-        validated = type(self).model_validate({**fields, **changes})
+        changes = normalize_scene_ids(changes)
+        validated = type(self).model_validate({**self.as_kwargs(), **changes})
         for name in changes:
             setattr(self, name, getattr(validated, name))
 
     def pop(self, key: str, default=None):
         """Restore a selector's default, including when removing an explicit replay plan."""
+        if key == "env_scene_idx":
+            key = "env_variant_idx"
         if key not in type(self).model_fields or key not in self.model_fields_set:
             return default
         value = getattr(self, key)
@@ -324,6 +333,12 @@ class GroupedRLConfig(SavedConfig):
         self._check_shared_settings()
         return super()._to_dict()
 
+    def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> Self:
+        """Merge scene IDs under the saved field name, regardless of the input spelling."""
+        if isinstance(grouping := data_dict.get("grouping"), dict):
+            data_dict = {**data_dict, "grouping": normalize_scene_ids(grouping)}
+        return super().with_overrides_from_dict(data_dict, source=source)
+
     @property
     def observation_options(self):
         return self.tasks[0].observation_options
@@ -368,7 +383,8 @@ class GroupedRLConfig(SavedConfig):
         owned = tuple(task.updated() for task in tasks)
         return cls(
             tasks=owned,
-            env_options=BatchEnvOptions.from_tasks(owned, size),
+            # A common value at copy time must not become an implicit override of future child edits.
+            env_options=BatchEnvOptions.from_tasks(owned, size, inherit_layout=True),
             runner_options=deepcopy(owned[0].runner_options),
             grouping=GroupingOptions.model_validate(deepcopy(grouping)),
         )
