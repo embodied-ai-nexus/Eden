@@ -227,7 +227,8 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     use_von_mises: bool, optional
         Whether to use von Mises yield criterion. Default is True.
     von_mises_yield_stress: float, optional
-        Yield stress for von Mises criterion. Default is 10000.
+        Uniaxial yield stress (Pa) for the von Mises criterion (since Genesis PR #4261, the material flows at this
+        uniaxial stress rather than ``sqrt(3/2)`` times it). Default is 10000.
     """
 
     E: float = 1e6

@@ -132,7 +132,7 @@ class _StripDefaultOpenImgui:
 
 
 def _make_overlay_plugin():
-    from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+    from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
 
     class _ArrangeOverlayPlugin(ImGuiOverlayPlugin):
         """Overlay whose built-in entity browser headers start collapsed.
@@ -177,7 +177,7 @@ class ArrangeGUI:
     """
 
     def __init__(self, scene, entities: dict[str, tuple[str, "RigidEntity"]], output_path: str | None = None):
-        from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+        from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
 
         self._scene = scene
         self._viewer: Viewer = scene.viewer

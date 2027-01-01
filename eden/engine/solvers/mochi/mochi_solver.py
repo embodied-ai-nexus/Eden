@@ -40,7 +40,7 @@ from genesis.engine.solvers.rigid.abd.misc import (
     kernel_init_vert_fields,
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import StateChange, Subscriber, mutates
+from genesis.engine.state_change import StateChange, Tracker, mutates
 from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.options.morphs import Morph
 from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
@@ -398,9 +398,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # at the start of the next step. Allocated at build, once the batch size is known.
         self._external_state_dirty_mask = None
         self._external_geometry_dirty_mask = None
-        self._external_state_subscriber = Subscriber(
-            frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), callback=self._on_external_state_change
-        )
+        self._external_geometry_tracker: Tracker | None = None
+        self._external_dynamics_tracker: Tracker | None = None
         # Island node of every degree of freedom and the index of every node, for the setters to wake what they change.
         # Allocated at build when sleeping is enabled.
         self._dofs_node = None
@@ -740,7 +739,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             n_nodes = len(self._entities) + len(self._soft_entities)
             self._nodes_idx = torch.arange(n_nodes, dtype=gs.tc_int, device=gs.device)
         self._init_sdf()
-        self.changelog.subscribe(self._external_state_subscriber)
         kernel_reset_history(
             self._envs_idx, self.dyn_state, self.dyn_info, self.mochi_info, self.mochi_state, self.rigid_config
         )
@@ -780,6 +778,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The base solver tracked the arrays of the kinematic tree as it built them; the solver's own structs exist only
         # now. Those already tracked are skipped (see `ChangeLog.register_arrays`).
         self.changelog.register_arrays(self.data)
+        self._external_geometry_tracker = Tracker(self.changelog, StateChange.GEOMETRY, follow_commits=False)
+        self._external_dynamics_tracker = Tracker(self.changelog, StateChange.DYNAMICS, follow_commits=False)
+        self._external_geometry_tracker.pull()
+        self._external_dynamics_tracker.pull()
 
     def _create_data_manager(self):
         super()._create_data_manager()
@@ -2612,11 +2614,35 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
             )
 
-    def _on_external_state_change(self, change, envs_idx=None):
-        envs = self._sim.sanitize_envs_idx(envs_idx)
-        self._mark_external_state_dirty(envs)
-        if change == StateChange.GEOMETRY:
-            self._external_geometry_dirty_mask[tensor_to_array(envs)] = True
+    def _pull_external_state_changes(self) -> None:
+        """Drain external GEOMETRY/DYNAMICS writes from ``self.changelog`` into the dirty masks.
+
+        Uses ``Tracker`` instances rather than an eager ``Subscriber`` because ``Simulator.reset`` wraps
+        ``set_state`` in a ``mutation_scope`` whose subscriber notifications fire only *after* ``set_state``
+        (and ``_resume``) returns, whereas ``Tracker`` records synchronously inside ``changelog.add`` and can
+        be drained cleanly inside ``_resume``.
+        """
+        if self._external_geometry_tracker is not None:
+            record = self._external_geometry_tracker.pull()
+            if record is not None:
+                if record.envs is None:
+                    self._external_state_dirty_mask[:] = True
+                    self._external_geometry_dirty_mask[:] = True
+                else:
+                    envs = tensor_to_array(record.envs)
+                    self._external_state_dirty_mask |= envs
+                    self._external_geometry_dirty_mask |= envs
+        if self._external_dynamics_tracker is not None:
+            record = self._external_dynamics_tracker.pull()
+            if record is not None:
+                if record.envs is None:
+                    self._external_state_dirty_mask[:] = True
+                else:
+                    self._external_state_dirty_mask |= tensor_to_array(record.envs)
+
+    def _has_external_state_dirty(self) -> bool:
+        self._pull_external_state_changes()
+        return bool(self._external_state_dirty_mask.any())
 
     def _mark_external_state_dirty(self, envs_idx):
         """Record the environments whose state was set from outside the solver, from an already sanitized index."""
@@ -2631,6 +2657,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # State set from outside the solver invalidates the multistep history and the rotation-derivative correction
         # of the environments it touched. Untouched environments keep theirs, so that setting the state of one
         # environment leaves the trajectories of the others unchanged.
+        self._pull_external_state_changes()
         if self._external_state_dirty_mask.any():
             envs_idx = self._dirty_envs_idx()
             kernel_reset_history(
@@ -3678,7 +3705,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Write the render vertices of the deformable surfaces (`_soft_vverts_render`, shape (n_vverts, B)) from the
         simulated ones, in the frame of each environment: the renderers place each at its offset.
         """
-        if self._has_nested_soft and self._external_state_dirty_mask.any():
+        if self._has_nested_soft and self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         kernel_soft_get_state_render(
             self._soft_vverts_render,
@@ -3706,7 +3733,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def _update_skinned_render(self):
         """Write the render vertices of articulated LBS and blended outer skins (`_skinned_vverts_render`)."""
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         elif self._visual_skinned_dirty:
             self._refresh_visual_skinned_verts()
@@ -3841,11 +3868,12 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def set_state(self, state: SystemCheckpoint, envs_idx=None) -> None:
         """Restore the state `get_state` returned, in the given environments (all of them if None).
 
-        The kinematic solver restores the arrays of kind STATE and runs the forward kinematics, which notifies the
-        subscribers, this solver among them (`_on_external_state_change`). The multistep history is part of that state,
-        so the environments are marked in sync again, or the next step would rebuild their history and take a
-        backward-Euler step instead.
+        External edits that preceded this call on *other* environments are pulled first so they stay dirty,
+        while the changelog records written by ``super().set_state`` for the restored environments are drained
+        in ``_resume``: the multistep history is part of that state, so the restored environments stay in sync
+        and resume their multistep trajectory instead of restarting with a backward-Euler step.
         """
+        self._pull_external_state_changes()
         super().set_state(state, envs_idx)
         self._resume(self._sim.sanitize_envs_idx(envs_idx))
 
@@ -3871,6 +3899,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 grid.options = grid.options.model_copy(update={"origin": origin})
             if grid.maps is not None:
                 grid.maps.pending = None
+        if self._external_geometry_tracker is not None:
+            self._external_geometry_tracker.pull()
+        if self._external_dynamics_tracker is not None:
+            self._external_dynamics_tracker.pull()
         self._external_state_dirty_mask[tensor_to_array(envs_idx)] = False
         self._external_geometry_dirty_mask[tensor_to_array(envs_idx)] = False
         self._is_contacts_recorded = False
@@ -4667,7 +4699,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def _refresh_nested_state(self):
         """Recompute externally edited environments without advancing their integration history."""
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             envs = self._dirty_envs_idx()
             kernel_reset_nested_history(
                 envs,
@@ -4698,7 +4730,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def get_soft_vertices_position(self, entity, envs_idx=None):
         if entity.is_nested:
-            if self._external_state_dirty_mask.any():
+            if self._has_external_state_dirty():
                 self._refresh_skinned_kinematics()
             return self._soft_field_of_entity(entity, self.skinned_state.soft_verts_posed_pos, envs_idx)
         return self._soft_field_of_entity(entity, self.soft_state.verts_pos, envs_idx)
@@ -4720,7 +4752,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 f"Skin index {skin_idx} is out of range [0, {entity.n_skins}) for entity '{entity.name}'."
             )
         entry = next(e for e in self._skinned_entries if e["entity"] is entity and e["local_idx"] == skin_idx)
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         elif self._visual_skinned_dirty and not entry["enable_collision"]:
             self._refresh_visual_skinned_verts()

@@ -653,7 +653,7 @@ class BackgroundComposite(CameraOverlay):
         if not visualizer.context.shadow:
             raise ValueError(f"{name} the rasterizer renders no shadows. Set EnvOptions.rasterizer_shadows=True.")
         if visualizer.is_software:
-            # Genesis' pyrender drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
+            # Genesis' rasterizer drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
             # whatever `context.shadow` says, so both passes would match and nothing would be shaded.
             raise ValueError(
                 f"{name} the rasterizer is running on a software OpenGL renderer, which draws no shadows. Run on a "

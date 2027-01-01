@@ -82,10 +82,9 @@ def _rasterizer_shadows_off(visualizer):
 
     Which switch the rasterizer reads depends on whether a viewer is open. Headless, it renders offscreen and
     passes ``shadow=context.shadow`` on every call. With a viewer, it renders through the viewer's own GL context
-    (``Viewer.render_offscreen``), which takes no ``shadow`` argument and reads ``render_flags["shadows"]``, set
-    once when the viewer is created. Clearing only the context would then render shadows anyway, so every
-    background pixel would read as fully lit. Both are cleared, and each is restored to the value it held rather
-    than to ``True``.
+    (``Viewer.render_offscreen``), which takes no ``shadow`` argument and reads ``_window.shadow``, set once when
+    the viewer is created. Clearing only the context would then render shadows anyway, so every background pixel
+    would read as fully lit. Both are cleared, and each is restored to the value it held rather than to ``True``.
 
     A viewer running in its own thread reads the same flag for its on-screen frames, so one of those can be
     drawn without shadows while the block runs. That only affects the window, not what any camera returns.
@@ -94,26 +93,26 @@ def _rasterizer_shadows_off(visualizer):
     """
     context = visualizer.context
     viewer = visualizer.viewer
-    flags = None
+    window = None
     if viewer is not None:
-        flags = getattr(getattr(viewer, "_pyrender_viewer", None), "render_flags", None)
-        if flags is None or "shadows" not in flags:
+        window = getattr(viewer, "_window", None)
+        if window is None or not hasattr(window, "shadow"):
             raise RuntimeError(
-                "Genesis' Viewer no longer exposes `_pyrender_viewer.render_flags['shadows']`, so a background "
-                "composite with shadow_strength cannot render its unshadowed pass while the viewer is open. Genesis "
-                "has reworked its viewer: re-point `_rasterizer_shadows_off` in eden/entities/camera.py."
+                "Genesis' Viewer no longer exposes `_window.shadow`, so a background composite with shadow_strength "
+                "cannot render its unshadowed pass while the viewer is open. Genesis has reworked its viewer: "
+                "re-point `_rasterizer_shadows_off` in eden/entities/camera.py."
             )
     context_shadow = context.shadow
-    viewer_shadow = None if flags is None else flags["shadows"]
+    viewer_shadow = None if window is None else window.shadow
     context.shadow = False
-    if flags is not None:
-        flags["shadows"] = False
+    if window is not None:
+        window.shadow = False
     try:
         yield
     finally:
         context.shadow = context_shadow
-        if flags is not None:
-            flags["shadows"] = viewer_shadow
+        if window is not None:
+            window.shadow = viewer_shadow
 
 
 @dataclass

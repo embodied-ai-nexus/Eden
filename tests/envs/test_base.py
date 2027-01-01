@@ -2006,7 +2006,9 @@ def test_env_base_constructs_with_default_none_options():
 
 
 def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
-    """Genesis PR #4193 batched lights: ``EnvOptions.lights``, ``env.add_light``, per-env patches, and JSON round-trip."""
+    """Genesis PRs #4193 + #4218: ``EnvOptions.lights``, ``env.add_light``, runtime setters/getters, link attachment,
+    reset restoration, and zero-warning JSON round-trip.
+    """
     import warnings
 
     from genesis.engine.light import Light
@@ -2061,7 +2063,10 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
             ambient_light=(0.2, 0.2, 0.25),
             lights=lights,
         ),
-        scene_options=SceneOptions(floor=PlaneOptions()),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            box=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.5, 0.0, 0.5)),
+        ),
     )
     path = tmp_path / "lights_config.json"
     resaved_path = tmp_path / "lights_config_resaved.json"
@@ -2079,14 +2084,19 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
     env = EnvBase.from_config(loaded)
     try:
         assert len(env.lights) == len(lights)
+        assert env.lights == env.scene.lights
         assert all(isinstance(light, Light) for light in env.lights)
         extra = env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0), intensity=gs.lights.Candela(20.0)))
         assert len(env.lights) == len(lights) + 1 and env.lights[-1] is extra
         # Imperative lights added via add_light() are not written back to env.config.
         assert env.config.env_options.lights == loaded.env_options.lights
 
-        env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
-        env.lights[4].set_dimmer(0.15, envs_idx=2)
+        # Genesis PR #4218 moved Light setters after build() (like entity setters).
+        with pytest.raises(gs.GenesisException):
+            env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        with pytest.raises(gs.GenesisException):
+            env.lights[4].set_dimmer(0.15, envs_idx=2)
+
         with warnings.catch_warnings(record=True) as build_caught:
             warnings.simplefilter("always", UserWarning)
             env.build()
@@ -2099,11 +2109,39 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
         with pytest.raises(gs.GenesisException, match="before the scene is built"):
             env.add_light(gs.lights.DirectionalLight())
 
-        built_lights = env.scene.get_lights()
+        # Runtime setters and getters work per environment after build().
+        env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        env.lights[4].set_dimmer(0.15, envs_idx=2)
+        env.lights[0].set_dir((1.0, 0.0, -1.0), envs_idx=1)
+        extra.set_pos((1.0, 2.0, 3.0), envs_idx=0)
+
+        built_lights = env.scene.read_lights()
         assert built_lights.dimmer.shape == (3, len(lights) + 1)
-        np.testing.assert_allclose(built_lights.dimmer[:, 4], [1.0, 1.0, 0.15])
-        np.testing.assert_allclose(built_lights.color[1, 4], gs.lights.Kelvin(2700.0).rgb, atol=1e-6)
+        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 0.15])
+        np.testing.assert_allclose(
+            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
+        )
+        expected_dir = np.array([1.0, 0.0, -1.0]) / np.sqrt(2.0)
+        np.testing.assert_allclose(env.lights[0].get_dir(envs_idx=1).cpu().numpy()[0], expected_dir, atol=1e-6)
+        np.testing.assert_allclose(extra.get_pos(envs_idx=0).cpu().numpy()[0], [1.0, 2.0, 3.0], atol=1e-6)
         assert env.scene.options.vis.ambient_light == (0.2, 0.2, 0.25)
+
+        # Partial reset restores env 2's initial dimmer while leaving env 1's mutated color intact.
+        env.reset(envs_idx=torch.tensor([2], device=env.device))
+        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 1.0])
+        np.testing.assert_allclose(
+            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
+        )
+
+        # Link attachment and detachment work at runtime through Eden's entity.get_link().
+        box = env.entities["box"]
+        box_link = box.get_link(box.base_link_name)
+        box_link.attach_light(extra, pos=(0.0, 0.0, 0.25))
+        assert extra.is_attached
+        link_pos = box_link.get_pos().cpu().numpy()
+        np.testing.assert_allclose(extra.get_pos().cpu().numpy(), link_pos + np.array([0.0, 0.0, 0.25]), atol=1e-5)
+        extra.detach()
+        assert not extra.is_attached
     finally:
         env.destroy()
 
@@ -2188,7 +2226,7 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
     )
     try:
         assert len(env.lights) == 2
-        assert env.lights == list(env.scene._lights)
+        assert env.lights == env.scene.lights
     finally:
         env.destroy()
 

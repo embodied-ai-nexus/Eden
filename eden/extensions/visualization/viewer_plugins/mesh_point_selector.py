@@ -23,7 +23,7 @@ import eden as en
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer import Node
 
 
 class SelectedPoint(NamedTuple):
@@ -121,7 +121,7 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
                 f"directory '{out_dir}' is not writable."
             )
 
-        self._prev_mouse_pos = (self.viewer._viewport_size[0] // 2, self.viewer._viewport_size[1] // 2)
+        self._prev_mouse_pos = (self.viewer.viewport_size[0] // 2, self.viewer.viewport_size[1] // 2)
 
     @staticmethod
     def _link_world_pose(link: "RigidLink") -> tuple[np.ndarray, np.ndarray]:

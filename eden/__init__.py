@@ -132,17 +132,18 @@ _DEFAULT_BACKEND = None
 def _require_genesis_api() -> None:
     """Raise, naming the command that fixes it, when the installed genesis-world predates the API Eden is written for.
 
-    Eden targets genesis-world commit ``5e960298`` (past v1.7.0, with ``SystemCheckpoint`` replacing
+    Eden targets genesis-world commit ``c5c7499e`` (past v1.7.0, with ``SystemCheckpoint`` replacing
     ``SolverCheckpoint``, ``genesis.utils.assets`` for on-demand Hugging Face asset resolution, batched lights in
-    physical units via ``gs.lights`` / ``scene.add_light``, and ``scene.draw_debug_particles``). The check reads the
-    API on disk rather than the version, because a genesis-world commit between two releases calls itself the earlier
-    one. ``genesis/engine/render_context.py`` (1.5.0), ``genesis/ext/pyrender/shaders/fisheye.vert`` (1.5.1),
-    ``genesis/engine/solvers/rigid/planner`` (1.7.0), ``genesis/utils/assets.py`` (PR #4213), and
-    ``genesis/options/lights.py`` (PR #4193) distinguish the required commit from earlier releases without importing
-    Genesis; without this check, the first Eden module to use a newer API fails later with a bare ``ImportError`` or
-    ``AttributeError``. Run at ``import eden``, which imports no Genesis, so the package is located on disk rather than
-    imported (``find_spec`` of a top-level name imports nothing). A missing Genesis is left to the ``import genesis``
-    that then fails.
+    physical units via ``gs.lights`` / ``scene.add_light`` with runtime setters and link attachment,
+    ``scene.draw_debug_particles``, and the OpenGL rasterizer promoted to ``genesis.vis.rasterizer``). The check reads
+    the API on disk rather than the version, because a genesis-world commit between two releases calls itself the
+    earlier one. ``genesis/engine/render_context.py`` (1.5.0), ``genesis/engine/solvers/rigid/planner`` (1.7.0),
+    ``genesis/utils/assets.py`` (PR #4213), ``genesis/options/lights.py`` (PR #4193), and
+    ``genesis/vis/rasterizer/shaders/fisheye.vert`` (PR #4256) distinguish the required commit from earlier releases
+    without importing Genesis; without this check, the first Eden module to use a newer API fails later with a bare
+    ``ImportError`` or ``AttributeError``. Run at ``import eden``, which imports no Genesis, so the package is located
+    on disk rather than imported (``find_spec`` of a top-level name imports nothing). A missing Genesis is left to the
+    ``import genesis`` that then fails.
     """
     spec = importlib.util.find_spec("genesis")
     if spec is None or not spec.submodule_search_locations:
@@ -156,9 +157,6 @@ def _require_genesis_api() -> None:
     has_render_context = any(
         os.path.exists(os.path.join(root, "engine", name)) for root in roots for name in render_context
     )
-    has_fisheye_shader = any(
-        os.path.exists(os.path.join(root, "ext", "pyrender", "shaders", "fisheye.vert")) for root in roots
-    )
     has_rigid_planner = any(
         os.path.isdir(os.path.join(root, "engine", "solvers", "rigid", "planner")) for root in roots
     )
@@ -170,7 +168,10 @@ def _require_genesis_api() -> None:
     has_lights_module = any(
         os.path.exists(os.path.join(root, "options", name)) for root in roots for name in lights_module
     )
-    if has_render_context and has_fisheye_shader and has_rigid_planner and has_assets_module and has_lights_module:
+    has_rasterizer_pkg = any(
+        os.path.exists(os.path.join(root, "vis", "rasterizer", "shaders", "fisheye.vert")) for root in roots
+    )
+    if has_render_context and has_rigid_planner and has_assets_module and has_lights_module and has_rasterizer_pkg:
         return
     from eden.utils.distribution import GENESIS_SOURCE, installed_version
 
@@ -182,11 +183,6 @@ def _require_genesis_api() -> None:
     version = installed_version("genesis-world") or "of unknown version"
     if not has_render_context:
         detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.7.0+)"
-    elif not has_fisheye_shader:
-        detail = (
-            "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1; "
-            "Eden requires genesis-world 1.7.0+)"
-        )
     elif not has_rigid_planner:
         detail = (
             "the 1.7.0 motion planner and sensor-array API (`engine/solvers/rigid/planner`, added in "
@@ -197,10 +193,15 @@ def _require_genesis_api() -> None:
             "the post-1.7.0 asset/checkpoint API (`genesis.utils.assets` and `SystemCheckpoint`, added after "
             "genesis-world 1.7.0)"
         )
-    else:
+    elif not has_lights_module:
         detail = (
             "the post-1.7.0 batched lights API (`genesis.options.lights` / `gs.lights`, added after "
             "genesis-world 1.7.0)"
+        )
+    else:
+        detail = (
+            "the post-1.7.0 promoted rasterizer and runtime-lights API (`genesis.vis.rasterizer`, replacing "
+            "`genesis.ext.pyrender`, added after genesis-world 1.7.0)"
         )
     raise ImportError(
         f"The Genesis found at {os.pathsep.join(roots)} (genesis-world {version}) predates the Genesis API Eden is "

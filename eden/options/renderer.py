@@ -81,8 +81,9 @@ class BatchRendererOptions(BatchRenderer):
 
     When no lights are configured, Genesis's ``BatchRenderer`` falls back to
     ``gs.options.lights.DEFAULT_LIGHT``. For physical-unit ``gs.lights``
-    directional, point, and spot lights (without ``range``, ``texture``, or
-    per-env variation), prefer :attr:`eden.options.envs.EnvOptions.lights` or
+    unattached directional, point, and spot lights (without ``range``,
+    ``texture``, or runtime ``set_*`` mutations), prefer
+    :attr:`eden.options.envs.EnvOptions.lights` or
     :meth:`eden.envs.base.EnvBase.add_light`.
 
     This Eden subclass also preserves a declarative ``lights`` list (mirroring

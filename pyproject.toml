@@ -595,4 +595,4 @@ required-environments = [
 # the 1.7.0 release, so .github/workflows/release.yml refuses to publish while this table names genesis-world. Once a
 # genesis-world release holds this commit, pin it above and drop the table.
 [tool.uv.sources]
-genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/5e9602987537795ec631205d992fd0e41eb3b5e0.tar.gz"}
+genesis-world = {url = "https://github.com/Genesis-Embodied-AI/genesis-world/archive/c5c7499ed91fb41123d6414afdc6cc32433cb3a4.tar.gz"}

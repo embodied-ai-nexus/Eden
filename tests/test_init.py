@@ -513,14 +513,7 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     assert "1.5.0" in str(raised.value) and "1.7.0" in str(raised.value)
     sourceless = old / "engine" / "render_context.pyc"
     sourceless.touch()
-    # A 1.5.0 Genesis has `render_context` but lacks the 1.5.1+ API (fisheye shaders, anchored sensors, etc.)
-    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_150:
-        en._require_genesis_api()
-    assert "1.5.1" in str(raised_150.value) and "1.7.0" in str(raised_150.value)
-    fisheye_shader = old / "ext" / "pyrender" / "shaders" / "fisheye.vert"
-    fisheye_shader.parent.mkdir(parents=True)
-    fisheye_shader.touch()
-    # A 1.5.1/1.6.0 Genesis has the fisheye shader but lacks the 1.7.0 rigid motion planner package.
+    # A 1.5.x/1.6.0 Genesis has `render_context` but lacks the 1.7.0 rigid motion planner package.
     with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_151:
         en._require_genesis_api()
     assert "1.7.0" in str(raised_151.value)
@@ -541,6 +534,15 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
     (old / "options").mkdir(parents=True)
     lights_py = old / "options" / "lights.py"
     lights_py.touch()
+    # A commit with `genesis.options.lights` but still using `ext/pyrender` instead of `vis/rasterizer` (PR #4256)
+    # is rejected as predating the promoted rasterizer / runtime-lights API.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_rast:
+        en._require_genesis_api()
+    assert "genesis.vis.rasterizer" in str(raised_rast.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_rast.value)
+    fisheye_shader = old / "vis" / "rasterizer" / "shaders" / "fisheye.vert"
+    fisheye_shader.parent.mkdir(parents=True)
+    fisheye_shader.touch()
     en._require_genesis_api()
     lights_py.unlink()
     lights_pyc = old / "options" / "lights.pyc"

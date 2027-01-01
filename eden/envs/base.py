@@ -584,10 +584,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 )
 
         self.scene = gs.Scene(**scene_kwargs)
-        # Scene light handles: include any lights Genesis registered from deprecated ``vis_options.lights``,
-        # then add lights declared on ``EnvOptions.lights`` (further lights may be added via ``env.add_light(...)``
-        # before ``build()``).
-        self.lights: list[Light] = list(self.scene._lights)
         for light_options in self.env_options.lights:
             self.add_light(light_options)
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
@@ -808,20 +804,35 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             sensor = Sensor(env=self, options=sensor_options)
             self.sensors[sensor_name] = sensor
 
+    @property
+    def lights(self) -> list[Light]:
+        """All scene light handles (delegating to ``self.scene.lights``).
+
+        Before :meth:`build`, lists lights registered via ``EnvOptions.lights``, :meth:`add_light`,
+        or deprecated ``vis_options.lights``. After :meth:`build`, includes Genesis's default light
+        when no lights were declared, and stays in sync across interactive scene rebuilds. Each
+        :class:`~genesis.engine.light.Light` handle supports runtime ``set_color``, ``set_dimmer``,
+        ``set_pos``, ``set_quat``, ``set_dir`` (and matching ``get_*`` getters) after :meth:`build`,
+        plus ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()``
+        before or after :meth:`build`.
+        """
+        return self.scene.lights
+
     @assert_unbuilt
     def add_light(self, options: LightOption) -> Light:
         """Add a physical-unit light to the scene before :meth:`build` and return its handle.
 
-        The returned :class:`genesis.engine.light.Light` handle supports per-environment
-        ``set_color(color, envs_idx=...)`` and ``set_dimmer(dimmer, envs_idx=...)`` before
-        :meth:`build`, and is also appended to :attr:`lights`.
+        The returned :class:`genesis.engine.light.Light` handle is exposed in :attr:`lights`. After
+        :meth:`build`, its setters (``set_color``, ``set_dimmer``, ``set_pos``, ``set_quat``,
+        ``set_dir``) mutate the light per environment at runtime (restored on ``env.reset()`` for
+        unattached lights), and ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` /
+        ``light.detach()`` attach or detach it before or after :meth:`build`.
 
         Note
         ----
-        Lights added imperatively via :meth:`add_light` (and per-environment ``set_color`` /
-        ``set_dimmer`` patches applied to light handles) are **not** written back to
-        ``env.env_options.lights`` or ``env.config``. Declare lights on ``EnvOptions.lights``
-        when they should round-trip through ``env.config``.
+        Lights added imperatively via :meth:`add_light` (and runtime ``set_*`` / attachment
+        mutations) are **not** written back to ``env.env_options.lights`` or ``env.config``.
+        Declare lights on ``EnvOptions.lights`` when they should round-trip through ``env.config``.
 
         Parameters
         ----------
@@ -867,7 +878,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 f"gs.Scene.add_light({type(options).__name__}(...)) returned None unexpectedly; "
                 "expected a Light handle."
             )
-        self.lights.append(light)
         return light
 
     @assert_unbuilt

@@ -744,7 +744,7 @@ class _BatchRendererLights:
 def test_a_renderer_that_draws_no_shadows_to_carry_is_refused(shadowed, monkeypatch, boundary, match):
     """None of these can be built on the suite's machine, so the one Genesis boundary each needs is stood in for."""
     cam = shadowed.cameras["image"]
-    if boundary == "software_gl":  # pyrender drops shadows on llvmpipe whatever the scene asks for
+    if boundary == "software_gl":  # rasterizer drops shadows on llvmpipe whatever the scene asks for
         monkeypatch.setattr(type(shadowed.scene.visualizer), "is_software", property(lambda self: True))
     elif boundary == "batch_renderer_without_shadow_light":
         monkeypatch.setattr(cam._cam, "_batch_renderer", _BatchRendererLights(False, False))
@@ -772,34 +772,34 @@ def test_the_batch_renderer_refuses_an_image_textured_background(shadowed, monke
 class _VisualizerWithViewer:
     """Stands in for a Genesis visualizer with its viewer window open, which the suite cannot open.
 
-    With a viewer, the rasterizer renders through it and reads its ``render_flags["shadows"]``, not
+    With a viewer, the rasterizer renders through it and reads its ``_window.shadow``, not
     ``context.shadow``.
     """
 
-    def __init__(self, viewer_shadows=True, *, flags=True):
+    def __init__(self, viewer_shadows=True, *, has_shadow=True):
         self.context = type("Context", (), {"shadow": True})()
-        pyrender_viewer = type("PyrenderViewer", (), {})()
-        if flags:
-            pyrender_viewer.render_flags = {"shadows": viewer_shadows}
-        self.viewer = type("Viewer", (), {"_pyrender_viewer": pyrender_viewer})()
+        window = type("RasterizerWindow", (), {})()
+        if has_shadow:
+            window.shadow = viewer_shadows
+        self.viewer = type("Viewer", (), {"_window": window})()
 
 
 @pytest.mark.parametrize("viewer_shadows", [True, False])
 def test_the_shadow_free_pass_turns_off_an_open_viewers_shadows_and_restores_both(viewer_shadows):
     """Clearing only ``context.shadow`` shades nothing with the viewer open; each switch is restored as it was."""
     visualizer = _VisualizerWithViewer(viewer_shadows)
-    flags = visualizer.viewer._pyrender_viewer.render_flags
+    window = visualizer.viewer._window
     with pytest.raises(RuntimeError, match="render failed"), _rasterizer_shadows_off(visualizer):
-        assert (visualizer.context.shadow, flags["shadows"]) == (False, False)
+        assert (visualizer.context.shadow, window.shadow) == (False, False)
         raise RuntimeError("render failed")
-    assert (visualizer.context.shadow, flags["shadows"]) == (True, viewer_shadows)
+    assert (visualizer.context.shadow, window.shadow) == (True, viewer_shadows)
 
 
 def test_the_shadow_free_pass_raises_when_genesis_reworks_the_viewer():
     """A flag nothing reads would leave the viewer path silently unshaded, so a reworked Genesis must raise."""
     with (
         pytest.raises(RuntimeError, match="re-point `_rasterizer_shadows_off`"),
-        _rasterizer_shadows_off(_VisualizerWithViewer(flags=False)),
+        _rasterizer_shadows_off(_VisualizerWithViewer(has_shadow=False)),
     ):
         pass
 

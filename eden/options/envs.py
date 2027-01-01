@@ -198,12 +198,15 @@ class EnvOptions(ConfigurableOptions):
         headless ``RasterizerCameraOptions`` sensors build their own standalone ``VisOptions`` and do not inherit
         ``ambient_light`` (unlike ``EnvOptions.lights``).
     lights: list[DirectionalLight | PointLight | SpotLight | AreaLight]
-        Scene lights registered via ``scene.add_light`` before ``scene.build()`` and stored as handles on
-        ``env.lights`` (supporting per-environment ``set_color`` / ``set_dimmer`` before ``env.build()`` and
-        physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). Used by the interactive
-        viewer, scene cameras, and rasterizer camera sensors; ``BatchRenderer`` also consumes directional, point,
-        and spot lights (without ``range``, ``texture``, or per-env patches) when ``BatchRendererOptions.lights``
-        is empty, while ``RayTracer`` ignores them. Empty (default) lets Genesis use its default directional light.
+        Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on
+        ``env.lights`` (physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). After
+        ``env.build()``, each handle supports per-environment runtime setters/getters (``set_color``, ``set_dimmer``,
+        ``set_pos``, ``set_quat``, ``set_dir``; restored on ``env.reset()`` for unattached lights), and
+        ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()`` work before or after
+        ``env.build()``. Used by the interactive viewer, scene cameras, and rasterizer camera sensors;
+        ``BatchRenderer`` also consumes unattached directional, point, and spot lights (without ``range``,
+        ``texture``, or runtime mutations) when ``BatchRendererOptions.lights`` is empty, while ``RayTracer``
+        ignores them. Empty (default) lets Genesis use its default directional light.
     rasterizer_shadows: bool
         Whether Rasterizer viewers and camera sensors render shadows. Defaults to True.
     update_sensors_every_substep: bool
