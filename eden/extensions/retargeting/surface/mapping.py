@@ -930,6 +930,9 @@ class SurfaceMap:
                 guards = torch.cat((self.solver.collision_offsets, self.check_offsets), 1)
                 poses = {k: pose.flatten(0, 1) for k, pose in result.object_poses.items()}
                 before = result.qpos.flatten(0, 1)
+                limit = limits.get(name)
+                if limit is not None and name in graphs:
+                    limit = limit * (1 - 0.7 * graphs[name].strength[..., 0])
                 fitted, checked = follow_tool(
                     self.solver,
                     before,
@@ -941,6 +944,7 @@ class SurfaceMap:
                     result.checked_depth_m,
                     support_gaps[name],
                     stroke=stroke,
+                    limit=limit,
                     cuda_graphs=cuda_graphs and persistent_grasps,
                 )
                 if fitted is not before:

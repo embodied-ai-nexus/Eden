@@ -62,11 +62,18 @@ def _activity(source, mass, valid, fps):
     return side, gain * _fade(held, radius)
 
 
-def _fade(allowed, radius):
+def _fade(allowed, radius, *, carry_in=None):
     # Erode each safe interval before tapering so rejected frames never move.
+    # Two windows of context prevent a false pickup at the start of
+    # an established grip. Real releases and padded tails still taper.
+    if carry_in is not None:
+        prefix = (allowed[:, :1] & carry_in[:, None]).expand(-1, 2 * radius)
+        allowed = torch.cat((prefix, allowed), 1)
     mask = allowed.to(torch.float32)[..., None]
     full = _window(mask, radius) == 2 * radius + 1
     x = _window(full.to(mask), radius) / (2 * radius + 1)
+    if carry_in is not None:
+        x = x[:, 2 * radius :]
     return x.square() * (3 - 2 * x)
 
 
@@ -205,7 +212,7 @@ def _grasp_segment(mass, valid, side, gain):
     return held & (segment == segment.gather(1, gain.argmax(1, keepdim=True)))
 
 
-def fit_height(solver, track, valid, fps, floor, reach):
+def fit_height(solver, track, valid, fps, floor, reach, *, selecting_scale=False):
     """Optionally lower an out-of-reach overhead stroke before contact fitting."""
     poses = track.poses
     z = poses[..., 2]
@@ -226,7 +233,12 @@ def fit_height(solver, track, valid, fps, floor, reach):
     low = z.masked_fill(~valid, torch.inf).amin(1)
     span = (peak - low).clamp_min(0)
     x = ((z - low[:, None]) / (0.7 * span).clamp_min(0.05)[:, None]).clamp(0, 1)
-    fade = _fade(held, max(1, round(0.12 * fps))).squeeze(-1)
+    overhead = held[:, 0] & (z[:, 0] - floor > reach[side])
+    if selecting_scale:
+        # With no pickup to anchor the path, first let the scale search
+        # fit the entire arc. Height fitting handles any remaining excess.
+        active &= ~overhead
+    fade = _fade(held, max(1, round(0.12 * fps)), carry_in=overhead).squeeze(-1)
     shift = torch.where(active, torch.minimum(excess, 0.45 * span), 0.0)
     out = poses.clone()
     out[..., 2] -= shift[:, None] * x.square() * (3 - 2 * x) * fade
@@ -404,8 +416,35 @@ def stroke_grasp(solver, track, valid, fps):
     return arm, side, gain, held
 
 
-def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, *, stroke=None, cuda_graphs=False):
-    """Prescribed counterpart to transfer. The tool drives the arm at full rate."""
+def _grasp_rotation(tool, wrist, blend, gain):
+    """Estimate one wrist orientation in tool coordinates across the held strokes."""
+    B, T = gain.shape
+    relative = R_to_quat(tool.mT @ wrist).view(B, T, 4)
+    # A sign change in a quaternion must not cancel an otherwise steady grip.
+    ref = relative[torch.arange(B, device=gain.device), gain.argmax(1)][:, None]
+    aligned = torch.where((ref * relative).sum(-1, True) < 0, -relative, relative)
+    total = (aligned * blend.square()).sum(1)
+    mean = torch.where(total.norm(dim=-1, keepdim=True) > 1e-6, total, ref[:, 0])
+    return R_to_quat(tool @ quat_to_R(torch.nn.functional.normalize(mean)).repeat_interleave(T, 0))
+
+
+def _damp_peaks(joints, trial, valid, strength):
+    """Project excess third differences back onto the moving arm, then verify the whole clip."""
+    live = valid[:, 3:, None]
+    peak = joints.diff(n=3, dim=1).norm(dim=-1, keepdim=True).masked_fill(~live, 0).amax(1, True)
+    for _ in range(5):
+        jerk = trial.diff(n=3, dim=1)
+        excess = (1 - 0.97 * peak / jerk.norm(dim=-1, keepdim=True).clamp_min(1e-8)).clamp_min(0)
+        # Negative transpose of the third difference. Its stencil has squared norm 20.
+        change = torch.nn.functional.pad(jerk * excess * live, (0, 0, 3, 3)).diff(n=3, dim=1)
+        trial = trial + change * strength / 20
+    return trial
+
+
+def follow_tool(
+    solver, q, pose, track, valid, fps, guards, depth, support_gap, *, stroke=None, cuda_graphs=False, limit=None
+):
+    """Follow a full-rate stroke. Only bounded mode may update pose translations in place."""
     if stroke is None:
         stroke = stroke_grasp(solver, track, valid, fps)
     if stroke is None:
@@ -419,17 +458,18 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, 
     # Preserve pickup and set-down. Fade inside the airborne interval,
     # so even the first and last few centimetres retain the support fit.
     airborne = support_gap > 0.030
-    blend = _fade(active & held & airborne, max(1, round(fps * 0.22))).to(q)
+    underway = active[:, 0] & held[:, 0] & (support_gap[:, 0] > 0.30)
+    blend = _fade(active & held & airborne, max(1, round(fps * 0.22)), carry_in=underway).to(q)
     Q = quat_to_R(pose[:, 3:])
     hand = arm[solver.links].mT[side]
     digits = hand * rig.tensor(["distal" in n for n in rig.names])[solver.links]
     weights = hand + 4 * digits
     weights = weights / weights.sum(-1, keepdim=True).clamp_min(1)
 
-    def measure(p, R):
+    def measure(p, R, path=pose):
         rot = R.index_select(1, solver.links)
         centers = p.index_select(1, solver.links) + mv(rot, solver.center)
-        origin = pose[:, None, :3]
+        origin = path[:, None, :3]
         if q.is_cuda and q.dtype == torch.float32:
             from eden.extensions.retargeting.surface._cuda import deepest as reduce_guards
 
@@ -459,6 +499,14 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, 
         speed = x.diff(dim=1).norm(dim=-1) * weights[:, None]
         return (speed.sum(-1) * gain[:, 1:]).sum(-1)
 
+    def feasible(motion, new):
+        keep = motion < 0.85 * baseline
+        keep &= new.amax(1) <= depth.amax(1) + 0.0003
+        keep &= new.square().sum(1) <= depth.square().sum(1)
+        for threshold in (0.005, 0.010):
+            keep &= (new > threshold).sum(1) <= (depth > threshold).sum(1)
+        return keep
+
     # Judge the whole blended motion, including entry and exit.
     baseline = slip(local)
     best = torch.full_like(baseline, torch.inf)
@@ -485,11 +533,7 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, 
         _, after, checked = measure(*rig.fk(trial, fused=True))
         new = checked.amax(-1).clamp_min(0).masked_fill(~valid, 0)
         motion = slip(after)
-        keep = motion < 0.85 * baseline
-        keep &= new.amax(1) <= depth.amax(1) + 0.0003
-        keep &= new.square().sum(1) <= depth.square().sum(1)
-        for threshold in (0.005, 0.010):
-            keep &= (new > threshold).sum(1) <= (depth > threshold).sum(1)
+        keep = feasible(motion, new)
 
         # Allow the acceleration demanded by an impact. Still cap joint
         # speed (rad/s) and whole-clip RMS jerk (rad/s³) in physical units.
@@ -506,4 +550,122 @@ def follow_tool(solver, q, pose, track, valid, fps, guards, depth, support_gap, 
         best = torch.where(keep, loss, best)
         output = torch.where(keep.repeat_interleave(T)[:, None], trial, output)
         checked_depth = torch.where(keep[:, None], new, checked_depth)
+
+    # A high, truncated stroke needs a full grip immediately. Dampen the
+    # arm and translate the handle by the achieved grip displacement, using
+    # only the same residual budget as the original bounded adjustment.
+    pending = underway & best.isfinite()
+    if limit is not None and pending.any():
+        from eden.extensions.retargeting.surface.adjust import _limit_motion, project
+
+        wrist = rig.index([rig.names.index(n) for n in ("l_wrist", "r_wrist")])
+        moving = (rig.moves[wrist[side]] != 0) & (rig.moves[wrist].sum(0) == 1)
+        strength = moving[:, None].to(q) * blend
+        joints = output[:, 7:].reshape(B, T, -1)
+        path = track.poses[..., :3]
+        offset = pose[:, :3].reshape(B, T, 3) - path
+
+        def grip_center(x):
+            pos, rot = rig.fk(x, fused=True)
+            c = pos.index_select(1, solver.links) + mv(rot.index_select(1, solver.links), solver.center)
+            return (weights[:, None, None, :] @ c.view(B, T, -1, 3)).squeeze(2)
+
+        initial = grip_center(output)
+        for penalty in (3.0, 0.4):
+            smooth = TemporalFilter(valid, q.dtype, fps, 0, velocity=0, jerk=penalty)
+            trial = output.clone()
+            trial[:, 7:] = joints.lerp(smooth.apply(joints).clamp(rig.lower, rig.upper), strength).flatten(0, 1)
+            change = grip_center(trial) - initial
+            # Leave room for the existing contact correction. If the grip
+            # would move too far, prefer the lighter filter for this clip.
+            take = pending & (change.norm(dim=-1).amax(1) <= 0.75 * limit.amax(1))
+            shift = _limit_motion(path, project(offset + change, limit), valid, fps)
+            adjusted = pose.clone()
+            adjusted[:, :3] = (path + shift).flatten(0, 1)
+            _, local_trial, checked = measure(*rig.fk(trial, fused=True), adjusted)
+            new = checked.amax(-1).clamp_min(0).masked_fill(~valid, 0)
+            take &= feasible(slip(local_trial), new)
+            step = trial[:, 7:].reshape(B, T, -1).diff(dim=1).masked_fill(~valid[:, 1:, None], 0)
+            take &= step.abs().amax((1, 2)) * fps <= 6.5
+            mask = take.repeat_interleave(T)[:, None]
+            output = torch.where(mask, trial, output)
+            pose.copy_(torch.where(mask, adjusted, pose))
+            checked_depth = torch.where(take[:, None], new, checked_depth)
+            pending &= ~take
+            if not pending.any():
+                break
+
+    # The position polish can leave the hand rolling around a fast handle.
+    # Only revisit successful one-hand stroke fits with a translation budget.
+    pending = best.isfinite()
+    if limit is not None and T >= 4 and pending.any():
+        from eden.extensions.retargeting.surface.adjust import _limit_motion, project
+        from eden.extensions.retargeting.surface.constraints import _motion_guard
+
+        wrist = rig.index([rig.names.index(n) for n in ("l_wrist", "r_wrist")])
+        select = side.repeat_interleave(T)
+        rows = torch.arange(B * T, device=q.device)
+        index = rows, wrist[select]
+        free = rig.moves[wrist].sum(0) == 1
+        strength = blend * ((rig.moves[wrist[side]] != 0) & free)[:, None]
+        pos, rot = rig.fk(output, fused=True)
+        centers, current, _ = measure(pos, rot)
+        point = (weights[:, None, None, :] @ centers.view(B, T, -1, 3)).reshape(-1, 3)
+        target = _grasp_rotation(Q, rot[index], blend, gain)
+
+        def residual(frame):
+            error = quat_box_minus(target, R_to_quat(frame[index])).view(B, T, 3)
+            rate = error.diff(dim=1) * blend[:, 1:] * blend[:, :-1]
+            return error, rate
+
+        error, rate = residual(rot)
+        # Leave stable strokes alone. Require at least a half-turn per
+        # second of RMS relative angular speed during the active grip.
+        energy = rate.square().sum((1, 2))
+        pending &= energy * fps**2 > torch.pi**2 * blend.square().sum((1, 2))
+        if not pending.any():
+            return output, checked_depth
+
+        # Angle error keeps a persistent grasp. The gradient of the rate
+        # penalty couples consecutive frames without delaying a reversal.
+        force = 0.25 * error - torch.nn.functional.pad(rate, (0, 0, 1, 1)).diff(dim=1) * (fps / 30) ** 2
+        jv, jw = rig.jacobian(output, pos, rot, wrist, point[:, None].expand(-1, 2, 3))
+        J = torch.cat((0.12 * jv, 0.10 * jw), 2)[rows, select, :, 6:] * free
+        rhs = torch.cat((torch.zeros_like(force), 0.10 * force), 2).flatten(0, 1)
+        step = _wrist_update(rig, J, rhs, output[:, 7:], 0.01).view(B, T, -1)
+        joints = output[:, 7:].reshape(B, T, -1)
+        safe = _motion_guard(joints, valid, step_slack=0.012, check_peak=True)
+        path = track.poses[..., :3]
+        offset = pose[:, :3].view(B, T, 3) - path
+        initial = output
+        # Retry with stronger smoothing if the first projection would
+        # increase joint jerk or leave the range of the grasp.
+        for damping, gain_step in ((1.0, 0.4), (8.0, 0.8)):
+            smooth = TemporalFilter(valid, q.dtype, fps, 0, velocity=0, jerk=damping)
+            proposed = joints.lerp(smooth.apply(joints + step * gain_step), strength)
+            proposed = _damp_peaks(joints, proposed, valid, strength).clamp(rig.lower, rig.upper)
+            trial = initial.clone()
+            trial[:, 7:] = proposed.flatten(0, 1)
+            p2, R2 = rig.fk(trial, fused=True)
+            new_error, new_rate = residual(R2)
+            take = pending & safe(proposed)
+            take &= (new_error * blend).square().sum((1, 2)) < (error * blend).square().sum((1, 2))
+            take &= new_rate.square().sum((1, 2)) < energy
+            c = p2.index_select(1, solver.links) + mv(R2.index_select(1, solver.links), solver.center)
+            movement = (weights[:, None, None, :] @ c.view(B, T, -1, 3)).squeeze(2) - point.view(B, T, 3)
+            shift = _limit_motion(path, project(offset + movement, limit), valid, fps)
+            adjusted = pose.clone()
+            adjusted[:, :3] = torch.where(blend.flatten(0, 1) > 0, (path + shift).flatten(0, 1), pose[:, :3])
+            _, local_trial, checked = measure(p2, R2, adjusted)
+            new = checked.amax(-1).clamp_min(0).masked_fill(~valid, 0)
+            travel = slip(local_trial)
+            take &= feasible(travel, new) & (travel <= slip(current))
+            take &= new.amax(1) <= checked_depth.amax(1) + 1e-6
+            mask = take.repeat_interleave(T)[:, None]
+            output = torch.where(mask, trial, output)
+            pose.copy_(torch.where(mask, adjusted, pose))
+            checked_depth = torch.where(take[:, None], new, checked_depth)
+            pending &= ~take
+            if not pending.any():
+                break
     return output, checked_depth

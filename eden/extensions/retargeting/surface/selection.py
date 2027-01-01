@@ -203,6 +203,6 @@ def select_scale(
 
         # If the dedicated stroke fit already restores reach, avoid
         # shortening the same stroke twice and attenuating its swing.
-        fitted = fit_height(mapping.solver, obj, valid, clips[0].fps, floor, mapping.tool_reach)
+        fitted = fit_height(mapping.solver, obj, valid, clips[0].fps, floor, mapping.tool_reach, selecting_scale=True)
         active = active & ~((fitted[..., 2] != obj.poses[..., 2]) & valid).any(1)
     return _choose(scales, score, active, bound=bound)

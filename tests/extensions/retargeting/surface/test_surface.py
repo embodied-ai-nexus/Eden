@@ -1557,6 +1557,48 @@ def test_striking_tool_requires_a_narrow_shaft_in_each_orientation():
     assert _striking_tool(ObjectField.stack(fields)).tolist() == [True, False, False] * 3
 
 
+def test_grasp_rotation_is_fixed_in_the_tool_frame():
+    from eden.extensions.retargeting.surface.swing import _grasp_rotation
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R
+
+    # The two witness rotations straddle the quaternion sign boundary.
+    # Their short-arc mean is a half turn. Ignore the released tail.
+    t = torch.linspace(-1, 1, 5, dtype=torch.float64)
+    turn = torch.zeros(2, 5, 3, dtype=t.dtype)
+    turn[..., 1] = t
+    tool = quat_to_R(quat_from_axis_angle(turn.flatten(0, 1)))
+    local = torch.zeros_like(turn)
+    local[0, :4, 0] = torch.pi + torch.tensor([-0.1, 0.1, -0.1, 0.1], dtype=t.dtype)
+    wrist = tool @ quat_to_R(quat_from_axis_angle(local.flatten(0, 1)))
+    gain = torch.zeros(2, 5, dtype=t.dtype)
+    gain[0, :4] = 1
+    target = _grasp_rotation(tool, wrist, gain[..., None], gain)
+    local[0, :, 0] = torch.pi
+    expected = tool @ quat_to_R(quat_from_axis_angle(local.flatten(0, 1)))
+    torch.testing.assert_close(quat_to_R(target), expected, atol=1e-6, rtol=0)
+    alone = _grasp_rotation(tool[:4], wrist[:4], gain[:1, :4, None], gain[:1, :4])
+    torch.testing.assert_close(quat_to_R(alone), expected[:4], atol=1e-6, rtol=0)
+
+
+def test_rotation_peak_damping_preserves_inactive_joints_and_padding():
+    from eden.extensions.retargeting.surface.swing import _damp_peaks
+
+    q = torch.zeros(2, 16, 3, dtype=torch.float64)
+    q[0, 6, 0] = 0.01
+    valid = torch.arange(16)[None, :] < torch.tensor([[12], [16]])
+    strength = torch.zeros_like(q)
+    strength[0, :12, 0] = 1
+    trial = q.clone()
+    trial[0, 6, 0] = 0.04
+    trial[0, 12:, 0] = 2
+    trial[1, 8, 2] = 1
+    result = _damp_peaks(q, trial, valid, strength)
+    assert torch.equal(result[strength == 0], trial[strength == 0])
+    assert result[0, :12].diff(n=3, dim=0).abs().max() < trial[0, :12].diff(n=3, dim=0).abs().max()
+    crop = _damp_peaks(q[:1, :12], trial[:1, :12], valid[:1, :12], strength[:1, :12])
+    torch.testing.assert_close(result[:1, :12], crop)
+
+
 def test_swing_preserves_wrist_transform_and_other_joints(kin):
     from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
     from eden.extensions.retargeting.surface.rig import mv
@@ -1629,6 +1671,20 @@ def test_swing_preserves_wrist_transform_and_other_joints(kin):
     assert torch.equal(lowered[..., 3:], overhead[..., 3:])
     assert torch.equal(fit_height(solver, track, valid, 30, 0.0, reach + 0.4), overhead)
 
+    # A cut into an overhead stroke is not a pickup. Keep the same height
+    # compensation at frame zero and throughout the first reversal.
+    cropped = overhead.clone()
+    cropped[:, :5, 2] = 1.9
+    track.poses = cropped
+    search = fit_height(solver, track, valid, 30, 0.0, reach, selecting_scale=True)
+    assert torch.equal(search, cropped)
+    shifted = fit_height(solver, track, valid, 30, 0.0, reach)
+    torch.testing.assert_close(shifted[0, :20, 2], cropped[0, :20, 2] - 0.35)
+    assert torch.equal(shifted[1], cropped[1])
+    assert torch.equal(shifted[:, 75:], cropped[:, 75:])
+    assert torch.equal(shifted[..., :2], cropped[..., :2])
+    assert torch.equal(shifted[..., 3:], cropped[..., 3:])
+
     # Reverse the coupling for a prescribed path. The wrist now has to
     # follow the moving implement, including strokes between the knots.
     reference = q.clone()
@@ -1659,6 +1715,23 @@ def test_swing_preserves_wrist_transform_and_other_joints(kin):
     missed = (pos[15:65] - src[0, 15:65, :3]).norm()
     assert (carried[15:65] - src[0, 15:65, :3]).norm() < 0.25 * missed
     assert corrected.diff(dim=0).abs().max() <= 6.5 / 30 + 1e-6
+
+    # A clipped stroke begins with the hand engaged. Bounded smoothing
+    # must leave the ungrasped lane, orientation and all padding intact.
+    path = src.clone()
+    limit = q.new_full(valid.shape, 0.02) * valid
+    opening = clearance.clone()
+    opening[:, :76] = 0.5
+    caught, _ = follow_tool(
+        solver, q, path.flatten(0, 1), track, valid, 30, local, q.new_zeros(valid.shape), opening, limit=limit
+    )
+    assert torch.equal(path[1], before[1]) and torch.equal(caught[90:], q[90:])
+    assert torch.equal(path[..., 3:], before[..., 3:])
+    assert torch.equal(path[~valid], before[~valid])
+    assert ((path[..., :3] - before[..., :3]).norm(dim=-1) <= limit + 1e-6).all()
+    assert torch.equal(src, before)
+    assert torch.equal(caught[:90, :7], q[:90, :7])
+    assert not torch.equal(caught[:4], q[:4])
 
     # Run the tool pass on the same prescribed motion with real hand links.
     # A second, padded lane has neither grip evidence nor a valid reference.
