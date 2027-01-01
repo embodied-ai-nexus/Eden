@@ -140,6 +140,9 @@ class TrajectoryGrid:
         )
         if opts["landmarks"] is not None:
             opts["landmarks"].weight *= 1.6
+        if config.get("_body_frame") is not None:
+            weight, orientation = config["_body_frame"]
+            opts["_body_frame"] = weight, self.take(orientation)
         samples = Targets(self.take(target.points), self.take(target.normals))
         initial, _, failed, _ = solver.retarget_motion(samples, self.take(seed), _defer_repair=True, **fit, **opts)
         refine = dict(refine, polish=0)

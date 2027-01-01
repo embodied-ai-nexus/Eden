@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import threading
@@ -580,6 +581,7 @@ class SurfaceRetargeter:
         _source_tracks=None,
         _wrists=None,
         _face_lock=True,
+        _body_frame=None,
         repair_passes=1,
     ):
         """Solve [clips,frames] together. Initial is [B,T,Q], masks are nonempty valid prefixes.
@@ -714,6 +716,15 @@ class SurfaceRetargeter:
             checks.require((a.weight >= 0).all(), "Anchor weights must be nonnegative.")
         checks.finish()
         center, cross = self._moments(target)
+        solver = self
+        if _body_frame is not None:
+            # Three orthogonal directions with length sqrt(weight) add
+            # weight * R_goal.T to the cross moment and 2 * weight * I
+            # to rotational inertia. The point centroids stay unchanged.
+            weight, orientation = _body_frame
+            solver = copy.copy(self)
+            solver.inertia = self.inertia + (2 * weight) * rig.eye
+            cross = cross + weight * orientation.flatten(0, 1).mT
         q = initial.flatten(0, 1).clone()
         q[:, rig.offset :] = q[:, rig.offset :].clamp(rig.lower, rig.upper)
         failed = torch.zeros(B * T, device=rig.device, dtype=torch.bool)
@@ -751,7 +762,7 @@ class SurfaceRetargeter:
             poses[name] = poses[name].clone()
 
         state = {
-            "solver": self,
+            "solver": solver,
             "q": q,
             "center": center,
             "cross": cross,
@@ -812,6 +823,13 @@ class SurfaceRetargeter:
             else:
                 for i in range(end):
                     advance(i)
+        if _body_frame is not None and not _defer_repair and acceleration and T > 3:
+            # Suppress short joint spikes from the last IK updates before
+            # evaluating the delivered pose. Use valid prefixes and leave
+            # continuous motion (including constant acceleration) intact.
+            temporal = TemporalFilter(valid, rig.dtype, fps, 0, velocity=0, jerk=acceleration / 32)
+            q = temporal.pose(q)
+            q[:, rig.offset :] = q[:, rig.offset :].clamp(rig.lower, rig.upper)
         checked_depth = repaired = None
         if constraints is not None and not _defer_repair:
             guards = torch.cat((self.collision_offsets, check_offsets), 1)

@@ -424,6 +424,29 @@ def test_canonical_surface_mappings(kin):
     expected = pos[:, links, None] + m.solver.local @ rot[:, links].mT
     torch.testing.assert_close(goal.points[0], expected, rtol=0, atol=1e-5)
     assert goal.points.shape[2] > 10
+    frames = m._body_frame([human], [m], 2)
+    if kin.floating and len(kin.entities) == 1:
+        weight, target = frames
+        active = weight[:, 0, 0] > 0
+        assert active.any()
+        torch.testing.assert_close(target[0, 0, active], rot[0, links[active]], rtol=0, atol=1e-5)
+        torch.testing.assert_close(target[0, 1], target[0, 0])
+        inertia = m.solver.inertia.clone()
+        # Rotate the frame targets only. A transposed moment would turn
+        # the links away from the prescribed yaw, even on a static surface.
+        yaw = m.rig.tensor([[24, -7, 0], [7, 24, 0], [0, 0, 25]]) / 25
+        turned = yaw @ target[:, :1]
+        fitted = m.solver.retarget_motion(goal, seed, iterations=4, _body_frame=(weight, turned))
+        assert not fitted.failed.any()
+        _, actual = m.rig.fk(fitted.qpos[0])
+        desired = turned[0, 0, active]
+        # The calibration T-pose can exceed elbow limits. Compare against the same feasible solve.
+        plain = m.solver.retarget_motion(goal, seed, iterations=4)
+        _, baseline = m.rig.fk(plain.qpos[0])
+        assert (actual[0, links[active]] - desired).norm() < (baseline[0, links[active]] - desired).norm()
+        torch.testing.assert_close(m.solver.inertia, inertia)
+    else:
+        assert frames is None
     result = m.solver.retarget_motion(goal, seed, iterations=2)
     assert not result.failed.any()
     if kin.floating:

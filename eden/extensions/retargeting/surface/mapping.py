@@ -140,6 +140,10 @@ def _assign(source, target, ns, nt, a, b):
     return transport_correspondence(source, target, 0.1, ns, nt, 0.5, a, b)
 
 
+# Equivalent length in metres of each of the three orientation axes.
+_BODY_RADIUS = 0.9
+
+
 class SurfaceMap:
     """Reusable map for one rest mesh, skeleton, target rig and aligned canonical pose.
 
@@ -327,6 +331,25 @@ class SurfaceMap:
         self._offset = rig.tensor(self.delta)
         self._normal_offset = rig.tensor(self.normal_delta)
         self._root_rotation = rig.tensor(self.rest_R[0])
+        # Track only the final link of each anatomical segment. Intermediate
+        # single-axis joints and fingers retain their surface objectives.
+        self._body_links = np.array(
+            [name in preset.style_links and not name.startswith(("l_", "r_")) for name in self.link_names]
+        )
+
+    def _body_frame(self, clips, maps, width):
+        if not self.rig.floating or _has_hands(self.rig.floating, self.rig.names) or not self._body_links.any():
+            return None
+        active = np.flatnonzero(self._body_links)
+        weight = self.rig.tensor(self._body_links[:, None, None] * _BODY_RADIUS**2)
+        frames = np.zeros((len(clips), width, len(self.link_names), 3, 3), dtype=self.rest_R.dtype)
+        for row, (clip, m) in enumerate(zip(clips, maps, strict=True)):
+            style = m.anchor[active]
+            joints = m.joints[style]
+            offset = clip.rest_joint_rot[joints].swapaxes(-1, -2) @ m.rest_R[style]
+            frames[row, : clip.num_frames][:, active] = clip.joint_rot[:, joints] @ offset
+            frames[row, clip.num_frames :] = frames[row, clip.num_frames - 1]
+        return weight, self.rig.tensor(frames)
 
     @torch.no_grad()
     def retarget(
@@ -433,6 +456,10 @@ class SurfaceMap:
         Set grasp_approach=True for both passes plus finger placement on
         compact props. Explicit refinement requires ordered grasps and
         temporal filtering.
+
+        On standalone floating bodies without objects or paired dexterous
+        hands, mapped segment frames and pelvis-relative limb positions supplement surface tracking. Positive
+        acceleration also damps the extra angular tracking stiffness.
         """
         from eden.extensions.retargeting.surface.contact import grasp, opposition, stance
         from eden.extensions.retargeting.surface.temporal import TemporalFilter
@@ -615,6 +642,13 @@ class SurfaceMap:
             if panels:
                 wide = torch.stack(list(panels.values())).any(0).to(q)
                 boost = 0.5 * wide if boost is None else boost.to(q) + 0.5 * wide * (1 + boost.to(q))
+        # Standalone body tracking has no prop or finger anchors. Match
+        # segment rotations explicitly, with stronger damping to compensate
+        # for the added angular stiffness. Knot interpolation already filters
+        # high frequencies. Preserve the caller's unregularized mode.
+        body_frame = None if objects else self._body_frame(clips, maps, valid.shape[1])
+        if body_frame is not None:
+            acceleration *= 7 if keyframe_stride > 1 else 14
         smoother = TemporalFilter(valid, q.dtype, fps, acceleration, boost=boost) if acceleration else None
         # Start away from the straight-knee singularity on the two humanoid rigs.
         for name, val in [("knee", 0.5), ("hip_pitch", -0.25), ("ankle_pitch", -0.25), ("shoulder_pitch", -0.35)]:
@@ -672,14 +706,14 @@ class SurfaceMap:
             support = stance(self, goal, raw, valid, fps, floor, weight=40.0)
         pairs = opposition(self, raw, valid, compact=_maps is not None)
         wrists = None
-        if repair_passes == 2 and self.rig.floating:
+        if body_frame is not None or (repair_passes == 2 and self.rig.floating):
             from eden.extensions.retargeting.surface.contact import body_landmarks
 
             if objects:
                 wrists = body_landmarks(self, clips, valid, None, wrists_only=True)
             else:
                 tracked = body_landmarks(self, clips, valid, pairs)
-                if tracked is not pairs:
+                if tracked is not pairs and body_frame is None:
                     acceleration *= 2.5
                 pairs = tracked
         limits = {}
@@ -856,6 +890,7 @@ class SurfaceMap:
                 shift = smoother.apply(shift)
             goal.points[:, :, ids] += shift[..., None, None, :] * 0.95
         config = {
+            "_body_frame": body_frame,
             "valid": valid,
             "acceleration": acceleration,
             "fps": fps,
