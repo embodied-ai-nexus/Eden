@@ -508,3 +508,200 @@ def integrate(state, coefficients, tips, radius, out, oversample, dt, trace, tra
             oversample,
             contact,
         )
+
+
+_BOWED_KERNELS: dict[str, Any] | None = None
+
+
+def get_bowed_kernels() -> dict[str, Any]:
+    """Compile and cache the Quadrants bowed-string waveguide and SVF corpus kernels."""
+    global _BOWED_KERNELS
+    if _BOWED_KERNELS is not None:
+        return _BOWED_KERNELS
+
+    import quadrants as qd
+
+    @qd.func
+    def _rosin_qd(dv: qd.f64, load: qd.f64) -> qd.f64:
+        res = qd.f64(0.0)
+        u = qd.abs(dv)
+        if load > 0.0:
+            if u <= 1.2 * load:
+                res = dv
+            else:
+                lo = qd.f64(0.0)
+                hi = u
+                for _ in range(18):
+                    x = 0.5 * (lo + hi)
+                    mu = 0.35 + 0.45 * qd.exp(-10.0 * x) + 0.40 * qd.exp(-100.0 * x)
+                    if x + load * mu > u:
+                        hi = x
+                    else:
+                        lo = x
+                mag = u - 0.5 * (lo + hi)
+                res = mag if dv >= 0.0 else -mag
+        return res
+
+    @qd.kernel
+    def _step_bowed_qd(
+        up: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        down: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        lp_state: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        ap_x: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        ap_y: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        rough: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        rng_state: qd.types.ndarray(dtype=qd.u32, ndim=1),
+        params: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        int_params: qd.types.ndarray(dtype=qd.i32, ndim=2),
+        bow_ctrl: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        fin_ctrl: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        out_bridge: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        out_slip: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        out_work: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        n_samples: qd.i32,
+        t_start: qd.i32,
+        bridge_denom: qd.f64,
+    ):
+        for _ in range(1):
+            t_cur = t_start
+            inv_total = 1.0 / qd.cast(qd.max(n_samples * 2, 1), qd.f64)
+            for samp in range(n_samples):
+                bf0 = qd.f64(0.0)
+                bf1 = qd.f64(0.0)
+                bf2 = qd.f64(0.0)
+                bf3 = qd.f64(0.0)
+                slip_acc = qd.f64(0.0)
+                work_acc = qd.f64(0.0)
+                for sub in range(2):
+                    frac = qd.cast(samp * 2 + sub + 1, qd.f64) * inv_total
+                    t_idx = t_cur & 4095
+                    for s in range(4):
+                        n_up = int_params[s, 0]
+                        n_dn = int_params[s, 1]
+                        retain = params[s, 3]
+                        lp_a = params[s, 4]
+                        ap_c = params[s, 5]
+                        w_in = up[s, (t_cur - n_up) & 4095]
+                        lp_y = (1.0 - lp_a) * w_in + lp_a * lp_state[s]
+                        lp_state[s] = lp_y
+                        ap_out = ap_c * lp_y + ap_x[s] - ap_c * ap_y[s]
+                        ap_x[s] = lp_y
+                        ap_y[s] = ap_out
+                        down[s, (t_cur + n_dn) & 4095] = -retain * ap_out
+
+                    for s in range(4):
+                        cpm = params[s, 1]
+                        z_str = params[s, 2]
+                        n_up = int_params[s, 0]
+                        max_x = qd.cast(n_up - 2, qd.f64)
+
+                        ff = fin_ctrl[s, 0] + frac * (fin_ctrl[s, 1] - fin_ctrl[s, 0])
+                        if ff > 0.0:
+                            xf_m = fin_ctrl[s, 2] + frac * (fin_ctrl[s, 3] - fin_ctrl[s, 2])
+                            uf = qd.min(max_x, qd.max(1.0, xf_m * cpm))
+                            kf = qd.cast(qd.floor(uf), qd.i32)
+                            bf = qd.sqrt(qd.max(0.0, uf - qd.cast(kf, qd.f64)))
+                            af = 1.0 - bf
+                            nf = af * af + bf * bf
+                            iu0 = (t_cur - kf) & 4095
+                            id0 = (t_cur + kf) & 4095
+                            iu1 = (t_cur - kf - 1) & 4095
+                            id1 = (t_cur + kf + 1) & 4095
+                            v_inc_f = af * (up[s, iu0] + down[s, id0]) + bf * (up[s, iu1] + down[s, id1])
+                            df = -v_inc_f * ff / (nf * ff + 0.012)
+                            up[s, iu0] += af * df
+                            down[s, id0] += af * df
+                            up[s, iu1] += bf * df
+                            down[s, id1] += bf * df
+
+                        fb = bow_ctrl[s, 2] + frac * (bow_ctrl[s, 3] - bow_ctrl[s, 2])
+                        if fb > 0.0:
+                            vb = bow_ctrl[s, 0] + frac * (bow_ctrl[s, 1] - bow_ctrl[s, 0])
+                            xb_m = bow_ctrl[s, 4] + frac * (bow_ctrl[s, 5] - bow_ctrl[s, 4])
+                            ub = qd.min(max_x, qd.max(1.0, xb_m * cpm))
+                            kb = qd.cast(qd.floor(ub), qd.i32)
+                            bb = ub - qd.cast(kb, qd.f64)
+                            ab = 1.0 - bb
+                            nb = ab * ab + bb * bb
+                            r = rng_state[s]
+                            r ^= r << 13
+                            r ^= r >> 17
+                            r ^= r << 5
+                            rng_state[s] = r
+                            rnd = qd.cast(r, qd.f64) * (1.0 / 2147483648.0) - 1.0
+                            rough[s] += 0.22 * (rnd - rough[s])
+                            v_eff = vb * (1.0 + 0.025 * rough[s])
+
+                            iu0 = (t_cur - kb) & 4095
+                            id0 = (t_cur + kb) & 4095
+                            iu1 = (t_cur - kb - 1) & 4095
+                            id1 = (t_cur + kb + 1) & 4095
+                            v_inc = ab * (up[s, iu0] + down[s, id0]) + bb * (up[s, iu1] + down[s, id1])
+                            dv = v_eff - v_inc
+                            delta = _rosin_qd(dv, nb * fb / (2.0 * z_str)) / nb
+                            up[s, iu0] += ab * delta
+                            down[s, id0] += ab * delta
+                            up[s, iu1] += bb * delta
+                            down[s, id1] += bb * delta
+                            v_str = v_inc + nb * delta
+                            trac = 2.0 * z_str * delta
+                            slip_acc += qd.abs(trac * (vb - v_str))
+                            work_acc += qd.abs(trac * vb)
+
+                    f_blocked = qd.f64(0.0)
+                    for s in range(4):
+                        f_blocked += 2.0 * params[s, 2] * down[s, t_idx]
+                    v_bridge = f_blocked / bridge_denom
+                    for s in range(4):
+                        d_val = down[s, t_idx]
+                        up[s, t_idx] = v_bridge - d_val
+                        f_s = params[s, 2] * (2.0 * d_val - v_bridge)
+                        if s == 0:
+                            bf0 += f_s
+                        elif s == 1:
+                            bf1 += f_s
+                        elif s == 2:
+                            bf2 += f_s
+                        else:
+                            bf3 += f_s
+                    t_cur += 1
+
+                out_bridge[samp, 0] = 0.5 * bf0
+                out_bridge[samp, 1] = 0.5 * bf1
+                out_bridge[samp, 2] = 0.5 * bf2
+                out_bridge[samp, 3] = 0.5 * bf3
+                out_slip[samp] = 0.5 * slip_acc
+                out_work[samp] = 0.5 * work_acc
+
+    @qd.kernel
+    def _corpus_svf_qd(
+        drive: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        g: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        d: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        gl: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        gr: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        ic1: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        ic2: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        out: qd.types.ndarray(dtype=qd.f64, ndim=2),
+        n_samples: qd.i32,
+        n_modes: qd.i32,
+    ):
+        for _ in range(1):
+            for i in range(n_samples):
+                u = drive[i]
+                acc_l = qd.f64(0.0)
+                acc_r = qd.f64(0.0)
+                for m in range(n_modes):
+                    gm = g[m]
+                    v3 = u - ic2[m]
+                    v1 = d[m] * (ic1[m] + gm * v3)
+                    v2 = ic2[m] + gm * v1
+                    ic1[m] = 2.0 * v1 - ic1[m]
+                    ic2[m] = 2.0 * v2 - ic2[m]
+                    acc_l += v1 * gl[m]
+                    acc_r += v1 * gr[m]
+                out[i, 0] = acc_l
+                out[i, 1] = acc_r
+
+    _BOWED_KERNELS = {"step": _step_bowed_qd, "corpus": _corpus_svf_qd}
+    return _BOWED_KERNELS

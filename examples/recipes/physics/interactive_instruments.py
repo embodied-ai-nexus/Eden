@@ -1,4 +1,4 @@
-"""Interactive 60 FPS 3D drum kit, guitar, and bass playground with mouse striking/strumming and live audio.
+"""Interactive 60 FPS 3D drum kit, guitar, bass, violin, and cello playground with live audio.
 
 ---
 tier: recipe
@@ -8,21 +8,24 @@ optional_deps: []
 run: uv run python examples/recipes/physics/interactive_instruments.py
 ---
 
-Left-click or drag across the 3D instrument (or bottom quick pads) to strike drumheads/cymbals
-or pluck/strum strings. Right-drag to orbit the camera, scroll (or +/-) to zoom, press Space for
-a demo fill/strum, 1-8 to trigger parts/strings, M/H to cycle cymbal/head materials (drums),
-R to reset camera, and Q or Esc to quit.
+Left-click or drag across the 3D instrument (or bottom quick pads) to strike drumheads/cymbals,
+pluck/strum guitar/bass strings, or draw a live bow across violin/cello strings (drag horizontally
+near the bridge/bow zone for sul ponticello to sul tasto, or drag along the ebony fingerboard to
+stop notes with continuous glissando). Right-drag to orbit, scroll (+/-) to zoom, Space for a
+demo fill/strum/melody, 1-8 for parts/strings, A-K for scale notes + V vibrato + P pizzicato
+(violin/cello), M/H to swap materials (drums), R to reset camera, and Q or Esc to quit.
 """
 
 import argparse
 import json
+import math
 import shutil
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import cv2
 import numpy as np
@@ -36,6 +39,9 @@ from eden.engine.solvers.vibration import (
     SAMPLE_RATE,
     SHEET_MATERIALS,
     Asset,
+    BowContact,
+    BowedStringSolver,
+    FingerContact,
     MembraneMaterial,
     Region,
     SheetMaterial,
@@ -967,6 +973,289 @@ class InteractiveStrings:
         return out
 
 
+class InteractiveBowed:
+    """Real-time 60 FPS mouse-bowed violin or cello powered live in the 48 kHz audio thread."""
+
+    SCALE_KEYS: ClassVar[dict[int, float]] = {
+        ord("a"): 0.0,
+        ord("s"): 2.0,
+        ord("d"): 4.0,
+        ord("f"): 5.0,
+        ord("g"): 7.0,
+        ord("h"): 9.0,
+        ord("j"): 11.0,
+        ord("k"): 12.0,
+    }
+
+    def __init__(self, case: str):
+        self.case = case
+        self.spec = load_spec(case)
+        self.structure_glb = get_asset_path(f"objects/instruments/{case}/structure.glb")
+        self.active_glb = None
+        self.solver = BowedStringSolver(case, radiation="corpus", seed=7)
+        self.names = [s["name"] for s in self.spec["strings"]]
+        self.notes = tuple(self.names)
+        self.p_bridge = [np.asarray(s["bridge_xyz"], dtype=float) for s in self.spec["strings"]]
+        self.p_nut = [np.asarray(s["nut_xyz"], dtype=float) for s in self.spec["strings"]]
+        self.scale_len = float(self.solver.spec.scale_length)
+
+        self._lock = threading.Lock()
+        self.active_string = 2  # A4 on violin, D3 on cello
+        self.bow_frac = 0.11  # default playing point from bridge
+        self.bow_vel = 0.0
+        self.bow_force = 0.0
+        self.bow_active = False
+        self.bow_auto_until = 0.0
+        self.bow_x_offset = 0.0  # visual sliding offset of 3D wooden bow along X (m)
+        self.finger_semi: float | None = None
+        self.vibrato = True
+        self._bow_phase = 0.0
+        self._vib_phase = 0.0
+        self._demo_notes: list[tuple[float, float, int, float, float, float, bool]] = []
+        self._demo_start = 0.0
+        self.profiles = [np.zeros(33, dtype=np.float32) for _ in range(4)]
+
+    def _base_force(self, s_idx: int, bow_frac: float) -> float:
+        """Schelleng-matched optimal singing bow force (N) for string ``s_idx`` at fraction ``bow_frac``."""
+        z_str = self.solver.spec.strings[s_idx].impedance
+        # Lighter force over fingerboard (sul tasto), firmer near bridge (sul ponticello)
+        f_nom = (1.15 if self.case == "violin" else 0.95) * z_str
+        return float(np.clip(f_nom * ((0.11 / max(bow_frac, 0.045)) ** 0.55), 0.18, 2.2))
+
+    def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[int, float, np.ndarray] | None:
+        best_dist = 0.028 if self.case == "violin" else 0.045
+        best = None
+        for idx in range(4):
+            dist, t_seg, pt = ray_segment_distance(ray_o, ray_d, self.p_bridge[idx], self.p_nut[idx])
+            if dist < best_dist:
+                best_dist = dist
+                best = (idx, t_seg, pt)
+        return best
+
+    def zone_label(self, frac_from_bridge: float) -> str:
+        if frac_from_bridge < 0.085:
+            return "sul ponticello"
+        if frac_from_bridge < 0.24:
+            return "bow zone"
+        if frac_from_bridge < 0.34:
+            return "sul tasto"
+        semi = -12.0 * math.log2(max(frac_from_bridge, 0.12))
+        return f"finger +{semi:.1f}st"
+
+    def interact(self, s_idx: int, frac_from_bridge: float, dx: float, *, is_drag: bool) -> str:
+        """Mouse press/drag on string ``s_idx``: bow zone drives speed/tone, upper board stops pitch."""
+        now = time.perf_counter()
+        with self._lock:
+            self._demo_notes.clear()
+            self.active_string = s_idx
+            self.bow_active = True
+            self.bow_auto_until = now + 0.24
+            if frac_from_bridge < 0.34:
+                # Bowing zone (sul ponticello -> normal -> sul tasto)
+                self.bow_frac = float(np.clip(frac_from_bridge, 0.045, 0.26))
+                if is_drag and abs(dx) > 0.5:
+                    target_v = float(np.clip(dx * 0.032, -0.45, 0.45))
+                    if abs(target_v) < 0.14:
+                        target_v = math.copysign(0.18, target_v)
+                    self.bow_vel = 0.55 * self.bow_vel + 0.45 * target_v
+                elif not is_drag:
+                    self.bow_vel = 0.24 if self.bow_vel <= 0.0 else -0.24
+                self.bow_force = self._base_force(s_idx, self.bow_frac)
+                zone = self.zone_label(self.bow_frac)
+                semi_str = f" +{self.finger_semi:.1f}st" if self.finger_semi is not None else ""
+                return f"Bow {self.names[s_idx]}{semi_str} [{zone}] v={self.bow_vel:+.2f} m/s"
+            # Fingerboard zone: continuous finger stopping + smooth auto-bow
+            semi = float(np.clip(-12.0 * math.log2(max(frac_from_bridge, 0.20)), 0.0, 15.0))
+            self.finger_semi = semi if semi > 0.25 else None
+            self.bow_frac = 0.11
+            if abs(self.bow_vel) < 0.14:
+                self.bow_vel = 0.23
+            self.bow_force = self._base_force(s_idx, self.bow_frac)
+            f_note = self.solver.spec.strings[s_idx].pitch * (2.0 ** (semi / 12.0))
+            return f"Stop {self.names[s_idx]} +{semi:.1f} st ({f_note:.1f} Hz){' [vib]' if self.vibrato else ''}"
+
+    def release_bow(self) -> None:
+        with self._lock:
+            self.bow_active = False
+
+    def bow_open(self, s_idx: int, semi: float | None = None, duration: float = 0.55) -> str:
+        """Trigger a smooth timed bow stroke on string ``s_idx`` (used by pads, 1-4, and scale keys)."""
+        now = time.perf_counter()
+        with self._lock:
+            self._demo_notes.clear()
+            self.active_string = s_idx
+            self.finger_semi = semi
+            self.bow_frac = 0.11
+            self.bow_vel = -0.23 if self.bow_vel > 0.0 else 0.23
+            self.bow_force = self._base_force(s_idx, self.bow_frac)
+            self.bow_active = False
+            self.bow_auto_until = now + duration
+        f_hz = self.solver.spec.strings[s_idx].pitch * (2.0 ** ((semi or 0.0) / 12.0))
+        lbl = f"+{semi:.0f}st " if semi else ""
+        return f"Bow {self.names[s_idx]} {lbl}({f_hz:.1f} Hz)"
+
+    def pluck_pizz(self, s_idx: int) -> str:
+        with self._lock:
+            self._demo_notes.clear()
+            self.active_string = s_idx
+            self.bow_active = False
+            self.bow_auto_until = 0.0
+            self.solver.pluck(s_idx, fraction=0.22, velocity=0.45)
+        return f"Pizzicato {self.names[s_idx]} ({self.solver.spec.strings[s_idx].pitch:.1f} Hz)"
+
+    def start_demo(self) -> str:
+        """Queue a live bowed musical phrase (violin A-major singing line or cello Bach arpeggio)."""
+        now = time.perf_counter()
+        if self.case == "violin":
+            seq = [
+                # (t0, t1, string, semitones, bow_vel, bow_frac, vibrato)
+                (0.00, 0.55, 2, 0.0, 0.24, 0.11, False),  # A4
+                (0.56, 1.08, 2, 2.0, -0.24, 0.11, False),  # B4
+                (1.09, 1.62, 2, 4.0, 0.25, 0.105, False),  # C#5
+                (1.63, 2.55, 2, 5.0, -0.24, 0.11, True),  # D5 (vibrato)
+                (2.58, 3.25, 3, 0.0, 0.22, 0.06, False),  # E5 (sul ponticello!)
+                (3.28, 4.15, 2, 0.0, -0.22, 0.14, True),  # A4 (warm sul tasto)
+            ]
+        else:
+            seq = [
+                (0.00, 0.44, 0, 0.0, 0.20, 0.11, False),  # C2
+                (0.45, 0.84, 1, 0.0, -0.22, 0.105, False),  # G2
+                (0.85, 1.32, 2, 2.0, 0.23, 0.10, True),  # E3
+                (1.33, 1.72, 2, 0.0, -0.21, 0.105, False),  # D3
+                (1.73, 2.18, 2, 2.0, 0.22, 0.10, False),  # E3
+                (2.19, 2.58, 1, 0.0, -0.21, 0.11, False),  # G2
+                (2.59, 3.55, 3, 0.0, 0.22, 0.10, True),  # A3 (vibrato)
+            ]
+        with self._lock:
+            self._demo_notes = seq
+            self._demo_start = now
+        return f"Playing live bowed {self.case} phrase..."
+
+    def audio_callback(self, n_samples: int) -> np.ndarray:
+        """Runs directly in the 48 kHz audio thread (~1 ms per 21 ms block with Quadrants!)."""
+        dt = n_samples / SAMPLE_RATE
+        now = time.perf_counter()
+        bow_contacts: list[BowContact] = []
+        finger_contacts: list[FingerContact] = []
+
+        with self._lock:
+            demo_hit = None
+            if self._demo_notes:
+                t_rel = now - self._demo_start
+                for note in self._demo_notes:
+                    if note[0] <= t_rel <= note[1]:
+                        demo_hit = (note, t_rel)
+                        break
+                if t_rel > self._demo_notes[-1][1] + 0.1:
+                    self._demo_notes.clear()
+
+            if demo_hit is not None:
+                (t0, t1, s_idx, semi, vb, bf, vib), t_rel = demo_hit
+                env = min(1.0, (t_rel - t0) / 0.05) * min(1.0, (t1 - t_rel) / 0.04)
+                self.active_string = s_idx
+                self.bow_frac = bf
+                self.bow_vel = vb * max(env, 0.2)
+                self.bow_force = self._base_force(s_idx, bf) * env
+                self.finger_semi = semi if semi > 0.0 else None
+                self._vib_phase += 2.0 * math.pi * (5.5 if self.case == "violin" else 5.0) * dt
+                bow_contacts.append(BowContact(s_idx, self.bow_vel, self.bow_force, bf * self.scale_len))
+                if semi > 0.0:
+                    semi_eff = semi + (0.20 * math.sin(self._vib_phase) if vib and (t_rel - t0) > 0.12 else 0.0)
+                    pos_nut = self.scale_len * (1.0 - 2.0 ** (-semi_eff / 12.0))
+                    finger_contacts.append(FingerContact(s_idx, pos_nut, 3.0))
+                self.bow_x_offset = float(np.clip(self.bow_x_offset + self.bow_vel * dt * 0.6, -0.18, 0.18))
+            elif self.bow_active or now < self.bow_auto_until:
+                s_idx = self.active_string
+                # Gentle natural bow oscillation when holding click still without fast mouse drag
+                self._bow_phase += dt
+                vb = self.bow_vel
+                if self.bow_active and abs(vb) < 0.12:
+                    vb = 0.22 * math.sin(self._bow_phase * 2.4)
+                fb = self._base_force(s_idx, self.bow_frac)
+                if not self.bow_active:
+                    rem = max(0.0, self.bow_auto_until - now)
+                    fb *= min(1.0, rem / 0.06)
+                bow_contacts.append(BowContact(s_idx, vb, fb, self.bow_frac * self.scale_len))
+                if self.finger_semi is not None and self.finger_semi > 0.05:
+                    self._vib_phase += 2.0 * math.pi * (5.5 if self.case == "violin" else 5.0) * dt
+                    semi_eff = self.finger_semi + (0.18 * math.sin(self._vib_phase) if self.vibrato else 0.0)
+                    pos_nut = self.scale_len * (1.0 - 2.0 ** (-semi_eff / 12.0))
+                    finger_contacts.append(FingerContact(s_idx, pos_nut, 3.0))
+                self.bow_x_offset = float(np.clip(self.bow_x_offset + vb * dt * 0.6, -0.18, 0.18))
+            else:
+                self.bow_vel *= 0.88
+                self.bow_x_offset *= 0.94
+
+            stereo = self.solver.step(n_samples, bow_contacts=bow_contacts, finger_contacts=finger_contacts)
+            for i in range(4):
+                self.profiles[i] = self.solver.string_profile(i, 33)
+        return stereo
+
+    def draw_overlay(self, bgr: np.ndarray, K: np.ndarray, T_ext: np.ndarray, hover_idx: int | None) -> np.ndarray:
+        """Draw the 4 arched vibrating strings, glowing fingerboard stop dot, and animated 3D wooden bow."""
+        out = bgr.copy()
+        now = time.perf_counter()
+        with self._lock:
+            profs = [p.copy() for p in self.profiles]
+            act_s = self.active_string
+            b_frac = self.bow_frac
+            b_off = self.bow_x_offset
+            b_on = self.bow_active or now < self.bow_auto_until or bool(self._demo_notes)
+            f_semi = self.finger_semi
+
+        for idx in range(4):
+            p0, p1 = self.p_bridge[idx], self.p_nut[idx]
+            ts = np.linspace(0.0, 1.0, len(profs[idx]))[:, None]
+            pts = p0[None, :] * (1.0 - ts) + p1[None, :] * ts
+            # Vibrate laterally along X (bowing plane)
+            gain = 14.0 if self.case == "violin" else 10.0
+            pts[:, 0] += np.clip(profs[idx] * gain, -0.008, 0.008)
+            uv, _ = project_points(pts, K, T_ext)
+            poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+            amp = float(np.abs(profs[idx]).max())
+            if idx == hover_idx:
+                cv2.polylines(out, [poly], False, (60, 210, 255), 3, cv2.LINE_AA)
+            elif amp > 6e-5 or (b_on and idx == act_s):
+                glow = min(amp / 0.0008, 1.0)
+                col = (
+                    int(195 * (1 - glow) + 45 * glow),
+                    int(215 * (1 - glow) + 175 * glow),
+                    int(235 * (1 - glow) + 255 * glow),
+                )
+                cv2.polylines(out, [poly], False, col, 2 + int(glow > 0.3), cv2.LINE_AA)
+            else:
+                cv2.polylines(out, [poly], False, (190, 205, 220), 1, cv2.LINE_AA)
+
+        # Draw active left-hand fingertip marker on the fingerboard
+        if f_semi is not None and f_semi > 0.05:
+            frac_br = 2.0 ** (-f_semi / 12.0)
+            p_fin = self.p_bridge[act_s] * (1.0 - frac_br) + self.p_nut[act_s] * frac_br
+            uv_f, _ = project_points(p_fin.reshape(1, 3), K, T_ext)
+            fx, fy = round(float(uv_f[0, 0])), round(float(uv_f[0, 1]))
+            cv2.circle(out, (fx, fy), 7, (255, 220, 70), -1, cv2.LINE_AA)
+            cv2.circle(out, (fx, fy), 10, (255, 240, 160), 1, cv2.LINE_AA)
+
+        # Draw live animated 3D pernambuco bow & white horsehair ribbon gliding across the active string!
+        p_contact = self.p_bridge[act_s] * (1.0 - b_frac) + self.p_nut[act_s] * b_frac
+        bow_half = 0.24 if self.case == "violin" else 0.34
+        y_pull = -0.006 if b_on else -0.022
+        hair_l = p_contact + np.array([-bow_half + b_off, y_pull, 0.0])
+        hair_r = p_contact + np.array([bow_half + b_off, y_pull, 0.0])
+        stick_off = np.array([0.0, -0.009, 0.011 if self.case == "violin" else 0.016])
+        uv_b, _ = project_points(np.vstack([hair_l, hair_r, hair_l + stick_off, hair_r + stick_off]), K, T_ext)
+        p_hl, p_hr, p_sl, p_sr = [tuple(np.round(pt).astype(int)) for pt in uv_b]
+        # Horsehair ribbon (ivory white) + pernambuco wood stick (rich reddish brown) + frog cap
+        cv2.line(out, p_hl, p_hr, (242, 244, 248) if b_on else (150, 155, 165), 2, cv2.LINE_AA)
+        cv2.line(out, p_sl, p_sr, (48, 82, 165), 4, cv2.LINE_AA)
+        cv2.line(out, p_hl, p_sl, (28, 28, 32), 4, cv2.LINE_AA)
+        cv2.line(out, p_hr, p_sr, (235, 238, 242), 2, cv2.LINE_AA)
+        if b_on:
+            uv_c, _ = project_points(p_contact.reshape(1, 3), K, T_ext)
+            cx, cy = round(float(uv_c[0, 0])), round(float(uv_c[0, 1]))
+            cv2.circle(out, (cx, cy), 5, (80, 255, 170), -1, cv2.LINE_AA)
+        return out
+
+
 def compute_pad_rects(labels: list[str]) -> list[tuple[int, int, int, int, str]]:
     """Compute clickable quick-play pad rectangles along the bottom HUD bar."""
     n = len(labels)
@@ -1044,9 +1333,17 @@ def run_interactive(args) -> None:
     head_mat = get_membrane_material(args.head_material)
 
     if args.case == "drums":
-        instrument: InteractiveDrums | InteractiveStrings = InteractiveDrums(cymbal_mat, head_mat)
+        instrument: InteractiveDrums | InteractiveStrings | InteractiveBowed = InteractiveDrums(cymbal_mat, head_mat)
         default_cam = {"yaw": 0.52, "pitch": 0.42, "dist": 2.25, "look": np.array([0.0, 0.02, 0.62])}
         pad_labels = [f"{i + 1}:{n[:5]}" for i, n in enumerate(KIT_ORDER)]
+    elif args.case in ("violin", "cello"):
+        instrument = InteractiveBowed(args.case)
+        default_cam = (
+            {"yaw": 0.14, "pitch": 0.06, "dist": 0.88, "look": np.array([0.0, 0.0, 0.30])}
+            if args.case == "violin"
+            else {"yaw": 0.14, "pitch": 0.06, "dist": 1.92, "look": np.array([0.0, 0.0, 0.72])}
+        )
+        pad_labels = [f"{i + 1}:{note}" for i, note in enumerate(instrument.notes)]
     else:
         instrument = InteractiveStrings(args.case, device)
         default_cam = (
@@ -1102,7 +1399,7 @@ def run_interactive(args) -> None:
 
         bg_bgr, K_mat, K_inv, T_ext = render_backdrop()
 
-        if isinstance(instrument, InteractiveStrings):
+        if isinstance(instrument, (InteractiveStrings, InteractiveBowed)):
             # Warm up Quadrants string kernel once before starting the real-time audio thread.
             instrument.audio_callback(1024)
             stream_cb = instrument.audio_callback
@@ -1130,6 +1427,8 @@ def run_interactive(args) -> None:
             assert audio is not None
             if isinstance(instrument, InteractiveDrums) and 0 <= idx < len(KIT_ORDER):
                 ui_state["status"] = instrument.strike(KIT_ORDER[idx], None, audio)
+            elif isinstance(instrument, InteractiveBowed) and 0 <= idx < len(instrument.names):
+                ui_state["status"] = instrument.bow_open(idx)
             elif isinstance(instrument, InteractiveStrings) and 0 <= idx < len(instrument.names):
                 ui_state["status"] = instrument.pluck(idx, 0.20)
 
@@ -1157,6 +1456,11 @@ def run_interactive(args) -> None:
                     if not is_drag or (now - ui_state["last_hit_time"].get(name, 0.0) > 0.09):
                         ui_state["last_hit_time"][name] = now
                         ui_state["status"] = instrument.strike(name, pt, audio, strength=1.0)
+            elif isinstance(instrument, InteractiveBowed):
+                hit = instrument.pick(ro, rd)
+                if hit is not None:
+                    idx, frac_br, _ = hit
+                    ui_state["status"] = instrument.interact(idx, frac_br, dx, is_drag=is_drag)
             else:
                 hit = instrument.pick(ro, rd)
                 if hit is not None:
@@ -1177,6 +1481,8 @@ def run_interactive(args) -> None:
                     handle_play_at(x, y, 1.0, is_drag=False)
                 elif event == cv2.EVENT_LBUTTONUP:
                     ui_state["left_down"] = False
+                    if isinstance(instrument, InteractiveBowed):
+                        instrument.release_bow()
                 elif event == cv2.EVENT_RBUTTONDOWN:
                     ui_state["right_down"] = True
                 elif event == cv2.EVENT_RBUTTONUP:
@@ -1206,6 +1512,9 @@ def run_interactive(args) -> None:
                                 ui_state["hover_zone"] = instrument.strike_zone(
                                     h[0], instrument.radial_fraction(h[0], h[1])
                                 )
+                            elif isinstance(instrument, InteractiveBowed):
+                                ui_state["hover"] = h[0]
+                                ui_state["hover_zone"] = instrument.zone_label(h[1])
                             else:
                                 ui_state["hover"] = h[0]
                                 ui_state["hover_zone"] = f"x={h[1]:.2f}"
@@ -1259,6 +1568,11 @@ def run_interactive(args) -> None:
                     title = f"Eden 3D Drum Kit  |  Heads: {instrument.head_material.name}  |  Cymbals: {instrument.cymbal_material.name}"
                     hint = "L-click/drag: strike (bell/bow/edge or center/rim)  |  R-drag: orbit  |  1-8: kit  |  M/H: material  |  Space: fill  |  Q: quit"
                     hover_txt = f"[Hover: {hover_val} ({hz})]" if isinstance(hover_val, str) else ""
+                elif isinstance(instrument, InteractiveBowed):
+                    vib_s = "ON" if instrument.vibrato else "OFF"
+                    title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Helmholtz Bowing  |  Vibrato: {vib_s}"
+                    hint = "L-drag: bow / stop fingerboard  |  A-K: scale  |  V: vibrato  |  P: pizz  |  1-4: strings  |  Space: melody  |  Q: quit"
+                    hover_txt = f"[Hover: {instrument.names[hover_val]} ({hz})]" if isinstance(hover_val, int) else ""
                 else:
                     title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Quadrants VibrationSolver"
                     hint = "L-click/drag: pluck/strum  |  R-drag: orbit  |  1-6: strings  |  Space: strum  |  Q: quit"
@@ -1286,10 +1600,13 @@ def run_interactive(args) -> None:
                 if key in (ord("q"), ord("Q"), 27):
                     break
                 elif key == ord(" "):
-                    base = time.perf_counter()
-                    gap = 0.22 if isinstance(instrument, InteractiveDrums) else 0.085
-                    for k_i in range(len(pads)):
-                        demo_queue.append((base + k_i * gap, k_i))
+                    if isinstance(instrument, InteractiveBowed):
+                        ui_state["status"] = instrument.start_demo()
+                    else:
+                        base = time.perf_counter()
+                        gap = 0.22 if isinstance(instrument, InteractiveDrums) else 0.085
+                        for k_i in range(len(pads)):
+                            demo_queue.append((base + k_i * gap, k_i))
                 elif key in (ord("r"), ord("R")):
                     cam_state = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in default_cam.items()}
                     ui_state["cam_dirty"] = True
@@ -1301,6 +1618,15 @@ def run_interactive(args) -> None:
                     ui_state["cam_dirty"] = True
                 elif ord("1") <= key <= ord("8"):
                     trigger_index(key - ord("1"))
+                elif isinstance(instrument, InteractiveBowed) and key in InteractiveBowed.SCALE_KEYS:
+                    semi = InteractiveBowed.SCALE_KEYS[key]
+                    ui_state["status"] = instrument.bow_open(instrument.active_string, semi if semi > 0.0 else None)
+                elif isinstance(instrument, InteractiveBowed) and key in (ord("v"), ord("V")):
+                    instrument.vibrato = not instrument.vibrato
+                    ui_state["status"] = f"Vibrato {'ON' if instrument.vibrato else 'OFF'}"
+                elif isinstance(instrument, InteractiveBowed) and key in (ord("p"), ord("P")):
+                    s_i = hover_val if isinstance(hover_val, int) else instrument.active_string
+                    ui_state["status"] = instrument.pluck_pizz(s_i)
                 elif key in (ord("m"), ord("M")) and isinstance(instrument, InteractiveDrums):
                     cymbal_idx = (cymbal_idx + 1) % len(CYMBAL_CYCLE)
                     instrument.cymbal_material = get_sheet_material(CYMBAL_CYCLE[cymbal_idx])
@@ -1337,7 +1663,12 @@ def run_interactive(args) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--case", choices=("drums", "guitar", "bass"), default="drums", help="Instrument to play")
+    parser.add_argument(
+        "--case",
+        choices=("drums", "guitar", "bass", "violin", "cello"),
+        default="drums",
+        help="Instrument to play",
+    )
     parser.add_argument(
         "--cymbal-material",
         default="brass_cuzn37",

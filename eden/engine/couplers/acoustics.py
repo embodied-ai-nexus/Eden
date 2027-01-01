@@ -19,6 +19,7 @@ from scipy.optimize import brentq
 
 from eden.engine._surface import require_members
 from eden.engine.solvers.vibration.body import modal_transition
+from eden.engine.solvers.vibration.bowed import BowContact, BowedStringSolver, FingerContact
 from eden.engine.solvers.vibration.regions import Patch
 from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 from eden.engine.solvers.vibration.surfaces import _positive
@@ -232,3 +233,150 @@ class AcousticCoupler:
             self._apply(self.link, force, point)
             self._apply(tip, -force, point)
         return block
+
+
+def _segment_closest(p0: np.ndarray, p1: np.ndarray, q0: np.ndarray, q1: np.ndarray) -> tuple[float, float, float]:
+    """Return ``(distance, s_param, t_param)`` for closest points on segments ``p0->p1`` and ``q0->q1``."""
+    u = p1 - p0
+    v = q1 - q0
+    w = p0 - q0
+    a = float(u @ u)
+    b = float(u @ v)
+    c = float(v @ v)
+    d = float(u @ w)
+    e = float(v @ w)
+    denom = a * c - b * b
+    if denom < 1.0e-12:
+        s = 0.0
+        t = float(np.clip(e / max(c, 1.0e-12), 0.0, 1.0))
+    else:
+        s = float(np.clip((b * e - c * d) / denom, 0.0, 1.0))
+        t = float(np.clip((a * e - b * d) / denom, 0.0, 1.0))
+    # Re-project s onto updated t (and vice-versa) so boundary clamps stay exact.
+    if a > 1.0e-12:
+        s = float(np.clip((b * t - d) / a, 0.0, 1.0))
+    if c > 1.0e-12:
+        t = float(np.clip((b * s + e) / c, 0.0, 1.0))
+    diff = (p0 + s * u) - (q0 + t * v)
+    return float(np.linalg.norm(diff)), s, t
+
+
+class BowedCoupler:
+    """Couple a Genesis rigid/articulated bow (and optional finger links) to a :class:`BowedStringSolver`.
+
+    Reads the world poses and velocities of ``instrument_link`` and ``bow_link`` after ``scene.step()``,
+    computes bow-hair-to-string penetration, longitudinal contact position, and signed bow speed
+    along the hair ribbon, and advances ``solver`` by one Genesis step of 48 kHz audio.
+    """
+
+    def __init__(
+        self,
+        solver: BowedStringSolver,
+        instrument_link,
+        string_endpoints: np.ndarray,
+        *,
+        env: int = 0,
+        bow_stiffness: float = 450.0,
+        finger_stiffness: float = 800.0,
+    ) -> None:
+        if not isinstance(solver, BowedStringSolver):
+            raise TypeError(f"Expected a BowedStringSolver instance, got {type(solver).__name__}.")
+        _positive(bow_stiffness=bow_stiffness, finger_stiffness=finger_stiffness)
+        pts = np.asarray(string_endpoints, dtype=float)
+        if pts.shape != (4, 2, 3) or not np.isfinite(pts).all():
+            raise ValueError(
+                f"Expected finite string_endpoints of shape (4, 2, 3) [string, (bridge, nut), xyz], got {pts.shape}."
+            )
+        scene = instrument_link.entity.scene
+        if not scene.is_built:
+            raise RuntimeError("Build the Genesis scene before constructing BowedCoupler.")
+        self.parallel = bool(scene.n_envs)
+        if type(env) is not int or not 0 <= env < max(1, scene.n_envs):
+            raise ValueError("Choose a valid scene environment.")
+        samples = scene.sim.dt * SAMPLE_RATE
+        if round(samples) < 1 or not np.isclose(samples, round(samples), rtol=0, atol=1.0e-6):
+            raise ValueError("Choose a rigid timestep equal to an integer number of 48 kHz samples.")
+        self.solver = solver
+        self.link = instrument_link
+        self.env = env
+        self.samples = round(samples)
+        self.string_endpoints = pts.copy()
+        self.bow_stiffness = float(bow_stiffness)
+        self.finger_stiffness = float(finger_stiffness)
+        self.last_bow_contacts: tuple[BowContact, ...] = ()
+        self.last_finger_contacts: tuple[FingerContact, ...] = ()
+
+    def _read(self, tensor) -> np.ndarray:
+        return (tensor[self.env] if self.parallel else tensor).detach().cpu().numpy().astype(float)
+
+    def _pose(self, link) -> tuple[np.ndarray, np.ndarray]:
+        from eden.utils.geom import quat_to_R
+
+        return self._read(link.get_pos()), self._read(quat_to_R(link.get_quat()))
+
+    def step(
+        self,
+        bow_link=None,
+        *,
+        hair_start: tuple[float, float, float] = (0.0, -0.32, 0.0),
+        hair_end: tuple[float, float, float] = (0.0, 0.32, 0.0),
+        hair_radius: float = 0.006,
+        finger_tips: tuple[tuple[object, tuple[float, float, float], float], ...] = (),
+    ) -> np.ndarray:
+        """Sample bow-hair and finger-tip contacts in Genesis and advance the bowed string solver."""
+        _positive(hair_radius=hair_radius)
+        inst_pos, inst_rot = self._pose(self.link)
+        inst_v = self._read(self.link.get_vel())
+        inst_w = self._read(self.link.get_ang())
+
+        bow_contacts: list[BowContact] = []
+        if bow_link is not None:
+            h0 = np.asarray(hair_start, dtype=float)
+            h1 = np.asarray(hair_end, dtype=float)
+            if h0.shape != (3,) or h1.shape != (3,) or not (np.isfinite(h0).all() and np.isfinite(h1).all()):
+                raise ValueError("hair_start and hair_end must be finite 3D offsets in the bow link frame.")
+            bow_pos, bow_rot = self._pose(bow_link)
+            bow_v = self._read(bow_link.get_vel())
+            bow_w = self._read(bow_link.get_ang())
+            p0_w = bow_pos + bow_rot @ h0
+            p1_w = bow_pos + bow_rot @ h1
+            hair_vec = p1_w - p0_w
+            hair_len = float(np.linalg.norm(hair_vec))
+            if hair_len <= 1.0e-9:
+                raise ValueError("hair_start and hair_end must define a non-degenerate bow hair segment.")
+            hair_dir_w = hair_vec / hair_len
+            p0_l = (p0_w - inst_pos) @ inst_rot
+            p1_l = (p1_w - inst_pos) @ inst_rot
+            for s_idx in range(4):
+                br, nut = self.string_endpoints[s_idx, 0], self.string_endpoints[s_idx, 1]
+                dist, s_hair, t_str = _segment_closest(p0_l, p1_l, br, nut)
+                if dist < hair_radius and 0.01 < t_str < 0.99:
+                    pen = hair_radius - dist
+                    force = self.bow_stiffness * pen
+                    pt_w = p0_w + s_hair * hair_vec
+                    v_bow_pt = bow_v + np.cross(bow_w, pt_w - bow_pos)
+                    v_inst_pt = inst_v + np.cross(inst_w, pt_w - inst_pos)
+                    v_along = float((v_bow_pt - v_inst_pt) @ hair_dir_w)
+                    x_bridge = t_str * self.solver.spec.strings[s_idx].length
+                    bow_contacts.append(BowContact(s_idx, v_along, force, x_bridge))
+
+        finger_contacts: list[FingerContact] = []
+        for f_link, f_off, f_rad in finger_tips:
+            _positive(f_rad=f_rad)
+            f_pos, f_rot = self._pose(f_link)
+            tip_w = f_pos + f_rot @ np.asarray(f_off, dtype=float)
+            tip_l = (tip_w - inst_pos) @ inst_rot
+            for s_idx in range(4):
+                br, nut = self.string_endpoints[s_idx, 0], self.string_endpoints[s_idx, 1]
+                seg = nut - br
+                seg2 = float(seg @ seg)
+                t_str = float(np.clip(((tip_l - br) @ seg) / max(seg2, 1.0e-12), 0.0, 1.0))
+                dist = float(np.linalg.norm(tip_l - (br + t_str * seg)))
+                if dist < f_rad and 0.02 < t_str < 0.98:
+                    force = self.finger_stiffness * (f_rad - dist)
+                    pos_nut = (1.0 - t_str) * self.solver.spec.strings[s_idx].length
+                    finger_contacts.append(FingerContact(s_idx, pos_nut, force))
+
+        self.last_bow_contacts = tuple(bow_contacts)
+        self.last_finger_contacts = tuple(finger_contacts)
+        return self.solver.step(self.samples, bow_contacts=bow_contacts, finger_contacts=finger_contacts)
