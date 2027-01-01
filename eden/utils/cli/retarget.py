@@ -1,4 +1,4 @@
-"""Motion-retargeting commands: ``eden retarget {omniretarget|otretarget|soma|dex|flashdex}``.
+"""Motion-retargeting commands: ``eden retarget {omniretarget|otretarget|surface|soma|dex|flashdex}``.
 
 Each handler is a self-contained batch driver over one of the retargeting
 backends in :mod:`eden.extensions.retargeting`. The backends have
@@ -29,7 +29,6 @@ import sys
 import traceback
 from collections import Counter
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from eden.utils.cli.paths import iter_src_files, resolve_out
 from eden.utils.distribution import install_hint
@@ -836,20 +835,18 @@ def _run_flashdex_kinematic(extra_args: list[str]) -> None:
 
 
 def _run_surface(extra_args: list[str]) -> None:
-    """Retarget one OMOMO directory or GRAB file with the offline batched solver."""
+    """Retarget OMOMO, GRAB or SEED clips with the offline batched solver."""
     p = argparse.ArgumentParser(
         prog="eden retarget surface", description="Fit robot and object trajectories to a human surface clip."
     )
-    p.add_argument("--source", choices=("omomo", "grab"), required=True)
+    p.add_argument("--source", choices=("omomo", "grab", "seed"), required=True)
+    p.add_argument("--src", type=Path, required=True, help="OMOMO sequence, GRAB .npz, SEED .bvh or directory of clips")
     p.add_argument(
-        "--src", type=Path, required=True, help="Canonical OMOMO sequence directory or raw GRAB capture .npz"
+        "--objects", "--objects-dir", type=Path, help="OMOMO objects directory or GRAB release root containing tools/"
     )
-    p.add_argument(
-        "--objects", type=Path, required=True, help="OMOMO objects directory or GRAB release root containing tools/"
-    )
-    p.add_argument("--body-model-path", type=Path, required=True, help="Directory containing SMPLX_<GENDER>.npz")
-    p.add_argument("--rig", choices=_OTR_RIGS, default="g1_wuji")
-    p.add_argument("--out", type=Path, required=True, help="Destination .npz file")
+    p.add_argument("--body-model-path", type=Path, required=True, help="SMPL-X directory or SEED SOMA_neutral.npz")
+    p.add_argument("--rig", choices=(*_OTR_RIGS, "wuji_left", "wuji_right"), default="g1_wuji")
+    p.add_argument("--out", type=Path, required=True, help="Single .npz or a bulk output directory")
     p.add_argument("--start", type=int, default=0, help="First 30 Hz frame")
     end = p.add_mutually_exclusive_group()
     end.add_argument("--stop", type=int, help="Exclusive end at 30 Hz")
@@ -964,14 +961,59 @@ def _run_surface(extra_args: list[str]) -> None:
     )
     p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
     p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
+    p.add_argument("--shard", default="0/1", help="K/N after clip selection, before resume")
+    p.add_argument(
+        "--clip-list", type=Path, help="One clip name per line without extension. Include GRAB subject folders."
+    )
+    p.add_argument(
+        "--keep-going", action="store_true", help="Record per-clip errors and exit nonzero after processing the rest"
+    )
+    p.add_argument("--batch-size", type=int, default=6, help="Maximum clips loaded together")
+    p.add_argument(
+        "--batch-mode",
+        choices=("stable", "packed", "mixed"),
+        help="Directory scheduling, default mixed for v4 CUDA, stable otherwise",
+    )
+    p.add_argument("--supports", action="store_true", help="Infer fixed OMOMO support plates and save their geometry")
+    p.add_argument(
+        "--preserve-pickup",
+        action="store_true",
+        help="Anchor the initial resting position for prescribed object motion",
+    )
+    p.add_argument(
+        "--human-only", action="store_true", help="Ignore interaction objects (automatic for standalone Wuji and SEED)"
+    )
     args = p.parse_args(extra_args)
+    hand = args.rig.startswith("wuji_")
+    args.human_only = args.human_only or hand or args.source == "seed"
+    if args.objects is None and (args.source == "grab" or not args.human_only):
+        p.error(
+            "GRAB needs the release root and OMOMO object fits need the objects folder. Use --objects or --objects-dir."
+        )
+    if args.source == "seed" and (hand or args.objects is not None):
+        p.error("SEED requires a humanoid rig and no --objects")
+    if args.supports and (args.source != "omomo" or args.human_only or args.scale_object_motion):
+        p.error("--supports requires unscaled OMOMO object motion")
+    if args.human_only and (
+        args.scale_object_motion
+        or args.fit_tool_height
+        or args.preserve_pickup
+        or args.object_motion
+        or args.whole_body_refinement
+        or args.persistent_grasps
+        or args.grasp_approach
+        or args.priority == "object-hand-body"
+    ):
+        p.error("Object fitting options require object tracks")
+    if args.batch_size < 1:
+        p.error("--batch-size must be positive")
     from eden.extensions.retargeting.surface.mapping import _default_passes, _object_policy
 
     args.interactions, priority, args.object_motion = _object_policy(
         args.interactions,
         args.priority.replace("-", "_") if args.priority else None,
         args.object_motion,
-        whole_body=args.rig.endswith("_wuji"),
+        whole_body=args.rig.endswith("_wuji") and not args.human_only,
         scale_object_motion=args.scale_object_motion,
     )
     if priority == "object_hand_body" and (args.interactions != "v4" or args.object_motion == "adaptive"):
@@ -990,6 +1032,8 @@ def _run_surface(extra_args: list[str]) -> None:
             args.scale_object_motion, "--scale-object-motion"
         )
         p.error(f"{flag} requires --object-motion source or bounded")
+    if args.preserve_pickup and args.object_motion == "adaptive":
+        p.error("--preserve-pickup requires --object-motion source or bounded")
     if args.fit_tool_height and (args.object_motion == "adaptive" or args.repair_passes != 2):
         p.error("--fit-tool-height requires --object-motion source or bounded and --repair-passes 2")
     if args.object_motion == "bounded" and args.interactions != "v4":
@@ -1013,73 +1057,50 @@ def _run_surface(extra_args: list[str]) -> None:
         args.stop = args.start + args.num_frames
     if args.start < 0 or (args.stop is not None and args.stop <= args.start):
         p.error("Provide a nonempty interval with a nonnegative start")
-    if args.out.suffix != ".npz":
-        p.error("--out must name a .npz file")
-    if args.skip_existing and args.out.is_file():
+    if args.batch_mode == "mixed" and args.interactions != "v4":
+        p.error("--batch-mode mixed requires --interactions v4")
+    from eden.utils.cli.surface_batch import plan, run
+
+    jobs = plan(args, p)
+    if not jobs:
         return
-    if args.source == "grab" and not args.src.is_file():
-        p.error("Expected a raw GRAB .npz file")
-    if args.source == "omomo" and not args.src.is_dir():
-        p.error("Expected a canonical OMOMO sequence directory")
+    import eden as en
+    from eden.extensions.retargeting.common import PRESETS, for_body_model
+    from eden.extensions.retargeting.surface import wuji_hand_preset
 
-    import torch
-
-    from eden.extensions.retargeting.common import PRESETS
-    from eden.extensions.retargeting.common.kinematics import RigKinematics
-    from eden.extensions.retargeting.common.sources import load_grab_sequence, load_omomo_sequence
-    from eden.extensions.retargeting.surface import ObjectField, SurfaceMap
-    from eden.utils.misc import get_cache_dir
-
-    preset = PRESETS[args.rig]
-    env = _build_single_env(_otr_rig_options(args.rig), cpu=True, precision="64")
-    src, assets, model = map(str, (args.src, args.objects, args.body_model_path))
-    if args.source == "grab":
-        stop = None if args.stop is None else 4 * args.stop
-        human, objects = load_grab_sequence(src, assets, model, start=4 * args.start, stop=stop)
+    if hand:
+        preset = wuji_hand_preset(args.rig.split("_")[1])
+        cls = en.robots.WujiHand2_2_R if args.rig == "wuji_right" else en.robots.WujiHand2_2_L
+        robot = cls(is_fixed_base=True, with_mount=False)
     else:
-        human, prop = load_omomo_sequence(src, assets, model)
-        human = human.slice(args.start, args.stop)
-        prop.poses = prop.poses[args.start : args.stop]
-        objects = [prop]
-    device = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu"
-    kin = RigKinematics(env, list(preset.entities))
-    mapping = SurfaceMap(kin, preset, human, samples=24, device=device)
-    tracks = {}
-    for prop in objects:
-        field = ObjectField.from_mesh(
-            prop.mesh,
-            mapping.rig,
-            resolution=40 if prop.name == "table" else 80,
-            cache_dir=get_cache_dir("surface", "fields") if args.field_cache else None,
-        )
-        tracks[prop.name] = (mapping.rig.tensor(prop.poses[None]), field, prop.fixed)
-    fitted = mapping.retarget(
-        [human],
-        tracks,
-        object_motion=args.object_motion,
-        priority=priority,
-        smooth_grasps=args.smooth_grasps,
-        whole_body_refinement=args.whole_body_refinement,
-        persistent_grasps=args.persistent_grasps,
-        grasp_approach=args.grasp_approach,
-        max_object_shift=args.max_object_shift,
-        adapt_lift=args.adapt_lift,
-        fit_tool_height=args.fit_tool_height,
-        scale_object_motion=args.scale_object_motion,
-        object_meshes={prop.name: [prop.mesh] for prop in objects},
-        acceleration=args.acceleration,
-        clearance=args.clearance,
-        contact_stability=args.contact_stability,
-        steady_grip=args.steady_grip,
-        interactions=args.interactions,
-        cuda_graphs=args.cuda_graphs,
-        keyframe_stride=args.keyframe_stride,
-        repair_passes=args.repair_passes,
+        preset = for_body_model(PRESETS[args.rig], "soma" if args.source == "seed" else "smplx")
+        robot = _otr_rig_options(args.rig)
+    env = _build_single_env(robot, cpu=True, precision="64")
+    run(
+        args,
+        jobs,
+        env,
+        preset,
+        {
+            "floor": None if hand else 0.0,
+            "object_motion": args.object_motion,
+            "priority": priority,
+            "smooth_grasps": args.smooth_grasps,
+            "whole_body_refinement": args.whole_body_refinement,
+            "persistent_grasps": args.persistent_grasps,
+            "grasp_approach": args.grasp_approach,
+            "max_object_shift": args.max_object_shift,
+            "adapt_lift": args.adapt_lift,
+            "fit_tool_height": args.fit_tool_height,
+            "preserve_pickup": args.preserve_pickup,
+            "scale_object_motion": args.scale_object_motion,
+            "acceleration": args.acceleration,
+            "clearance": args.clearance,
+            "contact_stability": args.contact_stability,
+            "steady_grip": args.steady_grip,
+            "interactions": args.interactions,
+            "cuda_graphs": args.cuda_graphs,
+            "keyframe_stride": args.keyframe_stride,
+            "repair_passes": args.repair_passes,
+        },
     )
-    result = fitted.to_result(kin, human.fps)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    # Keep interrupted exports out of the resume path, including on shared filesystems.
-    with TemporaryDirectory(dir=args.out.parent) as staging:
-        tmp = Path(staging) / args.out.name
-        _with_io_retries(lambda: result.save(str(tmp)))
-        _with_io_retries(lambda: _replace(tmp, args.out))

@@ -35,6 +35,32 @@ SMPLX_HAND_JOINTS = tuple(
 )
 
 
+def load_omomo_human(
+    sequence_dir: str, smplx_dir: str, fps: float = 30.0, flat_hand_mean: bool = True, ground_human: bool = True
+) -> HumanSurfaceMotion:
+    """Read canonical body and finger motion without opening object assets."""
+    human_npz = np.load(os.path.join(sequence_dir, "human.npz"), allow_pickle=True)
+    gender = str(human_npz["gender"]).lower()
+    model = os.path.join(smplx_dir, f"SMPLX_{gender.upper()}.npz")
+    if not os.path.isfile(model):
+        raise FileNotFoundError(
+            f"load_omomo_sequence: {sequence_dir} is a {gender!r} subject but {model} does not exist; "
+            f"point smplx_dir at the folder holding SMPLX_{{NEUTRAL,MALE,FEMALE}}.npz."
+        )
+    human = smplx_motion(
+        model,
+        human_npz["poses"],
+        human_npz["trans"],
+        human_npz["betas"],
+        fps,
+        flat_hand_mean=flat_hand_mean,
+        up_axis="y",
+    )
+    if ground_human:
+        human = human.translated(np.array([0.0, 0.0, -human.floor_offset(SMPLX_FOOT_JOINTS)]))
+    return human
+
+
 def load_omomo_sequence(
     sequence_dir: str,
     objects_dir: str,
@@ -71,26 +97,8 @@ def load_omomo_sequence(
     obj : InteractionObject
         The object with its demonstrated trajectory, z-up.
     """
-    human_npz = np.load(os.path.join(sequence_dir, "human.npz"), allow_pickle=True)
+    human = load_omomo_human(sequence_dir, smplx_dir, fps, flat_hand_mean, ground_human)
     object_npz = np.load(os.path.join(sequence_dir, "object.npz"), allow_pickle=True)
-    gender = str(human_npz["gender"]).lower()
-    model = os.path.join(smplx_dir, f"SMPLX_{gender.upper()}.npz")
-    if not os.path.isfile(model):
-        raise FileNotFoundError(
-            f"load_omomo_sequence: {sequence_dir} is a {gender!r} subject but {model} does not exist; "
-            f"point smplx_dir at the folder holding SMPLX_{{NEUTRAL,MALE,FEMALE}}.npz."
-        )
-    human = smplx_motion(
-        model,
-        human_npz["poses"],
-        human_npz["trans"],
-        human_npz["betas"],
-        fps,
-        flat_hand_mean=flat_hand_mean,
-        up_axis="y",
-    )
-    if ground_human:
-        human = human.translated(np.array([0.0, 0.0, -human.floor_offset(SMPLX_FOOT_JOINTS)]))
     name = str(object_npz["name"])
     mesh = trimesh.load(os.path.join(objects_dir, name, f"{name}.obj"), force="mesh", process=False)
     rot = Y_UP_TO_Z_UP[None] @ quat_to_R(quat_from_axis_angle(np.asarray(object_npz["angles"], dtype=np.float64)))
@@ -112,6 +120,8 @@ def load_grab_sequence(
     step: int = 4,
     ground: bool = True,
     table_thickness: float = 0.03,
+    *,
+    human_only: bool = False,
 ) -> tuple[HumanSurfaceMotion, list[InteractionObject]]:
     """Read one raw GRAB capture (``grab/<subject>/<object>_<intent>.npz``) with its object and table.
 
@@ -143,6 +153,8 @@ def load_grab_sequence(
         Move the whole scene (body, object, table) vertically so the feet stand on z = 0. Body, object and
         table come from one marker capture, so they move together; moving only the body (as for OMOMO) would
         open a gap between the hand and the object.
+    human_only : bool
+        Return an empty object list without loading the prop or validating a fixed table.
     table_thickness : float
         Thickness of the table plate (m).
 
@@ -180,6 +192,11 @@ def load_grab_sequence(
         up_axis="z",
         v_template=vtemp,
     )
+
+    if human_only:
+        if ground:
+            human = human.translated(np.array([0.0, 0.0, -human.floor_offset(SMPLX_FOOT_JOINTS)]))
+        return human, []
 
     def track(entry: dict) -> np.ndarray:
         aa = np.asarray(entry["params"]["global_orient"][idx], dtype=np.float64)

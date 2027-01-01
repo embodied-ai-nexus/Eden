@@ -279,6 +279,11 @@ def test_surface_repair_requires_knot_solver(capsys, options):
         ),
         (["--fit-tool-height", "--repair-passes", "1"], "--fit-tool-height requires"),
         (["--fit-tool-height"], "Expected a raw GRAB"),
+        (["--preserve-pickup"], "Expected a raw GRAB"),
+        (["--preserve-pickup", "--object-motion", "adaptive"], "requires --object-motion"),
+        (["--rig", "wuji_left", "--fit-tool-height"], "require object tracks"),
+        (["--rig", "wuji_right", "--batch-mode", "mixed"], "requires --interactions v4"),
+        (["--batch-size", "0"], "must be positive"),
         (["--scale-object-motion"], "Expected a raw GRAB"),
         (["--scale-by-reach"], "Expected a raw GRAB"),
         (["--optimize-scale"], "Expected a raw GRAB"),
@@ -339,3 +344,77 @@ def test_surface_resume_and_frame_range(tmp_path):
         with pytest.raises(SystemExit) as exc:
             _run_surface([*args, *invalid])
         assert exc.value.code == 2
+
+
+def _bulk_plan(tmp_path, source="grab", **kwargs):
+    import argparse
+
+    from eden.utils.cli.surface_batch import plan
+
+    opts = {
+        "source": source,
+        "rig": "g1",
+        "src": tmp_path / "inputs",
+        "out": tmp_path / "results",
+        "skip_existing": False,
+        "clip_list": None,
+        "shard": "0/1",
+        "supports": False,
+    }
+    opts.update(kwargs)
+    return plan(argparse.Namespace(**opts), argparse.ArgumentParser())
+
+
+def test_surface_plan_subjects_filter_before_sharding_and_resume(tmp_path):
+    src = tmp_path / "inputs"
+    for subject in ("s1", "s2", "s3", "s4"):
+        (src / subject).mkdir(parents=True)
+        (src / subject / "apple.npz").touch()
+    wanted = tmp_path / "selected.txt"
+    wanted.write_text("s4/apple\ns2/apple\ns3/apple\n")
+    completed = tmp_path / "results/s2/g1_apple.npz"
+    completed.parent.mkdir(parents=True)
+    completed.touch()
+    assert _bulk_plan(tmp_path, clip_list=wanted, shard="0/2", skip_existing=True) == [
+        (src / "s4/apple.npz", tmp_path / "results/s4/g1_apple.npz")
+    ]
+    assert _bulk_plan(tmp_path, clip_list=wanted, shard="1/2") == [
+        (src / "s3/apple.npz", tmp_path / "results/s3/g1_apple.npz")
+    ]
+    for bad in ("", "s1/missing"):
+        wanted.write_text(bad)
+        with pytest.raises(SystemExit):
+            _bulk_plan(tmp_path, clip_list=wanted)
+    for invalid in ({"shard": "2/2"}, {"out": tmp_path / "one.npz"}, {"out": src / "nested"}):
+        with pytest.raises(SystemExit):
+            _bulk_plan(tmp_path, **invalid)
+
+
+def test_surface_plan_seed_omomo_and_input_protection(tmp_path):
+    src = tmp_path / "inputs"
+    for folder in ("a", "b"):
+        (src / folder).mkdir(parents=True)
+        (src / folder / "human.npz").touch()
+        (src / folder / "walk.bvh").touch()
+    with pytest.raises(SystemExit):
+        _bulk_plan(tmp_path, "seed")
+    assert _bulk_plan(tmp_path, "omomo", shard="0/2") == [(src / "a", tmp_path / "results/g1_a.npz")]
+    with pytest.raises(SystemExit):
+        _bulk_plan(tmp_path, "omomo", src=src / "a", out=src / "a/object.npz")
+    (src / "b/walk.bvh").unlink()
+    assert _bulk_plan(tmp_path, "seed") == [(src / "a/walk.bvh", tmp_path / "results/g1_walk.npz")]
+
+
+def test_surface_staged_archive_and_sidecar(tmp_path):
+    import numpy as np
+
+    from eden.extensions.retargeting.common import RetargetResult
+    from eden.utils.cli.surface_batch import _publish
+
+    out = tmp_path / "g1_box.npz"
+    out.with_suffix(".error.txt").write_text("previous failure")
+    _publish(RetargetResult(np.zeros((3, 36)), {}, {}, 30.0), out, [])
+    assert out.with_suffix(".supports.json").read_text() == "[]"
+    assert not out.with_suffix(".error.txt").exists()
+    with np.load(out) as archive:
+        assert archive["qpos"].shape == (3, 36)

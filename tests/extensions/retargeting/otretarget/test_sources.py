@@ -121,6 +121,8 @@ def test_grab_reader_refuses_a_table_that_moves(tmp_path, smplx_neutral):
     path, *_ = _write_grab(tmp_path, np.load(smplx_neutral)["v_template"], table_moves=0.3)
     with pytest.raises(ValueError, match=r"the table of .* moves 17.1 cm over frames \[0, 5\)"):
         load_grab_sequence(path, str(tmp_path), SMPLX_DIR)
+    human, objects = load_grab_sequence(path, str(tmp_path), SMPLX_DIR, human_only=True)
+    assert human.num_frames == 2 and not objects
 
 
 def test_smplx_mirror_maps_pair_each_side_with_the_other(smplx_neutral):

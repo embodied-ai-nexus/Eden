@@ -3379,3 +3379,70 @@ def test_bottle_shake_triggers_stroke_tracking_without_a_striking_head(kin):
     _, side, gain, _ = stroke_grasp(solver, track, valid, 30)
     assert side[0] == 0 and gain[0, 45] > 0
     assert not gain[1].any()
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_registered_hand_replay(side):
+    from eden.extensions.retargeting.common import HumanSurfaceMotion
+    from eden.extensions.retargeting.surface.evaluation import replay_tracking
+    from eden.extensions.retargeting.surface.wrist import register_wrist
+    from eden.options.entities import SphereOptions
+    from eden.utils.geom import quat_from_axis_angle, quat_to_R
+
+    cls = en.robots.WujiHand2_2_R if side == "right" else en.robots.WujiHand2_2_L
+    env = build_env(
+        EdenConfig(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(
+                robot=cls(is_fixed_base=True, with_mount=False),
+                ball=SphereOptions(radius=0.03, default_root_pos=(2.0, 0.0, 1.0)),
+            ),
+        )
+    )
+    kin = RigKinematics(env, ["robot"])
+    kin.set_configuration(np.zeros(kin.n_q))
+    xyz, _ = kin.link_poses()
+    names = [
+        "wrist",
+        "index_finger_proximal_abd",
+        "middle_finger_proximal_abd",
+        "ring_finger_proximal_abd",
+        "pinky_proximal_abd",
+    ]
+    rest = xyz[[kin.link_index(side[0] + "_" + n) for n in names]]
+    rot = quat_to_R(quat_from_axis_angle(np.array([[0.0, 0.0, 0.0], [1.0, -0.3, 0.6]])))
+    points = rest @ rot.transpose(0, 2, 1) + np.array([[[1.0, 2.0, 3.0]], [[2.0, 3.0, 4.0]]])
+    joints = [side + "_" + n for n in ("wrist", "index1", "middle1", "ring1", "pinky1")]
+    human = HumanSurfaceMotion(
+        points,
+        np.array([[0, 1, 2]]),
+        np.eye(5),
+        joints,
+        points,
+        np.repeat(rot[:, None], 5, axis=1),
+        rest,
+        rest,
+        np.tile(np.eye(3), (5, 1, 1)),
+        30.0,
+    )
+    registered = register_wrist(human, kin, side)
+    np.testing.assert_allclose(registered.vertices, np.stack([rest, rest]), atol=1e-7)
+    np.testing.assert_allclose(registered.joint_rot, np.tile(np.eye(3), (2, 5, 1, 1)), atol=1e-7)
+    q = np.zeros((4, kin.n_q))
+    q[:, kin.var_names.index(side[0] + "_index_finger_pip")] = np.linspace(0.0, 0.12, 4)
+    stats = replay_tracking(env, kin, q, 30.0)
+    assert stats["steps"] > 0 and 0 < stats["joint_rmse_deg"] < 15
+    # An unsupported prop must fall even when the reference center stays fixed.
+    free = replay_tracking(
+        env,
+        kin,
+        q,
+        30.0,
+        prop=env.entities["ball"],
+        centers=np.tile([2.0, 0.0, 1.0], (4, 1)),
+        initial_quat=[1.0, 0.0, 0.0, 0.0],
+    )
+    assert free["prop_max_m"] > 0.02 and free["peak_lift_m"] == 0
+    assert free["robot_prop_contact_fraction"] == 0
+    with pytest.raises(ValueError, match="finite frames"):
+        replay_tracking(env, kin, q[:1], 30.0)

@@ -10,7 +10,7 @@ keypoints in Python (live teleoperation included), see [Dex retargeting](dex-ret
 ## Pick a backend
 
 ```bash
-eden retarget surface --source omomo|grab --src <clip> --objects <root> --body-model-path <dir> --out <clip.npz>
+eden retarget surface --source omomo|grab|seed --src <clip-or-directory> [--objects <root>] --body-model-path <path> --out <file-or-directory>
 eden retarget omniretarget --src <OMOMO .pt dir> --task-name <clip> --out <dir>
 eden retarget otretarget   --source omomo|seed --src <clip(s)> --body-model-path <path> --out <dir>
 eden retarget soma         --src <SMPL .npz or dir> --body-model-path <path> --out <dir>
@@ -21,7 +21,7 @@ eden retarget flashdex kinematic --dataset <dir> --robot xhand
 
 | subcommand | backend | input | output | target |
 |---|---|---|---|---|
-| `surface` | Experimental batched surface solver | canonical OMOMO or raw GRAB | `.npz` with entity and object trajectories | G1 or Oli, with or without Wuji hands |
+| `surface` | Experimental batched surface solver | canonical OMOMO, raw GRAB or SOMA-rig BVH | one `.npz` per clip | G1 or Oli, with or without Wuji hands, or one fixed Wuji hand |
 | `omniretarget` | `OmniRetargeter`: interaction-mesh (Laplacian) IK | one OMOMO (Holosoma) sequence, body only | `<clip>.npy`, `(T, 7 + 29)` qpos | G1, 29 DOF |
 | `otretarget` | `OTRetargeter`: surface interactions carried by optimal transport, robot and objects solved together | canonical OMOMO SMPL-X sequences with objects, or SOMA-rig `.bvh` | `<rig>_<clip>.npz` (`RetargetResult`) | G1 or LimX Oli, with or without Wuji hands |
 | `soma` | `SomaRetargeter`: the `eden-soma-retargeter` library | AMASS-style SMPL / SMPL-H / SMPL-X `.npz` | `.npz` with `qpos`, `dof_names`, `fps` | G1 or LimX Oli |
@@ -384,13 +384,14 @@ See [Manipulation tasks](../tasks/manipulation.md) and `eden/tasks/flashdexretar
 
 ## Experimental batched surface solver
 
-Use `eden retarget surface` for a single offline clip. Both examples write the same entity and
+Use `eden retarget surface` for a single offline clip or a directory. Both modes write the same entity and
 object keys as `RetargetResult.save`. Use 30 Hz start and stop indices, including for the raw
 120 Hz GRAB release. The stop index is exclusive. A long capture in which the table moves
 must be split into segments with stationary support.
 
 Use `--num-frames N` in place of `--stop` to process up to N frames from `--start`.
 With `--skip-existing`, the CLI skips any existing output file without checking its contents.
+With `--supports`, resume also requires the corresponding support sidecar.
 Choose a new path when changing the rig or solver settings.
 
 Surface and OTRetarget share the motion readers in `eden.extensions.retargeting.common.sources`,
@@ -404,6 +405,67 @@ eden retarget surface --source omomo --src "$OMOMO/sequences_canonical/sub3_larg
 eden retarget surface --source grab --src "$GRAB/grab/s1/mug_lift.npz" --start 12 --stop 162 \
     --objects "$GRAB" --body-model-path "$SMPLX" --rig oli_wuji --out mug.npz
 ```
+
+### Bulk processing and standalone rigs
+
+```bash
+eden retarget surface --source omomo --src "$OMOMO/sequences_canonical" \
+    --objects-dir "$OMOMO/objects" --body-model-path "$SMPLX" --rig g1_wuji \
+    --clip-list clips.txt --shard 0/2 --supports --skip-existing --keep-going --out results/g1
+eden retarget surface --source grab --src "$GRAB/grab" --objects "$GRAB" \
+    --body-model-path "$SMPLX" --rig wuji_right --out results/right
+eden retarget surface --source seed --src "$SEED" --body-model-path "$SOMA/SOMA_neutral.npz" \
+    --rig oli --out results/oli
+```
+
+A directory destination writes `<rig>_<clip>.npz`. For GRAB, relative subject directories
+are preserved so two subjects can perform the same action. Keep outputs outside the GRAB
+input tree. A clip list contains one name per line without its extension, for example
+`s7/waterbottle_shake_1` for a GRAB root or `sub11_monitor_000` for OMOMO. SEED uses
+the BVH basename and rejects duplicates. The driver sorts inputs, filters the list, takes
+every Nth clip starting at K for `--shard K/N`, then applies `--skip-existing`.
+With `--keep-going`, a failed batch is retried one clip at a time. A failed clip gets
+a sibling `.error.txt` traceback and the command exits nonzero after the remaining clips.
+
+The driver reuses one scene and calibration cache. `--batch-size` limits loaded clips
+(default 6). Directory output uses `--batch-mode mixed` for v4 on CUDA and `stable`
+otherwise. A single file destination retains the direct fit unless a batch mode is
+requested. Specify the same mode when comparing bulk and individual jobs.
+OMOMO `--supports` adds inferred fixed collision plates and a `.supports.json` sidecar.
+Use it without object scaling. These plates constrain the robot and are separate
+from GRAB's tracked tabletop and its object height correction.
+Use `--preserve-pickup` to keep a prescribed prop at its demonstrated initial resting
+position. The optimized scaling benchmark also enables `--optimize-scale --fit-tool-height`.
+
+Use `--human-only` to omit props for a body fit. OMOMO then needs only the human files
+and body model. GRAB still needs its release root for the subject template. SEED and
+`--rig wuji_left` or `--rig wuji_right` always omit objects. The standalone rigs use
+SMPL-X, remove wrist translation and rotation, and align the neutral knuckles to the
+unmounted robot hand. Each frame contains 20 finger coordinates. Hand-only exports do
+not include a world wrist path. For hand-object fitting, use the registered Python API.
+
+### Checking a trajectory in Genesis
+
+Use a dedicated single-environment scene with the matching robot and joint order.
+`replay_tracking` resets the scene and commands joint positions through the simulated
+actuators. The default guides a floating root at each physics step. Disable guidance to
+test open-loop drift. Neither setting supplies a balance controller.
+
+```python
+from eden.extensions.retargeting.surface.evaluation import replay_tracking
+
+guided = replay_tracking(env, kin, result.qpos, result.fps)
+free = replay_tracking(env, kin, result.qpos, result.fps, prescribe_root=False)
+```
+
+To test a grasp, build the scene with the support and an unactuated rigid prop, and
+pass `prop=env.entities["prop"]`, `centers=xyz` and optionally `initial_quat=wxyz`.
+Match the world-space center path to the simulated entity origin. Only the initial prop
+pose is imposed. The result reports joint errors in degrees, root and center errors in
+metres, lift and the fraction of steps in contact with each entity. Contact alone does
+not establish a stable grasp.
+
+### Python batches
 
 For sustained throughput, build a dedicated one-environment scene and reuse the calibration
 and object grids. The number of robot environments is independent of the number of clips.
