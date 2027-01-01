@@ -550,7 +550,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Whether this camera's batch renderer has a light that casts shadows; ``False`` for any other renderer."""
         if self.renderer_kind != "batch_renderer":
             return False
-        return any(light.castshadow for light in self._cam._batch_renderer._lights)
+        return any(light.castshadow for light in self._cam._batch_renderer.lights)
 
     @property
     def splat_single_view(self) -> bool | None:

@@ -2704,7 +2704,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             geom_envs_idx = (
                 self._envs_idx
                 if self._external_geometry_dirty_mask.all()
-                else self._sim.sanitize_envs_idx(np.nonzero(self._external_geometry_dirty_mask)[0])
+                else self._sim.sanitize_envs_idx(np.flatnonzero(self._external_geometry_dirty_mask))
             )
             kernel_clear_joint_anchors(geom_envs_idx, self.mochi_state, self.rigid_config)
             if self._has_elasto_plastic_friction:
@@ -4795,23 +4795,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         return local
 
+    @mutates
     def set_soft_vertices_position(self, entity, pos, envs_idx=None):
         envs_idx, pos = self._soft_values_of_entity(entity, pos, envs_idx)
         if entity.is_nested:
             pos = self._nested_world_to_local(entity, envs_idx, pos)
         kernel_soft_set_vertices_positions(envs_idx, entity.v_start, pos, self.soft_state, self.rigid_config)
-        self._mark_external_state_dirty(envs_idx)
-        self._external_geometry_dirty_mask[tensor_to_array(envs_idx)] = True
         # Setting the configuration of a deformable body clears the error of its environments, as `set_qpos` does.
         self.clear_errno(envs_idx)
         self._is_contacts_recorded = False
 
+    @mutates
     def set_soft_vertices_velocity(self, entity, vel, envs_idx=None):
         envs_idx, vel = self._soft_values_of_entity(entity, vel, envs_idx)
         if entity.is_nested:
             vel = self._nested_world_to_local(entity, envs_idx, vel, velocity=True)
         kernel_soft_set_vertices_velocities(envs_idx, entity.v_start, vel, self.soft_state, self.rigid_config)
-        self._mark_external_state_dirty(envs_idx)
 
     def _per_env_vertices(self, verts_idx, envs_idx):
         """Lay out a vertex set as one row per environment of `envs_idx`, from a set shared by all of them or one per

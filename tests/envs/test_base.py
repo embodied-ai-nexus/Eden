@@ -2114,6 +2114,8 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
         env.lights[4].set_dimmer(0.15, envs_idx=2)
         env.lights[0].set_dir((1.0, 0.0, -1.0), envs_idx=1)
         extra.set_pos((1.0, 2.0, 3.0), envs_idx=0)
+        q_rot = np.array([np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4)], dtype=np.float32)
+        extra.set_quat(q_rot, envs_idx=0)
 
         built_lights = env.scene.read_lights()
         assert built_lights.dimmer.shape == (3, len(lights) + 1)
@@ -2124,26 +2126,42 @@ def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
         expected_dir = np.array([1.0, 0.0, -1.0]) / np.sqrt(2.0)
         np.testing.assert_allclose(env.lights[0].get_dir(envs_idx=1).cpu().numpy()[0], expected_dir, atol=1e-6)
         np.testing.assert_allclose(extra.get_pos(envs_idx=0).cpu().numpy()[0], [1.0, 2.0, 3.0], atol=1e-6)
+        np.testing.assert_allclose(extra.get_quat(envs_idx=0).cpu().numpy()[0], q_rot, atol=1e-6)
         assert env.scene.options.vis.ambient_light == (0.2, 0.2, 0.25)
 
-        # Partial reset restores env 2's initial dimmer while leaving env 1's mutated color intact.
-        env.reset(envs_idx=torch.tensor([2], device=env.device))
-        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 1.0])
-        np.testing.assert_allclose(
-            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
-        )
-
-        # Link attachment and detachment work at runtime through Eden's entity.get_link().
+        # Link attachment persists across env.reset(), while partial reset restores unattached lights.
         box = env.entities["box"]
         box_link = box.get_link(box.base_link_name)
         box_link.attach_light(extra, pos=(0.0, 0.0, 0.25))
         assert extra.is_attached
         link_pos = box_link.get_pos().cpu().numpy()
         np.testing.assert_allclose(extra.get_pos().cpu().numpy(), link_pos + np.array([0.0, 0.0, 0.25]), atol=1e-5)
+
+        env.reset(envs_idx=torch.tensor([2], device=env.device))
+        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 1.0])
+        np.testing.assert_allclose(
+            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
+        )
+        assert extra.is_attached
+
         extra.detach()
         assert not extra.is_attached
     finally:
         env.destroy()
+
+    # Accessing env.lights after destroy() raises a clear RuntimeError instead of an internal AttributeError.
+    with pytest.raises(RuntimeError, match="unavailable after env\\.destroy\\(\\)"):
+        _ = env.lights
+
+    # Building with EnvOptions(lights=[]) populates env.lights with Genesis's default directional light.
+    env_default = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(floor=PlaneOptions()))
+    try:
+        assert env_default.lights == []
+        env_default.build()
+        assert len(env_default.lights) == 1
+        assert isinstance(env_default.lights[0].options, gs.lights.DirectionalLight)
+    finally:
+        env_default.destroy()
 
 
 def test_env_add_light_rejects_invalid_and_deprecated_light_inputs():
@@ -2174,6 +2192,14 @@ def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
             env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
             scene_options=SceneOptions(),
             renderer_options=BatchRendererOptions(lights=[br_light]),
+        )
+
+    # Also caught when renderer=BatchRendererOptions(lights=[...]) is passed via **kwargs.
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\)"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+            scene_options=SceneOptions(),
+            renderer=BatchRendererOptions(lights=[br_light]),
         )
 
     # Non-empty BatchRendererOptions.lights alone constructs cleanly, then refuses env.add_light(...).

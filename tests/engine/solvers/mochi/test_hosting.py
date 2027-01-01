@@ -301,11 +301,49 @@ def test_a_partial_reset_resumes_the_environment_as_an_uninterrupted_run_would()
     for _ in range(2):
         scene.step()
 
+    # Mutating env 0 externally before partially resetting env 1 must preserve env 0's dirty state
+    # while clearing env 1 so env 1 resumes its uninterrupted BDF2 trajectory.
+    box.set_dofs_velocity(torch.tensor([[0.0, 0.0, 0.0, -2.0, 0.0, 0.0]], device=gs.device), envs_idx=[0])
     scene.reset(state, envs_idx=[1])
+    assert scene.mochi_solver._external_state_dirty_mask.tolist() == [True, False]
     for _ in range(4):
         scene.step()
     torch.testing.assert_close(box.get_pos()[1], reference[0][1], rtol=0.0, atol=1e-6)
     torch.testing.assert_close(box.get_quat()[1], reference[1][1], rtol=0.0, atol=1e-6)
+
+    # Conversely, mutating env 1 and then resetting env 1 clears env 1's dirty mask so it still resumes BDF2.
+    box.set_dofs_velocity(torch.tensor([[0.0, 0.0, 0.0, -2.0, 0.0, 0.0]], device=gs.device), envs_idx=[1])
+    scene.reset(state, envs_idx=[1])
+    assert scene.mochi_solver._external_state_dirty_mask.tolist() == [False, False]
+    for _ in range(4):
+        scene.step()
+    torch.testing.assert_close(box.get_pos()[1], reference[0][1], rtol=0.0, atol=1e-6)
+    torch.testing.assert_close(box.get_quat()[1], reference[1][1], rtol=0.0, atol=1e-6)
+
+
+def test_external_tracker_handles_unbatched_scene_and_checkpoint_after_mutation():
+    """Unbatched (``n_envs=0``) external edits match the ``(1,)`` dirty mask, and saving/restoring a state
+    immediately after an external edit leaves the trackers clean.
+    """
+    scene = create_mochi_scene(
+        sim_options=gs.options.SimOptions(**SIM_OPTIONS),
+        mochi_options=MochiOptions(n_newton_iterations=8, integrator="bdf2"),
+        show_viewer=False,
+    )
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.0, 0.0, 2.0)), material=mochi_materials.Rigid())
+    scene.build()
+    box.set_dofs_velocity(torch.tensor([0.5, 0.0, 0.0, 0.0, 1.0, 0.0], device=gs.device))
+    state = scene.get_state()
+    assert not scene.mochi_solver._has_external_state_dirty()
+    for _ in range(3):
+        scene.step()
+    expected = box.get_pos().clone()
+
+    scene.reset(state)
+    assert not scene.mochi_solver._has_external_state_dirty()
+    for _ in range(3):
+        scene.step()
+    torch.testing.assert_close(box.get_pos(), expected, rtol=0.0, atol=1e-6)
 
 
 def test_an_error_raises_at_the_next_check_unless_its_environment_is_reset():

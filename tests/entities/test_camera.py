@@ -730,7 +730,7 @@ class _BatchRendererLights:
     """
 
     def __init__(self, *castshadow):
-        self._lights = [type("Light", (), {"castshadow": flag})() for flag in castshadow]
+        self.lights = [type("Light", (), {"castshadow": flag})() for flag in castshadow]
 
 
 @pytest.mark.parametrize(
@@ -797,6 +797,16 @@ def test_the_shadow_free_pass_turns_off_an_open_viewers_shadows_and_restores_bot
 
 def test_the_shadow_free_pass_raises_when_genesis_reworks_the_viewer():
     """A flag nothing reads would leave the viewer path silently unshaded, so a reworked Genesis must raise."""
+    import inspect
+
+    from genesis.vis.rasterizer.viewer import Viewer as RasterizerViewer
+    from genesis.vis.viewer import Viewer as GenesisViewer
+
+    # Pin the real Genesis contract behind ``_VisualizerWithViewer`` so an upstream rename fails headlessly.
+    assert "_window" in inspect.getsource(GenesisViewer)
+    assert "shadow" in inspect.signature(RasterizerViewer.__init__).parameters
+    assert "self.shadow" in inspect.getsource(RasterizerViewer.__init__)
+
     with (
         pytest.raises(RuntimeError, match="re-point `_rasterizer_shadows_off`"),
         _rasterizer_shadows_off(_VisualizerWithViewer(has_shadow=False)),

@@ -437,20 +437,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "EdenRLConfig) if graded steps were intended."
             )
 
-        has_batch_renderer_lights = isinstance(self.renderer_options, BatchRendererOptions) and bool(
-            self.renderer_options.lights
-        )
-        if has_batch_renderer_lights and self.env_options.lights:
-            raise ValueError(
-                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
-                f"({len(self.renderer_options.lights)} light(s)) and EnvOptions(lights=[...]) "
-                f"({len(self.env_options.lights)} light(s)). Genesis's BatchRenderer merges scene lights into "
-                "its own light list at build(), so setting both would silently double lights (or fail at build on "
-                "unsupported AreaLight/range/texture/per-env patches). Declare lights in one place only: either "
-                "EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or BatchRendererOptions(lights=[...]) "
-                "with EnvOptions(lights=[])."
-            )
-
         self.headless = not show_viewer
         # `eval_mode` only flips training/randomization off; the env count is
         # always `num_envs` so an explicit override can't be silently shadowed.
@@ -562,20 +548,35 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Explicit kwargs take highest priority
         scene_kwargs.update(kwargs)
 
+        effective_renderer = scene_kwargs.get("renderer")
+        has_batch_renderer_lights = isinstance(effective_renderer, BatchRendererOptions) and bool(
+            effective_renderer.lights
+        )
+        if has_batch_renderer_lights and self.env_options.lights:
+            raise ValueError(
+                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
+                f"({len(effective_renderer.lights)} light(s)) and EnvOptions(lights=[...]) "
+                f"({len(self.env_options.lights)} light(s)). Genesis's BatchRenderer merges scene lights into "
+                "its own light list at build(), so setting both would silently double lights (or fail at build on "
+                "unsupported AreaLight/range/texture/attached lights or runtime mutations). Declare lights in one "
+                "place only: either EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or "
+                "BatchRendererOptions(lights=[...]) with EnvOptions(lights=[])."
+            )
+
         vis_opt = scene_kwargs.get("vis_options")
         vis_lights = getattr(vis_opt, "lights", None) or ()
         if has_batch_renderer_lights and vis_lights:
             raise ValueError(
                 f"Lights were configured on both BatchRendererOptions(lights=[...]) "
-                f"({len(self.renderer_options.lights)} light(s)) and vis_options.lights "
+                f"({len(effective_renderer.lights)} light(s)) and vis_options.lights "
                 f"({len(vis_lights)} light(s)). Genesis's BatchRenderer merges scene lights into its own light list "
                 "at build(), so setting both would silently double lights. Declare lights in one place only: either "
                 "EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or BatchRendererOptions(lights=[...]) "
                 "without scene lights."
             )
 
-        if isinstance(self.renderer_options, BatchRenderer):
-            en.logger.info(f"You are using {type(self.renderer_options).__name__} as the renderer options.")
+        if isinstance(effective_renderer, BatchRenderer):
+            en.logger.info(f"You are using {type(effective_renderer).__name__} as the renderer options.")
             if not self.env_options.lights and not has_batch_renderer_lights and not vis_lights:
                 en.logger.info(
                     "No scene lights configured; BatchRenderer will fall back to Genesis's default directional light. "
@@ -600,8 +601,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         # Legacy Madrona light dicts declared on ``BatchRendererOptions.lights`` must be registered
         # before ``scene.build()``; prefer ``EnvOptions.lights`` for physical-unit ``gs.lights`` lights.
-        if isinstance(self.renderer_options, BatchRendererOptions):
-            for light in self.renderer_options.lights:
+        if isinstance(effective_renderer, BatchRendererOptions):
+            for light in effective_renderer.lights:
                 self.scene.add_light(**light)
 
         entity_data: dict[str, EntityOptionsLike] = {}
@@ -816,6 +817,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         plus ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()``
         before or after :meth:`build`.
         """
+        if getattr(self.scene, "_lights", None) is None:
+            raise RuntimeError(
+                "EnvBase.lights is unavailable after env.destroy(): the underlying Genesis scene has been destroyed."
+            )
         return self.scene.lights
 
     @assert_unbuilt
