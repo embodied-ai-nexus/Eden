@@ -3295,3 +3295,55 @@ def test_retry_compares_shared_material_points_and_keeps_each_hand():
     prior = pairs.clone()
     prior[:, 2:] = False
     assert _grip_improves((travel, prior, hands), (new, pairs, hands))
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_shake_detects_fast_reversals_only_in_a_continuous_single_hand_grip(fps):
+    from eden.extensions.retargeting.surface.swing import _shake_window
+
+    time = torch.arange(2 * fps) / fps
+    valid = torch.ones((6, len(time)), dtype=torch.bool)
+    position = torch.zeros((*valid.shape, 3))
+    position[..., 0] = 0.05 * (time * 8 * torch.pi).sin()
+    mass = torch.zeros((*valid.shape, 2))
+    mass[..., 1] = 90
+    mass[1, :, 0] = 90
+    position[2] *= 0.09
+    position[3, :, 0] = time
+    valid[4, fps // 3 :] = False
+    mass[5, :: fps // 2, 1] = 0
+    side, active = _shake_window(position, mass, valid, fps)
+    assert side[0] == 1 and active[0, fps]
+    assert not active[1:].any()
+
+
+def test_bottle_shake_triggers_stroke_tracking_without_a_striking_head(kin):
+    from eden.extensions.retargeting.surface import Anchors, ObjectField, ObjectTrack, SurfaceRetargeter
+    from eden.extensions.retargeting.surface.swing import stroke_grasp
+
+    rig = SurfaceRig(kin, device="cpu")
+    if not rig.floating or not {"l_wrist", "r_wrist"}.issubset(rig.names):
+        pytest.skip("Requires a floating robot with both wrists")
+    links = rig.index([rig.names.index("l_wrist"), rig.names.index("r_wrist")])
+    local = torch.zeros(2, 1, 3)
+    normals = local.clone()
+    normals[..., 2] = 1
+    solver = SurfaceRetargeter(rig, links, local, normals)
+    anchors = Anchors(rig.index([0, 1]), torch.zeros(2, 90, 2, 3), torch.zeros(2, 90, 2))
+    anchors.weight[:, :, 0] = 90
+    extent = torch.tensor([0.06, 0.06, 0.13])
+    x, y, z = torch.meshgrid(*(torch.linspace(-r, r, 33) for r in extent), indexing="ij")
+    sdf = torch.maximum(torch.sqrt(x.square() + y.square()) - 0.04, z.abs() - 0.11)
+    bottle = ObjectField(sdf.expand(4, -1, -1, -1), -extent, extent)
+    poses = torch.zeros(2, 90, 7)
+    poses[..., 3] = 1
+    time = torch.arange(90) / 30
+    poses[0, :, 2] = 0.06 * (8 * torch.pi * time).sin()
+    poses[1, :, 2] = 0.2 * (torch.pi * time).sin()
+    track = ObjectTrack(
+        poses, anchors, field=ObjectField.stack([bottle, bottle]), hand_frame=(anchors.target, anchors.weight)
+    )
+    valid = torch.ones(2, 90, dtype=torch.bool)
+    _, side, gain, _ = stroke_grasp(solver, track, valid, 30)
+    assert side[0] == 0 and gain[0, 45] > 0
+    assert not gain[1].any()

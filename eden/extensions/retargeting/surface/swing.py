@@ -37,10 +37,17 @@ def _repeated_strokes(position, held, fps):
     return _window((count >= 3).to(position), max(1, round(fps)))[..., 0] > 0
 
 
+def _single_grip(mass, valid):
+    B, T = valid.shape
+    side = (mass * valid[..., None]).sum(1).argmax(1)
+    hand = mass.gather(2, side[:, None, None].expand(B, T, 1)).squeeze(-1)
+    held = (hand > 40) & (mass.sum(-1) - hand < 0.50 * hand) & valid
+    return side, held
+
+
 def _activity(source, mass, valid, fps):
     # Path length in excess of displacement detects repeated reversals.
     # Express rotation as travel at an 11 cm lever arm.
-    B, T = valid.shape
     step = torch.cat((source[..., :3].diff(dim=1), 0.11 * quat_box_minus(source[:, 1:, 3:], source[:, :-1, 3:])), -1)
     step = step.masked_fill(~valid[:, 1:, None], 0)
     path = torch.cat((step, step.norm(dim=-1, keepdim=True)), -1)
@@ -49,9 +56,7 @@ def _activity(source, mass, valid, fps):
     active = ((excess - 0.11) / 0.06).clamp(0, 1)
     # Require sustained motion and a single holding hand. Taper both ends
     # of each interval so no correction is introduced at a grasp transition.
-    side = (mass * valid[..., None]).sum(1).argmax(1)
-    hand = mass.gather(2, side[:, None, None].expand(B, T, 1)).squeeze(-1)
-    held = (hand > 40) & (mass.sum(-1) - hand < 0.50 * hand) & valid
+    side, held = _single_grip(mass, valid)
     active *= _repeated_strokes(source[..., :3], held, fps)
     radius = max(1, round(fps / 4))
     rate = _window((active * held)[..., None], radius) / (2 * radius + 1)
@@ -77,9 +82,9 @@ def _fade(allowed, radius, *, carry_in=None):
     return x.square() * (3 - 2 * x)
 
 
-def _striking_tool(field):
+def _striking_tool(field, dimensions=None):
     """Look for a transverse head that extends beyond a narrow central shaft."""
-    spans, order = field.surface_spans().sort(dim=-1)
+    spans, order = field.surface_spans().sort(dim=-1) if dimensions is None else dimensions
     short, middle, long = spans.unbind(-1)
     slender = (long > 4 * short) & (long > 1.4 * middle) & (short > 0) & (middle < 0.18)
     if not slender.any():
@@ -390,6 +395,32 @@ def _tool_track(track, batch):
     return replace(track, poses=take(track.poses), field=field, tabletop=table, hand_frame=hand, anchors=None)
 
 
+def _shake_window(position, mass, valid, fps):
+    """Detect a burst of rapid reversals inside one unbroken, one-handed grip."""
+    side, held = _single_grip(mass, valid)
+    lag = max(1, round(fps * 0.10))
+    if valid.shape[1] <= 2 * lag:
+        return side, torch.zeros_like(valid)
+    # The longer impact detector can sample an entire shake cycle and
+    # miss it. Measure travel over a half-cycle, ignoring small tremors.
+    step = position[:, lag:] - position[:, :-lag]
+    a, b = step[:, :-lag], step[:, lag:]
+    u, v = a.norm(dim=-1), b.norm(dim=-1)
+    turn = ((a * b).sum(-1) < -0.55 * u * v) & (u > 0.025) & (v > 0.025)
+    turn &= held.unfold(1, 2 * lag + 1, 1).all(-1)
+    turn = torch.nn.functional.pad(turn, (lag, lag))
+    onset = turn & ~torch.nn.functional.pad(turn[:, :-1], (1, 0))
+    # Reset at release so independent movements cannot add up to a shake.
+    count = onset.long().cumsum(1)
+    start = torch.where(held, 0, count).cummax(1).values
+    radius = max(1, round(0.5 * fps))
+    left = torch.nn.functional.pad(count, (radius + 1, 0))[:, : valid.shape[1]]
+    end = torch.where(held, count[:, -1:], count).flip(1).cummin(1).values.flip(1)
+    right = torch.cat((count, count[:, -1:].expand(-1, radius)), 1)[:, radius:]
+    burst = (torch.minimum(right, end) - torch.maximum(left, start) >= 5) & held
+    return side, burst
+
+
 def stroke_grasp(solver, track, valid, fps):
     """Find the hand and the single continuous grasp responsible for the strokes."""
     rig = solver.rig
@@ -402,10 +433,16 @@ def stroke_grasp(solver, track, valid, fps):
         or not all(w in rig.names for w in ("l_wrist", "r_wrist"))
     ):
         return None
-    tool = _striking_tool(track.field) & (valid.sum(1) >= fps)
-    if not tool.any():
+    dimensions = track.field.surface_spans().sort(dim=-1)
+    tool = _striking_tool(track.field, dimensions)
+    # Compact, elongated props can transmit repeated wrist motion without a striking head.
+    short, middle, long = dimensions.values.unbind(-1)
+    narrow = (short > 0.035) & (middle < 0.125) & (long > 1.5 * middle) & (middle < 1.45 * short)
+    if not (tool | narrow).any():
         return None
     arm, mass = _holding_hand(solver, track)
+    _, burst = _shake_window(track.poses[..., :3], mass, valid, fps)
+    tool = (tool | (narrow & burst.any(1))) & (valid.sum(1) >= fps)
     source = TemporalFilter(valid, track.poses.dtype, fps, 0.6, velocity=0).pose(track.poses).view(B, T, 7)
     side, gain = _activity(source, mass, valid, fps)
     gain = gain.squeeze(-1) * tool[:, None]
