@@ -3546,3 +3546,137 @@ def test_registered_hand_replay(side):
     assert free["robot_prop_contact_fraction"] == 0
     with pytest.raises(ValueError, match="finite frames"):
         replay_tracking(env, kin, q[:1], 30.0)
+
+
+def test_tracking_preserves_stance_wrists_and_failed_clips(kin):
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface import ObjectField, ObjectTrack
+    from eden.extensions.retargeting.surface.balance import balance
+    from eden.extensions.retargeting.surface.temporal import TemporalFilter
+
+    if len(kin.entities) != 3:
+        return
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    locks = ["left_ankle_roll_link", "right_ankle_roll_link", "l_wrist", "r_wrist"]
+    names = [
+        s + f + "_distal"
+        for s in ("l_", "r_")
+        for f in ("thumb", "index_finger", "middle_finger", "ring_finger", "pinky")
+    ]
+    links = rig.index([rig.names.index(n) for n in names])
+    solver = SimpleNamespace(rig=rig, links=links, center=rig.tensor(np.zeros((10, 3))))
+    preset = SimpleNamespace(style_links={"torso_link": "spine"})
+    mapping = SimpleNamespace(rig=rig, link_names=names, solver=solver, preset=preset)
+    q = rig.tensor(poses(kin, 1)).expand(2, 40, -1).clone()
+    t = torch.arange(40, device=q.device)
+    waist = 7 + rig.joints.index("waist_yaw_joint")
+    q[..., waist] += 0.04 * torch.sin(0.1 * t) + 0.01 * (t % 2)
+    h = SimpleNamespace(joint_rot=np.tile(np.eye(3), (40, 1, 1, 1)), num_frames=40, joint_index=lambda name: 0)
+    valid = torch.ones_like(q[..., 0], dtype=torch.bool)
+    valid[0, -4:] = False
+    eligible = valid[:, 0].clone()
+    eligible[1] = False
+    pose = q[..., :7].clone()
+    pose[..., 0] += 10
+    high = rig.tensor([0.1] * 3)
+    field = ObjectField(q.new_ones(4, 4, 4, 4), -high, high)
+    state = {
+        "fps": 30,
+        "solver": solver,
+        "guards": q.new_zeros(10, 1, 3),
+        "confidence": q.new_zeros(80, 10),
+        "checked": q.new_zeros(2, 40),
+        "valid": valid,
+        "eligible": eligible,
+        "tracks": {0: ObjectTrack(pose, None, fixed=False, prescribed=True, field=field)},
+        "transforms": {0: pose.flatten(0, 1)},
+        "floor": None,
+        "self_collision": False,
+        "filters": tuple(
+            TemporalFilter(valid, q.dtype, 30, a, jerk=j).matrix.mT for a, j in ((2, 40), (0, 0.5), (0, 0))
+        ),
+    }
+    result, depth = balance(mapping, [h, h], state, q.clone(), False)
+    assert torch.equal(result[1], q[1]) and torch.equal(result[~valid], q[~valid])
+    assert not depth.any()
+    assert (result[0, :36, waist] - q[0, :36, waist]).abs().max() > 1e-4
+    ids = [rig.names.index(k) for k in locks]
+    p, R = rig.fk(q[0])
+    new_p, new_R = rig.fk(result[0])
+    assert (new_p[:, ids] - p[:, ids]).norm(dim=-1).max() < 0.0001
+    assert (new_R[:, ids] - R[:, ids]).abs().max() < 0.0004
+
+
+def test_antipodal_contacts_require_alignment_with_the_grasp_axis():
+    from eden.extensions.retargeting.surface.balance import _opposition
+
+    points = torch.tensor([[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]]])
+    normals = torch.tensor([[[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]]])
+    opposing, alignment = _opposition(points, normals)
+    assert opposing.tolist() == [[[True, True, True, False]]]
+    # Tangential or coincident contacts cannot form an antipodal pair.
+    assert (alignment >= 2**-0.5).tolist() == [[[True, False, False, False]]]
+    # Relative contact geometry is independent of the prop's world frame.
+    rotation = torch.tensor([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    transformed = _opposition(points @ rotation + 3, normals @ rotation)
+    torch.testing.assert_close(transformed, (opposing, alignment))
+
+
+def test_digit_normal_rows_match_full_jacobian(kin):
+    from eden.extensions.retargeting.surface.balance import _digit_rows
+
+    rig = SurfaceRig(kin, dtype=torch.float64)
+    q = rig.tensor(poses(kin))
+    p, R = rig.fk(q)
+    links = rig.links[-10:]
+    points = p[:, links] + 0.024
+    normals = torch.nn.functional.normalize(points, dim=-1)
+    full = rig.jacobian(q, p, R, links, points)[0]
+    projected = (normals.unsqueeze(-2) @ full[..., kin.n_base_v :]).squeeze(-2)
+    order = torch.arange(10, device=q.device)[None, :].expand(len(q), -1).clone()
+    order[1::2] = order[1::2].flip(1)
+    rows = torch.arange(len(q), device=q.device)[:, None]
+    fast = _digit_rows(rig, p, R, links[order], points[rows, order], normals[rows, order])
+    torch.testing.assert_close(fast, projected[rows, order])
+
+
+@pytest.mark.parametrize("accept", [False, True])
+def test_grip_retry_ranks_before_posture_but_returns_refined_motion(monkeypatch, accept):
+    from types import SimpleNamespace
+
+    from eden.extensions.retargeting.surface import offline
+
+    source, candidate, refined, alternative = object(), object(), object(), object()
+    prop = SimpleNamespace(name="prop", fixed=False)
+    human = SimpleNamespace(num_frames=10, fps=30)
+    record = (0, human, [prop], "template", [("prop", False, "mesh")])
+    risks = [(record, torch.tensor([0.025, 0.0, 0.0, 0.015]))]
+
+    def solve(batch, mode, interactions, *, rankings, **kwargs):
+        rankings[0] = candidate
+        yield 0, alternative
+
+    def compare(old, new, *args):
+        assert old is source and new is candidate
+        return torch.tensor(accept)
+
+    monkeypatch.setattr(offline, "_prefer_grip_retry", compare)
+    pipeline = SimpleNamespace(
+        _solve_batch=solve,
+        _tiles=offline.SurfacePipeline._tiles,
+        _mapping=lambda *args: SimpleNamespace(rig=None),
+        _field=lambda *args: None,
+    )
+    results = {0: refined}
+    offline.SurfacePipeline._retry_collisions(
+        pipeline,
+        risks,
+        results,
+        1,
+        "stable",
+        "v4",
+        {"grasp_approach": True, "object_motion": "bounded"},
+        rankings={0: source},
+    )
+    assert results[0] is (alternative if accept else refined)

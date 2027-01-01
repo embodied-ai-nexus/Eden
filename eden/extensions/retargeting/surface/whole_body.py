@@ -471,6 +471,7 @@ def refine_contacts(
     tool=None,
     support=None,
     arm_targets=None,
+    before_balance=None,
 ):
     """Accept or reject each corrected clip as a unit, leaving props unchanged."""
     state = _refine(
@@ -536,23 +537,35 @@ def refine_contacts(
         else:
             _project_contacts(**state)(0)
         q, checked = state["q"], state["checked"]
+    poses = {k: x.flatten(0, 1) for k, x in result.object_poses.items()}
+
+    def evaluate(q, checked):
+        return mapping.solver._evaluate(
+            q.flatten(0, 1),
+            goal,
+            tracks,
+            poses,
+            result.valid,
+            result.failed,
+            result.pair_overflow,
+            checked,
+            result.repaired,
+        )
+
     if arm_targets is not None:
         from eden.extensions.retargeting.surface.arm_tracking import follow
 
         clips, wrists = arm_targets
         q = follow(mapping, replace(result, qpos=q), clips, tracks, wrists, fps, floor, cuda_graphs)
-    poses = {k: x.flatten(0, 1) for k, x in result.object_poses.items()}
-    return mapping.solver._evaluate(
-        q.flatten(0, 1),
-        goal,
-        tracks,
-        poses,
-        result.valid,
-        result.failed,
-        result.pair_overflow,
-        checked,
-        result.repaired,
-    )
+        if persistent and approach and state is not None and mapping.wrist_branches is not None:
+            from eden.extensions.retargeting.surface.balance import balance
+
+            if before_balance is not None:
+                # Retry ranking must see the same trajectory even if the
+                # posture projection changes jerk or a contact threshold.
+                before_balance(evaluate(q, checked.clone()))
+            q, checked = balance(mapping, clips, state, q, cuda_graphs)
+    return evaluate(q, checked)
 
 
 def _sliding_contacts(pairs, travel, fps):

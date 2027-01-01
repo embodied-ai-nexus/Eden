@@ -259,7 +259,7 @@ class SurfacePipeline:
             for start in range(0, len(jobs), stride):
                 yield jobs[start : start + stride]
 
-    def _solve_batch(self, batch, mode, interactions, *, risks=None, sources=None, **kwargs):
+    def _solve_batch(self, batch, mode, interactions, *, risks=None, sources=None, rankings=None, **kwargs):
         maps = [self._mapping(template, h) for _, h, _, template, _ in batch]
         mapping = maps[0]
         mixed = mode == "mixed"
@@ -291,6 +291,7 @@ class SurfacePipeline:
         # trajectory. Score retry eligibility and both IK branches on the
         # same supported path used in source mode.
         original = []
+        ranked = []
         # Mixed CUDA tiles are offline fits. Suppress autograd view tracking
         # during the solve, then trim outside the scope for mutable results.
         inference = mixed and mapping.rig.device.type == "cuda"
@@ -302,10 +303,12 @@ class SurfacePipeline:
                 interactions=interactions,
                 _maps=maps if mixed else None,
                 _width=width,
+                _before_balance=ranked.append if rankings is not None else None,
                 _before_adjust=original.append if sources is not None else None,
                 **kwargs,
             )
-        reference = original[0] if original else out
+        ranking = ranked[0] if ranked else out
+        reference = original[0] if original else ranking
         if risks is not None and reference.checked_depth_m is not None:
             free = [field for _, field, fixed in tracks.values() if not fixed]
             if len(free) == 1:
@@ -314,7 +317,9 @@ class SurfacePipeline:
                 field = free[0]
                 broad = field.broad_surface().expand(len(batch))
                 thin = (field.thin_surface_boost() > 0).expand(len(batch))
-                flags = torch.stack((reference.checked_depth_m.amax(1), broad, thin, out.checked_depth_m.amax(1)), -1)
+                flags = torch.stack(
+                    (reference.checked_depth_m.amax(1), broad, thin, ranking.checked_depth_m.amax(1)), -1
+                )
                 risks.extend(zip(jobs, flags[: len(jobs)]))
 
         def unpack(result, row, h, objects):
@@ -329,17 +334,21 @@ class SurfacePipeline:
 
         for row, (i, h, objects, _, _) in enumerate(jobs):
             item = unpack(out, row, h, objects)
+            if rankings is not None:
+                rankings[i] = unpack(ranking, row, h, objects) if ranked else item
             if sources is not None:
                 sources[i] = unpack(reference, row, h, objects) if original else item
             yield i, item
 
-    def _retry_collisions(self, risks, results, size, mode, interactions, kwargs, sources=None):
+    def _retry_collisions(self, risks, results, size, mode, interactions, kwargs, sources=None, rankings=None):
         """Compact trapped grasps into new tiles, preserving each lane's original timing."""
         if not risks:
             return
         # One readback for the full workload. Do not let a neighboring
         # lane's collision trigger a change to a successful clip.
         flags = torch.stack([f for _, f in risks]).tolist()
+        if rankings is None:
+            rankings = results
         groups = {}
         full_grasp = kwargs.get("grasp_approach")
         if full_grasp is None:
@@ -403,23 +412,26 @@ class SurfacePipeline:
             # No source buffer changed while selecting the retry branch.
             props = {i: next(o for o in obs if not o.fixed) for i, _, obs, _, _ in selected}
             choices = []
+            candidates = {} if approach in ("grip", "crossing", "severe") else None
             trials = {} if sources is not None and approach not in ("grip", "crossing") else None
             for batch in self._tiles(selected, mode, size):
                 for record, (i, trial) in zip(
-                    batch, self._solve_batch(batch, mode, interactions, sources=trials, **opts), strict=True
+                    batch,
+                    self._solve_batch(batch, mode, interactions, sources=trials, rankings=candidates, **opts),
+                    strict=True,
                 ):
                     if approach in ("grip", "crossing"):
                         _, h, _, template, signature = record
                         mapping = self._mapping(template, h)
                         key = next(key for _, fixed, key in signature if not fixed)
                         field = self._field(props[i], key, mapping.rig)
-                        keep = _prefer_grip_retry(results[i], trial, props[i], mapping, field)
+                        keep = _prefer_grip_retry(rankings[i], candidates[i], props[i], mapping, field)
                         choices.append((i, trial, keep))
                         continue
                     old, new = (sources[i], trials[i]) if sources is not None else (results[i], trial)
                     keep = _prefer_retry(old, new, props[i], self.kin.n_base_q)
                     if approach == "severe":
-                        keep &= _prefer_severe_retry(results[i], trial, props[i], self.kin.n_base_q)
+                        keep &= _prefer_severe_retry(rankings[i], candidates[i], props[i], self.kin.n_base_q)
                     choices.append((i, trial, keep))
             for (i, trial, _), keep in zip(choices, torch.stack([x[2] for x in choices]).tolist(), strict=True):
                 if keep:
@@ -464,6 +476,7 @@ class SurfacePipeline:
         moving = {**kwargs, "priority": priority, "object_motion": motion}
         results = {}
         risks = []
+        rankings = {} if motion == "bounded" else None
         # Keep collision retry selection independent of optional final refinement.
         refine = kwargs.get("whole_body_refinement") or kwargs.get("persistent_grasps") or kwargs.get("grasp_approach")
         sources = {} if motion == "bounded" or refine else None
@@ -483,8 +496,9 @@ class SurfacePipeline:
                     interactions,
                     risks=risks if retry else None,
                     sources=sources if retry else None,
+                    rankings=rankings if retry else None,
                     **options,
                 )
             )
-        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, moving, sources)
+        self._retry_collisions(risks, results, batch_size, batch_mode, interactions, moving, sources, rankings)
         return [results[i] for i in range(len(results))]

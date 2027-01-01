@@ -387,6 +387,7 @@ class SurfaceMap:
         _seed_clearance=None,
         _face_lock=True,
         _before_adjust=None,
+        _before_balance=None,
         repair_passes=None,
     ):
         """Retarget a same-template bucket. Objects map names to (poses, field, fixed).
@@ -1026,6 +1027,7 @@ class SurfaceMap:
                     self_collision,
                     persistent=persistent_grasps,
                     approach=grasp_approach,
+                    before_balance=_before_balance,
                     arm_targets=(clips, wrists) if grasp_approach and wrists is not None else None,
                     cuda_graphs=cuda_graphs and persistent_grasps,
                     support=next(iter(support_gaps.values())) if len(support_gaps) == 1 else None,
