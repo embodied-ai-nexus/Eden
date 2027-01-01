@@ -80,11 +80,22 @@ when a term reads a value back to the host during capture.
         - GradedPhaseGraph
         - BakedHostReadError
 
+## Shared learner interface
+
+Import `LearnerConfig`, `LearnerEnv`, `make_learner_env` and `load_learner_config` from
+`eden.envs`. An `RLEnvBase` and a
+[`GroupedEnv` built from RL tasks](../guides/grouped-scenes.md#switch-a-learner-between-one-scene-and-many)
+both supply the interface.
+
+::: eden.envs.learner.make_learner_env
+
+::: eden.envs.learner.load_learner_config
+
+::: eden.envs.learner.LearnerEnv
+
 ## RL-library wrappers
 
-The wrappers consume the `LearnerEnv` protocol in `eden.envs.wrappers.core`. An `RLEnvBase` and a
-[`GroupedEnv` built from RL tasks](../guides/grouped-scenes.md#switch-a-learner-between-one-scene-and-many)
-both supply this interface. See the wrapper docstrings in `eden/envs/wrappers/` for library-specific behavior.
+See the wrapper docstrings in `eden/envs/wrappers/` for library-specific behavior.
 
 | Module | Classes and functions | Library |
 |---|---|---|

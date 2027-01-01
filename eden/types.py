@@ -24,11 +24,17 @@ TaskTag: TypeAlias = Literal[
 VisMode: TypeAlias = Literal["visual", "collision", "particle", "sdf", "recon"]
 """Rendering/visualization mode for an entity."""
 
-VecEnvObs: TypeAlias = dict[str, torch.Tensor]
+LearnerAction: TypeAlias = torch.Tensor | dict[str, torch.Tensor]
+"""Dense global actions or named action terms, each with one row per environment."""
+
+VecEnvObs: TypeAlias = dict[str, torch.Tensor | dict[str, torch.Tensor]]
 """Observation payload returned by vectorized environments."""
 
 VecEnvReset: TypeAlias = tuple[VecEnvObs, dict[str, Any]]
 """Return type of ``EnvBase.reset``: ``(obs, info)``."""
+
+LearnerStep: TypeAlias = tuple[VecEnvObs, torch.Tensor, torch.Tensor, torch.Tensor, dict[str, Any]]
+"""RL observations, rewards, terminations, timeouts and extras in global row order."""
 
 VecEnvStep: TypeAlias = tuple[
     VecEnvObs,
@@ -41,6 +47,8 @@ VecEnvStep: TypeAlias = tuple[
 
 
 __all__ = [
+    "LearnerAction",
+    "LearnerStep",
     "MorphLike",
     "TaskTag",
     "VecEnvObs",

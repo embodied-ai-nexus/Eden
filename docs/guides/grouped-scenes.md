@@ -173,7 +173,7 @@ as the context manager for complete Eden task configs. Each child keeps its
 managers, cameras, sensors and events. A shared dense policy requires the same
 environment class, simulation clock, final-observation setting and matching action,
 observation, command, reward and termination definitions. Eden also checks built
-action and observation dimensions and named joint order. The caller is responsible
+action and observation dimensions, observation update intervals and named joint order. The caller is responsible
 for consistent physical units and frame conventions across assets.
 
 `step(action)` scatters global action rows and returns observations, rewards, done
@@ -197,7 +197,7 @@ from tempfile import TemporaryDirectory
 
 import eden as en
 import genesis as gs
-from eden.envs.grouped import GroupedRLConfig
+from eden.envs import GroupedRLConfig
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
 from eden.options import BoxOptions
 from eden.tasks import TASK_REGISTRY
@@ -230,22 +230,55 @@ count. Pass `num_envs=` to change that total or when the task sizes differ.
 Use `weights=[1, 3]` to assign two rows to the open task and six to the walled
 one. Pass `plan=` for strict replay and `max_groups=` to cap the native scenes.
 
-`batch.config` returns an independent snapshot. To change a task, edit the
-snapshot and construct a new batch. For a shared clock or terminal-observation
-override, set `batch.env_options` before `build()`. Each child receives the
-same control interval, episode horizon and recording flag. These options stay
-locked until `destroy()`. Eden recomputes automatic plans when constructing a
-new batch. An explicit replay plan still requires the same layouts and size.
-To replan, remove it with `snapshot.grouping.pop("plan", None)` and update any
-explicit `env_variant_idx` list to match the new row count.
+### Write a custom learner
 
-For custom learners, `env_class_for_config(cfg).from_config(cfg)` from
-`eden.envs.base` constructs either kind of environment. Call `build()` and
-`reset()` before stepping. Type the built environment as `LearnerEnv` from
-`eden.envs.wrappers.core`. Observations, dense actions, solver errors and writable
-episode counters use global row order. Child log keys have a `group_0/`,
+Use the same `cfg` from the example above. The factory builds a `LearnerEnv`
+and releases its scenes when the context exits, including on exceptions.
+Call `reset()` before the first step.
+
+```python
+import torch
+from eden.envs import LearnerConfig, LearnerEnv, load_learner_config, make_learner_env
+
+def zero_action(env: LearnerEnv) -> torch.Tensor:
+    return torch.zeros_like(env.action_manager.action)
+
+def rollout(cfg: LearnerConfig):
+    with make_learner_env(cfg, seed=42) as env:
+        obs, info = env.reset()
+        obs, reward, terminated, truncated, extras = env.step(zero_action(env))
+        return reward.mean(), terminated | truncated
+
+cfg.save_as_json("learner.json", lock_config=False)
+mean_reward, done = rollout(load_learner_config("learner.json"))
+```
+
+The `LearnerEnv` protocol guarantees tensor rewards and termination and timeout
+flags. An observation group can be a tensor or a dictionary of tensors.
+Pass a dense action tensor or a dictionary keyed by action term. Each supplied
+term takes one row per environment in global order. Omitted terms keep their
+previous commands. Solver errors and writable episode counters use the same
+row order. Child log keys have a `group_0/`,
 `group_1/`, … prefix in `extras["log"]`. A grouped training checkpoint
 restores schedule counters for the same task classes and scene plan.
+
+### Edit and replay a learner configuration
+
+Set `num_envs` and `sim_dt` on `cfg.env_options` before constructing either
+environment. Set shared options such as `decimation`, `episode_length_s`,
+`env_spacing` and `record_final_observations` there too. With the lower-level
+`env_class_for_config(cfg).from_config(cfg)` API you can still edit these latter
+options on the unbuilt environment before calling `build()`. A grouped spacing
+of `None` preserves each task's spacing.
+
+`batch.config` returns an independent snapshot. Save either kind of config as
+JSON or YAML and use `load_learner_config` to restore it and check its bindings.
+Eden recomputes automatic plans when constructing a new batch. An explicit
+replay plan still requires the same layouts and size. To replan, remove it
+with `snapshot.grouping.pop("plan", None)` and update any explicit
+`env_variant_idx` list to match the new row count.
+
+### Training considerations
 
 With adaptive motion sampling, rsl_rl PPO updates each physical scene's
 curriculum after each policy update. Motion metrics use the same group prefixes.

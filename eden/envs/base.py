@@ -80,7 +80,7 @@ from eden.options import (
     TerrainOptions,
 )
 from eden.options._metadata import OPTION_METADATA_KEYS
-from eden.types import VecEnvReset, VecEnvStep
+from eden.types import LearnerAction, LearnerStep, VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
     assert_built,
@@ -941,6 +941,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             for callback in self._substep_callbacks:
                 callback()
 
+    def _prepare_clock(self) -> None:
+        # Genesis receives the physics timestep and row buffers at construction.
+        # Decimation and the episode horizon can still change before build.
+        if self.env_options.sim_dt != self.sim_dt or self.env_options.num_envs != self.num_envs:
+            raise ValueError("Set sim_dt and num_envs on the config before constructing the environment.")
+        if type(self.env_options.decimation) is not int or self.env_options.decimation <= 0:
+            raise ValueError(f"Expected a positive integer decimation, got {self.env_options.decimation!r}.")
+        self.dt = self.sim_dt * self.env_options.decimation
+
     @assert_unbuilt
     def build(
         self,
@@ -961,6 +970,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             Whether to center the grid of environments at the world origin.
             Falls back to ``env_options.center_envs_at_origin`` when None.
         """
+        self._prepare_clock()
         env_spacing = env_spacing if env_spacing is not None else self.env_options.env_spacing
         center_envs_at_origin = (
             center_envs_at_origin if center_envs_at_origin is not None else self.env_options.center_envs_at_origin
@@ -1306,7 +1316,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return gs.device
 
     @property
-    def config(self) -> EdenConfig:
+    def config(self) -> TConfig:
         """The config describing this environment — a *round trip* of the config it was built from.
 
         Built via :meth:`from_config`, this returns a new instance of the **source config's own
@@ -2101,6 +2111,18 @@ class RLEnvBase(EnvBase[TRLConfig]):
         self.curriculum_options = curriculum_options or CurriculumManagerOptions()
         self.command_options = command_options or CommandManagerOptions()
 
+        self._refresh_episode_length()
+        self.common_step_counter = 0
+
+        # Lazily allocated zero-initialized cache for ``extras['final_observations']``.
+        # See ``EnvOptions.record_final_observations`` and ``RLEnvBase.step()``.
+        self._final_obs_cache: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
+
+    def _prepare_clock(self) -> None:
+        super()._prepare_clock()
+        self._refresh_episode_length()
+
+    def _refresh_episode_length(self) -> None:
         self.max_episode_length_s = self.env_options.episode_length_s
         if not np.isfinite(self.max_episode_length_s) or self.max_episode_length_s <= 0.0:
             # inf/NaN would die two lines below with an opaque OverflowError,
@@ -2112,11 +2134,6 @@ class RLEnvBase(EnvBase[TRLConfig]):
                 "and omit the `time_out` termination term instead — truncation then never fires."
             )
         self.max_episode_length = int(np.ceil(self.max_episode_length_s / self.dt))
-        self.common_step_counter = 0
-
-        # Lazily allocated zero-initialized cache for ``extras['final_observations']``.
-        # See ``EnvOptions.record_final_observations`` and ``RLEnvBase.step()``.
-        self._final_obs_cache: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
 
     def _manager_factories(self) -> dict[str, Callable[[], Any]]:
         """Add the RL managers to the base map; :meth:`_manager_order` decides when each is built.
@@ -2159,8 +2176,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
 
     def step(
         self,
-        action: torch.Tensor | dict[str, torch.Tensor] | None = None,
-    ) -> VecEnvStep:
+        action: LearnerAction | None = None,
+    ) -> LearnerStep:
         """Advance the RL environment by one control step.
 
         Applies ``action``, runs ``decimation`` physics sub-steps, then computes
@@ -2175,7 +2192,7 @@ class RLEnvBase(EnvBase[TRLConfig]):
 
         Returns
         -------
-        VecEnvStep
+        LearnerStep
             A ``(obs, reward, terminated, timeouts, info)`` tuple.
         """
         if action is not None:
@@ -2488,8 +2505,8 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
 
     def step(
         self,
-        action: torch.Tensor | dict[str, torch.Tensor] | None = None,
-    ) -> VecEnvStep:
+        action: LearnerAction | None = None,
+    ) -> LearnerStep:
         """Advance the motion-imitation environment by one control step.
 
         Updates the motion reference for the current step, then delegates to
@@ -2502,7 +2519,7 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
 
         Returns
         -------
-        VecEnvStep
+        LearnerStep
             A ``(obs, reward, terminated, timeouts, info)`` tuple.
         """
         self.motion_manager.compute(dt=self.dt)
@@ -2549,6 +2566,10 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         # them — motion first here mirrors motion_manager.reset() running first in _reset_idx.
         self.motion_manager.post_reset(envs_idx)
         super()._post_reset_idx(envs_idx)
+
+
+@overload
+def env_class_for_config(cfg: EdenRLConfig) -> type[RLEnvBase]: ...
 
 
 @overload

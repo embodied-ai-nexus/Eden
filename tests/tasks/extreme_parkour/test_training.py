@@ -107,6 +107,25 @@ def test_the_student_refuses_to_train_without_a_teacher(student_env, tmp_path):
         runner.learn(num_learning_iterations=1)
 
 
+def test_grouped_student_uses_the_same_depth_cadence_and_teacher(small_teacher_config, teacher_checkpoint, tmp_path):
+    from eden.envs import GroupedRLConfig
+
+    task = small_teacher_config()
+    task.runner_options = TASK_REGISTRY.build("extreme_parkour_student").runner_options
+    task.runner_options.num_steps_per_env = STEPS_PER_ITERATION
+    task.runner_options.logger = "tensorboard"
+    task.runner_options.device = "auto"
+    cfg = GroupedRLConfig.from_configs([task, task], env_variant_idx=[1, 0, 1, 0])
+    wrapper = RslRlVecEnvWrapper.from_config(cfg)
+    try:
+        assert wrapper.unwrapped.observation_manager.update_intervals["depth_camera", "depth"] == 5
+        runner = make_rsl_rl_runner(wrapper, checkpoint=teacher_checkpoint, log_dir=str(tmp_path))
+        runner.learn(num_learning_iterations=1)
+        assert wrapper.unwrapped.common_step_counter == STEPS_PER_ITERATION
+    finally:
+        wrapper.close()
+
+
 def test_the_student_rejects_an_encoder_cadence_off_the_depth_refresh(student_env, tmp_path):
     wrapper = _wrap(student_env, "extreme_parkour_student")
     wrapper.runner_options.algorithm.update_interval = 3

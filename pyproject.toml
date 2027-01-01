@@ -467,6 +467,8 @@ python-version = "3.12"
 # Strict tier: full ty checking enabled on clean packages. Add packages here as their
 # build-time / dynamic-attribute typing debt is cleaned up.
 include = [
+  "eden/envs/grouped.py",
+  "eden/envs/learner.py",
   "eden/options/**",
   "eden/tasks/supermimic/**"
 ]

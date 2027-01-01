@@ -14,7 +14,7 @@ at once. Copies, final observations and episode statistics, which only the outsi
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import gymnasium as gym
 import numpy as np
@@ -23,106 +23,16 @@ import torch
 import eden as en
 
 if TYPE_CHECKING:
-    from eden.envs.grouped import GroupedRLConfig
-    from eden.options import EnvOptions
-    from eden.types import VecEnvReset, VecEnvStep
-    from eden.utils.configs import EdenConfig, EdenRLConfig
-
-    LearnerConfig = EdenRLConfig | GroupedRLConfig
+    from eden.envs.learner import LearnerConfig, LearnerEnv
 
 
-class _ActionView(Protocol):
-    @property
-    def total_action_dim(self) -> int: ...
+def __getattr__(name: str):
+    # Gym registration imports this module before Genesis should be loaded.
+    if name in {"LearnerConfig", "LearnerEnv"}:
+        from eden.envs import learner
 
-    @property
-    def action_term_dim(self) -> list[int]: ...
-
-    @property
-    def active_terms(self) -> list[str]: ...
-
-    @property
-    def action(self) -> torch.Tensor: ...
-
-
-class _ObservationView(Protocol):
-    @property
-    def group_term_names(self) -> dict[str, list[str]]: ...
-
-    @property
-    def group_obs_dim(self) -> dict[str, tuple[int, ...] | list[tuple[int, ...]]]: ...
-
-    def compute(self) -> dict[str, torch.Tensor | dict[str, torch.Tensor]]: ...
-
-
-class _TerminationView(Protocol):
-    @property
-    def solver_errors(self) -> torch.Tensor: ...
-
-
-class _RewardView(Protocol):
-    @property
-    def group_term_names(self) -> dict[str, list[str]]: ...
-
-    def get_group_reward(self, group: str, /) -> torch.Tensor: ...
-
-
-class LearnerEnv(Protocol):
-    """The built, vectorized surface shared by Eden's learning wrappers.
-
-    One row per global environment. Simulation handles and arbitrary manager methods
-    stay with the individual scenes. A physics-only batch cannot supply rewards.
-    """
-
-    episode_length_buf: torch.Tensor
-    common_step_counter: int
-
-    @property
-    def num_envs(self) -> int: ...
-
-    @property
-    def unwrapped(self) -> LearnerEnv: ...
-
-    @property
-    def is_built(self) -> bool: ...
-
-    @property
-    def device(self) -> torch.device: ...
-
-    @property
-    def dt(self) -> float: ...
-
-    @property
-    def training(self) -> bool: ...
-
-    @property
-    def max_episode_length(self) -> int: ...
-
-    @property
-    def env_options(self) -> EnvOptions: ...
-
-    @property
-    def config(self) -> EdenConfig | GroupedRLConfig: ...
-
-    @property
-    def action_manager(self) -> _ActionView: ...
-
-    @property
-    def observation_manager(self) -> _ObservationView: ...
-
-    @property
-    def termination_manager(self) -> _TerminationView: ...
-
-    @property
-    def reward_manager(self) -> _RewardView: ...
-
-    def reset(self, envs_idx: slice | torch.Tensor | None = None, *, seed: int | None = None) -> VecEnvReset: ...
-    def step(self, action: torch.Tensor | None = None) -> VecEnvStep: ...
-    def seed(self, seed: int) -> int: ...
-    def state_dict(self) -> dict[str, Any]: ...
-    def load_state_dict(self, state: dict[str, Any]) -> None: ...
-    def summary(self) -> str: ...
-    def destroy(self) -> None: ...
+        return getattr(learner, name)
+    raise AttributeError(name)
 
 
 class EnvWrapperMixin:
@@ -175,14 +85,10 @@ class EnvWrapperMixin:
         tell before calling this. If the build or the wrapper fails, the env is destroyed before the
         error propagates.
         """
-        from eden.envs.base import env_class_for_config
-        from eden.utils.random import apply_run_seed
+        from eden.envs.learner import _build_learner_env
 
-        if seed is not None:
-            apply_run_seed(seed)
-        env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
+        env = _build_learner_env(cfg, seed=seed, show_viewer=show_viewer, eval_mode=eval_mode)
         try:
-            env.build()
             en.logger.info(env.summary())
             wrapper = cls(env, **init_kwargs)  # ty: ignore[too-many-positional-arguments]
         except BaseException:

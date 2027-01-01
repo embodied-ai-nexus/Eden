@@ -402,6 +402,15 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
             ):
                 yield group_name, name, term
 
+    @property
+    def update_intervals(self) -> dict[tuple[str, str], int]:
+        """Refresh intervals of rate-limited terms, indexed by observation group and term."""
+        return {
+            (group, name): interval
+            for group, name, term in self.iter_terms()
+            if (interval := getattr(term, "update_interval", None)) is not None
+        }
+
     def get_term(self, name: str) -> ObservationTermLike:
         # term_keys() (not keys()) so declared config fields aren't iterated as obs groups.
         for group_name in self._options.term_keys():

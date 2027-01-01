@@ -25,7 +25,7 @@ import sys
 from enum import Enum
 from functools import lru_cache
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Any, Self, Union, get_args, get_origin
 
 import numpy as np
 import torch
@@ -215,7 +215,296 @@ def default_recording_camera(follow_entity_name: str = "robot") -> CameraOptions
     return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=follow_entity_name)
 
 
-class EdenConfig(ConfigurableOptions):
+class SavedConfig(ConfigurableOptions):
+    """Shared JSON and YAML persistence for task and grouped learner configurations."""
+
+    def _serialize(self) -> dict:
+        """
+        Serialize the config with metadata envelope.
+
+        The ``_meta`` key is placed under a dedicated namespace to avoid collisions with config field names.
+        """
+        return {
+            "_meta": {
+                "eden": get_eden_provenance(),
+                "genesis": get_package_provenance("genesis-world"),
+                "_option_module_": self.__module__,
+                "_option_class_": self.__class__.__name__,
+            },
+            "config": self._to_dict(),
+        }
+
+    def save_as_file(self, path: str, lock_config: bool = True):
+        """
+        Save the config as either JSON or YAML file with metadata envelope.
+
+        Parameters
+        ----------
+        path: str
+            The path to save the config.
+        lock_config: bool
+            Whether to lock the config after saving to prevent further modifications.
+        """
+        file_type = path.split(".")[-1].lower()
+        if file_type not in ["json", "yaml", "yml"]:
+            raise ValueError(f"Unsupported config file extension: {file_type}. Use .json, .yaml, or .yml")
+
+        result = self._serialize()
+
+        if lock_config:
+            self.lock()
+
+        dirpath = os.path.dirname(path)
+        if dirpath:
+            os.makedirs(dirpath, exist_ok=True)
+        with open(path, "w") as f:
+            if file_type == "json":
+                json.dump(result, f, indent=4)
+            else:
+                yaml.safe_dump(result, f, sort_keys=False)
+
+    def save_as_json(self, path: str | None = None, lock_config: bool = True):
+        """
+        Save the config as a JSON file with metadata envelope.
+
+        Parameters
+        ----------
+        path: str | None
+            The path to save the config. If not provided, the config will be saved to the log directory.
+        lock_config: bool
+            Whether to lock the config after saving to prevent further modifications.
+
+        Raises
+        ------
+        ValueError
+            If ``path`` does not end in ``.json`` (case-insensitive). Nothing is written and the
+            config is left unlocked.
+        """
+        path = path or f"{en.log_dir}/config.json"
+        # Not an ``assert``: ``python -O`` strips those, and ``save_as_file`` dispatches on the
+        # suffix — so ``save_as_json("cfg.txt")`` would silently write a file whose extension
+        # ``load_from_file`` refuses. Matched case-insensitively, as ``save_as_file`` is.
+        if not path.lower().endswith(".json"):
+            raise ValueError(
+                f"save_as_json expects a path ending in '.json', got '{path}'. "
+                f"Use save_as_yaml for YAML, or save_as_file to dispatch on the extension."
+            )
+        self.save_as_file(path, lock_config)
+
+    def save_as_yaml(self, path: str | None = None, lock_config: bool = True):
+        """
+        Save the config as a YAML file with metadata envelope.
+
+        Parameters
+        ----------
+        path: str | None
+            The path to save the config. If not provided, the config will be saved to the log directory.
+        lock_config: bool
+            Whether to lock the config after saving to prevent further modifications.
+
+        Raises
+        ------
+        ValueError
+            If ``path`` does not end in ``.yaml`` or ``.yml`` (case-insensitive). Nothing is
+            written and the config is left unlocked.
+        """
+        path = path or f"{en.log_dir}/config.yaml"
+        # See ``save_as_json`` — same ``-O``-stripped assert, same silent-wrong-extension outcome.
+        if not path.lower().endswith((".yaml", ".yml")):
+            raise ValueError(
+                f"save_as_yaml expects a path ending in '.yaml' or '.yml', got '{path}'. "
+                f"Use save_as_json for JSON, or save_as_file to dispatch on the extension."
+            )
+        self.save_as_file(path, lock_config)
+
+    @classmethod
+    def load_from_file(cls, path: str) -> Self:
+        """
+        Load the config from a JSON or YAML file, reconstructing its saved class.
+
+        The class the file was saved from is recorded in its metadata, so
+        ``EdenConfig.load_from_file("logs/.../config.json")`` returns the concrete task config
+        (``ReacherConfig``) rather than a bare ``EdenConfig`` — which is what makes a generic
+        loader like ``eden train --config <a saved config.json>`` work at all: a base
+        ``EdenConfig`` has nowhere to put ``reward_options`` and rejects the file outright.
+
+        ``cls`` still constrains the result: the saved class must be ``cls`` or a subclass of it,
+        so ``EdenMimicConfig.load_from_file(<a non-mimic config>)`` fails loud instead of quietly
+        handing back something that is not an ``EdenMimicConfig``. Files with no class metadata
+        (legacy saves) load as ``cls``.
+
+        Parameters
+        ----------
+        path: str
+            The path to load the config from.
+
+        Returns
+        -------
+        EdenConfig
+            An instance of the saved class (a ``cls`` instance when the file records no class).
+        """
+        return cls.load_from_data(read_config_file(path), path)
+
+    @classmethod
+    def load_from_data(cls, data: dict, source: str = "<data>") -> Self:
+        """Reconstruct a saved config from already-read data — see :meth:`load_from_file`.
+
+        Split out so a caller that has to *inspect* the data before deciding what to do with it
+        (``eden train --config``, which reads :func:`is_full_config` to tell a full save from a
+        partial override) can reconstruct without reading the file a second time.
+
+        Parameters
+        ----------
+        data: dict
+            The file's contents, in either the ``_meta``/``config`` envelope or the legacy flat
+            layout. Consumed destructively — pass a copy to keep it.
+        source: str
+            Where ``data`` came from, for error messages.
+
+        Returns
+        -------
+        EdenConfig
+            An instance of the saved class (a ``cls`` instance when the data records no class).
+        """
+        meta = data.pop("_meta", None)
+        if meta is not None and "config" in data:
+            # Envelope format: {"_meta": {...}, "config": {...}}
+            data = data["config"]
+        else:
+            # Legacy flat format: metadata sat alongside the fields. It carries the same
+            # class tags, so it resolves the saved class the same way.
+            meta = {key: data.pop(key, None) for key in (*OPTION_METADATA_KEYS, "eden_version", "genesis_version")}
+
+        changes = {
+            name: change
+            for key, name, current in (
+                ("eden", "Eden", get_eden_provenance()),
+                ("genesis", "Genesis", get_package_provenance("genesis-world")),
+            )
+            if (change := describe_provenance_change(meta.get(key), current))
+        }
+        saved_cls = cls._saved_config_class(meta, source)
+        try:
+            options = to_options(data, saved_cls)
+        except Exception as e:
+            # Where it sits, and the version change that most likely retired it: the warnings below never print.
+            notes = [f"{name} {change}." for name, change in changes.items()]
+            if getattr(e, "_eden_retired_fields", False):
+                if len(retired := _retired_fields_in(data)) > 1:
+                    # The load stops at the first option it fails on; the copy needs every one removed at once
+                    notes.append(f"Retired fields across {source}: {'; '.join(retired)}.")
+                notes.append(
+                    "Removing a retired field runs the config under the current physics, not the saved run's, so a"
+                    " policy trained under the saved config may behave otherwise: to reproduce the run, use the Eden and"
+                    " Genesis that saved it. To run it under the current ones, copy the file, remove the retired fields"
+                    f" from the copy and pass it with --config and the --task it was saved from, keeping {source} as the"
+                    " record of the run (see docs/guides/task-config.md)."
+                )
+            _note_where_loading_raised(e, f"loading {source}", notes)
+            raise
+        for name, change in changes.items():
+            en.logger.warning(f"{name} differs from the one that saved {source}: {change}.")
+        return options
+
+    @classmethod
+    def _saved_config_class(cls, meta: dict, path: str) -> type[Self]:
+        """The config class ``path`` was saved from, validated against the requested ``cls``.
+
+        Falls back to ``cls`` when the file records no class — pre-metadata saves, and
+        hand-written config files, must keep loading.
+
+        Raises
+        ------
+        ImportError
+            If the recorded class cannot be imported. Reconstructing a *different* class in its
+            place would drop every field only the saved one declares — and, for a subclass that
+            merely overrides defaults, would silently drop its validators and ``model_post_init``
+            instead, producing a config that looks right and behaves differently. Neither is worth
+            the narrow compatibility win, so this fails loud with the qualname and a way forward —
+            deliberately even for an overrides-only subclass, defined somewhere unimportable, loaded
+            via its base class. Do not "fix" it with a fallback.
+        TypeError
+            If the recorded class is not a subclass of ``cls``. Loading it anyway would return
+            an object the caller's own type annotation says is impossible.
+        """
+        module_name, class_name = (meta.get(key) for key in OPTION_METADATA_KEYS)
+        if not module_name or not class_name:
+            return cls
+        if (module_name, class_name) == (cls.__module__, cls.__name__):
+            # Already the requested class. Short-circuit rather than re-import it: a config class
+            # defined inside a function or a ``python my_task.py`` ``__main__`` is not importable
+            # by name, and refusing to load it *with itself* would help nobody.
+            return cls
+
+        qualname = f"{module_name}.{class_name}"
+        try:
+            saved_cls = get_options_class_from_qualname(qualname)
+        except (ImportError, AttributeError) as e:
+            hint = (
+                "it was defined in a script run directly (`__main__`), so load the file from that "
+                "same script, or move the class into an importable module"
+                if module_name == "__main__"
+                else f"import the module that defines it before loading, or load with {class_name} itself"
+            )
+            raise ImportError(f"{path} was saved from '{qualname}', which cannot be imported ({e}) — {hint}.") from e
+
+        if not (isinstance(saved_cls, type) and issubclass(saved_cls, cls)):
+            raise TypeError(
+                f"{path} was saved from '{qualname}', which is not a subclass of the requested "
+                f"{cls.__name__}. Load it with {class_name} (or a base class of it, e.g. EdenConfig)."
+            )
+        return saved_cls
+
+    def with_overrides_from_file(self, path: str) -> Self:
+        """Create a new config by merging this config with values from a partial config file.
+
+        The current config is not modified.
+
+        Parameters
+        ----------
+        path: str
+            The path to the override file (.json, .yaml, or .yml).
+
+        Returns
+        -------
+        EdenConfig
+            A new config instance based on this config with overrides applied.
+        """
+        return self.with_overrides_from_dict(read_config_file(path), source=path)
+
+    def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> Self:
+        """Create a new config by merging a partial config onto this one.
+
+        The current config is not modified.
+
+        Parameters
+        ----------
+        data_dict: dict
+            The partial config, in the saved layout.
+        source: str
+            Where it came from (a file, ``--override #2``), named in the note a rejected value raises with.
+
+        Returns
+        -------
+        EdenConfig
+            A new config instance based on this config with overrides applied.
+        """
+        merged = _deep_merge(self._to_dict(), data_dict)
+        try:
+            return to_options(merged, self)
+        except Exception as e:
+            _note_where_loading_raised(e, f"applying {source} to {type(self).__name__}", [])
+            raise
+
+    def _to_dict(self) -> dict:
+        """Export config to a dict with option metadata (same shape as saved JSON/YAML)."""
+        result = {}
+        for key in type(self).model_fields:
+            result[key] = serialize_obj_with_metadata(getattr(self, key))
+        return result
+
+
+class EdenConfig(SavedConfig):
     """
     Base configuration for all Eden environments (EnvBase).
 
@@ -312,294 +601,6 @@ class EdenConfig(ConfigurableOptions):
                 "(task state the scene does not render, such as ink). To keep them, add them to "
                 "cameras_options.rec.overlays, e.g. the entries of config.recording_camera().overlays."
             )
-
-    def _serialize(self) -> dict:
-        """
-        Serialize the config with metadata envelope.
-
-        The ``_meta`` key is placed under a dedicated namespace to avoid collisions with config field names.
-        """
-        config_data = {}
-        for key in type(self).model_fields:
-            config_data[key] = serialize_obj_with_metadata(getattr(self, key))
-        return {
-            "_meta": {
-                "eden": get_eden_provenance(),
-                "genesis": get_package_provenance("genesis-world"),
-                "_option_module_": self.__module__,
-                "_option_class_": self.__class__.__name__,
-            },
-            "config": config_data,
-        }
-
-    def save_as_file(self, path: str, lock_config: bool = True):
-        """
-        Save the config as either JSON or YAML file with metadata envelope.
-
-        Parameters
-        ----------
-        path: str
-            The path to save the config.
-        lock_config: bool
-            Whether to lock the config after saving to prevent further modifications.
-        """
-        file_type = path.split(".")[-1].lower()
-        if file_type not in ["json", "yaml", "yml"]:
-            raise ValueError(f"Unsupported config file extension: {file_type}. Use .json, .yaml, or .yml")
-
-        result = self._serialize()
-
-        if lock_config:
-            self.lock()
-
-        dirpath = os.path.dirname(path)
-        if dirpath:
-            os.makedirs(dirpath, exist_ok=True)
-        with open(path, "w") as f:
-            if file_type == "json":
-                json.dump(result, f, indent=4)
-            else:
-                yaml.safe_dump(result, f, sort_keys=False)
-
-    def save_as_json(self, path: str | None = None, lock_config: bool = True):
-        """
-        Save the config as a JSON file with metadata envelope.
-
-        Parameters
-        ----------
-        path: str | None
-            The path to save the config. If not provided, the config will be saved to the log directory.
-        lock_config: bool
-            Whether to lock the config after saving to prevent further modifications.
-
-        Raises
-        ------
-        ValueError
-            If ``path`` does not end in ``.json`` (case-insensitive). Nothing is written and the
-            config is left unlocked.
-        """
-        path = path or f"{en.log_dir}/config.json"
-        # Not an ``assert``: ``python -O`` strips those, and ``save_as_file`` dispatches on the
-        # suffix — so ``save_as_json("cfg.txt")`` would silently write a file whose extension
-        # ``load_from_file`` refuses. Matched case-insensitively, as ``save_as_file`` is.
-        if not path.lower().endswith(".json"):
-            raise ValueError(
-                f"save_as_json expects a path ending in '.json', got '{path}'. "
-                f"Use save_as_yaml for YAML, or save_as_file to dispatch on the extension."
-            )
-        self.save_as_file(path, lock_config)
-
-    def save_as_yaml(self, path: str | None = None, lock_config: bool = True):
-        """
-        Save the config as a YAML file with metadata envelope.
-
-        Parameters
-        ----------
-        path: str | None
-            The path to save the config. If not provided, the config will be saved to the log directory.
-        lock_config: bool
-            Whether to lock the config after saving to prevent further modifications.
-
-        Raises
-        ------
-        ValueError
-            If ``path`` does not end in ``.yaml`` or ``.yml`` (case-insensitive). Nothing is
-            written and the config is left unlocked.
-        """
-        path = path or f"{en.log_dir}/config.yaml"
-        # See ``save_as_json`` — same ``-O``-stripped assert, same silent-wrong-extension outcome.
-        if not path.lower().endswith((".yaml", ".yml")):
-            raise ValueError(
-                f"save_as_yaml expects a path ending in '.yaml' or '.yml', got '{path}'. "
-                f"Use save_as_json for JSON, or save_as_file to dispatch on the extension."
-            )
-        self.save_as_file(path, lock_config)
-
-    @classmethod
-    def load_from_file(cls, path: str) -> "EdenConfig":
-        """
-        Load the config from a JSON or YAML file, reconstructing its saved class.
-
-        The class the file was saved from is recorded in its metadata, so
-        ``EdenConfig.load_from_file("logs/.../config.json")`` returns the concrete task config
-        (``ReacherConfig``) rather than a bare ``EdenConfig`` — which is what makes a generic
-        loader like ``eden train --config <a saved config.json>`` work at all: a base
-        ``EdenConfig`` has nowhere to put ``reward_options`` and rejects the file outright.
-
-        ``cls`` still constrains the result: the saved class must be ``cls`` or a subclass of it,
-        so ``EdenMimicConfig.load_from_file(<a non-mimic config>)`` fails loud instead of quietly
-        handing back something that is not an ``EdenMimicConfig``. Files with no class metadata
-        (legacy saves) load as ``cls``.
-
-        Parameters
-        ----------
-        path: str
-            The path to load the config from.
-
-        Returns
-        -------
-        EdenConfig
-            An instance of the saved class (a ``cls`` instance when the file records no class).
-        """
-        return cls.load_from_data(read_config_file(path), path)
-
-    @classmethod
-    def load_from_data(cls, data: dict, source: str = "<data>") -> "EdenConfig":
-        """Reconstruct a saved config from already-read data — see :meth:`load_from_file`.
-
-        Split out so a caller that has to *inspect* the data before deciding what to do with it
-        (``eden train --config``, which reads :func:`is_full_config` to tell a full save from a
-        partial override) can reconstruct without reading the file a second time.
-
-        Parameters
-        ----------
-        data: dict
-            The file's contents, in either the ``_meta``/``config`` envelope or the legacy flat
-            layout. Consumed destructively — pass a copy to keep it.
-        source: str
-            Where ``data`` came from, for error messages.
-
-        Returns
-        -------
-        EdenConfig
-            An instance of the saved class (a ``cls`` instance when the data records no class).
-        """
-        meta = data.pop("_meta", None)
-        if meta is not None and "config" in data:
-            # Envelope format: {"_meta": {...}, "config": {...}}
-            data = data["config"]
-        else:
-            # Legacy flat format: metadata sat alongside the fields. It carries the same
-            # class tags, so it resolves the saved class the same way.
-            meta = {key: data.pop(key, None) for key in (*OPTION_METADATA_KEYS, "eden_version", "genesis_version")}
-
-        changes = {
-            name: change
-            for key, name, current in (
-                ("eden", "Eden", get_eden_provenance()),
-                ("genesis", "Genesis", get_package_provenance("genesis-world")),
-            )
-            if (change := describe_provenance_change(meta.get(key), current))
-        }
-        saved_cls = cls._saved_config_class(meta, source)
-        try:
-            options = to_options(data, saved_cls)
-        except Exception as e:
-            # Where it sits, and the version change that most likely retired it: the warnings below never print.
-            notes = [f"{name} {change}." for name, change in changes.items()]
-            if getattr(e, "_eden_retired_fields", False):
-                if len(retired := _retired_fields_in(data)) > 1:
-                    # The load stops at the first option it fails on; the copy needs every one removed at once
-                    notes.append(f"Retired fields across {source}: {'; '.join(retired)}.")
-                notes.append(
-                    "Removing a retired field runs the config under the current physics, not the saved run's, so a"
-                    " policy trained under the saved config may behave otherwise: to reproduce the run, use the Eden and"
-                    " Genesis that saved it. To run it under the current ones, copy the file, remove the retired fields"
-                    f" from the copy and pass it with --config and the --task it was saved from, keeping {source} as the"
-                    " record of the run (see docs/guides/task-config.md)."
-                )
-            _note_where_loading_raised(e, f"loading {source}", notes)
-            raise
-        for name, change in changes.items():
-            en.logger.warning(f"{name} differs from the one that saved {source}: {change}.")
-        return options
-
-    @classmethod
-    def _saved_config_class(cls, meta: dict, path: str) -> type["EdenConfig"]:
-        """The config class ``path`` was saved from, validated against the requested ``cls``.
-
-        Falls back to ``cls`` when the file records no class — pre-metadata saves, and
-        hand-written config files, must keep loading.
-
-        Raises
-        ------
-        ImportError
-            If the recorded class cannot be imported. Reconstructing a *different* class in its
-            place would drop every field only the saved one declares — and, for a subclass that
-            merely overrides defaults, would silently drop its validators and ``model_post_init``
-            instead, producing a config that looks right and behaves differently. Neither is worth
-            the narrow compatibility win, so this fails loud with the qualname and a way forward —
-            deliberately even for an overrides-only subclass, defined somewhere unimportable, loaded
-            via its base class. Do not "fix" it with a fallback.
-        TypeError
-            If the recorded class is not a subclass of ``cls``. Loading it anyway would return
-            an object the caller's own type annotation says is impossible.
-        """
-        module_name, class_name = (meta.get(key) for key in OPTION_METADATA_KEYS)
-        if not module_name or not class_name:
-            return cls
-        if (module_name, class_name) == (cls.__module__, cls.__name__):
-            # Already the requested class. Short-circuit rather than re-import it: a config class
-            # defined inside a function or a ``python my_task.py`` ``__main__`` is not importable
-            # by name, and refusing to load it *with itself* would help nobody.
-            return cls
-
-        qualname = f"{module_name}.{class_name}"
-        try:
-            saved_cls = get_options_class_from_qualname(qualname)
-        except (ImportError, AttributeError) as e:
-            hint = (
-                "it was defined in a script run directly (`__main__`), so load the file from that "
-                "same script, or move the class into an importable module"
-                if module_name == "__main__"
-                else f"import the module that defines it before loading, or load with {class_name} itself"
-            )
-            raise ImportError(f"{path} was saved from '{qualname}', which cannot be imported ({e}) — {hint}.") from e
-
-        if not (isinstance(saved_cls, type) and issubclass(saved_cls, cls)):
-            raise TypeError(
-                f"{path} was saved from '{qualname}', which is not a subclass of the requested "
-                f"{cls.__name__}. Load it with {class_name} (or a base class of it, e.g. EdenConfig)."
-            )
-        return saved_cls
-
-    def with_overrides_from_file(self, path: str) -> "EdenConfig":
-        """Create a new config by merging this config with values from a partial config file.
-
-        The current config is not modified.
-
-        Parameters
-        ----------
-        path: str
-            The path to the override file (.json, .yaml, or .yml).
-
-        Returns
-        -------
-        EdenConfig
-            A new config instance based on this config with overrides applied.
-        """
-        return self.with_overrides_from_dict(read_config_file(path), source=path)
-
-    def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> "EdenConfig":
-        """Create a new config by merging a partial config onto this one.
-
-        The current config is not modified.
-
-        Parameters
-        ----------
-        data_dict: dict
-            The partial config, in the saved layout.
-        source: str
-            Where it came from (a file, ``--override #2``), named in the note a rejected value raises with.
-
-        Returns
-        -------
-        EdenConfig
-            A new config instance based on this config with overrides applied.
-        """
-        merged = _deep_merge(self._to_dict(), data_dict)
-        try:
-            return to_options(merged, self)
-        except Exception as e:
-            _note_where_loading_raised(e, f"applying {source} to {type(self).__name__}", [])
-            raise
-
-    def _to_dict(self) -> dict:
-        """Export config to a dict with option metadata (same shape as saved JSON/YAML)."""
-        result = {}
-        for key in type(self).model_fields:
-            result[key] = serialize_obj_with_metadata(getattr(self, key))
-        return result
 
 
 class EdenRLConfig(EdenConfig):
@@ -787,7 +788,10 @@ def serialize_obj_with_metadata(obj):
         # among `model_fields_set` divides the sim dt by it (`MochiOptions(dt=None)` would crash the build).
         unset_none = {name for name in type(obj).model_fields if name not in obj.model_fields_set}
         unset_none = {name for name in unset_none if getattr(obj, name, None) is None}
-        result: dict = obj.model_dump(exclude=unset_none)
+        # Dynamic children may be added after the live metadata. Always write metadata
+        # last so saving and reloading preserves the order used for plan fingerprints
+        # and task comparisons, including the relative order of all authored fields.
+        result: dict = obj.model_dump(exclude=unset_none.union(OPTION_METADATA_KEYS))
 
         # Stamp type metadata at dump time. The getattr fallback covers extra="forbid" options
         # (which don't carry it in __pydantic_extra__), so entities stored as unannotated scene

@@ -7,18 +7,28 @@ from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Self
+from typing import Annotated, Generic, Literal, Self, Unpack, cast, overload
+from typing_extensions import TypedDict, TypeVar
 
 import torch
-from pydantic import Field
+from genesis.typing import Vec2FType
+from pydantic import BeforeValidator, ConfigDict, Field, StrictInt, TypeAdapter, with_config
 
 from eden.entities.rigid import RigidEntity
-from eden.envs.base import EnvBase, env_class_for_config
+from eden.envs.base import EnvBase, RLEnvBase, env_class_for_config
 from eden.envs.scene_plan import ScenePlan
-from eden.options import EnvOptions, GroupedSceneOptions
+from eden.options import EnvOptions, GroupedSceneOptions, VariantSamplingOptions
+from eden.options.grouped import Weight
 from eden.options.options import ConfigurableOptions
-from eden.types import VecEnvReset, VecEnvStep
-from eden.utils.configs import EdenConfig, EdenRLConfig, config_qualname, same_config_class, serialize_obj_with_metadata
+from eden.types import LearnerAction, LearnerStep, VecEnvReset, VecEnvStep
+from eden.utils.configs import (
+    EdenConfig,
+    EdenRLConfig,
+    SavedConfig,
+    config_qualname,
+    same_config_class,
+    serialize_obj_with_metadata,
+)
 from eden.utils.misc import sanitize_envs_idx
 
 
@@ -34,6 +44,13 @@ class SceneGroup:
     def envs_idx(self) -> torch.Tensor:
         """Global row IDs in this child's native order."""
         return self._rows.clone()
+
+
+def _rl_child(env: EnvBase) -> RLEnvBase:
+    """Narrow an individual scene before accessing RL-only managers or counters."""
+    if not isinstance(env, RLEnvBase):
+        raise TypeError("Training requires a batch of EdenRLConfig tasks.")
+    return env
 
 
 def _task_contract(cfg: EdenConfig) -> dict[str, str]:
@@ -58,6 +75,7 @@ def _built_contract(env: EnvBase) -> tuple:
         observations.group_term_names,
         observations.group_obs_term_dim,
         observations.group_obs_dim,
+        observations.update_intervals,
         joints,
     )
 
@@ -69,6 +87,16 @@ def _check_recording(configs: Sequence[EdenConfig]) -> None:
             raise ValueError(f"configs[{i}] must use the same record_final_observations as configs[0].")
 
 
+def _check_clocks(configs: Sequence[EdenConfig]) -> None:
+    first = configs[0].env_options
+    for i, cfg in enumerate(configs[1:], start=1):
+        settings = cfg.env_options
+        if (settings.sim_dt, settings.decimation) != (first.sim_dt, first.decimation):
+            raise ValueError(f"configs[{i}] must use the same sim_dt and decimation as configs[0].")
+        if isinstance(cfg, EdenRLConfig) and settings.episode_length_s != first.episode_length_s:
+            raise ValueError(f"configs[{i}] must use the same episode_length_s as configs[0].")
+
+
 def _check_tasks(configs: Sequence[EdenConfig]) -> None:
     """Check all declared tasks, even layouts that the planner will assign zero rows."""
     for i, cfg in enumerate(configs):
@@ -78,14 +106,10 @@ def _check_tasks(configs: Sequence[EdenConfig]) -> None:
             exc.add_note(f"While checking tasks[{i}] ({type(cfg).__name__}).")
             raise
 
+    _check_clocks(configs)
     first = configs[0]
     contract = _task_contract(first)
     for i, cfg in enumerate(configs[1:], start=1):
-        settings = cfg.env_options
-        if (settings.sim_dt, settings.decimation) != (first.env_options.sim_dt, first.env_options.decimation):
-            raise ValueError(f"configs[{i}] must use the same sim_dt and decimation as configs[0].")
-        if isinstance(cfg, EdenRLConfig) and settings.episode_length_s != first.env_options.episode_length_s:
-            raise ValueError(f"configs[{i}] must use the same episode_length_s as configs[0].")
         if env_class_for_config(cfg) is not env_class_for_config(first):
             raise ValueError(f"configs[{i}] requires a different environment class from configs[0].")
         other = _task_contract(cfg)
@@ -108,24 +132,78 @@ def _batch_size(tasks: Sequence[EdenConfig], num_envs: int | None) -> int:
 
 
 class _BatchOptions(ConfigurableOptions):
+    """Only options the learner can apply to every scene. None preserves child-local spacing."""
+
     num_envs: int = Field(strict=True, gt=0)
     record_final_observations: bool
+    sim_dt: float = Field(gt=0, allow_inf_nan=False)
+    decimation: int = Field(strict=True, gt=0)
+    episode_length_s: float = Field(gt=0, allow_inf_nan=False)
+    env_spacing: Vec2FType | None = None
+    center_envs_at_origin: bool | None = None
+
+    @classmethod
+    def from_tasks(cls, tasks: Sequence[EdenConfig], size: int) -> Self:
+        first = tasks[0].env_options
+        return cls(
+            num_envs=size,
+            record_final_observations=first.record_final_observations,
+            sim_dt=first.sim_dt,
+            decimation=first.decimation,
+            episode_length_s=first.episode_length_s,
+            env_spacing=first.env_spacing
+            if all(tuple(t.env_options.env_spacing) == tuple(first.env_spacing) for t in tasks)
+            else None,
+            center_envs_at_origin=first.center_envs_at_origin
+            if all(t.env_options.center_envs_at_origin == first.center_envs_at_origin for t in tasks)
+            else None,
+        )
+
+    def for_task(self, task: EdenConfig, size: int) -> EnvOptions:
+        fields = self.model_dump(exclude_none=True)
+        fields["num_envs"] = size
+        return task.env_options.updated(**fields)
 
 
-class GroupedRLConfig(ConfigurableOptions):
+def _restore_plan(value):
+    # JSON and YAML encode the plan's immutable tuples as arrays. Keep strict
+    # validation of the contents, just as standalone ScenePlan replay does.
+    if isinstance(value, dict):
+        return ScenePlan.model_validate_json(json.dumps(value))
+    return value
+
+
+@with_config(ConfigDict(extra="forbid"))
+class GroupingOptions(TypedDict, total=False):
+    """Selectors accepted by GroupedRLConfig.from_configs and saved with the tasks."""
+
+    env_variant_idx: list[StrictInt] | None
+    weights: list[Weight] | None
+    assignment: Literal["balanced", "random"]
+    seed: Annotated[StrictInt, Field(ge=0)]
+    sampling: list[VariantSamplingOptions] | None
+    asset_revision: str
+    plan: Annotated[ScenePlan | None, BeforeValidator(_restore_plan)]
+    max_groups: Annotated[StrictInt, Field(gt=0)] | None
+
+
+_GROUPING_ADAPTER = TypeAdapter(GroupingOptions)
+
+
+class GroupedRLConfig(SavedConfig):
     """A batch of complete RL tasks for the learner wrappers.
 
     Each task owns its scene and checks its requirements in ``check_bindings()``.
     Use GroupedSceneOptions directly with GroupedEnv for physics-only layouts.
 
     The first task supplies the default runner.
-    Only the batch size and terminal-observation recording are set at batch level.
+    Shared clock and recording overrides apply to every child.
     """
 
     tasks: tuple[EdenRLConfig, ...] = Field(min_length=1)
     env_options: _BatchOptions
     runner_options: ConfigurableOptions | None = None
-    grouping: dict[str, Any] = Field(default_factory=dict)
+    grouping: GroupingOptions = Field(default_factory=dict)
 
     @property
     def observation_options(self):
@@ -134,11 +212,11 @@ class GroupedRLConfig(ConfigurableOptions):
     def _resolved_tasks(self) -> list[EdenRLConfig]:
         """Check bindings and build from the same effective runner and recording settings."""
         _check_recording(self.tasks)
+        _check_clocks(self.tasks)
+        shared = _BatchOptions.model_validate(self.env_options.model_dump(), strict=True)
         return [
             task.updated(
-                env_options=task.env_options.updated(
-                    record_final_observations=self.env_options.record_final_observations,
-                ),
+                env_options=shared.for_task(task, task.env_options.num_envs),
                 # updated() unlocks the result recursively, including replacement values.
                 runner_options=deepcopy(self.runner_options),
             )
@@ -146,11 +224,14 @@ class GroupedRLConfig(ConfigurableOptions):
         ]
 
     def check_bindings(self) -> None:
-        """Validate each task's bindings, then check that they share a learner interface."""
-        _check_tasks(self._resolved_tasks())
+        """Check all tasks, selectors, replay identity and the native scene budget without building."""
+        # GroupedEnv construction only resolves the plan. Keep one validation path.
+        GroupedEnv.from_config(self)
 
     @classmethod
-    def from_configs(cls, tasks: Sequence[EdenRLConfig], *, num_envs: int | None = None, **grouping) -> Self:
+    def from_configs(
+        cls, tasks: Sequence[EdenRLConfig], *, num_envs: int | None = None, **grouping: Unpack[GroupingOptions]
+    ) -> Self:
         """Copy the tasks and selectors without modifying the originals.
 
         The default global batch size is the tasks' common row count. Pass num_envs
@@ -169,9 +250,7 @@ class GroupedRLConfig(ConfigurableOptions):
         owned = tuple(task.updated() for task in tasks)
         return cls(
             tasks=owned,
-            env_options=_BatchOptions(
-                num_envs=size, record_final_observations=owned[0].env_options.record_final_observations
-            ),
+            env_options=_BatchOptions.from_tasks(owned, size),
             runner_options=owned[0].runner_options,
             grouping=deepcopy(grouping),
         )
@@ -210,6 +289,11 @@ class _Observations:
     def group_obs_dim(self):
         return self.batch.groups[0].env.observation_manager.group_obs_dim
 
+    @property
+    def update_intervals(self) -> dict[tuple[str, str], int]:
+        # The built contract verifies every active child's group-qualified cadence.
+        return self.batch.groups[0].env.observation_manager.update_intervals
+
     def compute(self):
         self.batch._write_clocks()
         return self.batch._gather([group.env.observation_manager.compute() for group in self.batch.groups])
@@ -221,7 +305,7 @@ class _Terminations:
 
     @property
     def solver_errors(self):
-        return self.batch.gather(lambda env: env.termination_manager.solver_errors)
+        return self.batch.gather(lambda env: _rl_child(env).termination_manager.solver_errors)
 
 
 @dataclass(frozen=True)
@@ -230,10 +314,10 @@ class _Rewards:
 
     @property
     def group_term_names(self):
-        return self.batch.groups[0].env.reward_manager.group_term_names
+        return _rl_child(self.batch.groups[0].env).reward_manager.group_term_names
 
-    def get_group_reward(self, name):
-        return self.batch.gather(lambda env: env.reward_manager.get_group_reward(name))
+    def get_group_reward(self, group: str) -> torch.Tensor:
+        return self.batch.gather(lambda env: _rl_child(env).reward_manager.get_group_reward(group))
 
 
 def _extras(infos):
@@ -249,7 +333,10 @@ def _extras(infos):
     }
 
 
-class GroupedEnv:
+_Step = TypeVar("_Step", bound=VecEnvStep, default=VecEnvStep, covariant=True)
+
+
+class GroupedEnv(Generic[_Step]):
     """Route global rows to native children, keeping entity handles, managers and sensors local.
 
     Pass a saved plan for replay, or call from_configs to include each task's managers. The
@@ -266,7 +353,8 @@ class GroupedEnv:
     ):
         if not isinstance(scene_options, GroupedSceneOptions):
             raise TypeError("Pass GroupedSceneOptions to GroupedEnv. Use EnvBase for a single SceneOptions.")
-        self._env_options = env_options.updated()
+        self._env_options: EnvOptions | _BatchOptions = env_options.updated()
+        self._sim_dt = env_options.sim_dt
         self._scene_options = scene_options._validated().updated()
         self.training = True
         self._grouping = {}
@@ -293,6 +381,28 @@ class GroupedEnv:
         self._physical: torch.Tensor
         self._local: torch.Tensor
 
+    @overload
+    @classmethod
+    def from_configs(
+        cls,
+        configs: Sequence[EdenRLConfig],
+        *,
+        num_envs: int | None = None,
+        eval_mode: bool = False,
+        **grouping: Unpack[GroupingOptions],
+    ) -> GroupedEnv[LearnerStep]: ...
+
+    @overload
+    @classmethod
+    def from_configs(
+        cls,
+        configs: Sequence[EdenConfig],
+        *,
+        num_envs: int | None = None,
+        eval_mode: bool = False,
+        **grouping: Unpack[GroupingOptions],
+    ) -> GroupedEnv[VecEnvStep]: ...
+
     @classmethod
     def from_configs(
         cls,
@@ -303,7 +413,7 @@ class GroupedEnv:
         max_groups: int | None = None,
         eval_mode: bool = False,
         **grouping,
-    ) -> Self:
+    ) -> GroupedEnv[VecEnvStep]:
         """Keep each complete task config and require a common clock and dense policy interface.
 
         The default global row count is the tasks' common num_envs. Extra keywords configure
@@ -323,6 +433,8 @@ class GroupedEnv:
             max_groups=max_groups,
         )
         batch.training = not eval_mode
+        if isinstance(first, EdenRLConfig):
+            batch._env_options = _BatchOptions.from_tasks(configs, num_envs)
         # Keep replay strict only when the caller supplied a plan. Editable snapshots
         # of automatically planned tasks should recompile when their inputs change.
         batch._grouping = dict(deepcopy(grouping), plan=plan, max_groups=max_groups)
@@ -330,15 +442,21 @@ class GroupedEnv:
         return batch
 
     @classmethod
-    def from_config(cls, cfg: GroupedRLConfig, *, show_viewer: bool = False, eval_mode: bool = False) -> Self:
+    def from_config(
+        cls, cfg: GroupedRLConfig, *, show_viewer: bool = False, eval_mode: bool = False
+    ) -> GroupedEnv[LearnerStep]:
         if show_viewer:
             raise ValueError("Grouped tasks use headless operation. Use show_viewer=False.")
+        # In-place edits to a TypedDict do not go through Pydantic assignment validation.
+        grouping = _GROUPING_ADAPTER.validate_python(cfg.grouping)
         return cls.from_configs(
-            cfg._resolved_tasks(), num_envs=cfg.env_options.num_envs, eval_mode=eval_mode, **cfg.grouping
+            cfg._resolved_tasks(), num_envs=cfg.env_options.num_envs, eval_mode=eval_mode, **grouping
         )
 
     def _task_env_options(self, task: EdenConfig, num_envs: int) -> EnvOptions:
         """Apply the shared clock and recording settings without replacing scene-specific options."""
+        if isinstance(self._env_options, _BatchOptions):
+            return self._env_options.for_task(task, num_envs)
         return task.env_options.updated(
             num_envs=num_envs,
             sim_dt=self.env_options.sim_dt,
@@ -354,7 +472,7 @@ class GroupedEnv:
             raise TypeError("Training requires a batch of EdenRLConfig tasks.")
         tasks = [
             task.model_copy(update={"env_options": self._task_env_options(task, task.env_options.num_envs)})
-            for task in self._configs
+            for task in cast(tuple[EdenRLConfig, ...], self._configs)
         ]
         return GroupedRLConfig.from_configs(tasks, num_envs=self.num_envs, **self._grouping)
 
@@ -379,7 +497,7 @@ class GroupedEnv:
         return len(self._plan.env_variant_idx)
 
     @property
-    def env_options(self) -> EnvOptions:
+    def env_options(self) -> EnvOptions | _BatchOptions:
         """Set the shared clock and final-observation flag before build. The plan fixes the row count."""
         return self._env_options
 
@@ -393,16 +511,16 @@ class GroupedEnv:
 
     @property
     def max_episode_length(self) -> int:
-        return self.groups[0].env.max_episode_length
+        return _rl_child(self.groups[0].env).max_episode_length
 
     @property
     def common_step_counter(self) -> int:
-        return self.groups[0].env.common_step_counter
+        return _rl_child(self.groups[0].env).common_step_counter
 
     @common_step_counter.setter
     def common_step_counter(self, value: int) -> None:
         for group in self.groups:
-            group.env.common_step_counter = value
+            _rl_child(group.env).common_step_counter = value
 
     def summary(self) -> str:
         return f"GroupedEnv with {self.num_envs} rows across {len(self.groups)} native scenes."
@@ -444,7 +562,7 @@ class GroupedEnv:
             "common_step_counter": self.common_step_counter,
             "scene_plan": self.plan.fingerprint,
             "task_classes": [config_qualname(task) for task in self._configs],
-            "children": [group.env.state_dict() for group in self.groups],
+            "children": [_rl_child(group.env).state_dict() for group in self.groups],
         }
 
     def load_state_dict(self, state: dict) -> None:
@@ -473,7 +591,7 @@ class GroupedEnv:
                 "Checkpoint needs one matching step counter per physical scene. Use a complete checkpoint."
             )
         for group, saved in zip(self.groups, children, strict=True):
-            group.env.load_state_dict(saved)
+            _rl_child(group.env).load_state_dict(saved)
 
     def __enter__(self) -> Self:
         self.build()
@@ -518,11 +636,15 @@ class GroupedEnv:
         """Validate the complete assignment before allocating scenes. Roll back a failed build."""
         if self.is_built:
             raise RuntimeError("GroupedEnv is already built. Call destroy() before rebuilding.")
+        if self.env_options.sim_dt != self._sim_dt:
+            raise ValueError("Set sim_dt on the config before constructing the environment.")
         if self.env_options.num_envs != self.num_envs:
             raise ValueError(
                 f"env_options.num_envs={self.env_options.num_envs} differs from the planned {self.num_envs} rows. "
                 "Create a new GroupedEnv to change the batch size."
             )
+        if isinstance(self._env_options, _BatchOptions):
+            _BatchOptions.model_validate(self._env_options.model_dump(), strict=True)
         self.plan.validate_for(self._scene_options, self.num_envs)
         groups = []
         signature = None
@@ -538,13 +660,16 @@ class GroupedEnv:
                         cfg = cfg.updated(env_options=self._task_env_options(cfg, count), scene_options=scene)
                         child = env_class_for_config(cfg).from_config(cfg, eval_mode=not self.training)
                     else:
+                        assert isinstance(self._env_options, EnvOptions)
                         child = EnvBase(env_options=self._env_options.updated(num_envs=count), scene_options=scene)
                     stack.callback(child.destroy)
                     child.build()
                     if self._configs:
                         schema = _built_contract(child)
                         if signature is not None and schema != signature:
-                            raise ValueError(f"Scene {variant} has incompatible action, observation or joint ordering.")
+                            raise ValueError(
+                                f"Scene {variant} has incompatible action, observation, refresh interval or joint ordering."
+                            )
                         signature = schema
                 except Exception as exc:
                     exc.add_note(f"While building grouped_scenes[{variant}] with {count} environments.")
@@ -573,28 +698,47 @@ class GroupedEnv:
             del self._variants, self._local, self._physical, self._clocks
             self._resources.close()
 
-    def step(self, action: torch.Tensor | None = None) -> VecEnvStep:
-        """Scatter a dense action and gather each child's complete step, including RL auto-resets."""
+    def step(self, action: LearnerAction | None = None) -> _Step:
+        """Scatter dense or named actions, preserving omitted terms and global row order."""
         groups = self.groups
-        if action is not None:
+        if isinstance(action, dict):
+            widths = dict(zip(self.action_manager.active_terms, self.action_manager.action_term_dim, strict=True))
+            for name, value in action.items():
+                if name not in widths:
+                    raise KeyError(f"Unknown action term {name!r}. Active terms are {list(widths)}.")
+                expected = (self.num_envs, widths[name])
+                if not isinstance(value, torch.Tensor) or value.shape != expected:
+                    raise ValueError(f"Expected action term {name!r} to have shape {expected}.")
+            action = {name: value.to(self._variants.device) for name, value in action.items()}
+        elif action is not None:
             expected = (self.num_envs, groups[0].env.action_manager.total_action_dim)
             if not isinstance(action, torch.Tensor) or action.shape != expected:
                 raise ValueError(f"Expected a dense action tensor of shape {expected}.")
             action = action.to(self._variants.device)
         try:
             self._write_clocks()
-            results = [g.env.step(None if action is None else action.index_select(0, g._rows)) for g in groups]
+            results = []
+            for child in groups:
+                if isinstance(action, dict):
+                    local = {name: value.index_select(0, child._rows) for name, value in action.items()}
+                else:
+                    local = None if action is None else action.index_select(0, child._rows)
+                results.append(child.env.step(local))
             obs, reward, done, timeout, extras = zip(*results, strict=True)
             self._read_clocks()
             info = _extras(extras)
             if any("final_observations" in child for child in extras):
                 info["final_observations"] = self._gather([child.get("final_observations") for child in extras])
-            return (
-                self._gather(obs),
-                self._gather(reward),
-                self._gather(done),
-                self._gather(timeout),
-                info,
+            # The RL overloads only construct children that return all three RL tensors.
+            return cast(
+                _Step,
+                (
+                    self._gather(obs),
+                    self._gather(reward),
+                    self._gather(done),
+                    self._gather(timeout),
+                    info,
+                ),
             )
         except Exception:
             # Earlier children may already have advanced. Never continue with divergent clocks.

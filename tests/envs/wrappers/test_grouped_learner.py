@@ -1,8 +1,11 @@
 """Switch the same learner between ordinary and interleaved Eden tasks."""
 
+from typing import assert_type
+
 import pytest
 import torch
 
+from eden.envs import LearnerConfig, LearnerEnv, LearnerStep, load_learner_config, make_learner_env
 from eden.envs.base import RLEnvBase, env_class_for_config
 from eden.envs.grouped import GroupedEnv, GroupedRLConfig
 from eden.envs.wrappers.gymnasium_env import GymnasiumVecEnvWrapper
@@ -26,6 +29,165 @@ def tasks(pendulum_file):
 
 def grouped(tasks):
     return GroupedRLConfig.from_configs(tasks, env_variant_idx=[1, 0, 1, 0])
+
+
+@pytest.mark.requires_genesis
+def test_shared_factory_named_actions_and_cleanup(tasks):
+    action = torch.tensor([[0.1], [0.2], [0.3], [0.4]])
+
+    def rollout(cfg: LearnerConfig):
+        with make_learner_env(cfg, seed=42, eval_mode=True) as env:
+            assert_type(env, LearnerEnv)
+            assert env.is_built and not env.training
+            env.reset()
+            result = env.step({"hinge": action})
+            assert_type(result, LearnerStep)
+            obs, rewards, terminated, timeouts, _ = result
+            torch.testing.assert_close(env.action_manager.action, action)
+            torch.testing.assert_close(env.reward_manager.get_group_reward(group="default"), rewards)
+            critic = obs["critic"]
+            assert isinstance(critic, dict)
+            output = critic["dofs_pos"].clone(), rewards.clone(), terminated | timeouts
+        assert not env.is_built
+        return output
+
+    torch.testing.assert_close(rollout(tasks[0]), rollout(grouped(tasks)))
+
+
+@pytest.mark.requires_genesis
+def test_partial_named_actions_preserve_omitted_commands_in_global_order(tasks):
+    for task in tasks:
+        task.scene_options.other = task.scene_options.pendulum.updated(default_root_pos=(0.0, 1.0, 0.0))
+        task.action_options.other = task.action_options.hinge.updated(entity_name="other")
+    action = torch.arange(8, dtype=torch.float32).reshape(4, 2) / 10
+    for cfg in (tasks[0], grouped(tasks)):
+        with make_learner_env(cfg) as env:
+            env.reset()
+            env.step(action)
+            env.step({"other": -action[:, 1:]})
+            torch.testing.assert_close(env.action_manager.action, action * torch.tensor([1, -1]))
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("use_groups", [False, True])
+def test_shared_factory_destroys_the_env_on_learner_failure(tasks, use_groups):
+    cfg = grouped(tasks) if use_groups else tasks[0]
+    with pytest.raises(RuntimeError, match="learner stopped"):
+        with make_learner_env(cfg) as env:
+            env.reset()
+            raise RuntimeError("learner stopped")
+    assert not env.is_built
+
+
+@pytest.mark.requires_genesis
+def test_malformed_named_action_cannot_advance_any_child(tasks):
+    with make_learner_env(grouped(tasks)) as env:
+        env.reset()
+        with pytest.raises(KeyError, match="unknown"):
+            env.step({"unknown": torch.zeros(4, 1)})
+        for shape in ((2, 1), (4, 2)):
+            with pytest.raises(ValueError, match="hinge"):
+                env.step({"hinge": torch.zeros(shape)})
+        assert env.is_built and env.common_step_counter == 0
+        env.step({"hinge": torch.zeros(4, 1)})
+        assert env.common_step_counter == 1
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("use_groups", [False, True])
+def test_prebuild_edits_share_the_same_clock_spacing_and_timeout(tasks, use_groups):
+    cfg = grouped(tasks) if use_groups else tasks[0]
+    env = env_class_for_config(cfg).from_config(cfg)
+    try:
+        env.env_options.decimation = 4
+        env.env_options.episode_length_s = 0.04
+        env.env_options.env_spacing = (2.0, 3.0)
+        env.build()
+        env.reset()
+        children = [g.env for g in env.groups] if isinstance(env, GroupedEnv) else [env]
+        assert env.dt == 0.02 and env.max_episode_length == 2
+        assert all(tuple(child.scene.env_spacing) == (2.0, 3.0) for child in children)
+        assert not env.step(torch.zeros(4, 1))[3].any()
+        assert env.step(torch.zeros(4, 1))[3].all()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.requires_genesis
+@pytest.mark.parametrize("use_groups", [False, True])
+def test_change_physics_timestep_on_config_before_construction(tasks, use_groups):
+    cfg = grouped(tasks) if use_groups else tasks[0]
+    cfg.env_options.sim_dt = 0.0025
+    with make_learner_env(cfg) as env:
+        assert env.dt == 0.005
+    unbuilt = env_class_for_config(cfg).from_config(cfg)
+    try:
+        unbuilt.env_options.sim_dt *= 2
+        with pytest.raises(ValueError, match="sim_dt"):
+            unbuilt.build()
+    finally:
+        unbuilt.destroy()
+
+
+@pytest.mark.parametrize("extension", ["json", "yaml"])
+def test_learner_config_round_trip_preserves_task_types_and_explicit_plan(tmp_path, extension):
+    task = TASK_REGISTRY.build("reacher")
+    task.env_options.num_envs = 4
+    task.scene_options.item = GroupedEntityOptions(grouped_entities=[BoxOptions(), SphereOptions(radius=0.08)])
+    other = task.updated()
+    other.scene_options.wall = BoxOptions(is_fixed_base=True)
+    selectors = dict(
+        env_variant_idx=[1, 0, 1, 0],
+        sampling=[VariantSamplingOptions(), VariantSamplingOptions(mode="random")],
+        seed=71,
+    )
+    plan = GroupedEnv.from_configs([task, other], **selectors).plan
+    batch = GroupedRLConfig.from_configs([task, other], plan=plan, **selectors)
+    path = str(tmp_path / f"learner.{extension}")
+    for cfg in (task, batch):
+        cfg.save_as_file(path)
+        restored = load_learner_config(path)
+        assert type(restored) is type(cfg)
+        assert type(restored.runner_options) is type(task.runner_options)
+        assert type(cfg).load_from_file(path) == restored
+        if isinstance(restored, GroupedRLConfig):
+            assert all(type(t) is type(task) for t in restored.tasks)
+            assert restored.grouping["plan"] == plan
+            assert GroupedEnv.from_config(restored).plan == plan
+            restored.tasks[1].scene_options.wall.size = (0.5, 0.5, 0.5)
+            with pytest.raises(ValueError, match="ScenePlan does not match"):
+                restored.check_bindings()
+
+
+def test_learner_entry_points_refuse_physics_only_configs(tmp_path):
+    from eden.utils.configs import EdenConfig
+
+    physics = EdenConfig()
+    path = str(tmp_path / "config.json")
+    physics.save_as_json(path)
+    with pytest.raises(TypeError, match="EdenRLConfig"):
+        load_learner_config(path)
+    with pytest.raises(TypeError, match="EdenRLConfig"), make_learner_env(physics):
+        pytest.fail("A physics-only config must never reach the learner.")
+
+
+@pytest.mark.parametrize(
+    "edit,match",
+    [
+        ({"weights": [0.0, 0.0]}, "weights"),
+        ({"env_variant_idx": [0, 1, 0, 2]}, "env_variant_idx"),
+        ({"max_groups": 1}, "max_groups"),
+        ({"sampling": [VariantSamplingOptions()]}, "sampling"),
+        ({"plan": {"version": 1}}, "plan"),
+        ({"eval_mode": True}, "eval_mode"),
+        ({"weigths": [1, 2]}, "weigths"),
+    ],
+)
+def test_check_bindings_revalidates_edited_selectors_before_build(tasks, edit, match):
+    cfg = GroupedRLConfig.from_configs(tasks)
+    cfg.grouping.update(edit)
+    with pytest.raises(ValueError, match=match):
+        cfg.check_bindings()
 
 
 def test_same_factory_for_single_and_grouped_tasks(tasks):
