@@ -154,11 +154,6 @@ class EnvOptions(ConfigurableOptions):
         is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling``,
         ``default_geoms_friction_rolling``, or ``material_pairs``. Defaults to False. Enable it when
         rolling resistance matters (e.g. a ball settling on a plane).
-    material_pairs: list[MaterialPairOptions]
-        Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before
-        ``scene.build()`` (Genesis 1.8.0+). Lets a slippery object slide on a rough ground without lowering
-        the ground's friction for other entities. Match materials by setting ``RigidMaterialOptions(name=...)``
-        (or leave a side ``None`` to match any ``gs.materials.Rigid``). Defaults to empty.
     friction_cone: Literal["pyramidal", "elliptic"] | None
         Shape of the friction cone. ``"pyramidal"`` is robust and easy to solve; ``"elliptic"``
         is the exact isotropic cone, harder to solve but the only one that supports
@@ -198,21 +193,6 @@ class EnvOptions(ConfigurableOptions):
         Whether to enable the default viewer keyboard shortcuts. Defaults to True.
     background_color: array-like[float, float, float]
         RGB background color (each component in [0, 1]) for the viewer/renderer. Defaults to (0.04, 0.08, 0.12).
-    ambient_light: array-like[float, float, float] | None
-        RGB ambient light color (each component in [0, 1]) for the rasterizer. ``None`` uses Genesis's default
-        ``(0.1, 0.1, 0.1)``. Overridden if a raw ``vis_options=...`` is passed via ``EnvBase`` kwargs or extras;
-        headless ``RasterizerCameraOptions`` sensors build their own standalone ``VisOptions`` and do not inherit
-        ``ambient_light`` (unlike ``EnvOptions.lights``).
-    lights: list[DirectionalLight | PointLight | SpotLight | AreaLight]
-        Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on
-        ``env.lights`` (physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). After
-        ``env.build()``, each handle supports per-environment runtime setters/getters (``set_color``, ``set_dimmer``,
-        ``set_pos``, ``set_quat``, ``set_dir``; restored on ``env.reset()`` for unattached lights), and
-        ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()`` work before or after
-        ``env.build()``. Used by the interactive viewer, scene cameras, and rasterizer camera sensors;
-        ``BatchRenderer`` also consumes unattached directional, point, and spot lights (without ``range``,
-        ``texture``, or runtime mutations) when ``BatchRendererOptions.lights`` is empty, while ``RayTracer``
-        ignores them. Empty (default) lets Genesis use its default directional light.
     rasterizer_shadows: bool
         Whether Rasterizer viewers and camera sensors render shadows. Defaults to True.
     update_sensors_every_substep: bool
@@ -328,6 +308,8 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
+    #: Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before ``scene.build()``
+    #: (Genesis 1.8.0+). Match materials with ``RigidMaterialOptions(name=...)`` or ``None`` for ``gs.materials.Rigid``.
     material_pairs: list[MaterialPairOptions] = Field(default_factory=list)
     friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
@@ -345,7 +327,9 @@ class EnvOptions(ConfigurableOptions):
     show_FPS: bool = False
     enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
+    #: RGB ambient light color (each component in ``[0, 1]``) for the rasterizer. ``None`` uses Genesis's default.
     ambient_light: UnitIntervalVec3Type | None = None
+    #: Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on ``env.lights``.
     lights: list[LightOption] = Field(default_factory=list)
     rasterizer_shadows: bool = True
 
@@ -385,7 +369,25 @@ class EnvOptions(ConfigurableOptions):
                 "`requires_grad` must be False when using MochiOptions: the MochiSolver is not differentiable."
             )
 
+        if self.mochi_options is not None and self.material_pairs:
+            raise ValueError(
+                "EnvOptions.material_pairs is not supported with mochi_options: Mochi scenes forbid mixing with "
+                "Genesis's RigidSolver, so rigid material pairs would be ignored or fail at build. Remove "
+                "material_pairs and configure friction on each Mochi material instead."
+            )
+
+        seen_pairs: dict[frozenset[str | None], int] = {}
         for i, pair in enumerate(self.material_pairs):
+            pair_key = frozenset((pair.material_a, pair.material_b))
+            if pair_key in seen_pairs:
+                prev = seen_pairs[pair_key]
+                raise ValueError(
+                    f"EnvOptions.material_pairs[{i}] duplicates the unordered material pair "
+                    f"({pair.material_a!r}, {pair.material_b!r}) already declared at material_pairs[{prev}]. "
+                    "Genesis replaces the entire RigidContact on a repeated pair, which would silently drop earlier "
+                    "coefficients; combine all coefficients for a pair into one MaterialPairOptions entry."
+                )
+            seen_pairs[pair_key] = i
             if pair.friction_torsional is not None and not self.enable_torsional_friction:
                 raise ValueError(
                     f"EnvOptions.material_pairs[{i}] sets friction_torsional={pair.friction_torsional}, but "

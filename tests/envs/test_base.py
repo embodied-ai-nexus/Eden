@@ -2303,7 +2303,7 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
     assert not scene_created
 
 
-def test_bare_renderer_options_normalizes_to_rasterizer():
+def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
     """Legacy saved configs from before Genesis PR #4262 carry bare ``RendererOptions()``; EnvBase maps it to
     ``Rasterizer()`` so ``RENDERERS_MAP.create`` succeeds while custom ``RendererOptions`` subclasses pass through.
     """
@@ -2320,14 +2320,33 @@ def test_bare_renderer_options_normalizes_to_rasterizer():
     finally:
         env.destroy()
 
+    # Legacy serialized JSON file carrying bare RendererOptions loads and builds cleanly via from_config.
+    cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=RendererOptions(),
+    )
+    saved = tmp_path / "legacy_renderer.json"
+    cfg.save_as_file(str(saved))
+    loaded = EdenConfig.load_from_file(str(saved))
+    assert type(loaded.renderer_options) is RendererOptions
+    env2 = EnvBase.from_config(loaded)
+    try:
+        assert isinstance(env2.renderer_options, Rasterizer)
+        assert isinstance(env2.scene.options.renderer, Rasterizer)
+    finally:
+        env2.destroy()
+
 
 def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path):
     """Genesis 1.8.0 material-pair friction works declaratively via ``EnvOptions.material_pairs`` and imperatively via
     ``EnvBase.set_material_pair``, overrides ``max(geom_a, geom_b)``, round-trips through JSON, and fails fast when
-    torsional/rolling switches are off or when called after ``build()``.
+    torsional/rolling switches are off, pairs are duplicated, Mochi is active, non-rigid MaterialOptions are passed,
+    or when called after ``build()``.
     """
+    from eden.engine.solvers.mochi import MochiOptions
     from eden.options import BoxOptions, MaterialPairOptions, PlaneOptions
-    from eden.options.materials import RigidMaterialOptions
+    from eden.options.materials import MPMElasticMaterialOptions, RigidMaterialOptions
 
     with pytest.raises(ValueError, match="enable_torsional_friction is False"):
         EnvOptions(material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_torsional=0.01)])
@@ -2335,6 +2354,19 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
         EnvOptions(
             enable_torsional_friction=True,
             material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_rolling=0.01)],
+        )
+    with pytest.raises(ValueError, match="duplicates the unordered material pair"):
+        EnvOptions(
+            enable_torsional_friction=True,
+            material_pairs=[
+                MaterialPairOptions(material_a="ice", material_b="ground", friction=0.05),
+                MaterialPairOptions(material_a="ground", material_b="ice", friction_torsional=0.01),
+            ],
+        )
+    with pytest.raises(ValueError, match="not supported with mochi_options"):
+        EnvOptions(
+            mochi_options=MochiOptions(),
+            material_pairs=[MaterialPairOptions(material_a="ice", friction=0.05)],
         )
 
     ice_mat = RigidMaterialOptions(name="ice", friction=0.05)
@@ -2348,6 +2380,9 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             decimation=1,
             material_pairs=[
                 MaterialPairOptions(material_a="ice", material_b="ground", friction=0.02),
+                # One-sided wildcard and class-class default are distinct unordered keys and coexist cleanly.
+                MaterialPairOptions(material_a="ice", material_b=None, friction=0.03),
+                MaterialPairOptions(material_a=None, material_b=None, friction=0.8),
             ],
         ),
         scene_options=SceneOptions(
@@ -2364,12 +2399,18 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
 
     env = EnvBase.from_config(restored)
     try:
-        # Unnamed MaterialOptions or wrong options type fail fast before build.
+        # Unnamed RigidMaterialOptions, non-rigid MaterialOptions, or wrong options type fail fast before build.
         with pytest.raises(ValueError, match="unnamed RigidMaterialOptions"):
             env.set_material_pair(RigidMaterialOptions(), "ground", gs.options.RigidContact(friction=0.1))
+        with pytest.raises(TypeError, match="only accepts RigidMaterialOptions"):
+            env.set_material_pair(
+                MPMElasticMaterialOptions(name="jelly"),  # ty: ignore[invalid-argument-type]
+                "ground",
+                gs.options.RigidContact(friction=0.1),
+            )
         with pytest.raises(TypeError, match="gs.options.RigidContact"):
             env.set_material_pair("ice", "ground", {"friction": 0.1})  # ty: ignore[invalid-argument-type]
-        # Named MaterialOptions unwraps cleanly and updates the pair.
+        # Named RigidMaterialOptions unwraps cleanly and updates the pair.
         env.set_material_pair(ice_mat, ground_mat, gs.options.RigidContact(friction=0.02))
 
         env.build()

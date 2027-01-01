@@ -58,5 +58,33 @@ def test_resize_uint8_resizes_without_cv2_and_preserves_matching_size():
     img = _rand_uint8(12, 16)
     same = resize_uint8(img, (12, 16))
     np.testing.assert_array_equal(same, img)
+
     resized = resize_uint8(img, (6, 8))
     assert resized.shape == (6, 8, 3) and resized.dtype == np.uint8
+    assert resized.flags.writeable and resized.flags.c_contiguous
+    resized[0, 0, 0] = 42  # writable in-place
+
+    # Non-contiguous / flipped slice, single-channel (H, W, 1), and 2D (H, W) inputs all work cleanly.
+    flipped = img[:, ::-1]
+    assert not flipped.flags.c_contiguous
+    resized_flipped = resize_uint8(flipped, (6, 8))
+    assert resized_flipped.shape == (6, 8, 3) and resized_flipped.flags.writeable
+    np.testing.assert_array_equal(resized_flipped, resize_uint8(np.ascontiguousarray(flipped), (6, 8)))
+
+    gray3 = _rand_uint8(12, 16, c=1)
+    resized_gray3 = resize_uint8(gray3, (6, 8))
+    assert resized_gray3.shape == (6, 8, 1) and resized_gray3.dtype == np.uint8 and resized_gray3.flags.writeable
+
+    gray2 = gray3[:, :, 0]
+    resized_gray2 = resize_uint8(gray2, (6, 8))
+    assert resized_gray2.shape == (6, 8) and resized_gray2.dtype == np.uint8 and resized_gray2.flags.writeable
+    np.testing.assert_array_equal(resized_gray2, resized_gray3[:, :, 0])
+
+    # Constant and float inputs resample accurately in float32 before rounding to uint8.
+    const = np.full((10, 12, 3), 137, dtype=np.uint8)
+    np.testing.assert_array_equal(resize_uint8(const, (5, 6)), np.full((5, 6, 3), 137, dtype=np.uint8))
+
+    # Un-prefiltered 2x2 bilinear: downsampling [0, 100, 100, 200] by 2x averages adjacent pairs -> [50, 150].
+    ramp = np.array([[0.4, 100.4, 100.4, 200.4]] * 2, dtype=np.float32)[:, :, None]
+    down = resize_uint8(ramp, (1, 2))
+    np.testing.assert_array_equal(down, np.array([[[50], [150]]], dtype=np.uint8))

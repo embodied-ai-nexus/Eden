@@ -6,7 +6,8 @@ differ only in layout (HWC vs CHW) and in how they want the image resized, so th
 the two axes exposed here:
 
 * :func:`to_uint8_hwc` / :func:`to_chw_uint8` — layout, no resampling.
-* :func:`resize_uint8` — plain bilinear resize (Pillow; Isaac-GR00T's SimplerEnv eval).
+* :func:`resize_uint8` — plain bilinear resize (un-prefiltered 2×2 bilinear matching ``cv2.resize(..., INTER_LINEAR)``;
+  Isaac-GR00T's SimplerEnv eval).
 * :func:`resize_with_pad` — aspect-preserving letterbox resize, a bit-exact port of
   ``openpi_client.image_tools.resize_with_pad`` (pinned by ``tests/utils/test_image.py``)
   so OpenPI-family clients do not need ``openpi_client`` installed.
@@ -51,18 +52,31 @@ def to_chw_uint8(image: torch.Tensor | np.ndarray) -> np.ndarray:
 
 
 def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarray:
-    """Resize an ``(H, W, 3)`` ``uint8`` image to ``image_size=(h, w)`` with bilinear filtering.
+    """Resize an ``(H, W, C)`` (or ``(H, W)``) image to ``image_size=(h, w)`` with bilinear filtering.
 
-    No-op when the size already matches. Matches ``gr00t/eval/sim/SimplerEnv/simpler_env.py``.
+    Uses un-prefiltered pixel-center bilinear interpolation (``align_corners=False, antialias=False``),
+    matching ``cv2.resize(..., interpolation=cv2.INTER_LINEAR)`` as used by
+    ``gr00t/eval/sim/SimplerEnv/simpler_env.py``. Returns a writable, C-contiguous ``uint8`` array when
+    resizing; no-op (aside from casting to ``uint8`` if needed) when the size already matches.
     """
-    from PIL import Image
+    import torch.nn.functional as F
 
-    if image_np.dtype != np.uint8:
-        image_np = image_np.astype(np.uint8)
     h, w = image_size
-    if image_np.shape[:2] != (h, w):
-        image_np = np.asarray(Image.fromarray(image_np).resize((w, h), Image.Resampling.BILINEAR), dtype=np.uint8)
-    return image_np
+    if image_np.shape[:2] == (h, w):
+        return image_np if image_np.dtype == np.uint8 else image_np.astype(np.uint8)
+
+    arr = np.array(image_np, dtype=np.float32, copy=True, order="C")
+    if arr.ndim == 2:
+        tensor = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)
+        resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
+        out = resized[0, 0]
+    elif arr.ndim == 3:
+        tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
+        resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
+        out = resized[0].permute(1, 2, 0)
+    else:
+        raise ValueError(f"Expected a 2D (H, W) or 3D (H, W, C) image, got shape {arr.shape}.")
+    return out.round().clamp(0, 255).to(torch.uint8).contiguous().numpy().copy()
 
 
 def resize_with_pad(images: np.ndarray, height: int, width: int) -> np.ndarray:

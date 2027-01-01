@@ -974,11 +974,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
         scene. Raises rather than guess when the count disagrees, since painting env k's state onto env j's image
         would be silently wrong.
         """
-        # A rasterizer (or ray tracer) camera is bound to one env and renders rendered_envs_idx, which has no public
-        # accessor in Genesis (it reads it the same way).
+        # A rasterizer, ray tracer, or custom-renderer camera can bind to one env via env_idx; a batched rasterizer /
+        # ray tracer renders rendered_envs_idx, which has no public accessor in Genesis (it reads it the same way).
         bound = self.renderer_kind in ("rasterizer", "raytracer")
         if not batched:
-            envs = [self._cam.env_idx or 0] if bound else [0]
+            envs = [self._cam.env_idx or 0] if self.renderer_kind != "sensor" else [0]
             source = "the env the camera is bound to"
         elif bound:
             envs = [int(i) for i in self._env.scene.visualizer._context.rendered_envs_idx]

@@ -423,6 +423,7 @@ def test_material_name_forwards_to_genesis_and_material_pair_options_validates()
     named = RigidMaterialOptions(name="ice", friction=0.05).to_genesis_material()
     assert named.name == "ice" and named.friction == pytest.approx(0.05)
     assert RigidMaterialOptions().to_genesis_material().name is None
+    assert MPMElasticMaterialOptions(name="jelly").to_genesis_material().name == "jelly"
 
     with pytest.raises(ValidationError):
         RigidMaterialOptions(name="")
@@ -430,6 +431,13 @@ def test_material_name_forwards_to_genesis_and_material_pair_options_validates()
         MaterialPairOptions(material_a="ice", material_b="ground")
     with pytest.raises(ValidationError):
         MaterialPairOptions(material_a="", friction=0.2)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction=bad)
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction_torsional=bad)
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction_rolling=bad)
 
     pair = MaterialPairOptions(material_a="ice", friction=0.05)
     contact = pair.to_genesis_contact()

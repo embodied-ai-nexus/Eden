@@ -1170,10 +1170,12 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         env.destroy()
 
 
-def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx():
+def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_path):
     """Genesis PR #4262 renders non-debug rasterizer cameras per env ``(N, H, W, 3)``; ``env_idx`` binds one env."""
-    with pytest.raises(ValueError, match="env_idx must be non-negative"):
+    with pytest.raises(ValueError):
         CameraOptions(**LOOK, env_idx=-1)
+    with pytest.raises(ValueError):
+        CameraOptions(**LOOK, env_idx=True)
     with pytest.raises(ValueError, match="does not support binding to a single env_idx"):
         build_env(
             EdenConfig(
@@ -1193,10 +1195,16 @@ def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx():
             bound=CameraOptions(**LOOK, env_idx=1),
         ),
     )
-    env = _build_or_skip(config)
+    saved = tmp_path / "camera_env_idx.json"
+    config.save_as_file(str(saved))
+    restored = EdenConfig.load_from_file(str(saved))
+    assert restored.cameras_options.bound.env_idx == 1
+
+    env = _build_or_skip(restored)
     try:
         assert env.cameras["batched"].render_rgb().shape == (2, RES[1], RES[0], 3)
         assert env.cameras["bound"].render_rgb().shape == (RES[1], RES[0], 3)
         assert env.cameras["bound"]._cam.env_idx == 1
+        assert env.cameras["bound"]._frame_envs_idx(1, batched=False) == [1]
     finally:
         env.destroy()

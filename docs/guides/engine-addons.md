@@ -32,8 +32,8 @@ Whether a component fits is decided by whether Genesis already has a seam where 
 | A constraint-solver flavor | `RigidSolver` hardcodes its constraint solver | a custom `RigidSolver` subclass or a Genesis fork pin |
 
 Genesis has no entry-point or plugin discovery; the open `Registry` maps above (`SENSOR_TYPES_MAP`, `SOLVERS_MAP`,
-`COUPLERS_MAP`, `RENDERERS_MAP`, `VIEWER_PLUGINS_MAP`) are its extension surface, and they are what Genesis' own
-out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.
+`COUPLERS_MAP`, `RENDERERS_MAP`, `VIEWER_PLUGINS_MAP`, `RECORDER_TYPES_MAP`) are its extension surface, and they are
+what Genesis' own out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.
 
 **What stays out** is a component that must patch a Genesis class globally for every scene in the process. If a
 component cannot be expressed through a custom `Solver` / `Coupler` / `Renderer` / `ViewerPlugin` options subclass or

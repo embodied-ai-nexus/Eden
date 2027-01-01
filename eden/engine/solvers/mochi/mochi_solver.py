@@ -41,7 +41,6 @@ from genesis.engine.solvers.rigid.abd.misc import (
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.solvers.rigid.rigid_solver import (
-    DEFAULT_FRICTION,
     DEFAULT_FRICTION_ROLLING,
     DEFAULT_FRICTION_TORSIONAL,
 )
@@ -891,10 +890,13 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         for geom in geoms:
             tmesh = geom.mesh.trimesh
             geoms_center.append(tmesh.center_mass if tmesh.is_watertight else np.mean(tmesh.vertices, axis=0))
-        geoms_friction, geoms_friction_torsional, geoms_friction_rolling = (
+        geoms_friction = np.array(
+            [geom.entity.material.friction if geom.desc.friction is None else geom.desc.friction for geom in geoms],
+            dtype=gs.np_float,
+        )
+        geoms_friction_torsional, geoms_friction_rolling = (
             np.array([default if value is None else value for value in values], dtype=gs.np_float)
             for values, default in (
-                ([geom.desc.friction for geom in geoms], DEFAULT_FRICTION),
                 ([geom.desc.friction_torsional for geom in geoms], DEFAULT_FRICTION_TORSIONAL),
                 ([geom.desc.friction_rolling for geom in geoms], DEFAULT_FRICTION_ROLLING),
             )
@@ -1001,7 +1003,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     geom.entity.material.penalty_coefficient,
                     geom.entity.material.penalty_smoothing_half_distance,
                     geom.entity.material.penalty_threshold,
-                    DEFAULT_FRICTION if geom.desc.friction is None else geom.desc.friction,
+                    geom.entity.material.friction if geom.desc.friction is None else geom.desc.friction,
                     geom.entity.material.friction_falloff_vel,
                     geom.entity.material.viscous_friction,
                     geom.entity.material.normal_viscous_damping,

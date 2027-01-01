@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from eden.entities.camera import Camera
     from eden.managers import CommandManager, CurriculumManager, MetricManager
     from eden.options.entities import EntityOptionsLike
+    from eden.options.materials import RigidMaterialOptions
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
 
@@ -902,27 +903,32 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     @assert_unbuilt
     def set_material_pair(
         self,
-        material_a: str | gs.materials.Rigid | type[gs.materials.Material] | Any,
-        material_b: str | gs.materials.Rigid | type[gs.materials.Material] | Any,
+        material_a: str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material],
+        material_b: str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material],
         options: gs.options.RigidContact,
     ) -> None:
         """Set rigid contact friction overrides between two materials before :meth:`build` (Genesis 1.8.0+).
 
-        Each side may be a material name (``str``), a named :class:`~eden.options.materials.MaterialOptions` or
+        Each side may be a material name (``str``), a named :class:`~eden.options.materials.RigidMaterialOptions` or
         ``gs.materials.Rigid`` instance, or a Genesis material class (e.g. ``gs.materials.Rigid``). For declarative
         config-time pairs that survive save/load, prefer :attr:`EnvOptions.material_pairs`.
 
         Parameters
         ----------
-        material_a : str | MaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+        material_a : str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
             First material side (order is irrelevant).
-        material_b : str | MaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+        material_b : str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
             Second material side.
         options : gs.options.RigidContact
             Pairwise friction overrides (at least one of ``friction``, ``friction_torsional``, ``friction_rolling``).
         """
-        from eden.options.materials import MaterialOptions
+        from eden.options.materials import MaterialOptions, RigidMaterialOptions
 
+        if self.env_options.mochi_options is not None:
+            raise ValueError(
+                "EnvBase.set_material_pair is not supported when EnvOptions.mochi_options is set: Mochi scenes "
+                "do not use Genesis's RigidSolver. Configure friction on each Mochi material instead."
+            )
         if not isinstance(options, gs.options.RigidContact):
             raise TypeError(
                 f"EnvBase.set_material_pair(..., options) expects gs.options.RigidContact, "
@@ -945,7 +951,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []
         for label, side in (("material_a", material_a), ("material_b", material_b)):
-            if isinstance(side, MaterialOptions):
+            if isinstance(side, RigidMaterialOptions):
                 if side.name is None:
                     raise ValueError(
                         f"set_material_pair({label}=...) received an unnamed {type(side).__name__}. "
@@ -953,6 +959,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                         "`gs.materials.Rigid` class directly."
                     )
                 resolved.append(side.name)
+            elif isinstance(side, MaterialOptions):
+                raise TypeError(
+                    f"set_material_pair({label}=...) only accepts RigidMaterialOptions among MaterialOptions "
+                    f"subclasses, got {type(side).__name__!r}. Material pairs apply to Genesis RigidSolver contacts."
+                )
             else:
                 resolved.append(side)
         self.scene.set_material_pair(resolved[0], resolved[1], options)

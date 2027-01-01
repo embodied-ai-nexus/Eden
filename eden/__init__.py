@@ -200,11 +200,11 @@ def _require_genesis_api() -> None:
     )
     version = installed_version("genesis-world") or "of unknown version"
     if not has_render_context:
-        detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.7.0+)"
+        detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.8.0+)"
     elif not has_rigid_planner:
         detail = (
             "the 1.7.0 motion planner and sensor-array API (`engine/solvers/rigid/planner`, added in "
-            "genesis-world 1.7.0; Eden requires genesis-world 1.7.0+)"
+            "genesis-world 1.7.0; Eden requires genesis-world 1.8.0+)"
         )
     elif not has_assets_module:
         detail = (

@@ -47,12 +47,14 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
 
     Builds a minimal Genesis scene (just a far-away plane for TLAS allocation
     plus a Nyx camera sensor), exposes WASD navigation through Genesis's own
-    viewer, and renders the corresponding Nyx frame into a lightweight pyglet
-    window each tick. Close the Nyx window or press Ctrl-C to quit.
+    viewer, and renders the corresponding Nyx frame into an auxiliary viewer
+    image window each tick. Close the Genesis viewer or press Ctrl-C to quit.
     """
+    import sys
     import time
 
     import genesis as gs
+    import pyglet
     from genesis.vis.image_window import ImageWindow
 
     if not os.path.isfile(ply_path):
@@ -122,22 +124,33 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
     scene.build(n_envs=1)
     scene.step()
 
-    image_window = ImageWindow("Eden Splat Viewer (Nyx)")
+    win_title = "Eden Splat Viewer (Nyx)"
+    viewer = scene.visualizer.viewer
+    viewer_window = viewer._window if viewer is not None else None
+    image_window: ImageWindow | None = None
     print(f"viewing {ply_path}  bbox center={center}  extent={extent:.3f}  multiplier={multiplier}")
-    print("WASD/QE in the Genesis viewer to move the camera. Close the Nyx window or press Ctrl-C to quit.")
+    print("WASD/QE in the Genesis viewer to move the camera. Close the Genesis viewer or press Ctrl-C to quit.")
 
     last_render = 0.0
     try:
         while True:
-            image_window.dispatch_events()
-            if last_render > 0.0 and not image_window.is_open:
-                break
+            if viewer is not None:
+                if not viewer.is_alive():
+                    break
+                if not getattr(viewer, "_run_in_thread", True):
+                    viewer.update()
+            elif image_window is not None:
+                if sys.platform != "win32":
+                    pyglet.app.platform_event_loop.step(0.0)
+                image_window.dispatch_events()
+                if not image_window.is_open:
+                    break
+
             now = time.time()
             if now - last_render < 0.05:
                 time.sleep(0.005)
                 continue
 
-            viewer = scene.visualizer.viewer
             if viewer is not None:
                 nyx_cam.update_camera_pose(
                     pos=tuple(viewer.camera_pos),
@@ -146,12 +159,20 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
 
             data = nyx_cam.read()
             rgb = data.rgb[0].cpu().numpy()
-            image_window.update(rgb)
+            if viewer_window is not None:
+                viewer_window.show_image(win_title, rgb)
+            else:
+                if image_window is None:
+                    image_window = ImageWindow(win_title)
+                image_window.update(rgb)
             last_render = now
     except KeyboardInterrupt:
         pass
     finally:
-        image_window.close()
+        if viewer_window is not None:
+            viewer_window.close_image(win_title)
+        if image_window is not None:
+            image_window.close()
 
 
 def _viewer_scene_entities(options_cls, *, show_collision: bool, fixed_base: bool, hold_pose: bool):

@@ -38,11 +38,6 @@ class MaterialOptions(ConfigurableOptions):
 
     Parameters
     ----------
-    name : str | None, optional
-        Optional name identifying this material in ``EnvOptions.material_pairs`` or
-        ``env.set_material_pair(...)`` (Genesis 1.8.0+). Entities whose materials share a
-        name match the same material pairs and must use the same material class.
-        Default is None.
     use_visual_raycasting : bool, optional
         If True, the entity's visual mesh is included in the raycaster BVH used by
         Lidar / DepthCamera sensors, and by a viewer plugin casting against visual
@@ -52,6 +47,9 @@ class MaterialOptions(ConfigurableOptions):
         ``scene.build()``. Default is False.
     """
 
+    #: Optional name identifying this material in ``EnvOptions.material_pairs`` or
+    #: ``env.set_material_pair(...)`` (Genesis 1.8.0+). Entities whose materials share a
+    #: name match the same material pairs and must use the same material class.
     name: Annotated[StrictStr, Field(min_length=1)] | None = None
     use_visual_raycasting: bool = False
 
@@ -112,9 +110,6 @@ class RigidMaterialOptions(MaterialOptions):
         Softness of coupling interaction. Must be non-negative. Default is 0.002.
     coup_restitution : float, optional
         Restitution coefficient in collision coupling. Should be between 0 and 1. Default is 0.0.
-    sph_drop_retention : float, optional
-        Dimensionless resistance to sliding for isolated SPH liquid droplets in the legacy coupler.
-        Default is 0.0 (disabled).
     sdf_cell_size : float, optional
         Cell size in SDF grid in meters. Defines grid resolution. Default is 0.005.
     sdf_min_res : int, optional
@@ -160,6 +155,7 @@ class RigidMaterialOptions(MaterialOptions):
     coup_friction: float = 0.1
     coup_softness: float = 0.002
     coup_restitution: float = 0.0
+    #: Dimensionless resistance to sliding for isolated SPH liquid droplets in the legacy coupler.
     sph_drop_retention: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     sdf_cell_size: float = 0.005
     sdf_min_res: int = 32
@@ -183,28 +179,18 @@ class MaterialPairOptions(ConfigurableOptions):
     per coefficient: two named materials > one named material and ``None`` (class) > two ``None``
     sides (class-class default, applied only when neither geom states its own coefficient) >
     ``max(geom_a, geom_b)``.
-
-    Parameters
-    ----------
-    material_a : str | None, optional
-        First material name, or ``None`` for ``gs.materials.Rigid``. Default is None.
-    material_b : str | None, optional
-        Second material name, or ``None`` for ``gs.materials.Rigid``. Default is None.
-    friction : float | None, optional
-        Sliding friction coefficient in ``[0.0, 5.0]``. Default is None.
-    friction_torsional : float | None, optional
-        Torsional friction coefficient in meters (requires ``EnvOptions.enable_torsional_friction=True``).
-        Default is None.
-    friction_rolling : float | None, optional
-        Rolling friction coefficient in meters (requires ``EnvOptions.enable_rolling_friction=True``
-        and ``enable_torsional_friction=True``). Default is None.
     """
 
+    #: First material name, or ``None`` for ``gs.materials.Rigid``.
     material_a: Annotated[StrictStr, Field(min_length=1)] | None = None
+    #: Second material name, or ``None`` for ``gs.materials.Rigid``.
     material_b: Annotated[StrictStr, Field(min_length=1)] | None = None
-    friction: Annotated[float, Field(ge=0.0, le=5.0)] | None = None
-    friction_torsional: Annotated[float, Field(ge=0.0)] | None = None
-    friction_rolling: Annotated[float, Field(ge=0.0)] | None = None
+    #: Sliding friction coefficient in ``[0.0, 5.0]``.
+    friction: Annotated[float, Field(ge=0.0, le=5.0, allow_inf_nan=False)] | None = None
+    #: Torsional friction coefficient in meters (requires ``EnvOptions.enable_torsional_friction=True``).
+    friction_torsional: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] | None = None
+    #: Rolling friction coefficient in meters (requires ``enable_rolling_friction=True`` and ``enable_torsional_friction=True``).
+    friction_rolling: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] | None = None
 
     @model_validator(mode="after")
     def _validate_any_coefficient(self):
@@ -380,13 +366,8 @@ class SPHLiquidMaterialOptions(MaterialOptions):
     ----------
     rho: float, optional
         The rest density (kg/m^3) the material tends to maintain in equilibrium. Default is 1000.
-    bulk_modulus: float | None, optional
-        Bulk modulus of the liquid (Pa). If None, Genesis derives it from solver settings. Default is None.
     mu: float, optional
         The viscosity of the liquid. Default is 0.005.
-    slip_length: float | None, optional
-        Navier slip length (m) at rigid surfaces in the legacy coupler. ``None`` (the default) gives free slip;
-        ``0`` gives a no-slip wall, and a positive length gives partial slip.
     surface_tension: float, optional
         The surface tension of the liquid (N/m), which pulls a curved free surface toward its center of curvature, so
         droplets round up and jets break into drops. 0 leaves the free surface unconstrained. Default is 0.0728, water
@@ -401,8 +382,10 @@ class SPHLiquidMaterialOptions(MaterialOptions):
     """
 
     rho: float = 1000.0
+    #: Bulk modulus of the liquid (Pa). ``None`` lets Genesis derive it from solver settings.
     bulk_modulus: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     mu: float = 0.005
+    #: Navier slip length (m) at rigid surfaces in the legacy coupler (``None``: free slip, ``0``: no-slip).
     slip_length: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     surface_tension: float = 0.0728
     sampler: ParticleSampler = "regular-min-volume"
