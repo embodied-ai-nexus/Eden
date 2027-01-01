@@ -836,6 +836,8 @@ def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, mon
     legacy_path = str(gs_assets_dir / "meshes" / "cloth.obj")
     seen_cache_dirs: list[str | None] = []
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "custom_hf_cache"))
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HF_HOME", raising=False)
 
     def _fake_cache_lookup(**kw):
         seen_cache_dirs.append(kw.get("cache_dir"))
@@ -848,6 +850,17 @@ def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, mon
     assert hit["expected_path"] == str(cached_file)
     assert hit["transitive_deps_status"] == "unknown"
     assert seen_cache_dirs == [str(tmp_path / "custom_hf_cache")]
+
+    # Empty HF_HUB_CACHE falls through to HF_HOME/hub rather than searching cwd ("").
+    monkeypatch.setenv("HF_HUB_CACHE", "")
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf_home"))
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] == str(tmp_path / "hf_home" / "hub")
+
+    # When all HF cache env vars are empty/unset, cache_dir=None delegates to huggingface_hub defaults.
+    monkeypatch.delenv("HF_HOME", raising=False)
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] is None
 
     monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: None)
     miss = assets.inspect_asset_cache(legacy_path)

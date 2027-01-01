@@ -846,8 +846,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 f"got {type(options).__name__!r}. Migrate deprecated gs.options.vis.*Light classes to gs.lights.*, "
                 "or pass legacy Madrona light dicts on BatchRendererOptions(lights=[...])."
             )
-        br = getattr(getattr(self.scene, "visualizer", None), "_batch_renderer", None)
-        br_lights = getattr(br, "_lights", None) or ()
+        br = getattr(getattr(self.scene, "visualizer", None), "batch_renderer", None)
+        br_lights = getattr(br, "lights", None) or ()
         declared_br_lights = (
             self.renderer_options.lights if isinstance(self.renderer_options, BatchRendererOptions) else ()
         )

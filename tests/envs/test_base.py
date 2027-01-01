@@ -2182,12 +2182,12 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
 
     vis_lights = [gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=2.0)]
     env = EnvBase(
-        env_options=EnvOptions(num_envs=1),
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.PointLight(pos=(0.0, 0.0, 2.0))]),
         scene_options=SceneOptions(),
         vis_options=gs.options.VisOptions(lights=vis_lights),
     )
     try:
-        assert len(env.lights) == 1
+        assert len(env.lights) == 2
         assert env.lights == list(env.scene._lights)
     finally:
         env.destroy()
@@ -2206,7 +2206,8 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
     finally:
         env_br_vis.destroy()
 
-    # Conflict between BatchRendererOptions.lights and vis_options.lights fails before constructing gs.Scene (no leak).
+    # Conflict between BatchRendererOptions.lights and vis_options.lights (via kwargs OR EnvOptions extra) fails
+    # before constructing gs.Scene (no leak).
     scene_created = False
     orig_scene = gs.Scene
 
@@ -2216,13 +2217,22 @@ def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch,
         return orig_scene(*args, **kwargs)
 
     monkeypatch.setattr(gs, "Scene", _forbid_scene)
+    br_renderer = BatchRendererOptions(
+        lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}]
+    )
     with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
         EnvBase(
             env_options=EnvOptions(num_envs=1),
             scene_options=SceneOptions(),
-            renderer_options=BatchRendererOptions(
-                lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}]
-            ),
+            renderer_options=br_renderer,
             vis_options=gs.options.VisOptions(lights=vis_lights),
+        )
+    env_opts_with_vis = EnvOptions.model_construct(num_envs=1)
+    env_opts_with_vis.__pydantic_extra__ = {"vis_options": gs.options.VisOptions(lights=vis_lights)}
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
+        EnvBase(
+            env_options=env_opts_with_vis,
+            scene_options=SceneOptions(),
+            renderer_options=br_renderer,
         )
     assert not scene_created

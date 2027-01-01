@@ -907,19 +907,35 @@ def _unwrap_annotated(annotation):
     return annotation
 
 
+def _dedupe_annotations(arms: list[Any]) -> tuple[Any, ...]:
+    """Deduplicate annotations in order without requiring hashability (``Annotated`` metadata may be unhashable)."""
+    unique: list[Any] = []
+    for arm in arms:
+        if not any(existing is arm or existing == arm for existing in unique):
+            unique.append(arm)
+    return tuple(unique)
+
+
+def _collapse_annotation_arms(arms: list[Any]):
+    unique = _dedupe_annotations(arms)
+    if not unique:
+        return None
+    return unique[0] if len(unique) == 1 else _AnnotationChoices(unique)
+
+
 def _union_arms(annotation) -> tuple[Any, ...]:
-    """Flatten ``Annotated``, ``Union``, and ``_AnnotationChoices`` wrappers into leaf type arms."""
+    """Flatten ``Annotated``, ``Union``, and ``_AnnotationChoices`` wrappers into unique leaf type arms."""
     if isinstance(annotation, _AnnotationChoices):
         arms: list[Any] = []
         for arg in annotation.arms:
             arms.extend(_union_arms(arg))
-        return tuple(arms)
+        return _dedupe_annotations(arms)
     annotation = _unwrap_annotated(annotation)
     if get_origin(annotation) in (Union, UnionType):
         arms = []
         for arg in get_args(annotation):
             arms.extend(_union_arms(arg))
-        return tuple(arms)
+        return _dedupe_annotations(arms)
     return (annotation,)
 
 
@@ -969,6 +985,24 @@ def _validate_against_annotation(value, annotation):
         return value
 
 
+def _validate_enum_choices(value, choices: _AnnotationChoices):
+    """Validate ``value`` against an ``_AnnotationChoices`` containing at least one enum arm.
+
+    Enum-bearing arms run first (preserving any ``Annotated`` validators on them) so serialized
+    enum strings coerce to their enum even alongside ``str``. Non-enum arms are checked next so
+    valid sibling values (e.g. ``int`` in ``list[Mode] | list[int]``) pass quietly without a warning.
+    """
+    enum_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is not None]
+    other_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is None]
+    for arm in (*enum_arms, *other_arms):
+        try:
+            return _type_adapter(arm).validate_python(value)
+        except (ValidationError, ValueError, TypeError):
+            continue
+    en.logger.warning(f"Could not validate {value!r} against {choices.arms!r}; leaving value as-is.")
+    return value
+
+
 def _option_class_from_annotation(annotation, value=None):
     if annotation is None:
         return None
@@ -989,13 +1023,28 @@ def _option_class_from_annotation(annotation, value=None):
             option_classes.append(arm)
     if len(option_classes) == 1:
         return option_classes[0]
-    # Multiple candidates (e.g. `SurfaceOptions | Surface`): a dict with class
-    # metadata is handled before we get here, so this one carries none (a
-    # hand-written override). Disambiguate by field-key overlap — the class whose
-    # declared fields best cover the dict's keys.
+    # Multiple candidates (e.g. `SurfaceOptions | Surface`, `LightOption`, `AreaShape`): a dict
+    # with class metadata is handled before we get here, so this one carries none (a hand-written
+    # override). Disambiguate by field-key overlap when one candidate uniquely covers more keys;
+    # refuse an ambiguous tie rather than silently picking declaration order.
     if len(option_classes) > 1 and isinstance(value, dict):
         keys = set(value) - set(OPTION_METADATA_KEYS)
-        return max(option_classes, key=lambda cls: len(keys & set(getattr(cls, "model_fields", {}))))
+        scores = [(cls, len(keys & set(getattr(cls, "model_fields", {})))) for cls in option_classes]
+        best = max(score for _, score in scores)
+        winners = [cls for cls, score in scores if score == best]
+        if len(winners) == 1:
+            return winners[0]
+        modules = {cls.__module__ for cls in winners}
+        names = ", ".join(cls.__name__ for cls in winners)
+        if len(modules) == 1:
+            tag_hint = f"add '_option_module_': '{next(iter(modules))}' and '_option_class_': one of [{names}]"
+        else:
+            qualified = ", ".join(f"{cls.__module__}.{cls.__name__}" for cls in winners)
+            tag_hint = f"add '_option_module_' and '_option_class_' for one of [{qualified}]"
+        raise ValueError(
+            f"Ambiguous untagged option dict with keys {sorted(keys)!r}: equally matches [{names}]. "
+            f"Disambiguate it by adding class tags ({tag_hint})."
+        )
     return None
 
 
@@ -1026,9 +1075,7 @@ def _item_annotation(annotation, index: int | None = None):
                 elem_arms.extend(args)
         else:
             elem_arms.append(args[0])
-    if not elem_arms:
-        return None
-    return elem_arms[0] if len(elem_arms) == 1 else _AnnotationChoices(tuple(elem_arms))
+    return _collapse_annotation_arms(elem_arms)
 
 
 def _value_annotation(annotation):
@@ -1037,9 +1084,7 @@ def _value_annotation(annotation):
     val_arms = [
         get_args(arm)[1] for arm in _union_arms(annotation) if get_origin(arm) is dict and len(get_args(arm)) == 2
     ]
-    if not val_arms:
-        return None
-    return val_arms[0] if len(val_arms) == 1 else _AnnotationChoices(tuple(val_arms))
+    return _collapse_annotation_arms(val_arms)
 
 
 def _key_annotation(annotation):
@@ -1048,9 +1093,7 @@ def _key_annotation(annotation):
     key_arms = [
         get_args(arm)[0] for arm in _union_arms(annotation) if get_origin(arm) is dict and len(get_args(arm)) == 2
     ]
-    if not key_arms:
-        return None
-    return key_arms[0] if len(key_arms) == 1 else _AnnotationChoices(tuple(key_arms))
+    return _collapse_annotation_arms(key_arms)
 
 
 def _coerce_dict_key(key, key_type):
@@ -1133,8 +1176,9 @@ def _convert_value(value, target_annotation=None):
     else:
         enum_cls = _enum_class_from_annotation(target_annotation)
         if enum_cls is not None and not isinstance(value, enum_cls) and value is not None:
-            adapter_annotation = enum_cls if isinstance(target_annotation, _AnnotationChoices) else target_annotation
-            return _validate_against_annotation(value, adapter_annotation)
+            if isinstance(target_annotation, _AnnotationChoices):
+                return _validate_enum_choices(value, target_annotation)
+            return _validate_against_annotation(value, target_annotation)
         return value
 
 

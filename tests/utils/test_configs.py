@@ -1061,13 +1061,15 @@ def test_same_config_class_matches_a_class_by_name_across_main_only(saved, curre
     assert same_config_class(saved, current) is same
 
 
-def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions():
+def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions(eden_caplog):
     """``_convert_value`` restores tuples for tuple-only annotations (including multi-tuple unions and ``Annotated``),
     while leaving ``list`` / ``Sequence`` / mixed ``list | tuple`` annotations as lists and unwrapping ``Annotated``
     consistently for enums, dicts, and ``Options``.
     """
     from collections.abc import Sequence
     from typing import Annotated, Any, Literal, NamedTuple
+
+    from pydantic import BeforeValidator
 
     class Row(NamedTuple):
         a: int
@@ -1103,6 +1105,15 @@ def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions():
     assert _convert_value([1, 2], Sequence[int]) == [1, 2]
     assert _convert_value([1, 2], Any) == [1, 2]
     assert _convert_value(["a", "b"], list[Literal["a", "b"]]) == ["a", "b"]
+
+    # NamedTuple inside union-of-containers deduplicates cleanly instead of collapsing to list
+    assert _convert_value([[1, 2.5], [3, 4.5]], list[Row] | tuple[Row, ...]) == [Row(1, 2.5), Row(3, 4.5)]
+
+    # Enum + Annotated BeforeValidator inside multi-arm container unions keep validators and don't warn on sibling ints
+    lower_op = Annotated[NoiseOperation, BeforeValidator(lambda v: v.lower() if isinstance(v, str) else v)]
+    eden_caplog.clear()
+    assert _convert_value(["SCALE", 42], list[lower_op] | list[int]) == [NoiseOperation.SCALE, 42]
+    assert "Could not validate" not in eden_caplog.text
 
     # Annotated NamedTuple, Enum, dict[int, V] | None, and Options
     assert _convert_value([3, 4.5], Annotated[Row, unhashable_meta] | None) == Row(3, 4.5)
@@ -1174,29 +1185,53 @@ def test_env_options_lights_overrides_coerce_normalize_and_validate():
     assert isinstance(point.intensity, gs.lights.Candela) and point.emission == pytest.approx(10.0)
     assert point.quat == (1.0, 0.0, 0.0, 0.0)
 
-    # Out-of-range color, negative dimmer, invalid Kelvin, and invalid SpotLight angles all fail fast.
-    for bad_light in (
-        {
-            "_option_module_": "genesis.options.lights",
-            "_option_class_": "DirectionalLight",
-            "color": [2.0, 0.0, 0.0],
-        },
-        {
-            "_option_module_": "genesis.options.lights",
-            "_option_class_": "DirectionalLight",
-            "dimmer": -1.0,
-        },
-        {
-            "_option_module_": "genesis.options.lights",
-            "_option_class_": "DirectionalLight",
-            "color": {"_option_module_": "genesis.options.lights", "_option_class_": "Kelvin", "value": 100.0},
-        },
-        {
-            "_option_module_": "genesis.options.lights",
-            "_option_class_": "SpotLight",
-            "inner_angle": 50.0,
-            "outer_angle": 30.0,
-        },
+    # Explicit None fields (range=None, texture=None, beam=None) survive overrides intact.
+    assert point.range is None and point.texture is None
+
+    # Untagged dict with uniquely distinguishing keys resolves cleanly; ambiguous ties fail fast naming class tags.
+    untagged_dir = base.with_overrides_from_dict({"env_options": {"lights": [{"dir": [0, 0, -1], "intensity": 3}]}})
+    assert untagged_dir.env_options.lights == [gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=3.0)]
+    for ambiguous in ({"intensity": 5}, {"pos": [1, 2, 3], "quat": [1, 0, 0, 0]}, {"foo": 123}):
+        with pytest.raises(ValueError, match="Ambiguous untagged option dict.*_option_class_") as exc:
+            base.with_overrides_from_dict({"env_options": {"lights": [ambiguous]}})
+        assert "env_options.lights[0]" in exc.value.__notes__[0]
+
+    # Out-of-range color, negative dimmer, invalid Kelvin, and invalid SpotLight angles all fail fast with config path.
+    for bad_light, expected_path in (
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "color": [2.0, 0.0, 0.0],
+            },
+            "env_options.lights[0]",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "dimmer": -1.0,
+            },
+            "env_options.lights[0]",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "color": {"_option_module_": "genesis.options.lights", "_option_class_": "Kelvin", "value": 100.0},
+            },
+            "env_options.lights[0].color",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "SpotLight",
+                "inner_angle": 50.0,
+                "outer_angle": 30.0,
+            },
+            "env_options.lights[0]",
+        ),
     ):
-        with pytest.raises((ValidationError, gs.GenesisException)):
+        with pytest.raises((ValidationError, gs.GenesisException)) as exc:
             base.with_overrides_from_dict({"env_options": {"lights": [bad_light]}})
+        assert expected_path in exc.value.__notes__[0]

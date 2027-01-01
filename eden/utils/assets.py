@@ -471,6 +471,18 @@ def _read_genesis_assets_manifest(gs_assets_dir: str) -> tuple[str, frozenset[st
     return revision, frozenset(line for line in lines[1:] if line)
 
 
+def _resolve_hf_hub_cache_dir() -> str | None:
+    """Resolve the HF Hub cache directory dynamically from the environment, mirroring ``huggingface_hub``."""
+    for env_var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        raw = os.environ.get(env_var)
+        if raw:
+            return os.path.expanduser(os.path.expandvars(raw))
+    hf_home = os.environ.get("HF_HOME")
+    if hf_home:
+        return os.path.join(os.path.expanduser(os.path.expandvars(hf_home)), "hub")
+    return None
+
+
 def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object] | None:
     """Read-only cache check for an absolute path under ``get_gs_assets_dir()`` without importing Genesis."""
     if not os.path.isabs(file):
@@ -492,7 +504,7 @@ def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object]
                 filename=rel_posix,
                 repo_type="dataset",
                 revision=revision,
-                cache_dir=os.environ.get("HF_HUB_CACHE"),
+                cache_dir=_resolve_hf_hub_cache_dir(),
             )
             if isinstance(cached, str) and os.path.isfile(cached):
                 return {
