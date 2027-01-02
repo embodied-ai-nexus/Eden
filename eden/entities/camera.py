@@ -8,17 +8,21 @@ import math
 import os
 import types
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 
 import genesis as gs
 import numpy as np
 import torch
+from genesis.options.renderers import RayTracer as RayTracerOptionsBase
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.options.vis import FisheyeLens, ThinLens
 from genesis.typing import Vec2IType, Vec3FType
 from genesis.utils.geom import T_to_pos_lookat_up, trans_quat_to_T
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
+from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
+from genesis.vis.rasterizer import Rasterizer as RasterizerBackend
 
 import eden as en
 from eden.entities.camera_overlays import (
@@ -82,10 +86,9 @@ def _rasterizer_shadows_off(visualizer):
 
     Which switch the rasterizer reads depends on whether a viewer is open. Headless, it renders offscreen and
     passes ``shadow=context.shadow`` on every call. With a viewer, it renders through the viewer's own GL context
-    (``Viewer.render_offscreen``), which takes no ``shadow`` argument and reads ``render_flags["shadows"]``, set
-    once when the viewer is created. Clearing only the context would then render shadows anyway, so every
-    background pixel would read as fully lit. Both are cleared, and each is restored to the value it held rather
-    than to ``True``.
+    (``Viewer.render_offscreen``), which takes no ``shadow`` argument and reads ``_window.shadow``, set once when
+    the viewer is created. Clearing only the context would then render shadows anyway, so every background pixel
+    would read as fully lit. Both are cleared, and each is restored to the value it held rather than to ``True``.
 
     A viewer running in its own thread reads the same flag for its on-screen frames, so one of those can be
     drawn without shadows while the block runs. That only affects the window, not what any camera returns.
@@ -94,26 +97,26 @@ def _rasterizer_shadows_off(visualizer):
     """
     context = visualizer.context
     viewer = visualizer.viewer
-    flags = None
+    window = None
     if viewer is not None:
-        flags = getattr(getattr(viewer, "_pyrender_viewer", None), "render_flags", None)
-        if flags is None or "shadows" not in flags:
+        window = getattr(viewer, "_window", None)
+        if window is None or not hasattr(window, "shadow"):
             raise RuntimeError(
-                "Genesis' Viewer no longer exposes `_pyrender_viewer.render_flags['shadows']`, so a background "
-                "composite with shadow_strength cannot render its unshadowed pass while the viewer is open. Genesis "
-                "has reworked its viewer: re-point `_rasterizer_shadows_off` in eden/entities/camera.py."
+                "Genesis' Viewer no longer exposes `_window.shadow`, so a background composite with shadow_strength "
+                "cannot render its unshadowed pass while the viewer is open. Genesis has reworked its viewer: "
+                "re-point `_rasterizer_shadows_off` in eden/entities/camera.py."
             )
     context_shadow = context.shadow
-    viewer_shadow = None if flags is None else flags["shadows"]
+    viewer_shadow = None if window is None else window.shadow
     context.shadow = False
-    if flags is not None:
-        flags["shadows"] = False
+    if window is not None:
+        window.shadow = False
     try:
         yield
     finally:
         context.shadow = context_shadow
-        if flags is not None:
-            flags["shadows"] = viewer_shadow
+        if window is not None:
+            window.shadow = viewer_shadow
 
 
 @dataclass
@@ -188,6 +191,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
+    env_idx: int | Literal["first_rendered", "auto"] | None = None
     follow_entity_name: str = ""
     attach_entity_name: str = ""
     attach_link_name: str = ""
@@ -271,6 +275,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Determine backend: sensor (add_sensor) vs legacy (add_camera)
         self._sensor_options = self._options.sensor_options
         self._cam = None  # Legacy camera object (set in pre_build)
+        self._ray_offset: np.ndarray | None = None
         self._sensor = None  # Sensor object (set in pre_build)
         # A following sensor camera's offset from its entity and its view direction, both (3,), measured in
         # post_build(), and the simulation step _follow_sensor() last moved it at.
@@ -339,6 +344,35 @@ class Camera(ConfigurableMixin[CameraOptions]):
             extra_kwargs["lens"] = lens
         if not isinstance(lens, FisheyeLens):
             extra_kwargs["fov"] = self.cam_fov
+        vis = self._env.scene.options.vis
+        renderer = self._env.scene.options.renderer
+        if self.env_idx == "auto":
+            single_view = isinstance(renderer, RayTracerOptionsBase) or (
+                isinstance(renderer, gs.renderers.Rasterizer) and not vis.split_envs
+            )
+            self.env_idx = "first_rendered" if single_view else None
+        if self.env_idx is not None:
+            # A debug camera follows the viewer layout. In a shared view Genesis accepts
+            # env_idx but still draws every visible environment into the same frame.
+            n_rendered = self._env.num_envs if vis.rendered_envs_idx is None else len(vis.rendered_envs_idx)
+            if isinstance(renderer, RayTracerOptionsBase) and not self.debug and n_rendered > 1:
+                raise ValueError(
+                    f"Camera {self.display_name} cannot isolate a RayTracer view after scene creation. "
+                    "Declare the camera in cameras_options or select a single VisOptions.rendered_envs_idx."
+                )
+            if self.env_idx == "first_rendered":
+                if not n_rendered:
+                    raise ValueError(
+                        f"Camera {self.display_name} needs at least one entry in VisOptions.rendered_envs_idx."
+                    )
+                self.env_idx = 0 if vis.rendered_envs_idx is None else int(vis.rendered_envs_idx[0])
+            if self.debug and not vis.split_envs and n_rendered > 1:
+                raise ValueError(
+                    f"Camera {self.display_name} sets env_idx={self.env_idx} on a shared debug view. "
+                    "Set EnvOptions(env_separate_rigid=True) or debug=False to isolate one environment, "
+                    "or omit env_idx for the shared view."
+                )
+            extra_kwargs["env_idx"] = self.env_idx
         self._cam = self._env.scene.add_camera(
             model=model,
             pos=self.cam_pos,
@@ -371,6 +405,13 @@ class Camera(ConfigurableMixin[CameraOptions]):
 
     def _pre_build_sensor(self):
         """Build camera using the sensor API (scene.add_sensor())."""
+        if self.env_idx is not None:
+            raise ValueError(
+                f"Camera {self.display_name} sets env_idx={self.env_idx} on a sensor-backed camera "
+                f"({type(self._sensor_options).__name__}), which always renders every rendered environment and does "
+                "not support binding to a single env_idx. Remove env_idx, or drop sensor_options to use a legacy "
+                "scene.add_camera() camera."
+            )
         # Shallow, not deep: every write below assigns a whole field, so nothing nested is ever
         # mutated in place and the caller's options stay untouched either way. A deep copy would
         # additionally have to *copy* whatever a backend's options carry, and a renderer's own
@@ -538,20 +579,28 @@ class Camera(ConfigurableMixin[CameraOptions]):
         return f"'{self.key}'" if self.key else f"(uid {self._uid})"
 
     @property
-    def renderer_kind(self) -> Literal["sensor", "raytracer", "batch_renderer", "rasterizer"]:
+    def renderer_kind(self) -> Literal["sensor", "raytracer", "batch_renderer", "rasterizer", "custom"]:
         """Which renderer makes this camera's frames. A debug camera rasterizes even in a batch-rendered scene."""
         if self._uses_sensor_backend:
             return "sensor"
-        if self._cam._raytracer is not None:
+        renderer = self._cam._renderer
+        if isinstance(renderer, RasterizerBackend):
+            return "rasterizer"
+        if isinstance(renderer, BatchRendererBackend):
+            return "batch_renderer"
+        if (
+            isinstance(getattr(renderer, "_options", None), RayTracerOptionsBase)
+            or type(renderer).__name__ == "Raytracer"
+        ):
             return "raytracer"
-        return "batch_renderer" if self._cam._batch_renderer is not None else "rasterizer"
+        return "custom"
 
     @property
     def batch_renderer_casts_shadows(self) -> bool:
         """Whether this camera's batch renderer has a light that casts shadows; ``False`` for any other renderer."""
         if self.renderer_kind != "batch_renderer":
             return False
-        return any(light.castshadow for light in self._cam._batch_renderer._lights)
+        return any(light.castshadow for light in self._cam._renderer.lights)
 
     @property
     def splat_single_view(self) -> bool | None:
@@ -589,6 +638,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 self._follow_offset = cam_pos - entity_pos
                 self._follow_view = cam_lookat - cam_pos
             return
+        # Genesis adds the display grid offset to ray-tracer pose reads and world points, while its
+        # setters and the simulation use environment coordinates. Keep shared debug views in viewer space.
+        if self.renderer_kind == "raytracer":
+            offset = self._env.scene.envs_offset[self._cam.env_idx]
+            if offset.any():
+                self._ray_offset = offset
         # Genesis keeps a following camera at a fixed offset from the entity, measured when follow_entity() is called
         # on a built camera. Inside scene.build() a floating base still stands at its morph pose, which composes
         # default_root_pos with the asset's own root-body pose (the G1 pelvis adds z = 0.793), so an offset measured
@@ -622,7 +677,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         Accepts a single ``(4, 4)`` transform or a batched ``(n_rendered, 4, 4)`` stack for
         per-env camera mounts (camera-extrinsics domain randomization): Genesis composes the
         attached pose as ``link_T @ offset_T``, which broadcasts over a batched offset. A
-        batched offset requires a batched camera (batch renderer or ``env_separate_rigid``)
+        batched offset requires a batched camera (e.g. a non-debug rasterizer camera without ``env_idx``)
         and one transform per rendered env — anything else would only crash later, deep
         inside the next render, so it is rejected here.
 
@@ -652,7 +707,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             if not self._cam._is_batched:
                 raise ValueError(
                     f"offset_T is batched ({shape}) but camera {self.display_name} is not batched — "
-                    "batched mounts need the batch renderer or env_separate_rigid."
+                    "batched mounts need a batched camera (a non-debug camera without env_idx, the batch renderer, "
+                    "or env_separate_rigid on a debug camera)."
                 )
             n_rendered = len(self._env.scene.visualizer._context.rendered_envs_idx)
             if shape[0] != n_rendered:
@@ -668,13 +724,41 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def segmentation_idx_dict(self):
         return self._env.scene.segmentation_idx_dict
 
+    @cached_property
+    def _pose_row_by_env(self) -> np.ndarray:
+        return np.asarray(self._frame_rows, dtype=np.intp)
+
+    def _pose_rows(self, envs_idx):
+        """Translate scene IDs to the rows Genesis stores in rendered-environment order.
+
+        Genesis's set_pose performs this translation itself. Its getters and the host
+        position buffer used by set_quat index the pose rows directly.
+        """
+        if envs_idx is None:
+            return None
+        if not self._cam._is_batched:
+            raise ValueError(f"Camera {self.display_name} has a single pose. Omit envs_idx.")
+        ids = tensor_to_array(sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False))
+        if ids.dtype == np.bool_:
+            ids = np.flatnonzero(ids)
+        rows = self._pose_row_by_env[ids]
+        if (rows < 0).any():
+            raise IndexError(
+                f"Camera {self.display_name} cannot select environments {ids[rows < 0].tolist()} "
+                "outside VisOptions.rendered_envs_idx."
+            )
+        if isinstance(envs_idx, (int, np.integer)) or getattr(envs_idx, "ndim", None) == 0:
+            return int(rows[0])
+        return rows
+
     def get_pos(self, envs_idx=None):
         """Return the current position of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError(
                 "get_pos() is not supported with the sensor backend. Use sensor.read() to get rendered data."
             )
-        return self._cam.get_pos(envs_idx=envs_idx)
+        pos = self._cam.get_pos(envs_idx=self._pose_rows(envs_idx))
+        return pos if self._ray_offset is None else pos - pos.new_tensor(self._ray_offset)
 
     def get_quat(self, envs_idx=None):
         """Return the current quaternion of the camera."""
@@ -682,25 +766,30 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise NotImplementedError(
                 "get_quat() is not supported with the sensor backend. Use sensor.read() to get rendered data."
             )
-        return self._cam.get_quat(envs_idx=envs_idx)
+        return self._cam.get_quat(envs_idx=self._pose_rows(envs_idx))
 
     def get_lookat(self, envs_idx=None):
         """Return the current lookat point of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_lookat() is not supported with the sensor backend.")
-        return self._cam.get_lookat(envs_idx=envs_idx)
+        lookat = self._cam.get_lookat(envs_idx=self._pose_rows(envs_idx))
+        return lookat if self._ray_offset is None else lookat - lookat.new_tensor(self._ray_offset)
 
     def get_up(self, envs_idx=None):
         """Return the current up vector of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_up() is not supported with the sensor backend.")
-        return self._cam.get_up(envs_idx=envs_idx)
+        return self._cam.get_up(envs_idx=self._pose_rows(envs_idx))
 
     def get_transform(self, envs_idx=None):
         """Return the current transform matrix of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_transform() is not supported with the sensor backend.")
-        return self._cam.get_transform(envs_idx=envs_idx)
+        transform = self._cam.get_transform(envs_idx=self._pose_rows(envs_idx))
+        if self._ray_offset is not None:
+            transform = transform.clone()
+            transform[..., :3, 3] -= transform.new_tensor(self._ray_offset)
+        return transform
 
     def set_pose(self, transform=None, pos=None, lookat=None, up=None, envs_idx=None):
         """Set the camera pose.
@@ -764,17 +853,9 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Genesis keeps the camera pose on the host in float64 numpy
         # (https://github.com/Genesis-Embodied-AI/Genesis/pull/3571), so the quaternion and the env index join it there.
         quat = tensor_to_array(quat, dtype=np.float64)
-        if envs_idx is None:
-            idx = ()
-        else:
-            # Raises on a malformed or out-of-range index, naming it; any accepted form becomes an index tensor, a mask
-            # stays a mask.
-            envs_idx = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
-            # A device index costs one sync whatever is done here, since Genesis' set_pose brings envs_idx to the host
-            # too: this copy waits for the queued work, and the one in set_pose finds none left.
-            idx = tensor_to_array(envs_idx)
         # Use internal _pos (without envs_offset) to match set_pose's coordinate space
-        pos = self._cam._pos[idx]
+        rows = self._pose_rows(envs_idx)
+        pos = self._cam._pos if rows is None else self._cam._pos[rows]
         T = trans_quat_to_T(pos, quat)
         self._cam.set_pose(transform=T, envs_idx=envs_idx)
 
@@ -797,8 +878,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         ``camera.start_recording`` instead captures inside ``scene.step()``, which would
         record nothing for a replay script.
 
-        A camera that renders several environments at once (batch renderer, or
-        ``env_separate_rigid``) records one video per environment, named
+        A camera that renders several environments at once records one video per environment, named
         ``{stem}_{i}{ext}`` after the environment's position in the rendered batch.
 
         Parameters
@@ -913,7 +993,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         frames = as_batch(rgb)
         buffers = OverlayBuffers(segmentation=None if segmentation is None else as_batch(segmentation))
         if any(overlay._needs_pointcloud for overlay in self._overlays):
-            pointcloud, valid = self._cam.render_pointcloud(world_frame=True)
+            pointcloud, valid = self.render_pointcloud(world_frame=True)
             buffers = dataclasses.replace(
                 buffers, pointcloud=as_batch(pointcloud, dtype=torch.float32), pointcloud_valid=as_batch(valid)
             )
@@ -944,34 +1024,86 @@ class Camera(ConfigurableMixin[CameraOptions]):
             return out.to(rgb.device)
         return out.cpu().numpy()
 
-    def _frame_envs_idx(self, n_images: int, batched: bool) -> list[int]:
-        """The env each of the ``n_images`` images of a rendered frame shows.
+    def _frame_envs_idx(self, n_images: int | None, batched: bool) -> list[int]:
+        """The env each image of a rendered frame shows, checking its size when a frame is available.
 
         A single image shows the env the rasterizer camera is bound to (Genesis binds it to
-        ``rendered_envs_idx[0]``). A batched frame holds one image per env the backend renders: the rasterizer
-        renders ``rendered_envs_idx``, while the batch renderer and the sensor backend render every env of the
+        ``rendered_envs_idx[0]``). A batched legacy camera follows ``rendered_envs_idx``, including custom
+        renderers, while the batch renderer and the sensor backend render every env of the
         scene. Raises rather than guess when the count disagrees, since painting env k's state onto env j's image
         would be silently wrong.
         """
-        # A rasterizer (or ray tracer) camera is bound to one env and renders rendered_envs_idx, which has no public
-        # accessor in Genesis (it reads it the same way).
-        bound = self.renderer_kind in ("rasterizer", "raytracer")
+        kind = self.renderer_kind
         if not batched:
-            envs = [self._cam.env_idx or 0] if bound else [0]
+            envs = [self._cam.env_idx or 0] if kind != "sensor" else [0]
             source = "the env the camera is bound to"
-        elif bound:
-            envs = [int(i) for i in self._env.scene.visualizer._context.rendered_envs_idx]
-            source = "the rasterizer's rendered_envs_idx"
+        elif kind in ("rasterizer", "raytracer", "custom"):
+            envs = [int(i) for i in self._env.scene.visualizer.context.rendered_envs_idx]
+            source = "VisOptions.rendered_envs_idx"
         else:
             envs = list(range(self._env.num_envs))
             source = "every env of the scene, which the batch renderer and the sensor backend render"
-        if len(envs) != n_images:
+        if n_images is not None and len(envs) != n_images:
             raise RuntimeError(
                 f"Camera {self.display_name} rendered {n_images} image(s), but its overlays expected one per env of "
                 f"{source} ({len(envs)}), so which env each image shows is unknown and none is painted. Remove the "
                 "camera's overlays, or render every env (leave VisOptions.rendered_envs_idx at its default)."
             )
         return envs
+
+    @cached_property
+    def frame_envs(self) -> tuple[int, ...]:
+        """Scene IDs in render order, fixed when Genesis builds the camera."""
+        return tuple(self._frame_envs_idx(None, self._uses_sensor_backend or self._cam._is_batched))
+
+    @cached_property
+    def _frame_rows(self) -> tuple[int, ...]:
+        """The inverse mapping for both images and poses. A filtered-out scene has no row."""
+        if self._uses_sensor_backend:
+            return self.frame_envs  # Sensors always return the full scene in order.
+        if not self._cam._is_batched:
+            return (0,)
+        positions = self._env.scene.visualizer.context._rendered_envs_pos
+        return tuple(positions.get(i, -1) for i in range(self._env.num_envs))
+
+    def frame_rows_by_env(self) -> tuple[int, ...]:
+        """Return the image row for each scene ID when a camera renders one view per environment.
+
+        Point clouds, segmentation and RGB all use the same frame order. Consumers that need every
+        environment can resolve this once after the camera builds, without copying any image buffers.
+        """
+        rows = self._frame_rows
+        if len(self.frame_envs) != self._env.num_envs or -1 in rows:
+            raise ValueError(
+                f"Camera {self.display_name} must render every environment exactly once. "
+                f"Check VisOptions.rendered_envs_idx, got {self.frame_envs} for {self._env.num_envs} environments."
+            )
+        return rows
+
+    @cached_property
+    def _observation_rows(self) -> torch.Tensor | None:
+        """Device indices for reordered views only. The usual scene-order batch needs no gather."""
+        rows = self.frame_rows_by_env()
+        if rows == tuple(range(len(rows))):
+            return None
+        return torch.tensor(rows, dtype=torch.long, device=self._env.device)
+
+    def as_observation(self, frame: np.ndarray | torch.Tensor) -> torch.Tensor:
+        """Put a rendered image buffer in scene order with one row per simulated environment.
+
+        Raw camera frames and video files keep their render order. Policy inputs must align with
+        the state, action and reset buffers, including when a single camera view has no batch axis.
+        """
+        rows = self._observation_rows
+        images = numpy_to_tensor(frame, device=self._env.device)
+        if not self._uses_sensor_backend and not self._cam._is_batched:
+            images = images.unsqueeze(0)
+        if images.shape[0] != self._env.num_envs:
+            raise ValueError(
+                f"Camera {self.display_name} returned {images.shape[0]} images for {self._env.num_envs} "
+                "environments. Observations need one image per environment."
+            )
+        return images if rows is None else images.index_select(0, rows)
 
     def _record_frame(self, rgb, *, may_alias: bool = False) -> None:
         """Append one rendered RGB frame to the active recording, if any.
@@ -1157,6 +1289,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 "Use the legacy camera backend (remove sensor_options from CameraOptions)."
             )
         pc, valid_mask = self._cam.render_pointcloud(world_frame=world_frame)
+        if world_frame and self._ray_offset is not None:
+            pc -= self._ray_offset
         return pc, valid_mask
 
     def render_segm(self):

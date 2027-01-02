@@ -185,6 +185,8 @@ class BatchSplatRenderer:
     def update(self, body_pos: Tensor, body_quat: Tensor, *, scalar_first: bool = True) -> None:
         """Refresh per-env Gaussians from rigid-body poses (per-env mode).
 
+        The leading dimension is the rendered batch, in the same order as the next call to ``render``.
+
         Parameters
         ----------
         body_pos : Tensor
@@ -243,7 +245,7 @@ class BatchSplatRenderer:
             if n != self._gsb.batch_size:
                 # gsplat batches means and viewmats on the same leading axis; a mismatch would
                 # otherwise surface as a cryptic gsplat shape error. Broadcast a shared camera
-                # to num_envs (SplatComposite does this) before calling render() in per-env mode.
+                # to the rendered batch before calling render() in per-env mode.
                 raise ValueError(
                     f"per-env render expects one camera pose per env: got {n} camera pose(s) for "
                     f"{self._gsb.batch_size} envs."

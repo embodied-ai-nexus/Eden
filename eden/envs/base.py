@@ -31,13 +31,17 @@ import genesis as gs
 import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
-from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
+from genesis.options.renderers import BatchRenderer, Rasterizer, RayTracer, RendererOptions, SphereLight
+from genesis.options.sensors import RasterizerCameraOptions
 from genesis.repr_base import RBC
+from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
+from genesis.engine.light import Light
 from genesis.engine.solvers.base_solver import _or_errno
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE
 from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE
+from genesis.engine.solvers.sph_solver import SPH_ERROR_CODE
 from genesis.typing import Vec2FType
 from genesis.utils.misc import qd_to_torch
 
@@ -79,6 +83,8 @@ from eden.options import (
     TerrainOptions,
 )
 from eden.options._metadata import OPTION_METADATA_KEYS
+from eden.options.envs import LIGHT_OPTION_TYPES, LightOption
+from eden.options.materials import MaterialOptions, MochiMaterialOptions, RigidMaterialOptions
 from eden.types import VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
@@ -102,6 +108,54 @@ if TYPE_CHECKING:
     from eden.managers import CommandManager, CurriculumManager, MetricManager
     from eden.options.entities import EntityOptionsLike
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
+
+
+def _ray_tracer_vis_options(
+    vis: gs.options.VisOptions, cameras: CamerasOptions, num_envs: int
+) -> gs.options.VisOptions:
+    """Limit the shared ray tracer scene to the requested environment before Genesis copies its visibility list.
+
+    Genesis uses a ray camera's env_idx for its pose, but draws every visible environment into both
+    the traced image and the rasterized depth and segmentation passes.
+    """
+    visible = range(num_envs) if vis.rendered_envs_idx is None else vis.rendered_envs_idx
+    selected = None
+    automatic = False
+    for name in cameras.keys():
+        camera: CameraOptions = getattr(cameras, name)
+        if camera.debug or camera.sensor_options is not None or camera.env_idx is None:
+            continue
+        if not len(visible):
+            raise ValueError(f"Camera {name} needs at least one entry in VisOptions.rendered_envs_idx.")
+        if camera.env_idx == "auto":
+            # An automatic recording follows any explicitly chosen view, regardless of declaration order.
+            automatic = True
+            continue
+        idx = int(visible[0]) if camera.env_idx == "first_rendered" else camera.env_idx
+        if idx not in visible or not 0 <= idx < num_envs:
+            raise ValueError(f"Camera {name} needs env_idx={idx} to be visible in VisOptions.rendered_envs_idx.")
+        if selected is not None and selected != idx:
+            raise ValueError(
+                f"RayTracer cameras share one scene and must select the same environment. "
+                f"Camera {name} selects env_idx={idx} but another camera selects env_idx={selected}."
+            )
+        selected = idx
+    if selected is None and automatic:
+        selected = int(visible[0])
+        if not 0 <= selected < num_envs:
+            raise ValueError(f"Invalid first environment {selected} in VisOptions.rendered_envs_idx.")
+    if selected is None or len(visible) == 1:
+        return vis
+    return vis.model_copy(update={"rendered_envs_idx": (selected,)})
+
+
+def _options_use_mochi(entity_options: Any) -> bool:
+    """Whether an entity options object (including composites and grouped entities) uses a Mochi material."""
+    if isinstance(getattr(entity_options, "material", None), MochiMaterialOptions):
+        return True
+    if isinstance(entity_options, CompositeEntityOptions):
+        return any(_options_use_mochi(sub) for sub in entity_options.entity_options().values())
+    return any(_options_use_mochi(sub) for sub in (getattr(entity_options, "grouped_entities", ()) or ()))
 
 
 _STARTUP, _RESET, _INTERVAL = EventMode
@@ -141,10 +195,12 @@ _R = TypeVar("_R")
 _RECOVERABLE_ERRORS: dict[type, int] = {
     RIGID_ERROR_CODE: RIGID_ERROR_CODE.INVALID_CONTACT_NAN
     | RIGID_ERROR_CODE.INVALID_FORCE_NAN
-    | RIGID_ERROR_CODE.INVALID_ACC_NAN,
+    | RIGID_ERROR_CODE.INVALID_ACC_NAN
+    | RIGID_ERROR_CODE.INVALID_LINE_SEARCH,
     MochiErrorCode: MochiErrorCode.MOCHI_DIVERGED,
     FEM_ERROR_CODE: FEM_ERROR_CODE.INVALID_VERTEX_NAN,
     MPM_ERROR_CODE: MPM_ERROR_CODE.INVALID_VELOCITY_NAN,
+    SPH_ERROR_CODE: SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE | SPH_ERROR_CODE.INVALID_PARTICLE_STATE,
     SAP_ERROR_CODE: SAP_ERROR_CODE.INVALID_SOLVE,
 }
 
@@ -423,7 +479,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_options = recorder_options or RecorderManagerOptions()
         self.cameras_options = cameras_options or CamerasOptions()
         self.sensors_options = sensors_options or SensorsOptions()
-        self.renderer_options = renderer_options or Rasterizer()
 
         if self.env_options.cuda_graph_options is not None and not self._HAS_GRADED_PHASE:
             raise ValueError(
@@ -432,10 +487,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 "so the option would do nothing. Set cuda_graph_options=None, or build an RL task (an "
                 "EdenRLConfig) if graded steps were intended."
             )
-
-        if isinstance(self.renderer_options, BatchRenderer):
-            en.logger.info(f"You are using {type(self.renderer_options).__name__} as the renderer options.")
-            en.logger.info("Consider adding lights to the scene by `env.scene.add_light()`.")
 
         self.headless = not show_viewer
         # `eval_mode` only flips training/randomization off; the env count is
@@ -477,7 +528,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 camera_fov=40,
                 enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
-            vis_options=gs.options.VisOptions(
+            vis_options=self.env_options.vis_options
+            or gs.options.VisOptions(
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
                 split_envs=self.env_options.env_separate_rigid,
@@ -485,6 +537,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 show_cameras=self.env_options.show_camera_frustums,
                 segmentation_level=self.env_options.segmentation_level,
                 background_color=self.env_options.background_color,
+                **(
+                    {"ambient_light": self.env_options.ambient_light}
+                    if self.env_options.ambient_light is not None
+                    else {}
+                ),
                 shadow=self.env_options.rasterizer_shadows,
             ),
             rigid_options=gs.options.RigidOptions(
@@ -529,7 +586,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             profiling_options=gs.options.ProfilingOptions(
                 show_FPS=self.env_options.show_FPS,
             ),
-            renderer=self.renderer_options,
+            renderer=renderer_options,
             show_viewer=show_viewer,
         )
 
@@ -543,9 +600,79 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Explicit kwargs take highest priority
         scene_kwargs.update(kwargs)
 
-        self.scene = gs.Scene(**scene_kwargs)
+        # Legacy configs used the bare base class for the default rasterizer. Genesis registers only
+        # concrete renderers. Normalize after overrides so env.config also saves the renderer we use.
+        effective_renderer = scene_kwargs["renderer"]
+        vis_opt = scene_kwargs.get("vis_options")
+        # Preserve explicit overrides without mutating the caller's config or freezing the generated defaults.
+        if "vis_options" in kwargs or "vis_options" in extras:
+            self.env_options = self.env_options.model_copy(update={"vis_options": vis_opt})
+        if effective_renderer is None or type(effective_renderer) is RendererOptions:
+            effective_renderer = Rasterizer()
+        elif isinstance(effective_renderer, RayTracer):
+            scene_kwargs["vis_options"] = _ray_tracer_vis_options(
+                vis_opt if vis_opt is not None else gs.options.VisOptions(), self.cameras_options, self.num_envs
+            )
+            # Appending a light to the mutable list bypasses the renderer's constructor validation.
+            if any(isinstance(light, dict) for light in effective_renderer.lights):
+                lights = [SphereLight.model_validate(light) for light in effective_renderer.lights]
+                if isinstance(effective_renderer.lights, gs.List):
+                    lights = gs.List(lights)
+                effective_renderer = effective_renderer.model_copy(update={"lights": lights})
+        self.renderer_options = scene_kwargs["renderer"] = effective_renderer
+        has_batch_renderer_lights = isinstance(effective_renderer, BatchRendererOptions) and bool(
+            effective_renderer.lights
+        )
+        vis_lights = getattr(vis_opt, "lights", None) or ()
+        if has_batch_renderer_lights:
+            for other_lights, other_name, detail, alt in (
+                (
+                    self.env_options.lights,
+                    "EnvOptions(lights=[...])",
+                    " (or fail at build on unsupported AreaLight/range/texture/attached lights or runtime mutations)",
+                    "with EnvOptions(lights=[])",
+                ),
+                (vis_lights, "vis_options.lights", "", "without scene lights"),
+            ):
+                if other_lights:
+                    raise ValueError(
+                        f"Lights were configured on both BatchRendererOptions(lights=[...]) "
+                        f"({len(effective_renderer.lights)} light(s)) and {other_name} ({len(other_lights)} light(s)). "
+                        "Genesis's BatchRenderer merges scene lights into its own light list at build(), so setting "
+                        f"both would silently double lights{detail}. Declare lights in one place only: either "
+                        f"EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or "
+                        f"BatchRendererOptions(lights=[...]) {alt}."
+                    )
+
+        if isinstance(effective_renderer, BatchRenderer):
+            en.logger.info(f"You are using {type(effective_renderer).__name__} as the renderer options.")
+            if not self.env_options.lights and not has_batch_renderer_lights and not vis_lights:
+                en.logger.info(
+                    "No scene lights configured; BatchRenderer will fall back to Genesis's default directional light. "
+                    "Configure lights via `EnvOptions(lights=[...])`, `env.add_light(...)`, or "
+                    "`BatchRendererOptions(lights=[...])`."
+                )
+
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
+        self._has_material_pairs = False
+        self.entities: dict[str, Entity] = {}
+        # The list is mutable, and registering the same pair twice replaces the first contact.
+        self.env_options.validate_unique_material_pairs()
+        if self.env_options.material_pairs and self._is_mochi_scene():
+            raise ValueError(
+                "EnvOptions.material_pairs is not supported on a Mochi scene: Mochi scenes do not use Genesis's "
+                "RigidSolver. Remove material_pairs and configure friction on each Mochi material instead."
+            )
+        self.scene = gs.Scene(**scene_kwargs)
+        for light_options in self.env_options.lights:
+            self.add_light(light_options)
+        for pair in self.env_options.material_pairs:
+            self.set_material_pair(
+                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
+                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
+                pair.to_genesis_contact(),
+            )
         # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
         # reset or a setter cleared, per system, which the next control step raises (see `get_solver_error_envs_mask`),
         # and whether any were kept since. Allocated on the first use.
@@ -556,12 +683,10 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._errno_systems: list[Any] | None = None
         self._has_kept_misconfigurations = False
 
-        # gs-madrona bakes the light count at scene.build(), so BatchRenderer
-        # lights must be registered up front. Only the eden BatchRendererOptions
-        # subclass carries a ``lights`` field — the raw genesis BatchRenderer has
-        # none, and lights declared elsewhere would silently never render.
-        if isinstance(self.renderer_options, BatchRendererOptions):
-            for light in self.renderer_options.lights:
+        # Legacy Madrona light dicts declared on ``BatchRendererOptions.lights`` must be registered
+        # before ``scene.build()``; prefer ``EnvOptions.lights`` for physical-unit ``gs.lights`` lights.
+        if isinstance(effective_renderer, BatchRendererOptions):
+            for light in effective_renderer.lights:
                 self.scene.add_light(**light)
 
         entity_data: dict[str, EntityOptionsLike] = {}
@@ -627,7 +752,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         else:
             ordered_keys = list(entity_data.keys())
 
-        self.entities: dict[str, Entity] = {}
         for entity_name in ordered_keys:
             entity_options: EntityOptionsLike = entity_data[entity_name]
             entity_cls = _entity_class_for_options(entity_options)
@@ -763,6 +887,136 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             sensor_options: SensorOptions = getattr(self.sensors_options, sensor_name)
             sensor = Sensor(env=self, options=sensor_options)
             self.sensors[sensor_name] = sensor
+
+    @property
+    def lights(self) -> list[Light]:
+        """All scene light handles (delegating to ``self.scene.lights``).
+
+        Before :meth:`build`, lists lights registered via ``EnvOptions.lights``, :meth:`add_light`,
+        or deprecated ``vis_options.lights``. After :meth:`build`, includes Genesis's default light
+        when no lights were declared, and stays in sync across interactive scene rebuilds. Each
+        :class:`~genesis.engine.light.Light` handle supports runtime ``set_color``, ``set_dimmer``,
+        ``set_pos``, ``set_quat``, ``set_dir`` (and matching ``get_*`` getters) after :meth:`build`,
+        plus ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()``
+        before or after :meth:`build`.
+        """
+        if getattr(self.scene, "_lights", None) is None:
+            raise RuntimeError(
+                "EnvBase.lights is unavailable after env.destroy(): the underlying Genesis scene has been destroyed."
+            )
+        return self.scene.lights
+
+    @assert_unbuilt
+    def add_light(self, options: LightOption) -> Light:
+        """Add a physical-unit light to the scene before :meth:`build` and return its handle.
+
+        The returned :class:`genesis.engine.light.Light` handle is exposed in :attr:`lights`. After
+        :meth:`build`, its setters (``set_color``, ``set_dimmer``, ``set_pos``, ``set_quat``,
+        ``set_dir``) mutate the light per environment at runtime (restored on ``env.reset()`` for
+        unattached lights), and ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` /
+        ``light.detach()`` attach or detach it before or after :meth:`build`.
+
+        Note
+        ----
+        Lights added imperatively via :meth:`add_light` (and runtime ``set_*`` / attachment
+        mutations) are **not** written back to ``env.env_options.lights`` or ``env.config``.
+        Declare lights on ``EnvOptions.lights`` when they should round-trip through ``env.config``.
+
+        Parameters
+        ----------
+        options : gs.lights.DirectionalLight | PointLight | SpotLight | AreaLight
+            Concrete light options from ``gs.lights``.
+
+        Returns
+        -------
+        Light
+            The created Genesis light handle.
+        """
+        if not isinstance(options, LIGHT_OPTION_TYPES):
+            valid_names = ", ".join(f"gs.lights.{cls.__name__}" for cls in LIGHT_OPTION_TYPES)
+            raise TypeError(
+                f"EnvBase.add_light(options) expects a concrete light option ({valid_names}), "
+                f"got {type(options).__name__!r}. Migrate deprecated gs.options.vis.*Light classes to gs.lights.*, "
+                "or pass legacy Madrona light dicts on BatchRendererOptions(lights=[...])."
+            )
+        renderer = getattr(getattr(self.scene, "visualizer", None), "renderer", None)
+        br = renderer if isinstance(renderer, BatchRendererBackend) else None
+        br_lights = getattr(br, "lights", None) or ()
+        effective_renderer = self.scene.options.renderer
+        declared_br_lights = effective_renderer.lights if isinstance(effective_renderer, BatchRendererOptions) else ()
+        if br_lights or declared_br_lights:
+            n_br_lights = len(br_lights) or len(declared_br_lights)
+            raise ValueError(
+                f"Cannot call env.add_light({type(options).__name__}(...)) when BatchRenderer already has "
+                f"{n_br_lights} legacy Madrona light(s) registered: Genesis's BatchRenderer merges scene lights into "
+                "its own light list at build(), which would double lights or fail at build on unsupported light "
+                "features. Declare all lights in one place: either leave BatchRendererOptions(lights=[]) (without "
+                "imperative scene.add_light(pos=..., dir=...) calls) and use EnvOptions.lights / env.add_light(...), "
+                "or put all lights on BatchRendererOptions(lights=[...])."
+            )
+        light = self.scene.add_light(options)
+        if light is None:
+            raise RuntimeError(
+                f"gs.Scene.add_light({type(options).__name__}(...)) returned None unexpectedly; "
+                "expected a Light handle."
+            )
+        return light
+
+    @assert_unbuilt
+    def set_material_pair(
+        self,
+        material_a: str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material],
+        material_b: str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material],
+        options: gs.options.RigidContact,
+    ) -> None:
+        """Set rigid contact friction overrides between two materials before :meth:`build` (Genesis 1.8.0+).
+
+        Each side may be a material name (``str``), a named :class:`~eden.options.materials.RigidMaterialOptions` or
+        ``gs.materials.Rigid`` instance, or a Genesis material class (e.g. ``gs.materials.Rigid``). For declarative
+        config-time pairs that survive save/load, prefer :attr:`EnvOptions.material_pairs`.
+
+        Parameters
+        ----------
+        material_a : str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+            First material side (order is irrelevant).
+        material_b : str | RigidMaterialOptions | gs.materials.Rigid | type[gs.materials.Material]
+            Second material side.
+        options : gs.options.RigidContact
+            Pairwise friction overrides (at least one of ``friction``, ``friction_torsional``, ``friction_rolling``).
+        """
+        if self._is_mochi_scene():
+            raise ValueError(
+                "EnvBase.set_material_pair is not supported on a Mochi scene: Mochi scenes "
+                "do not use Genesis's RigidSolver. Configure friction on each Mochi material instead."
+            )
+        if not isinstance(options, gs.options.RigidContact):
+            raise TypeError(
+                f"EnvBase.set_material_pair(..., options) expects gs.options.RigidContact, "
+                f"got {type(options).__name__!r}."
+            )
+        self.env_options.validate_material_pair_friction(
+            options, source="set_material_pair", rigid_options=self.scene.options.rigid
+        )
+
+        resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []
+        for label, side in (("material_a", material_a), ("material_b", material_b)):
+            if isinstance(side, RigidMaterialOptions):
+                if side.name is None:
+                    raise ValueError(
+                        f"set_material_pair({label}=...) received an unnamed {type(side).__name__}. "
+                        "Pass `name='...'` on the material options, or pass a material name string / "
+                        "`gs.materials.Rigid` class directly."
+                    )
+                resolved.append(side.name)
+            elif isinstance(side, MaterialOptions):
+                raise TypeError(
+                    f"set_material_pair({label}=...) only accepts RigidMaterialOptions among MaterialOptions "
+                    f"subclasses, got {type(side).__name__!r}. Material pairs apply to Genesis RigidSolver contacts."
+                )
+            else:
+                resolved.append(side)
+        self.scene.set_material_pair(resolved[0], resolved[1], options)
+        self._has_material_pairs = True
 
     @assert_unbuilt
     def register_pre_build_hook(self, hook: Callable[[], None]) -> None:
@@ -986,6 +1240,33 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         for hook in self._pre_build_hooks:
             hook()
+        self._validate_camera_views()
+
+    def _validate_camera_views(self) -> None:
+        """Check the effective view selection after all cameras and sensors have registered."""
+        scene = self.scene
+        visible = scene.options.vis.rendered_envs_idx
+        if visible is None or tuple(visible) == tuple(range(self.num_envs)):
+            return
+        # Madrona takes geometry in scene order, but Genesis stacks legacy camera poses in viewer order.
+        # A permutation pairs the wrong poses with the worlds and a subset supplies too few poses.
+        if isinstance(scene.visualizer.renderer, BatchRendererBackend) and any(
+            not cam.debug for cam in scene.visualizer.cameras
+        ):
+            raise ValueError(
+                f"BatchRenderer cameras need all {self.num_envs} environments in scene order, got "
+                f"VisOptions.rendered_envs_idx={tuple(visible)}. Leave rendered_envs_idx=None or use "
+                "gs.renderers.Rasterizer() for reordered or filtered views."
+            )
+        # A headless rasterizer sensor has its own context. With a viewer it copies the visible
+        # images into a full-scene buffer, silently broadcasting a single image across every row.
+        if scene.viewer is not None and any(isinstance(s.options, RasterizerCameraOptions) for s in scene.sensors):
+            raise ValueError(
+                f"RasterizerCameraOptions shares the viewer and needs all {self.num_envs} environments "
+                f"in scene order, got VisOptions.rendered_envs_idx={tuple(visible)}. Set show_viewer=False "
+                "to render sensors independently, or leave rendered_envs_idx=None and use "
+                "gs.renderers.Rasterizer() instead of a ray tracer that selects a single view."
+            )
 
     @assert_built
     def post_build_setup(self):
@@ -1236,6 +1517,24 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             )
         return self._mochi_solver
 
+    def _is_mochi_scene(self) -> bool:
+        """Whether this env uses Mochi (via explicit ``mochi_options``, an installed solver, or any Mochi entity)."""
+        if self.env_options.mochi_options is not None or self._mochi_solver is not None:
+            return True
+        if any(
+            _options_use_mochi(getattr(self.scene_options, k))
+            for k in self.scene_options.keys()
+            if k != "attachments_dict"
+        ):
+            return True
+        for entity in self.entities.values():
+            if isinstance(getattr(entity, "material", None), MochiMaterialOptions):
+                return True
+            opts = getattr(entity, "options", None)
+            if opts is not None and _options_use_mochi(opts):
+                return True
+        return False
+
     def _install_mochi_solver(self, subject: str) -> MochiSolver:
         """The scene's MochiSolver, installed with ``EnvOptions.mochi_options`` the first time an entity needs it.
 
@@ -1249,6 +1548,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                     f"{subject} takes a Mochi material, but the env has EnvOptions(requires_grad=True) and the "
                     f"MochiSolver is not differentiable. Set requires_grad=False, or give every entity a non-Mochi "
                     f"material."
+                )
+            if self._has_material_pairs:
+                raise ValueError(
+                    f"{subject} takes a Mochi material, but rigid material pairs were already registered on this env "
+                    "(via EnvOptions.material_pairs or env.set_material_pair). Mochi scenes do not use Genesis's "
+                    "RigidSolver, so remove material_pairs and configure friction on each Mochi material instead."
                 )
             from eden.engine.solvers.mochi.hosting import install_mochi_solver
 

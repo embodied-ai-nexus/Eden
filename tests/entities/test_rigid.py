@@ -29,7 +29,7 @@ from eden.options.robots.unitree_g1 import G1Dofs29
 from eden.utils.configs import EdenConfig, overrides_from_str
 from eden.utils.contacts import aggregate_grouped_contacts
 from eden.utils.geom import align_up_and_front
-from eden.utils.misc import DofPermutation, DofRuns, get_gs_assets_dir
+from eden.utils.misc import DofPermutation, DofRuns
 from tests.entities.conftest import HAND_STL, assert_quat_close, captured_eden_logs, euler_quat, to_np
 from tests.support.envs import build_env, control_force_over_one_step
 
@@ -59,7 +59,7 @@ _UNALIGNED_TOOL_ORIGIN = np.array((-1.2, -1.6, 0.5))
 _Z90 = (math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4))
 _GROUP_POS = (2.5, 2.0, 0.5)
 _OFFSET_GROUP_POS, _VARIANT_OFFSETS = (2.5, -2.0, 0.5), ((0.1, 0.0, 0.0), (-0.1, 0.0, 0.0))
-_WHEEL = os.path.join(get_gs_assets_dir(), "urdf/wheel/wheel.urdf")
+_WHEEL_ASSET = "urdf/wheel/wheel.urdf"
 
 # A floating root whose MJCF body carries its own pose, which the default root pose must replace.
 _POSED_ROOT_MJCF = """<mujoco model="posed_root"><worldbody>
@@ -83,10 +83,17 @@ def _pose_env(tmp_path_factory):
     (assets / "posed_root.xml").write_text(_POSED_ROOT_MJCF)
     (assets / "tool.xml").write_text(_TOOL_MJCF)
     wheel = {}
-    if os.path.exists(_WHEEL):
+    import httpcore
+    import httpx
+
+    try:
+        wheel_path = gs.utils.resolve_asset_path(_WHEEL_ASSET)
+    except (RuntimeError, OSError, httpx.HTTPError, httpcore.TimeoutException):
+        wheel_path = None
+    if wheel_path is not None and os.path.exists(wheel_path):
         # A fixed URDF whose base link has no geometry, so it has no settable base pose at all.
         wheel["wheel"] = EntityOptions(
-            file=_WHEEL, scale=0.6, default_root_pos=(-1.5, 0.0, 1.0), default_root_quat=_Z90, is_fixed_base=True
+            file=wheel_path, scale=0.6, default_root_pos=(-1.5, 0.0, 1.0), default_root_quat=_Z90, is_fixed_base=True
         )
     return build_env(
         _config(
@@ -1624,8 +1631,7 @@ def test_a_declaration_the_asset_contradicts_raises_at_build(mjcf_assets, asset,
 def _solver_by_link(env, entity, attr) -> dict[str, float]:
     """``{link: coefficient}`` read from the solver's per-geom info, where the contact kernels look.
 
-    The per-link maps are written after ``scene.build()``; the geom's own python-side getter would
-    agree even if the solver write were skipped.
+    Check the values Genesis built from the per-link maps, including any material defaults.
     """
     values = getattr(env.rigid_solver.dyn_info.geoms, attr).to_numpy()
     return {geom.link.name: float(values[geom.idx]) for geom in entity.geoms}

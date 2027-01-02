@@ -1,8 +1,8 @@
 """Advect passive dye on the measured midplane. No cyclic texture shifts."""
 
-import cv2
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.ndimage import map_coordinates
 
 if __package__:
     from examples.recipes.physics._aero_video import encode, font
@@ -32,14 +32,16 @@ def frames(data, case):
     texture = np.zeros_like(x)
     for nx, ny in ((40, 45), (90, 90), (240, 150)):
         noise = rng.standard_normal((ny, nx), dtype=np.float32)
-        texture += cv2.resize(noise, (width, height), interpolation=cv2.INTER_CUBIC)
+        texture += np.asarray(Image.fromarray(noise).resize((width, height), Image.Resampling.BICUBIC))
     bands = np.exp(-(((y % 48 - 24 + texture * 2) / 8) ** 2)) * np.clip(0.62 + 0.16 * texture, 0, 1)
     if case != "jet":
         smoke = bands.copy()
     for i, field in enumerate(data["air"]):
         vx, vz = field.transpose(0, 2, 1)[:, ::-1]
-        ux, uz = (cv2.resize(v, (width, height)) for v in (vx, vz))
-        smoke = cv2.remap(smoke, x - dt * scale * ux, y + dt * scale * uz, cv2.INTER_LINEAR) * 0.998
+        ux, uz = (np.asarray(Image.fromarray(v).resize((width, height), Image.Resampling.BILINEAR)) for v in (vx, vz))
+        # Backtrace in array order (row, column), interpolating against zero dye outside the tunnel.
+        source = (y + dt * scale * uz, x - dt * scale * ux)
+        smoke = map_coordinates(smoke, source, order=1, mode="grid-constant") * 0.998
         if case != "jet":
             # Noise modulates the dye feed only.
             stripe = bands[:, (-i * 3) % width, None]

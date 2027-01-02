@@ -1889,6 +1889,7 @@ def test_every_class_of_error_codes_of_genesis_and_eden_is_sorted_deliberately()
             "INVALID_ACC_NAN",
             "INVALID_CONTACT_NAN",
             "INVALID_FORCE_NAN",
+            "INVALID_LINE_SEARCH",
             "OVERFLOW_BROAD_PAIRS",
             "OVERFLOW_CONTACTS",
             "OVERFLOW_PLANNER_EXCLUSIONS",
@@ -1903,6 +1904,7 @@ def test_every_class_of_error_codes_of_genesis_and_eden_is_sorted_deliberately()
         ],
         "FEM_ERROR_CODE": ["INVALID_VERTEX_NAN"],
         "MPM_ERROR_CODE": ["INVALID_VELOCITY_NAN"],
+        "SPH_ERROR_CODE": ["INVALID_PARTICLE_STATE", "INVALID_PRESSURE_SOLVE"],
         "SAP_ERROR_CODE": ["INVALID_SOLVE", "OVERFLOW_BROAD_PAIRS", "OVERFLOW_CONTACTS", "OVERFLOW_CONTACT_CANDIDATES"],
         "BACKWARD_ERROR_CODE": ["INVALID_GRAD_NAN"],
     }
@@ -1921,9 +1923,10 @@ def test_each_class_of_error_codes_sorts_its_own_errors_and_an_unknown_class_is_
 
     from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
     from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE, ERROR_CODE
+    from genesis.engine.solvers.sph_solver import SPH_ERROR_CODE
 
     from eden.engine.solvers.mochi.error_codes import MochiErrorCode
-    from eden.envs.base import _misconfiguration_errors
+    from eden.envs.base import _misconfiguration_errors, _recoverable_errors
 
     class UnknownErrorCode(ERROR_CODE):
         INVALID_STATE_NAN = auto()
@@ -1944,6 +1947,9 @@ def test_each_class_of_error_codes_sorts_its_own_errors_and_an_unknown_class_is_
         _misconfiguration_errors(mochi)
         == MochiErrorCode.OVERFLOW_MOCHI_CONTACTS | MochiErrorCode.OVERFLOW_MOCHI_FRICTION_ANCHORS
     )
+    sph = system(SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE, SPH_ERROR_CODE.INVALID_PARTICLE_STATE)
+    assert _misconfiguration_errors(sph) == 0
+    assert _recoverable_errors(sph) == SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE | SPH_ERROR_CODE.INVALID_PARTICLE_STATE
     sap = system(SAP_ERROR_CODE.OVERFLOW_CONTACTS, SAP_ERROR_CODE.INVALID_SOLVE)
     assert _misconfiguration_errors(sap) == SAP_ERROR_CODE.OVERFLOW_CONTACTS
     assert _misconfiguration_errors(system(UnknownErrorCode.INVALID_STATE_NAN)) == UnknownErrorCode.INVALID_STATE_NAN
@@ -1996,5 +2002,635 @@ def test_env_base_constructs_with_default_none_options():
         assert isinstance(env.env_options, EnvOptions)
         assert env.renderer_options is not None
         assert env.scene is not None
+    finally:
+        env.destroy()
+
+
+def test_batched_lights_in_physical_units_roundtrip_and_apply_per_env(tmp_path):
+    """Genesis PRs #4193 + #4218: ``EnvOptions.lights``, ``env.add_light``, runtime setters/getters, link attachment,
+    reset restoration, and zero-warning JSON round-trip.
+    """
+    import warnings
+
+    from genesis.engine.light import Light
+    import numpy as np
+    from pydantic import ValidationError
+
+    # Base light classes and out-of-range ambient_light are rejected at config validation time.
+    with pytest.raises(ValidationError):
+        EnvOptions(lights=[gs.lights.LightOptions()])
+    with pytest.raises(ValidationError):
+        EnvOptions(ambient_light=(1.5, 0.0, 0.0))
+
+    lights = [
+        gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=gs.lights.Lux(4.0)),
+        gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), angular_diameter=1.0, intensity=gs.lights.Nit(100.0)),
+        gs.lights.DirectionalLight(
+            dir=(0.0, 0.0, -1.0), intensity=gs.lights.EV100(2.0), color=gs.lights.Kelvin(5500.0)
+        ),
+        gs.lights.SpotLight(
+            pos=(0.0, 1.0, 2.0),
+            quat=(1.0, 0.0, 0.0, 0.0),
+            inner_angle=10.0,
+            outer_angle=35.0,
+            intensity=gs.lights.Lumen(100.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.6, -0.8, 1.8),
+            shape=gs.lights.Rectangle(width=0.8, height=0.4),
+            beam=gs.lights.BarnDoors(angle=45.0, length=0.2),
+            intensity=gs.lights.Lumen(90.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Disc(radii=(0.3, 0.5)),
+            beam=gs.lights.Spread(angle=90.0),
+            intensity=gs.lights.Nit(50.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Sphere(radii=(0.2, 0.3, 0.4)),
+            intensity=gs.lights.EV100(3.0),
+        ),
+        gs.lights.AreaLight(
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Tube(length=1.2, radii=(0.05, 0.08)),
+            intensity=gs.lights.Lumen(60.0),
+        ),
+    ]
+    cfg = EdenConfig(
+        env_options=EnvOptions(
+            num_envs=3,
+            ambient_light=(0.2, 0.2, 0.25),
+            lights=lights,
+        ),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(),
+            box=BoxOptions(size=(0.2, 0.2, 0.2), default_root_pos=(0.5, 0.0, 0.5)),
+        ),
+    )
+    path = tmp_path / "lights_config.json"
+    resaved_path = tmp_path / "lights_config_resaved.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        cfg.save_as_json(str(path), lock_config=False)
+        loaded = EdenConfig.load_from_file(str(path))
+        loaded.save_as_json(str(resaved_path), lock_config=False)
+
+    pydantic_warnings = [str(w.message) for w in caught if "PydanticSerializationUnexpectedValue" in str(w.message)]
+    assert pydantic_warnings == []
+    assert loaded.env_options.lights == cfg.env_options.lights
+    assert loaded.env_options.ambient_light == (0.2, 0.2, 0.25)
+
+    env = EnvBase.from_config(loaded)
+    try:
+        assert len(env.lights) == len(lights)
+        assert env.lights == env.scene.lights
+        assert all(isinstance(light, Light) for light in env.lights)
+        extra = env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0), intensity=gs.lights.Candela(20.0)))
+        assert len(env.lights) == len(lights) + 1 and env.lights[-1] is extra
+        # Imperative lights added via add_light() are not written back to env.config.
+        assert env.config.env_options.lights == loaded.env_options.lights
+
+        # Genesis PR #4218 moved Light setters after build() (like entity setters).
+        with pytest.raises(gs.GenesisException):
+            env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        with pytest.raises(gs.GenesisException):
+            env.lights[4].set_dimmer(0.15, envs_idx=2)
+
+        with warnings.catch_warnings(record=True) as build_caught:
+            warnings.simplefilter("always", UserWarning)
+            env.build()
+        build_pydantic_warnings = [
+            str(w.message) for w in build_caught if "PydanticSerializationUnexpectedValue" in str(w.message)
+        ]
+        assert build_pydantic_warnings == []
+
+        # Adding a light after build() is refused by @assert_unbuilt.
+        with pytest.raises(gs.GenesisException, match="before the scene is built"):
+            env.add_light(gs.lights.DirectionalLight())
+
+        # Runtime setters and getters work per environment after build().
+        env.lights[4].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+        env.lights[4].set_dimmer(0.15, envs_idx=2)
+        env.lights[0].set_dir((1.0, 0.0, -1.0), envs_idx=1)
+        extra.set_pos((1.0, 2.0, 3.0), envs_idx=0)
+        q_rot = np.array([np.cos(np.pi / 4), 0.0, 0.0, np.sin(np.pi / 4)], dtype=np.float32)
+        extra.set_quat(q_rot, envs_idx=0)
+
+        built_lights = env.scene.read_lights()
+        assert built_lights.dimmer.shape == (3, len(lights) + 1)
+        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 0.15])
+        np.testing.assert_allclose(
+            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
+        )
+        expected_dir = np.array([1.0, 0.0, -1.0]) / np.sqrt(2.0)
+        np.testing.assert_allclose(env.lights[0].get_dir(envs_idx=1).cpu().numpy()[0], expected_dir, atol=1e-6)
+        np.testing.assert_allclose(extra.get_pos(envs_idx=0).cpu().numpy()[0], [1.0, 2.0, 3.0], atol=1e-6)
+        np.testing.assert_allclose(extra.get_quat(envs_idx=0).cpu().numpy()[0], q_rot, atol=1e-6)
+        assert env.scene.options.vis.ambient_light == (0.2, 0.2, 0.25)
+
+        # Link attachment persists across env.reset(), while partial reset restores unattached lights.
+        box = env.entities["box"]
+        box_link = box.get_link(box.base_link_name)
+        box_link.attach_light(extra, pos=(0.0, 0.0, 0.25))
+        assert extra.is_attached
+        link_pos = box_link.get_pos().cpu().numpy()
+        np.testing.assert_allclose(extra.get_pos().cpu().numpy(), link_pos + np.array([0.0, 0.0, 0.25]), atol=1e-5)
+
+        env.reset(envs_idx=torch.tensor([2], device=env.device))
+        np.testing.assert_allclose(env.lights[4].get_dimmer().cpu().numpy(), [1.0, 1.0, 1.0])
+        np.testing.assert_allclose(
+            env.lights[4].get_color(envs_idx=1).cpu().numpy()[0], gs.lights.Kelvin(2700.0).rgb, atol=1e-6
+        )
+        assert extra.is_attached
+
+        extra.detach()
+        assert not extra.is_attached
+    finally:
+        env.destroy()
+
+    # Accessing env.lights after destroy() raises a clear RuntimeError instead of an internal AttributeError.
+    with pytest.raises(RuntimeError, match="unavailable after env\\.destroy\\(\\)"):
+        _ = env.lights
+
+    # Building with EnvOptions(lights=[]) populates env.lights with Genesis's default directional light.
+    env_default = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(floor=PlaneOptions()))
+    try:
+        assert env_default.lights == []
+        env_default.build()
+        assert len(env_default.lights) == 1
+        assert isinstance(env_default.lights[0].options, gs.lights.DirectionalLight)
+    finally:
+        env_default.destroy()
+
+
+def test_env_add_light_rejects_invalid_and_deprecated_light_inputs():
+    """``EnvBase.add_light`` fails fast on base classes, legacy dicts, and deprecated ``gs.options.vis.*Light``."""
+    env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions())
+    try:
+        for bad in (
+            gs.lights.LightOptions(),
+            gs.lights.PositionedLight(),
+            {"pos": (0.0, 0.0, 2.0), "dir": (0.0, 0.0, -1.0)},
+            gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=1.0),
+        ):
+            with pytest.raises(TypeError, match="concrete light option"):
+                env.add_light(bad)
+        assert env.lights == []
+    finally:
+        env.destroy()
+
+
+def test_rasterizer_override_disables_the_batch_renderer_light_conflict(tmp_path):
+    from eden.options import BatchRendererOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0)}]),
+        renderer=gs.renderers.Rasterizer(),
+    )
+    try:
+        path = tmp_path / "renderer.json"
+        env.config.save_as_file(str(path))
+        env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0)))
+        assert len(env.lights) == 2
+    finally:
+        env.destroy()
+
+    restored = EnvBase.from_config(EdenConfig.load_from_file(str(path)))
+    try:
+        assert isinstance(restored.scene.options.renderer, gs.renderers.Rasterizer)
+        assert len(restored.lights) == 1
+    finally:
+        restored.destroy()
+
+
+def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
+    """Combining ``EnvOptions.lights`` / ``env.add_light`` with ``BatchRendererOptions.lights`` fails fast."""
+    from eden.options import BatchRendererOptions
+
+    br_light = {"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}
+
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\)"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+            scene_options=SceneOptions(),
+            renderer_options=BatchRendererOptions(lights=[br_light]),
+        )
+
+    # Also caught when renderer=BatchRendererOptions(lights=[...]) is passed via **kwargs.
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\)"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+            scene_options=SceneOptions(),
+            renderer=BatchRendererOptions(lights=[br_light]),
+        )
+
+    # Non-empty BatchRendererOptions.lights alone constructs cleanly, then refuses env.add_light(...).
+    env_br = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[br_light]),
+    )
+    try:
+        with pytest.raises(ValueError, match="Cannot call env\\.add_light"):
+            env_br.add_light(gs.lights.DirectionalLight())
+    finally:
+        env_br.destroy()
+
+    # Empty BatchRendererOptions.lights allows EnvOptions.lights + env.add_light(...).
+    env_unified = EnvBase(
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[]),
+    )
+    try:
+        env_unified.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0)))
+        assert len(env_unified.lights) == 2
+    finally:
+        env_unified.destroy()
+
+    # Plain gs.renderers.BatchRenderer() with an imperative legacy Madrona light also refuses env.add_light(...).
+    env_plain_br = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=gs.renderers.BatchRenderer(),
+    )
+    try:
+        env_plain_br.scene.add_light(**br_light)
+        with pytest.raises(ValueError, match="Cannot call env\\.add_light"):
+            env_plain_br.add_light(gs.lights.DirectionalLight())
+    finally:
+        env_plain_br.destroy()
+
+
+def test_env_lights_stays_synced_with_deprecated_vis_options_lights(monkeypatch, eden_caplog):
+    """Lights passed via deprecated ``vis_options=VisOptions(lights=[...])`` populate ``env.lights``."""
+    from eden.options import BatchRendererOptions
+
+    vis_lights = [gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=2.0)]
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.PointLight(pos=(0.0, 0.0, 2.0))]),
+        scene_options=SceneOptions(),
+        vis_options=gs.options.VisOptions(lights=vis_lights),
+    )
+    try:
+        assert len(env.lights) == 2
+        assert env.lights == env.scene.lights
+    finally:
+        env.destroy()
+
+    # BatchRenderer with vis_options.lights (and no BatchRendererOptions.lights) does not log the no-lights hint.
+    eden_caplog.clear()
+    env_br_vis = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[]),
+        vis_options=gs.options.VisOptions(lights=vis_lights),
+    )
+    try:
+        assert len(env_br_vis.lights) == 1
+        assert "No scene lights configured" not in eden_caplog.text
+    finally:
+        env_br_vis.destroy()
+
+    # Conflict between BatchRendererOptions.lights and vis_options.lights (via kwargs OR EnvOptions extra) fails
+    # before constructing gs.Scene (no leak).
+    scene_created = False
+    orig_scene = gs.Scene
+
+    def _forbid_scene(*args, **kwargs):
+        nonlocal scene_created
+        scene_created = True
+        return orig_scene(*args, **kwargs)
+
+    monkeypatch.setattr(gs, "Scene", _forbid_scene)
+    br_renderer = BatchRendererOptions(
+        lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0), "directional": True, "intensity": 3.0}]
+    )
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(),
+            renderer_options=br_renderer,
+            vis_options=gs.options.VisOptions(lights=vis_lights),
+        )
+    env_opts_with_vis = EnvOptions.model_construct(num_envs=1)
+    env_opts_with_vis.__pydantic_extra__ = {"vis_options": gs.options.VisOptions(lights=vis_lights)}
+    with pytest.raises(ValueError, match=r"both BatchRendererOptions\(lights=\[\.\.\.\]\) .* and vis_options\.lights"):
+        EnvBase(
+            env_options=env_opts_with_vis,
+            scene_options=SceneOptions(),
+            renderer_options=br_renderer,
+        )
+    assert not scene_created
+
+
+def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
+    """Legacy saved configs from before Genesis PR #4262 carry bare ``RendererOptions()``; EnvBase maps it to
+    ``Rasterizer()`` so ``RENDERERS_MAP.create`` succeeds while custom ``RendererOptions`` subclasses pass through.
+    """
+    from genesis.options.renderers import Rasterizer, RendererOptions
+
+    for key in ("renderer_options", "renderer"):
+        env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(), **{key: RendererOptions()})
+        try:
+            assert isinstance(env.config.renderer_options, Rasterizer)
+            assert isinstance(env.scene.options.renderer, Rasterizer)
+        finally:
+            env.destroy()
+
+    # Legacy serialized JSON file carrying bare RendererOptions loads and builds cleanly via from_config.
+    cfg = EdenConfig(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        renderer_options=RendererOptions(),
+    )
+    saved = tmp_path / "legacy_renderer.json"
+    cfg.save_as_file(str(saved))
+    loaded = EdenConfig.load_from_file(str(saved))
+    assert type(loaded.renderer_options) is RendererOptions
+    env2 = EnvBase.from_config(loaded)
+    try:
+        assert isinstance(env2.renderer_options, Rasterizer)
+        assert isinstance(env2.scene.options.renderer, Rasterizer)
+    finally:
+        env2.destroy()
+
+    # A custom RendererOptions subclass passes through unchanged instead of being replaced by Rasterizer
+    # (reaching Genesis's RENDERERS_MAP.create verbatim).
+    class _CustomRendererOptions(RendererOptions):
+        pass
+
+    with pytest.raises(gs.GenesisException, match="_CustomRendererOptions"):
+        EnvBase(
+            env_options=EnvOptions(num_envs=1),
+            scene_options=SceneOptions(),
+            renderer_options=_CustomRendererOptions(),
+        )
+
+
+def test_class_pair_defaults_only_fill_axes_unset_by_links_or_variants():
+    from eden.options import BoxOptions, GroupedEntityOptions, MaterialPairOptions, PlaneOptions
+    from eden.options.materials import RigidMaterialOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(
+            num_envs=2,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+            material_pairs=[MaterialPairOptions(friction=0.02, friction_torsional=0.01, friction_rolling=0.005)],
+        ),
+        scene_options=SceneOptions(
+            ground=PlaneOptions(),
+            block=BoxOptions(default_geoms_friction={"*": 1.5}, default_geoms_friction_torsional={"*": 0.0}),
+            variants=GroupedEntityOptions(
+                grouped_entities=[
+                    BoxOptions(material=RigidMaterialOptions(friction=1.2), default_geoms_friction_rolling={"*": 0.03}),
+                    BoxOptions(),
+                ],
+            ),
+        ),
+    )
+    try:
+        env.build()
+        data = env.rigid_solver.data_manager
+        groups = data.dyn_info.geoms.contact_group_idx.to_numpy()
+        table = data.rigid_info.contact_groups_friction.to_numpy()
+        ground = groups[env.entities["ground"].geoms[0].idx]
+        block = env.entities["block"].geoms[0]
+        first, second = env.entities["variants"].geoms
+        # A negative table entry tells Genesis to combine the actual geom coefficients.
+        assert table[ground, groups[block.idx]].tolist() == pytest.approx([-1.0, -1.0, 0.005])
+        assert table[ground, groups[first.idx]].tolist() == pytest.approx([-1.0, 0.01, -1.0])
+        assert table[ground, groups[second.idx]].tolist() == pytest.approx([0.02, 0.01, 0.005])
+        assert env.rigid_solver.get_geoms_friction([block.idx, first.idx]).tolist() == pytest.approx([1.5, 1.2])
+    finally:
+        env.destroy()
+
+
+def test_material_pairs_edited_after_config_creation_still_reject_reversed_duplicates():
+    from eden.options import MaterialPairOptions
+
+    config = EdenConfig(env_options=EnvOptions(num_envs=1, enable_torsional_friction=True))
+    config.env_options.material_pairs.extend(
+        [
+            MaterialPairOptions(material_a="floor", material_b="box", friction=0.08),
+            MaterialPairOptions(material_a="box", material_b="floor", friction_torsional=0.01),
+        ]
+    )
+    with pytest.raises(ValueError, match=r"material_pairs\[1\] duplicates.*material_pairs\[0\]"):
+        EnvBase.from_config(config)
+
+
+def test_material_pairs_use_the_effective_rigid_options():
+    from eden.options import MaterialPairOptions
+
+    with pytest.raises(ValueError, match=r"RigidOptions\.enable_torsional_friction is False"):
+        EnvBase(
+            env_options=EnvOptions(
+                num_envs=1,
+                enable_torsional_friction=True,
+                material_pairs=[MaterialPairOptions(friction_torsional=0.01)],
+            ),
+            scene_options=SceneOptions(),
+            rigid_options=gs.options.RigidOptions(enable_torsional_friction=False),
+        )
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        rigid_options=gs.options.RigidOptions(enable_torsional_friction=True),
+    )
+    try:
+        env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_torsional=0.01))
+        with pytest.raises(ValueError, match=r"RigidOptions\.enable_rolling_friction=True"):
+            env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_rolling=0.01))
+    finally:
+        env.destroy()
+
+
+def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path, monkeypatch):
+    """Genesis 1.8.0 material-pair friction works declaratively via ``EnvOptions.material_pairs`` and imperatively via
+    ``EnvBase.set_material_pair``, overrides ``max(geom_a, geom_b)``, round-trips through JSON, and fails fast when
+    torsional/rolling switches are off, pairs are duplicated, Mochi is active, non-rigid MaterialOptions are passed,
+    or when called after ``build()``.
+    """
+    from eden.engine.solvers.mochi import MochiOptions
+    from eden.options import BoxOptions, CompositeEntityOptions, MaterialPairOptions, PlaneOptions
+    from eden.options.materials import MochiRigidMaterialOptions, MPMElasticMaterialOptions, RigidMaterialOptions
+
+    with pytest.raises(ValueError, match="enable_torsional_friction is False"):
+        EnvOptions(material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_torsional=0.01)])
+    with pytest.raises(ValueError, match="enable_rolling_friction=True"):
+        EnvOptions(
+            enable_torsional_friction=True,
+            material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_rolling=0.01)],
+        )
+    with pytest.raises(ValueError, match="duplicates the unordered material pair"):
+        EnvOptions(
+            enable_torsional_friction=True,
+            material_pairs=[
+                MaterialPairOptions(material_a="ice", material_b="ground", friction=0.05),
+                MaterialPairOptions(material_a="ground", material_b="ice", friction_torsional=0.01),
+            ],
+        )
+    with pytest.raises(ValueError, match="not supported with mochi_options"):
+        EnvOptions(
+            mochi_options=MochiOptions(),
+            material_pairs=[MaterialPairOptions(material_a="ice", friction=0.05)],
+        )
+
+    # Imperative set_material_pair rejects Mochi scenes (explicit mochi_options, plain lazy Mochi, or composite Mochi),
+    # declarative material_pairs + lazy Mochi fails before constructing gs.Scene (no leak), and _install_mochi_solver
+    # rejects installing Mochi after material pairs were registered.
+    mochi_env = EnvBase(env_options=EnvOptions(num_envs=1, mochi_options=MochiOptions()), scene_options=SceneOptions())
+    try:
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+            mochi_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.1))
+    finally:
+        mochi_env.destroy()
+
+    scene_created = False
+    orig_scene = gs.Scene
+
+    def _forbid_scene(*args, **kwargs):
+        nonlocal scene_created
+        scene_created = True
+        return orig_scene(*args, **kwargs)
+
+    class _MochiComposite(CompositeEntityOptions):
+        def entity_parts(self):
+            return [("mochi_part", BoxOptions(size=(0.1, 0.1, 0.1), material=MochiRigidMaterialOptions()))]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(gs, "Scene", _forbid_scene)
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+            EnvBase(
+                env_options=EnvOptions(
+                    num_envs=1,
+                    material_pairs=[MaterialPairOptions(material_a=None, material_b=None, friction=0.5)],
+                ),
+                scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), material=MochiRigidMaterialOptions())),
+            )
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+            EnvBase(
+                env_options=EnvOptions(
+                    num_envs=1,
+                    material_pairs=[MaterialPairOptions(material_a=None, material_b=None, friction=0.5)],
+                ),
+                scene_options=SceneOptions(mochi_part=_MochiComposite()),
+            )
+    assert not scene_created
+
+    lazy_mochi_env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(mochi_part=_MochiComposite()),
+    )
+    try:
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+            lazy_mochi_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.1))
+    finally:
+        lazy_mochi_env.destroy()
+
+    no_spin_env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions())
+    try:
+        with pytest.raises(ValueError, match="enable_torsional_friction is False"):
+            no_spin_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_torsional=0.01))
+        with pytest.raises(ValueError, match="enable_rolling_friction=True"):
+            no_spin_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_rolling=0.01))
+        # Installing Mochi after imperative set_material_pair is caught by _install_mochi_solver.
+        no_spin_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.2))
+        with pytest.raises(ValueError, match="rigid material pairs were already registered"):
+            no_spin_env._install_mochi_solver("late_mochi")
+    finally:
+        no_spin_env.destroy()
+
+    ice_mat = RigidMaterialOptions(name="ice", friction=0.05)
+    ground_mat = RigidMaterialOptions(name="ground", friction=1.5)
+    rough_mat = RigidMaterialOptions(name="rough", friction=1.5)
+
+    config = EdenConfig(
+        env_options=EnvOptions(
+            num_envs=1,
+            sim_dt=0.01,
+            decimation=1,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+            material_pairs=[
+                # Declarative values intentionally differ from the imperative override below so we verify the
+                # imperative set_material_pair overwrote the exact (ice, ground) contact-group slot.
+                MaterialPairOptions(
+                    material_a="ice",
+                    material_b="ground",
+                    friction=0.05,
+                    friction_torsional=0.005,
+                    friction_rolling=0.0005,
+                ),
+                # One-sided wildcard and class-class default are distinct unordered keys and coexist cleanly.
+                MaterialPairOptions(material_a="ice", material_b=None, friction=0.03),
+                MaterialPairOptions(material_a=None, material_b=None, friction=0.8),
+            ],
+        ),
+        scene_options=SceneOptions(
+            ground=PlaneOptions(material=ground_mat),
+            ice_box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(0.0, 0.0, 0.05), material=ice_mat),
+            rough_box=BoxOptions(size=(0.1, 0.1, 0.1), default_root_pos=(1.0, 0.0, 0.05), material=rough_mat),
+        ),
+    )
+    # Declarative material_pairs survive EdenConfig save/load cleanly.
+    saved = tmp_path / "material_pairs.json"
+    config.save_as_file(str(saved))
+    restored = EdenConfig.load_from_file(str(saved))
+    assert restored.env_options.material_pairs == config.env_options.material_pairs
+
+    env = EnvBase.from_config(restored)
+    try:
+        # Unnamed RigidMaterialOptions, non-rigid MaterialOptions, or wrong options type fail fast before build.
+        with pytest.raises(ValueError, match="unnamed RigidMaterialOptions"):
+            env.set_material_pair(RigidMaterialOptions(), "ground", gs.options.RigidContact(friction=0.1))
+        with pytest.raises(TypeError, match="only accepts RigidMaterialOptions"):
+            env.set_material_pair(
+                MPMElasticMaterialOptions(name="jelly"),  # ty: ignore[invalid-argument-type]
+                "ground",
+                gs.options.RigidContact(friction=0.1),
+            )
+        with pytest.raises(TypeError, match="gs.options.RigidContact"):
+            env.set_material_pair("ice", "ground", {"friction": 0.1})  # ty: ignore[invalid-argument-type]
+        # Named RigidMaterialOptions unwraps cleanly and replaces the declarative (ice, ground) coefficients.
+        env.set_material_pair(
+            ice_mat,
+            ground_mat,
+            gs.options.RigidContact(friction=0.02, friction_torsional=0.001, friction_rolling=0.0002),
+        )
+
+        env.build()
+        with pytest.raises(Exception, match="built"):
+            env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.5))
+
+        # Verify the imperative (0.02, 0.001, 0.0002) landed in the exact (ice_box, ground) contact-group slot, AND
+        # the declarative-only wildcard ("ice", None) with friction=0.03 landed in the (ice_box, rough_box) slot.
+        import numpy as np
+
+        geom_groups = env.rigid_solver.data_manager.dyn_info.geoms.contact_group_idx.to_numpy()
+        ice_group = int(geom_groups[env.entities["ice_box"]._entity.geoms[0].idx])
+        ground_group = int(geom_groups[env.entities["ground"]._entity.geoms[0].idx])
+        rough_group = int(geom_groups[env.entities["rough_box"]._entity.geoms[0].idx])
+        contact_table = env.rigid_solver.data_manager.rigid_info.contact_groups_friction.to_numpy()
+        np.testing.assert_allclose(contact_table[ice_group, ground_group], [0.02, 0.001, 0.0002], rtol=1e-5)
+        assert contact_table[ice_group, rough_group, 0] == pytest.approx(0.03)
+
+        # Launch both boxes horizontally with the same velocity: the ice box slides much farther than the rough box
+        # even though the ground itself has friction=1.5 (which would dominate under max(0.05, 1.5) without the pair).
+        env.reset()
+        env.entities["ice_box"].set_dofs_vel(torch.tensor([[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], device=env.device))
+        env.entities["rough_box"].set_dofs_vel(torch.tensor([[2.0, 0.0, 0.0, 0.0, 0.0, 0.0]], device=env.device))
+        for _ in range(30):
+            env.step()
+        ice_dx = float(env.entities["ice_box"].get_pos()[0, 0])
+        rough_dx = float(env.entities["rough_box"].get_pos()[0, 0]) - 1.0
+        assert ice_dx > rough_dx + 0.15, f"expected ice ({ice_dx:.3f}) to slide farther than rough ({rough_dx:.3f})"
     finally:
         env.destroy()

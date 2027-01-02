@@ -272,6 +272,40 @@ def test_load_refuses_a_genesis_option_field_the_installed_genesis_lacks(tmp_pat
     assert loaded.env_options.fem_options == config.env_options.fem_options
 
 
+def test_load_refuses_retired_rasterizer_camera_lights_with_migration_hint(tmp_path):
+    """Genesis PR #4193 removed ``RasterizerCameraOptions.lights``; pre-upgrade saves get a migration hint."""
+    from genesis.options.sensors import RasterizerCameraOptions
+
+    config = RoundtripConfig(
+        cameras_options=CamerasOptions(
+            agentview=CameraOptions(cam_resolution=(64, 64), sensor_options=RasterizerCameraOptions()),
+        ),
+    )
+    saved = _saved(tmp_path, config, name="legacy_camera_lights.json")
+    _rewrite(
+        saved,
+        lambda raw: raw["config"]["cameras_options"]["agentview"]["sensor_options"].update(
+            lights=[{"pos": [1.0, 1.0, 4.0], "color": [0.8, 0.8, 0.8], "intensity": 1.0}]
+        ),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"Retired \['lights'\] of RasterizerCameraOptions:.*EnvOptions\.lights",
+    ):
+        RoundtripConfig.load_from_file(saved)
+
+
+def test_untagged_surface_override_keeps_the_deferred_eden_surface():
+    from eden.options.surfaces import SurfaceOptions
+
+    config = EdenConfig(scene_options=SceneOptions(box=BoxOptions()))
+    changed = config.with_overrides_from_dict({"scene_options": {"box": {"surface": {"color": [1, 0, 0]}}}})
+    surface = changed.scene_options.box.surface
+    assert isinstance(surface, SurfaceOptions)
+    np.testing.assert_array_equal(surface.color, [1, 0, 0])
+
+
 def test_an_untagged_genesis_option_in_an_override_refuses_a_key_its_field_type_lacks(tmp_path):
     """An override's keys are what the user just typed: one the field's declared class lacks raises, saying how to name
     the subclass, rather than leave a bare ``BaseCouplerOptions`` that fails only at scene build.
@@ -967,8 +1001,18 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     """
     config = EdenConfig(cameras_options=None)
     config.add_recording_camera()
-    assert config.cameras_options.rec == EdenConfig().recording_camera()
+    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(update={"env_idx": "auto"})
     assert config.cameras_options.rec.follow_entity_name == "robot"
+
+
+def test_recording_defers_binding_until_the_scene_renderer_and_split_are_known():
+    for config in (
+        EdenConfig(renderer_options=gs.renderers.BatchRenderer()),
+        EdenConfig(renderer_options=gs.renderers.RayTracer(env_surface=None)),
+        EdenConfig(env_options=EnvOptions(env_separate_rigid=True)),
+    ):
+        config.add_recording_camera()
+        assert config.cameras_options.rec.env_idx == "auto"
 
 
 @pytest.mark.parametrize("config_class", [EdenSplatConfig, EdenSplatRLConfig])
@@ -987,6 +1031,7 @@ def test_add_recording_camera_keeps_a_rec_camera_the_config_declares():
     config = EdenConfig(cameras_options=CamerasOptions(rec=CameraOptions(cam_pos=(9.0, 0.0, 1.0))))
     config.add_recording_camera()
     assert tuple(config.cameras_options.rec.cam_pos) == (9.0, 0.0, 1.0)
+    assert config.cameras_options.rec.env_idx is None
 
 
 def test_a_declared_rec_camera_that_drops_the_tasks_overlays_is_warned_about(eden_caplog):
@@ -1035,3 +1080,202 @@ def test_a_declared_rec_camera_loaded_from_a_saved_config_keeps_the_tasks_overla
 )
 def test_same_config_class_matches_a_class_by_name_across_main_only(saved, current, same):
     assert same_config_class(saved, current) is same
+
+
+def test_convert_value_preserves_tuples_across_nested_and_multi_arm_unions(eden_caplog):
+    """``_convert_value`` restores tuples for tuple-only annotations (including multi-tuple unions and ``Annotated``),
+    while leaving ``list`` / ``Sequence`` / mixed ``list | tuple`` annotations as lists and unwrapping ``Annotated``
+    consistently for enums, dicts, and ``Options``.
+    """
+    from collections.abc import Sequence
+    from typing import Annotated, Any, Literal, NamedTuple
+
+    from pydantic import BeforeValidator
+
+    class Row(NamedTuple):
+        a: int
+        b: float
+
+    unhashable_meta = {"tag": "meta"}
+    ann_float = Annotated[float, unhashable_meta]
+
+    # Single & nested tuple annotations
+    assert _convert_value([1.0, 2.0], tuple[float, float]) == (1.0, 2.0)
+    assert _convert_value([1, "x", [0.5, 1.5]], tuple[int, str, tuple[float, float]]) == (1, "x", (0.5, 1.5))
+    assert _convert_value([[1.0, 2.0], [3.0, 4.0]], tuple[tuple[ann_float, ann_float], ...]) == (
+        (1.0, 2.0),
+        (3.0, 4.0),
+    )
+    assert _convert_value([1, 2, 3], tuple[int, ...] | None) == (1, 2, 3)
+
+    # Multi-tuple union (like IMU.*_cross_axis_coupling and ProbeSensorOptionsMixin.probe_local_pos)
+    mat_or_vec = (
+        Annotated[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]], "mat"]
+        | Annotated[tuple[float, float, float], "vec"]
+        | float
+    )
+    assert _convert_value([[1.0, 0.01, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], mat_or_vec) == (
+        (1.0, 0.01, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+    assert _convert_value([0.1, 0.2, 0.3], mat_or_vec) == (0.1, 0.2, 0.3)
+
+    # Non-tuple-only annotations stay lists
+    assert _convert_value([1, 2], list[int] | tuple[int, ...]) == [1, 2]
+    assert _convert_value([1, 2], Sequence[int]) == [1, 2]
+    assert _convert_value([1, 2], Any) == [1, 2]
+    assert _convert_value(["a", "b"], list[Literal["a", "b"]]) == ["a", "b"]
+
+    # NamedTuple inside union-of-containers deduplicates cleanly instead of collapsing to list
+    assert _convert_value([[1, 2.5], [3, 4.5]], list[Row] | tuple[Row, ...]) == [Row(1, 2.5), Row(3, 4.5)]
+
+    # Enum + Annotated BeforeValidator inside multi-arm container unions keep validators and preserve sibling types
+    lower_op = Annotated[NoiseOperation, BeforeValidator(lambda v: v.lower() if isinstance(v, str) else v)]
+    eden_caplog.clear()
+    assert _convert_value(["SCALE", 42], list[lower_op] | list[int]) == [NoiseOperation.SCALE, 42]
+    mixed = _convert_value(
+        ["scale", True, 3.0, "42"], list[NoiseOperation] | list[int] | list[float] | list[bool] | list[str]
+    )
+    assert mixed == [NoiseOperation.SCALE, True, 3.0, "42"]
+    assert [type(v) for v in mixed] == [NoiseOperation, bool, float, str]
+    assert "Could not validate" not in eden_caplog.text
+
+    # Unmatched value in _AnnotationChoices warns leniently and stays raw (no silent bool->int coercion).
+    eden_caplog.clear()
+    assert _convert_value([True], list[NoiseOperation] | list[int]) == [True]
+    assert "Could not validate" in eden_caplog.text
+
+    # Array-bearing Annotated metadata does not crash deduplication.
+    arr_a = Annotated[int, np.array([1, 2])]
+    arr_b = Annotated[int, np.array([3, 4])]
+    assert _convert_value([1, 2], list[arr_a] | tuple[arr_b, ...]) == [1, 2]
+
+    # Multi-module untagged union tie names both module-qualified classes (and handles mixed-type dict keys safely).
+    from eden.options.surfaces import SurfaceOptions
+
+    with pytest.raises(
+        ValueError, match=r"eden\.options\.surfaces\.SurfaceOptions.*genesis\.options\.surfaces\.Surface"
+    ):
+        _convert_value({"color": (1.0, 0.0, 0.0), 1: "extra"}, SurfaceOptions | gs.surfaces.Surface)
+
+    # Annotated NamedTuple, Enum, dict[int, V] | None, and Options
+    assert _convert_value([3, 4.5], Annotated[Row, unhashable_meta] | None) == Row(3, 4.5)
+    assert _convert_value("scale", Annotated[NoiseOperation, unhashable_meta]) is NoiseOperation.SCALE
+    assert _convert_value({"7": [1.0, 2.0]}, Annotated[dict[int, tuple[float, float]], unhashable_meta] | None) == {
+        7: (1.0, 2.0)
+    }
+    opt = _convert_value({"damping": 0.5}, Annotated[gs.options.FEMOptions, unhashable_meta] | None)
+    assert isinstance(opt, gs.options.FEMOptions) and opt.damping == 0.5
+
+
+def test_genesis_imu_cross_axis_coupling_round_trips_without_serializer_warnings(tmp_path):
+    """Multi-tuple union fields on Genesis options (e.g. ``IMU.acc_cross_axis_coupling``) round-trip as nested tuples."""
+    import warnings
+
+    coupling = ((1.0, 0.01, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    cfg = RoundtripConfig(
+        sensors_options=SensorsOptions(
+            imu=SensorOptions(
+                attach_entity_name="robot",
+                attach_link_name="base",
+                sensor=gs.sensors.IMU(acc_cross_axis_coupling=coupling),
+            )
+        )
+    )
+    path = tmp_path / "imu.json"
+    resaved = tmp_path / "imu_resaved.json"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", UserWarning)
+        cfg.save_as_json(str(path), lock_config=False)
+        loaded = RoundtripConfig.load_from_file(str(path))
+        loaded.save_as_json(str(resaved), lock_config=False)
+
+    pydantic_warnings = [str(w.message) for w in caught if "PydanticSerializationUnexpectedValue" in str(w.message)]
+    assert pydantic_warnings == []
+    assert loaded.sensors_options.imu.sensor.acc_cross_axis_coupling == coupling
+
+
+def test_env_options_lights_overrides_coerce_normalize_and_validate():
+    """Hand-written JSON/YAML overrides targeting ``EnvOptions.lights`` run ``gs.lights`` validation on load."""
+    base = RoundtripConfig(env_options=EnvOptions(num_envs=1))
+    overridden = base.with_overrides_from_dict(
+        {
+            "env_options": {
+                "lights": [
+                    {
+                        "_option_module_": "genesis.options.lights",
+                        "_option_class_": "DirectionalLight",
+                        "dir": [1, 1, 1],
+                        "intensity": 5,
+                        "color": [1.0, 0.5, 0.0],
+                    },
+                    {
+                        "_option_module_": "genesis.options.lights",
+                        "_option_class_": "PointLight",
+                        "pos": [0, 1, 2],
+                        "quat": [2, 0, 0, 0],
+                        "intensity": 10,
+                    },
+                ]
+            }
+        }
+    )
+    directional, point = overridden.env_options.lights
+    assert isinstance(directional, gs.lights.DirectionalLight)
+    assert isinstance(directional.intensity, gs.lights.Lux) and directional.emission == pytest.approx(5.0)
+    assert np.linalg.norm(directional.dir) == pytest.approx(1.0)
+    assert isinstance(point, gs.lights.PointLight)
+    assert isinstance(point.intensity, gs.lights.Candela) and point.emission == pytest.approx(10.0)
+    assert point.quat == (1.0, 0.0, 0.0, 0.0)
+
+    # Explicit None fields (range=None, texture=None, beam=None) survive overrides intact.
+    assert point.range is None and point.texture is None
+
+    # Untagged dict with uniquely distinguishing keys resolves cleanly; ambiguous ties fail fast naming class tags.
+    untagged_dir = base.with_overrides_from_dict({"env_options": {"lights": [{"dir": [0, 0, -1], "intensity": 3}]}})
+    assert untagged_dir.env_options.lights == [gs.lights.DirectionalLight(dir=(0.0, 0.0, -1.0), intensity=3.0)]
+    for ambiguous in ({"intensity": 5}, {"pos": [1, 2, 3], "quat": [1, 0, 0, 0]}, {"foo": 123}):
+        with pytest.raises(ValueError, match="Ambiguous untagged option dict.*_option_class_") as exc:
+            base.with_overrides_from_dict({"env_options": {"lights": [ambiguous]}})
+        assert "env_options.lights[0]" in exc.value.__notes__[0]
+
+    # Out-of-range color, negative dimmer, invalid Kelvin, and invalid SpotLight angles all fail fast with config path.
+    for bad_light, expected_path in (
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "color": [2.0, 0.0, 0.0],
+            },
+            "env_options.lights[0]",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "dimmer": -1.0,
+            },
+            "env_options.lights[0]",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "DirectionalLight",
+                "color": {"_option_module_": "genesis.options.lights", "_option_class_": "Kelvin", "value": 100.0},
+            },
+            "env_options.lights[0].color",
+        ),
+        (
+            {
+                "_option_module_": "genesis.options.lights",
+                "_option_class_": "SpotLight",
+                "inner_angle": 50.0,
+                "outer_angle": 30.0,
+            },
+            "env_options.lights[0]",
+        ),
+    ):
+        with pytest.raises((ValidationError, gs.GenesisException)) as exc:
+            base.with_overrides_from_dict({"env_options": {"lights": [bad_light]}})
+        assert expected_path in exc.value.__notes__[0]

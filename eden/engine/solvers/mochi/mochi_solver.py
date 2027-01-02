@@ -40,8 +40,12 @@ from genesis.engine.solvers.rigid.abd.misc import (
     kernel_init_vert_fields,
 )
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import StateChange, Subscriber, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
+from genesis.engine.solvers.rigid.rigid_solver import (
+    DEFAULT_FRICTION_ROLLING,
+    DEFAULT_FRICTION_TORSIONAL,
+)
+from genesis.engine.state_change import StateChange, Tracker, mutates
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.options.morphs import Morph
 from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, iter_data, namespace, opt_in
 from genesis.utils.misc import (
@@ -398,9 +402,8 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # at the start of the next step. Allocated at build, once the batch size is known.
         self._external_state_dirty_mask = None
         self._external_geometry_dirty_mask = None
-        self._external_state_subscriber = Subscriber(
-            frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), callback=self._on_external_state_change
-        )
+        self._external_geometry_tracker: Tracker | None = None
+        self._external_dynamics_tracker: Tracker | None = None
         # Island node of every degree of freedom and the index of every node, for the setters to wake what they change.
         # Allocated at build when sleeping is enabled.
         self._dofs_node = None
@@ -740,7 +743,6 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             n_nodes = len(self._entities) + len(self._soft_entities)
             self._nodes_idx = torch.arange(n_nodes, dtype=gs.tc_int, device=gs.device)
         self._init_sdf()
-        self.changelog.subscribe(self._external_state_subscriber)
         kernel_reset_history(
             self._envs_idx, self.dyn_state, self.dyn_info, self.mochi_info, self.mochi_state, self.rigid_config
         )
@@ -780,6 +782,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The base solver tracked the arrays of the kinematic tree as it built them; the solver's own structs exist only
         # now. Those already tracked are skipped (see `ChangeLog.register_arrays`).
         self.changelog.register_arrays(self.data)
+        self._external_geometry_tracker = Tracker(self.changelog, StateChange.GEOMETRY, follow_commits=False)
+        self._external_dynamics_tracker = Tracker(self.changelog, StateChange.DYNAMICS, follow_commits=False)
+        self._external_geometry_tracker.pull()
+        self._external_dynamics_tracker.pull()
 
     def _create_data_manager(self):
         super()._create_data_manager()
@@ -884,6 +890,24 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         for geom in geoms:
             tmesh = geom.mesh.trimesh
             geoms_center.append(tmesh.center_mass if tmesh.is_watertight else np.mean(tmesh.vertices, axis=0))
+        geoms_friction = np.array(
+            [geom.entity.material.friction if geom.desc.friction is None else geom.desc.friction for geom in geoms],
+            dtype=gs.np_float,
+        )
+        geoms_friction_torsional = np.array(
+            [
+                DEFAULT_FRICTION_TORSIONAL if geom.desc.friction_torsional is None else geom.desc.friction_torsional
+                for geom in geoms
+            ],
+            dtype=gs.np_float,
+        )
+        geoms_friction_rolling = np.array(
+            [
+                DEFAULT_FRICTION_ROLLING if geom.desc.friction_rolling is None else geom.desc.friction_rolling
+                for geom in geoms
+            ],
+            dtype=gs.np_float,
+        )
         kernel_init_geom_fields(
             np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
             np.array([geom.vert_start for geom in geoms], dtype=gs.np_int),
@@ -897,9 +921,9 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             np.array(geoms_center, dtype=gs.np_float),
             np.array([geom.init_quat for geom in geoms], dtype=gs.np_float),
             np.array([geom.type for geom in geoms], dtype=gs.np_int),
-            np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
-            np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
-            np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
+            geoms_friction,
+            geoms_friction_torsional,
+            geoms_friction_rolling,
             np.array([geom.desc.sol_params for geom in geoms], dtype=gs.np_float),
             np.array([geom.data for geom in geoms], dtype=gs.np_float),
             np.array([geom.is_convex for geom in geoms], dtype=gs.np_bool),
@@ -986,7 +1010,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     geom.entity.material.penalty_coefficient,
                     geom.entity.material.penalty_smoothing_half_distance,
                     geom.entity.material.penalty_threshold,
-                    geom.desc.friction,
+                    geom.entity.material.friction if geom.desc.friction is None else geom.desc.friction,
                     geom.entity.material.friction_falloff_vel,
                     geom.entity.material.viscous_friction,
                     geom.entity.material.normal_viscous_damping,
@@ -2612,11 +2636,27 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
             )
 
-    def _on_external_state_change(self, change, envs_idx=None):
-        envs = self._sim.sanitize_envs_idx(envs_idx)
-        self._mark_external_state_dirty(envs)
-        if change == StateChange.GEOMETRY:
-            self._external_geometry_dirty_mask[tensor_to_array(envs)] = True
+    def _pull_external_state_changes(self) -> None:
+        """Drain external GEOMETRY/DYNAMICS writes from ``self.changelog`` into the dirty masks.
+
+        Uses ``Tracker`` instances rather than an eager ``Subscriber`` because ``Simulator.reset`` wraps
+        ``set_state`` in a ``mutation_scope`` whose subscriber notifications fire only *after* ``set_state``
+        (and ``_resume``) returns, whereas ``Tracker`` records synchronously inside ``changelog.add`` and can
+        be drained cleanly inside ``_resume``.
+        """
+        for tracker, masks in (
+            (self._external_geometry_tracker, (self._external_state_dirty_mask, self._external_geometry_dirty_mask)),
+            (self._external_dynamics_tracker, (self._external_state_dirty_mask,)),
+        ):
+            if tracker is None or (record := tracker.pull()) is None:
+                continue
+            envs = True if record.envs is None else tensor_to_array(record.envs)
+            for mask in masks:
+                mask |= envs
+
+    def _has_external_state_dirty(self) -> bool:
+        self._pull_external_state_changes()
+        return bool(self._external_state_dirty_mask.any())
 
     def _mark_external_state_dirty(self, envs_idx):
         """Record the environments whose state was set from outside the solver, from an already sanitized index."""
@@ -2631,7 +2671,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # State set from outside the solver invalidates the multistep history and the rotation-derivative correction
         # of the environments it touched. Untouched environments keep theirs, so that setting the state of one
         # environment leaves the trajectories of the others unchanged.
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             envs_idx = self._dirty_envs_idx()
             kernel_reset_history(
                 envs_idx,
@@ -2677,7 +2717,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             geom_envs_idx = (
                 self._envs_idx
                 if self._external_geometry_dirty_mask.all()
-                else self._sim.sanitize_envs_idx(np.nonzero(self._external_geometry_dirty_mask)[0])
+                else self._sim.sanitize_envs_idx(np.flatnonzero(self._external_geometry_dirty_mask))
             )
             kernel_clear_joint_anchors(geom_envs_idx, self.mochi_state, self.rigid_config)
             if self._has_elasto_plastic_friction:
@@ -2731,7 +2771,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return "monolith"
         return "pipeline"
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int = 0):
         if not self.is_active:
             return
         self._sync_external_state()
@@ -3659,7 +3699,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._envs_idx, e.v_start, v.contiguous(), self.soft_state, self.rigid_config
             )
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int = 0):
         if self.aero is not None:
             if self.aero.strong:
                 self._solve_strong_air()
@@ -3678,7 +3718,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """Write the render vertices of the deformable surfaces (`_soft_vverts_render`, shape (n_vverts, B)) from the
         simulated ones, in the frame of each environment: the renderers place each at its offset.
         """
-        if self._has_nested_soft and self._external_state_dirty_mask.any():
+        if self._has_nested_soft and self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         kernel_soft_get_state_render(
             self._soft_vverts_render,
@@ -3706,7 +3746,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def _update_skinned_render(self):
         """Write the render vertices of articulated LBS and blended outer skins (`_skinned_vverts_render`)."""
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         elif self._visual_skinned_dirty:
             self._refresh_visual_skinned_verts()
@@ -3774,21 +3814,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         yield from super().data
         if getattr(self, "aero", None) is not None:
+            # Non-negative `envs_axis=0`: Genesis `BoundaryItems` computes `n_trailing = view.ndim - envs_axis - 1`
+            # for zero-copy `torch.Tensor` views, which requires a non-negative axis. All AERO state tensors are
+            # batch-first (`(B, ...)`), so yielding them directly with `envs_axis=0` keeps views contiguous too.
             yield ArrayItem("aero.grid.origin", DataKind.STATE, self.aero.grid._origin, envs_axis=None)
-            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity.movedim(0, -1), envs_axis=-1)
+            yield ArrayItem("aero.grid.velocity", DataKind.STATE, self.aero.grid.velocity, envs_axis=0)
             if self.aero.grid.maps is not None:
                 for name, field in zip(("displacement", "reference", "deposit", "age"), self.aero.grid.maps.state):
-                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field.movedim(0, -1), envs_axis=-1)
-            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse.movedim(0, -1), envs_axis=-1)
-            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip.movedim(0, -1), envs_axis=-1)
+                    yield ArrayItem(f"aero.grid.maps.{name}", DataKind.STATE, field, envs_axis=0)
+            yield ArrayItem("aero.impulse", DataKind.STATE, self.aero.impulse, envs_axis=0)
+            yield ArrayItem("aero.slip", DataKind.STATE, self.aero.slip, envs_axis=0)
             if self.aero.strong:
                 yield ArrayItem("aero.sweeps", DataKind.STATE, self.aero.sweeps, envs_axis=0)
                 yield ArrayItem("aero.residual", DataKind.STATE, self.aero.residual, envs_axis=0)
             if self.aero.rigid is not None:
-                yield ArrayItem(
-                    "aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse.movedim(0, -1), envs_axis=-1
-                )
-                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip.movedim(0, -1), envs_axis=-1)
+                yield ArrayItem("aero.rigid.impulse", DataKind.STATE, self.aero.rigid.impulse, envs_axis=0)
+                yield ArrayItem("aero.rigid.slip", DataKind.STATE, self.aero.rigid.slip, envs_axis=0)
         if getattr(self, "mochi_config", None) is not None:
             yield from iter_data(self, "mochi_config")
         for name in _STRUCTS:
@@ -3831,25 +3872,26 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if getattr(self, name, None) is not None:
                 yield from iter_data(self, name, DataKind.SCRATCH)
 
-    def save_checkpoint(self, *, boundary_only: bool = False) -> SolverCheckpoint:
+    def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
         if self.is_active:
             self._sync_external_state()
             if self._visual_skinned_dirty:
                 self._refresh_visual_skinned_verts()
         return super().save_checkpoint(boundary_only=boundary_only)
 
-    def set_state(self, state: SolverCheckpoint, envs_idx=None) -> None:
+    def set_state(self, state: SystemCheckpoint, envs_idx=None) -> None:
         """Restore the state `get_state` returned, in the given environments (all of them if None).
 
-        The kinematic solver restores the arrays of kind STATE and runs the forward kinematics, which notifies the
-        subscribers, this solver among them (`_on_external_state_change`). The multistep history is part of that state,
-        so the environments are marked in sync again, or the next step would rebuild their history and take a
-        backward-Euler step instead.
+        External edits that preceded this call on *other* environments are pulled first so they stay dirty,
+        while the changelog records written by ``super().set_state`` for the restored environments are drained
+        in ``_resume``: the multistep history is part of that state, so the restored environments stay in sync
+        and resume their multistep trajectory instead of restarting with a backward-Euler step.
         """
+        self._pull_external_state_changes()
         super().set_state(state, envs_idx)
         self._resume(self._sim.sanitize_envs_idx(envs_idx))
 
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         super().__setstate__(state)
         self._resume(self._envs_idx)
 
@@ -3871,6 +3913,10 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 grid.options = grid.options.model_copy(update={"origin": origin})
             if grid.maps is not None:
                 grid.maps.pending = None
+        if self._external_geometry_tracker is not None:
+            self._external_geometry_tracker.pull()
+        if self._external_dynamics_tracker is not None:
+            self._external_dynamics_tracker.pull()
         self._external_state_dirty_mask[tensor_to_array(envs_idx)] = False
         self._external_geometry_dirty_mask[tensor_to_array(envs_idx)] = False
         self._is_contacts_recorded = False
@@ -4667,7 +4713,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def _refresh_nested_state(self):
         """Recompute externally edited environments without advancing their integration history."""
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             envs = self._dirty_envs_idx()
             kernel_reset_nested_history(
                 envs,
@@ -4698,7 +4744,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def get_soft_vertices_position(self, entity, envs_idx=None):
         if entity.is_nested:
-            if self._external_state_dirty_mask.any():
+            if self._has_external_state_dirty():
                 self._refresh_skinned_kinematics()
             return self._soft_field_of_entity(entity, self.skinned_state.soft_verts_posed_pos, envs_idx)
         return self._soft_field_of_entity(entity, self.soft_state.verts_pos, envs_idx)
@@ -4720,7 +4766,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 f"Skin index {skin_idx} is out of range [0, {entity.n_skins}) for entity '{entity.name}'."
             )
         entry = next(e for e in self._skinned_entries if e["entity"] is entity and e["local_idx"] == skin_idx)
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             self._refresh_skinned_kinematics()
         elif self._visual_skinned_dirty and not entry["enable_collision"]:
             self._refresh_visual_skinned_verts()
@@ -4763,23 +4809,22 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         return local
 
+    @mutates
     def set_soft_vertices_position(self, entity, pos, envs_idx=None):
         envs_idx, pos = self._soft_values_of_entity(entity, pos, envs_idx)
         if entity.is_nested:
             pos = self._nested_world_to_local(entity, envs_idx, pos)
         kernel_soft_set_vertices_positions(envs_idx, entity.v_start, pos, self.soft_state, self.rigid_config)
-        self._mark_external_state_dirty(envs_idx)
-        self._external_geometry_dirty_mask[tensor_to_array(envs_idx)] = True
         # Setting the configuration of a deformable body clears the error of its environments, as `set_qpos` does.
         self.clear_errno(envs_idx)
         self._is_contacts_recorded = False
 
+    @mutates
     def set_soft_vertices_velocity(self, entity, vel, envs_idx=None):
         envs_idx, vel = self._soft_values_of_entity(entity, vel, envs_idx)
         if entity.is_nested:
             vel = self._nested_world_to_local(entity, envs_idx, vel, velocity=True)
         kernel_soft_set_vertices_velocities(envs_idx, entity.v_start, vel, self.soft_state, self.rigid_config)
-        self._mark_external_state_dirty(envs_idx)
 
     def _per_env_vertices(self, verts_idx, envs_idx):
         """Lay out a vertex set as one row per environment of `envs_idx`, from a set shared by all of them or one per

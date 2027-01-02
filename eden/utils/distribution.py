@@ -178,6 +178,10 @@ REINSTALLED_PACKAGES: dict[str, str] = {"onnx": "onnxruntime", "onnx-gpu": "onnx
 #: ``pip install`` of one written anywhere in the package, docs or examples. An entry goes once the conflict is gone
 #: upstream (then its override goes too).
 UV_ONLY_EXTRAS: dict[str, str] = {
+    "nyx": (
+        "gs-nyx-plugin 0.2.1 declares genesis-world~=1.7.0 while Eden pins genesis-world==1.8.0, and only the "
+        "checkout's uv override reconciles them"
+    ),
     "soma-retargeter": (
         "eden-soma-retargeter 0.4.0 pins trimesh==4.11.3 while genesis-world needs trimesh>=5, and only the "
         "checkout's uv override reconciles them"

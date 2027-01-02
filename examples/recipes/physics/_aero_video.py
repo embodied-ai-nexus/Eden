@@ -289,13 +289,12 @@ def _optical_depth(points, depth):
 
 def smoke_layer(pixels, points, depth, strength):
     """Combine a fine core and diffuse halo, saturating as optical depth increases."""
-    import cv2
+    from scipy.ndimage import gaussian_filter
 
     density = _optical_depth(points, depth)
-    fine = cv2.GaussianBlur(density, (0, 0), 2.1)
-    soft = cv2.GaussianBlur(density, (0, 0), 4.5)
-    halo = cv2.GaussianBlur(density, (0, 0), 12)
-    tau = cv2.resize(strength * (0.32 * fine + 0.46 * soft + 0.22 * halo), depth.shape[::-1])
+    fine, soft, halo = (gaussian_filter(density, sigma, mode="mirror") for sigma in (2.1, 4.5, 12))
+    tau = strength * (0.32 * fine + 0.46 * soft + 0.22 * halo)
+    tau = np.asarray(Image.fromarray(tau).resize(depth.shape[::-1], Image.Resampling.BILINEAR))
     alpha = 1 - np.exp(-tau)
     alpha[np.isfinite(depth)] *= 0.48
     for k, color in enumerate((205, 235, 248)):

@@ -60,6 +60,19 @@ if TYPE_CHECKING:
 CAMERA_OVERLAY_REGISTRY = Registry("CAMERA_OVERLAY")
 
 
+def _is_software_rasterizer(visualizer) -> bool:
+    """Whether the rasterizer's active OpenGL context is a software renderer (e.g. llvmpipe, Apple Software Renderer).
+
+    Genesis PR #4262 removed ``Visualizer.is_software``; the flag now lives on the active OpenGL backend
+    (``viewer._window.is_software`` with a viewer open, or ``rasterizer._renderer.is_software`` offscreen).
+    """
+    if visualizer.viewer is not None:
+        window = getattr(visualizer.viewer, "_window", None)
+        return bool(window is not None and window.is_software)
+    offscreen = getattr(visualizer.rasterizer, "_renderer", None)
+    return bool(offscreen is not None and offscreen.is_software)
+
+
 @dataclass(frozen=True)
 class OverlayBuffers:
     """What the camera rendered for its overlays alongside one RGB frame, one entry per image ``(N, ...)``.
@@ -537,7 +550,8 @@ class BackgroundComposite(CameraOverlay):
     (:mod:`eden.utils.background_shadows`). The rasterizer renders the view a second time without shadows to measure
     them, which needs ``EnvOptions.rasterizer_shadows`` on and a GPU-backed OpenGL context. The batch renderer bakes
     shadows in, so it has them estimated, which is exact for flat, untextured entities under directional lights: an
-    image-textured entity is refused, and at least one ``BatchRendererOptions.lights`` entry needs ``castshadow=True``.
+    image-textured entity is refused, and at least one light must cast shadows (``enable_shadows=True`` on
+    ``EnvOptions.lights`` or ``castshadow=True`` on ``BatchRendererOptions.lights``).
     Shading holds about ``20 * N * H * W`` bytes of temporaries per frame (about 1 GB at 1024 envs of 224x224).
 
     Parameters
@@ -634,25 +648,31 @@ class BackgroundComposite(CameraOverlay):
     def _check_sim_pass_casts_shadows(self) -> None:
         """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
         camera = self._camera
+        kind = camera.renderer_kind
         name = f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
-        if camera.renderer_kind == "raytracer":
-            raise ValueError(
-                f"{name} its RGB comes from the ray tracer. Background shadows need the rasterizer or the batch "
-                "renderer."
-            )
-        if camera.renderer_kind == "batch_renderer":
+        if kind == "batch_renderer":
             if not camera.batch_renderer_casts_shadows:
                 raise ValueError(
-                    f"{name} no batch-renderer light casts shadows. Set castshadow=True on at least one entry of "
-                    "BatchRendererOptions.lights."
+                    f"{name} no batch-renderer light casts shadows. Set enable_shadows=True on at least one light in "
+                    "EnvOptions.lights (or castshadow=True on BatchRendererOptions.lights)."
                 )
             self._check_background_untextured(name)
             return
+        if kind != "rasterizer":
+            source = "the ray tracer" if kind == "raytracer" else kind
+            raise ValueError(
+                f"{name} its RGB comes from {source}. Background shadows need the rasterizer or the batch renderer."
+            )
         visualizer = self._env.scene.visualizer
         if not visualizer.context.shadow:
             raise ValueError(f"{name} the rasterizer renders no shadows. Set EnvOptions.rasterizer_shadows=True.")
-        if visualizer.is_software:
-            # Genesis' pyrender drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
+        if not any(light.options.enable_shadows for light in self._env.lights):
+            raise ValueError(
+                f"{name} no rasterizer light casts shadows. Set enable_shadows=True on at least one "
+                "light in EnvOptions.lights."
+            )
+        if _is_software_rasterizer(visualizer):
+            # Genesis' rasterizer drops shadows on a software GL renderer (llvmpipe, Apple Software Renderer)
             # whatever `context.shadow` says, so both passes would match and nothing would be shaded.
             raise ValueError(
                 f"{name} the rasterizer is running on a software OpenGL renderer, which draws no shadows. Run on a "
@@ -747,18 +767,16 @@ class SplatComposite(BackgroundComposite):
     def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
         env = self._env
         renderer = env._splat_renderer
-        # Per-env mode: refresh the animated Gaussians from sim poses (once per render).
-        env._refresh_splat_gaussians()
-
-        # Per-env camera poses: a free camera reports one (4,4), an attached one (N,4,4); in per-env Gaussian mode a
-        # single shared pose is broadcast to num_envs so every env's (independently animated) Gaussians are rendered.
+        # Genesis gives the camera poses in frame order. Animate only the matching bodies, in that same order.
         cam_T = torch.as_tensor(self._camera.get_transform(), dtype=torch.float32, device=env.device)
         if cam_T.ndim == 2:
             cam_T = cam_T.unsqueeze(0)
         cam_pos, cam_rot = cam_T[:, :3, 3], cam_T[:, :3, :3]
-        if renderer.per_env_gaussians and cam_pos.shape[0] == 1:
-            cam_pos = cam_pos.expand(env.num_envs, 3)
-            cam_rot = cam_rot.expand(env.num_envs, 3, 3)
+        if renderer.per_env_gaussians:
+            env._refresh_splat_gaussians(envs_idx)
+            if cam_pos.shape[0] == 1:
+                cam_pos = cam_pos.expand(len(envs_idx), 3)
+                cam_rot = cam_rot.expand(len(envs_idx), 3, 3)
         if self._camera.splat_single_view:
             cam_pos, cam_rot = cam_pos[:1], cam_rot[:1]  # one view, used for every image
 

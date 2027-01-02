@@ -10,7 +10,7 @@ scenes of that pull request (``PR/examples/nedo_scene.py``): a Newton name ``par
 from typing import Annotated, Literal
 
 from genesis.options.options import Options
-from genesis.options.solvers import GravityMixin, TimeBasedMixin
+from genesis.options.solvers import GravityMixin, SolverOptions, TimeBasedMixin
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt
 from pydantic import Field, StrictBool
 
@@ -52,7 +52,7 @@ class NedoColliderContact(Options):
     gap: NonNegativeFloat = 0.1
 
 
-class NedoOptions(GravityMixin, TimeBasedMixin):
+class NedoOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the NeDO solver: the step of Newton's ``SolverVBD`` whose iteration is a force pass followed
     by NeDO's learned optimizer, for cloth and tetrahedral solids colliding one way with Genesis' rigid bodies.

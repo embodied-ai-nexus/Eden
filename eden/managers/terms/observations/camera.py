@@ -21,13 +21,14 @@ def rgb_image(
 ) -> torch.Tensor:
     """RGB image from a camera, optionally CNN-ready.
 
-    By default returns the renderer's native output (``(N, H, W, C)``, uint8).
+    Returns one image per environment in scene order (``(N, H, W, C)``, uint8 by default).
     For feeding a CNN policy (rsl_rl's ``ActorCriticCNN`` expects float
     ``(N, C, H, W)``), set ``normalize=True`` (uint8 -> float in [0, 1]) and
     ``channels_first=True``. Either flag also drops an alpha channel (the
     madrona batch renderer returns RGBA).
     """
-    rgb = env.cameras[camera_name].render_rgb()
+    camera = env.cameras[camera_name]
+    rgb = camera.as_observation(camera.render_rgb())
     if normalize or channels_first:
         rgb = rgb[..., :3]
     if normalize:
@@ -43,7 +44,8 @@ def depth_image(
     *,
     camera_name: str,
 ) -> torch.Tensor:
-    return env.cameras[camera_name].render_depth()
+    camera = env.cameras[camera_name]
+    return camera.as_observation(camera.render_depth())
 
 
 @OBSERVATION_TERM_REGISTRY.register()
@@ -52,7 +54,8 @@ def segmentation_image(
     *,
     camera_name: str,
 ) -> torch.Tensor:
-    return env.cameras[camera_name].render_segm()
+    camera = env.cameras[camera_name]
+    return camera.as_observation(camera.render_segm())
 
 
 @OBSERVATION_TERM_REGISTRY.register()
@@ -61,7 +64,8 @@ def normal_image(
     *,
     camera_name: str,
 ) -> torch.Tensor:
-    return env.cameras[camera_name].render_normal()
+    camera = env.cameras[camera_name]
+    return camera.as_observation(camera.render_normal())
 
 
 @OBSERVATION_TERM_REGISTRY.register()
@@ -71,7 +75,8 @@ def pointcloud_image(
     camera_name: str,
     world_frame: bool = False,
 ) -> torch.Tensor:
-    pc, valid_mask = env.cameras[camera_name].render_pointcloud(world_frame=world_frame)
+    camera = env.cameras[camera_name]
+    pc, valid_mask = camera.render_pointcloud(world_frame=world_frame)
     # Zero invalid/background pixels so inf depth points never reach the policy.
     pc[~valid_mask] = 0.0
-    return pc
+    return camera.as_observation(pc)

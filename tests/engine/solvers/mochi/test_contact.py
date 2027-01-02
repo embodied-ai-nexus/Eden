@@ -969,7 +969,7 @@ def test_elasto_plastic_soft_on_rigid_and_grasp_hold(show_viewer):
 @pytest.mark.precision("64")
 def test_elasto_plastic_checkpoint_reset_and_three_kernel_parity(show_viewer):
     """Elasto-plastic contact friction matches across pipeline, monolith and graph kernels, preserves preload across
-    SolverCheckpoint save/restore, clears preload on external pose resets, and refuses enabling EP post-build if
+    SystemCheckpoint save/restore, clears preload on external pose resets, and refuses enabling EP post-build if
     no entity opted in at build.
     """
     dt = 0.005

@@ -6,7 +6,7 @@ from typing import Any
 import genesis as gs
 from genesis.typing import Vec3FType
 from genesis.options.surfaces import Surface
-from genesis.options.renderers import BatchRenderer, RayTracer
+from genesis.options.renderers import BatchRenderer, RayTracer, SphereLight
 from pydantic import Field
 
 
@@ -19,7 +19,15 @@ def _env_texture() -> gs.textures.ImageTexture:
     ``import eden`` -- in every test, CLI call and training run, whether or not anything renders
     with the ray tracer -- and pydantic would deep-copy the pixels again per instance.
     """
-    return gs.textures.ImageTexture(image_path="textures/indoor_bright.png")
+    try:
+        return gs.textures.ImageTexture(image_path="textures/indoor_bright.png")
+    except RuntimeError as err:
+        if "GS_HF_ASSETS_ACCEPT_DOWNLOAD" in str(err):
+            raise RuntimeError(
+                f"{err} Alternatively, pass `RayTracerOptions(env_surface=None)` or a local `ImageTexture` "
+                "to avoid downloading Genesis's default `textures/indoor_bright.png` environment map."
+            ) from err
+        raise
 
 
 def _default_env_surface() -> Surface:
@@ -32,16 +40,17 @@ class RayTracerOptions(RayTracer):
 
     Parameters
     ----------
-    env_surface : Surface, optional
-        Environment surface.
+    env_surface : Surface | None, optional
+        Environment surface. Defaults to Genesis's ``textures/indoor_bright.png`` panorama (fetched
+        on demand on first use); pass ``None`` to disable the environment map without downloading it.
     env_radius : float, optional
         Environment radius.
     env_pos : array-like[float, float, float], optional
         Environment position.
     env_euler : array-like[float, float, float], optional
         The euler angles of the environment, in degrees.
-    lights : list of dict, optional
-        List of lights. Each light is a dictionary with keys: ['pos', 'color', 'intensity', 'radius'].
+    lights : list of SphereLight or dict, optional
+        Each light is a Genesis sphere light or a dictionary with these fields.
         - 'pos': array-like[float, float, float]
         - 'color': array-like[float, float, float]
         - 'intensity': float
@@ -53,35 +62,35 @@ class RayTracerOptions(RayTracer):
     rr_depth: int = 0
     rr_threshold: float = 0.95
 
-    env_surface: Surface = Field(default_factory=_default_env_surface)
+    env_surface: Surface | None = Field(default_factory=_default_env_surface)
     env_radius: float = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_euler: Vec3FType = (0, 0, 180)
-    lights: list[dict[str, Any]] = [
-        {
-            "pos": (0.0, 0.0, 10.0),
-            "radius": 2.0,
-            "color": (15.0, 15.0, 15.0),
-            "intensity": 10.0,
-        },
+    lights: list[SphereLight] = [
+        SphereLight(pos=(0.0, 0.0, 10.0), radius=2.0, color=(15.0, 15.0, 15.0), intensity=10.0),
     ]
 
 
 class BatchRendererOptions(BatchRenderer):
-    """Options for the gs-madrona batch renderer, with declarative scene lights.
+    """Options for the gs-madrona batch renderer, with optional legacy Madrona light dicts.
 
-    Madrona renders **ambient-only until lights are added** (cameras come out
-    near-black), and it bakes the light count at ``scene.build()`` time — so
-    lights must be registered via ``gs.Scene.add_light`` *before* the build.
-    The raw genesis ``gs.renderers.BatchRenderer`` has no ``lights`` field, so
-    this eden subclass carries them declaratively (mirroring
-    :attr:`RayTracerOptions.lights`); :class:`eden.envs.base.EnvBase` applies
-    them right after scene creation.
+    When no lights are configured, Genesis's ``BatchRenderer`` falls back to
+    ``gs.options.lights.DEFAULT_LIGHT``. For physical-unit ``gs.lights``
+    unattached directional, point, and spot lights (without ``range``,
+    ``texture``, or runtime ``set_*`` mutations), prefer
+    :attr:`eden.options.envs.EnvOptions.lights` or
+    :meth:`eden.envs.base.EnvBase.add_light`.
+
+    This Eden subclass also preserves a declarative ``lights`` list (mirroring
+    :attr:`RayTracerOptions.lights`) for legacy ``gs.Scene.add_light(**kwargs)``
+    Madrona dicts. Do not combine non-empty ``BatchRendererOptions.lights`` with
+    ``EnvOptions.lights`` or ``env.add_light(...)`` — ``BatchRenderer.build()``
+    merges scene lights into its own list, so Eden rejects configuring both.
 
     Parameters
     ----------
     lights : list of dict, optional
-        One kwargs dict per ``gs.Scene.add_light`` call, e.g.
+        One kwargs dict per legacy ``gs.Scene.add_light`` call, e.g.
         ``{"pos": (0.5, 0.5, 2.0), "dir": (0, 0, -1), "intensity": 3.0,
         "directional": True, "castshadow": False}``.
     """

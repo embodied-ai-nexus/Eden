@@ -129,18 +129,79 @@ from eden.utils.smoke import is_smoke  # noqa: F401
 _DEFAULT_BACKEND = None
 
 
+_GENESIS_API_PROBES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        "module",
+        ("engine", "render_context"),
+        "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.8.0+)",
+    ),
+    (
+        "dir",
+        ("engine", "solvers", "rigid", "planner"),
+        "the 1.7.0 motion planner and sensor-array API (`engine/solvers/rigid/planner`, added in "
+        "genesis-world 1.7.0; Eden requires genesis-world 1.8.0+)",
+    ),
+    (
+        "module",
+        ("utils", "assets"),
+        "the post-1.7.0 asset/checkpoint API (`genesis.utils.assets` and `SystemCheckpoint`, added after "
+        "genesis-world 1.7.0)",
+    ),
+    (
+        "module",
+        ("options", "lights"),
+        "the post-1.7.0 batched lights API (`genesis.options.lights` / `gs.lights`, added after genesis-world 1.7.0)",
+    ),
+    (
+        "path",
+        ("vis", "rasterizer", "shaders", "fisheye.vert"),
+        "the post-1.7.0 promoted rasterizer and runtime-lights API (`genesis.vis.rasterizer`, replacing "
+        "`genesis.ext.pyrender`, added after genesis-world 1.7.0)",
+    ),
+    (
+        "module",
+        ("utils", "registry"),
+        "the 1.8.0 custom solver/coupler/renderer/viewer-plugin registry API (`genesis.utils.registry`, "
+        "PR #4262; Eden requires genesis-world 1.8.0+)",
+    ),
+    (
+        "module",
+        ("options", "contacts"),
+        "the 1.8.0 material-pair friction API (`genesis.options.contacts`, PR #4263; "
+        "Eden requires genesis-world 1.8.0+)",
+    ),
+)
+
+
+def _genesis_probe_present(roots: list[str], kind: str, parts: tuple[str, ...]) -> bool:
+    """Whether ``parts`` exists under any Genesis package root (without importing Genesis)."""
+    if kind == "dir":
+        return any(os.path.isdir(os.path.join(root, *parts)) for root in roots)
+    if kind == "path":
+        return any(os.path.exists(os.path.join(root, *parts)) for root in roots)
+    # A source module, a sourceless .pyc, or a package directory.
+    *parent, mod = parts
+    candidates = (f"{mod}.py", f"{mod}.pyc", mod)
+    return any(os.path.exists(os.path.join(root, *parent, name)) for root in roots for name in candidates)
+
+
 def _require_genesis_api() -> None:
     """Raise, naming the command that fixes it, when the installed genesis-world predates the API Eden is written for.
 
-    genesis-world 1.7.0 is the first release with that API (the batched GPU-first rigid motion planner, batched
-    ``detect_collision``, the handle/array sensor architecture, and sparse B-spline SDFs). The check reads the API on
-    disk rather than the version, because a genesis-world commit between two releases calls itself the earlier one.
-    ``genesis/engine/render_context.py`` (1.5.0), ``genesis/ext/pyrender/shaders/fisheye.vert`` (1.5.1), and
-    ``genesis/engine/solvers/rigid/planner`` (1.7.0) distinguish 1.7.0 from earlier releases without importing Genesis;
-    without this check, the first Eden module to use a 1.7.0 API fails later with a bare ``ImportError`` or
-    ``AttributeError``. Run at ``import eden``, which imports no Genesis, so the package is located on disk rather than
-    imported (``find_spec`` of a top-level name imports nothing). A missing Genesis is left to the ``import genesis``
-    that then fails.
+    Eden targets ``genesis-world 1.8.0`` (with ``SystemCheckpoint`` replacing ``SolverCheckpoint``,
+    ``genesis.utils.assets`` for on-demand Hugging Face asset resolution, batched lights in physical units via
+    ``gs.lights`` / ``scene.add_light`` with runtime setters and link attachment, ``scene.draw_debug_particles``, the
+    OpenGL rasterizer promoted to ``genesis.vis.rasterizer``, custom solver / coupler / renderer / viewer-plugin
+    registries via ``genesis.utils.registry``, and material-pair friction via ``genesis.options.contacts``). The check
+    reads the API on disk rather than the version, because a genesis-world commit between two releases calls itself the
+    earlier one. ``genesis/engine/render_context.py`` (1.5.0), ``genesis/engine/solvers/rigid/planner`` (1.7.0),
+    ``genesis/utils/assets.py`` (PR #4213), ``genesis/options/lights.py`` (PR #4193),
+    ``genesis/vis/rasterizer/shaders/fisheye.vert`` (PR #4256), ``genesis/utils/registry.py`` (PR #4262), and
+    ``genesis/options/contacts.py`` (1.8.0, PR #4263) distinguish the required release from earlier ones without
+    importing Genesis; without this check, the first Eden module to use a newer API fails later with a bare
+    ``ImportError`` or ``AttributeError``. Run at ``import eden``, which imports no Genesis, so the package is located
+    on disk rather than imported (``find_spec`` of a top-level name imports nothing). A missing Genesis is left to the
+    ``import genesis`` that then fails.
     """
     spec = importlib.util.find_spec("genesis")
     if spec is None or not spec.submodule_search_locations:
@@ -149,18 +210,11 @@ def _require_genesis_api() -> None:
     # A package read from an archive (a zipped or frozen install) cannot be looked into without importing it
     if not all(os.path.isdir(root) for root in roots):
         return
-    # a source module, a sourceless one, or a package
-    render_context = ("render_context.py", "render_context.pyc", "render_context")
-    has_render_context = any(
-        os.path.exists(os.path.join(root, "engine", name)) for root in roots for name in render_context
+    detail = next(
+        (msg for kind, parts, msg in _GENESIS_API_PROBES if not _genesis_probe_present(roots, kind, parts)),
+        None,
     )
-    has_fisheye_shader = any(
-        os.path.exists(os.path.join(root, "ext", "pyrender", "shaders", "fisheye.vert")) for root in roots
-    )
-    has_rigid_planner = any(
-        os.path.isdir(os.path.join(root, "engine", "solvers", "rigid", "planner")) for root in roots
-    )
-    if has_render_context and has_fisheye_shader and has_rigid_planner:
+    if detail is None:
         return
     from eden.utils.distribution import GENESIS_SOURCE, installed_version
 
@@ -170,15 +224,6 @@ def _require_genesis_api() -> None:
         else "`pip install --upgrade genesis-world`"
     )
     version = installed_version("genesis-world") or "of unknown version"
-    if not has_render_context:
-        detail = "`genesis.engine.render_context` (added in genesis-world 1.5.0; Eden requires genesis-world 1.7.0)"
-    elif not has_fisheye_shader:
-        detail = (
-            "the 1.5.1 sensor/camera/morph API (`ext/pyrender/shaders/fisheye.vert`, added in genesis-world 1.5.1; "
-            "Eden requires genesis-world 1.7.0)"
-        )
-    else:
-        detail = "the 1.7.0 motion planner and sensor-array API (`engine/solvers/rigid/planner`, added in genesis-world 1.7.0)"
     raise ImportError(
         f"The Genesis found at {os.pathsep.join(roots)} (genesis-world {version}) predates the Genesis API Eden is "
         f"written for: it lacks {detail}. In a checkout of Eden, run `uv sync`, which installs the Genesis that "

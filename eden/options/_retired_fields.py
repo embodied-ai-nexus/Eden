@@ -38,6 +38,12 @@ GENESIS_RETIRED_FIELDS: Mapping[str, Mapping[str, str]] = MappingProxyType(
             "rigid_rigid_contact_type": _SAP_ONE_CONTACT_MODEL,
             "enable_rigid_fem_contact": _SAP_ONE_CONTACT_MODEL,
         },
+        # genesis-world#4193
+        "genesis.options.sensors.camera.RasterizerCameraOptions": {
+            "lights": "per-camera rasterizer lights were replaced by scene-level 'gs.lights' on 'EnvOptions.lights'"
+            " (or 'env.add_light(...)'); remove 'lights' from RasterizerCameraOptions and configure scene lights on"
+            " EnvOptions.lights instead",
+        },
     }
 )
 

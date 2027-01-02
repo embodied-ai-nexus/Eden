@@ -358,7 +358,10 @@ def test_a_moving_rigid_solver_entity_is_refused_naming_it():
 
 def test_a_genesis_rigid_spec_given_the_nedo_rigid_material_is_refused():
     scene = _scene()
-    with pytest.raises(gs.GenesisException, match="would make a RigidSolver entity"):
+    with pytest.raises(
+        gs.GenesisException,
+        match=r"gs\.entities\.Rigid cannot take material NedoRigid of another solver\. Pass it to .*NedoRigidSpec",
+    ):
         scene.add_entity(spec=gs.entities.Rigid(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)), material=NedoRigid()))
 
 

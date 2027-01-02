@@ -158,11 +158,11 @@ def test_arm_pd_control_limits_and_contact(show_viewer):
     q_target = np.array([0.0, -0.5, 0.0, -2.0, 0.0, 1.5, 0.8, 0.02, 0.02])
     # Setting the gains notifies the subscribers of model changes.
     model_changes = []
-    model_subscriber = Subscriber(frozenset((StateChange.MODEL,)), lambda change, **_: model_changes.append(change))
+    model_subscriber = Subscriber(frozenset((StateChange.MODEL,)), lambda changes, **_: model_changes.append(changes))
     scene.mochi_solver.changelog.subscribe(model_subscriber)
     franka.set_dofs_kp(kp)
     franka.set_dofs_kv(kv)
-    assert model_changes == [StateChange.MODEL, StateChange.MODEL]
+    assert model_changes == [frozenset((StateChange.MODEL,)), frozenset((StateChange.MODEL,))]
     # The per-DOF info written by the setters reads back through the same getters the rigid solver has.
     assert_allclose(franka.get_dofs_kp(), kp, atol=0.0, rtol=1e-12)
     assert_allclose(franka.get_dofs_kv(), kv, atol=0.0, rtol=1e-12)
@@ -649,7 +649,7 @@ def _spherical_mjcf(tmp_path):
 def test_joint_dry_friction_stiction_breakaway_and_radial_return(pendulum_urdf_path, tmp_path, show_viewer):
     """Elasto-plastic dry joint friction on revolute and prismatic joints: holds sub-threshold loads without creep,
     breaks away cleanly above frictionloss, advances the anchor by radial return, matches across
-    pipeline/monolith/graph, and preserves preload across SolverCheckpoint restore.
+    pipeline/monolith/graph, and preserves preload across SystemCheckpoint restore.
     """
     dt = 0.005
     tau_f = 4.0
@@ -720,7 +720,7 @@ def test_joint_dry_friction_stiction_breakaway_and_radial_return(pendulum_urdf_p
     assert_allclose(res["monolith"], res["pipeline"], atol=1e-11, rtol=0.0)
     assert_allclose(res["graph"], res["pipeline"], atol=1e-11, rtol=0.0)
 
-    # 2) Prismatic joint + SolverCheckpoint continuity under active joint friction preload.
+    # 2) Prismatic joint + SystemCheckpoint continuity under active joint friction preload.
     scene = _mochi_scene(
         show_viewer,
         dt,

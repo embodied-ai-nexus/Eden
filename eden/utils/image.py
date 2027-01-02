@@ -6,7 +6,8 @@ differ only in layout (HWC vs CHW) and in how they want the image resized, so th
 the two axes exposed here:
 
 * :func:`to_uint8_hwc` / :func:`to_chw_uint8` — layout, no resampling.
-* :func:`resize_uint8` — plain resize (cv2 bilinear; Isaac-GR00T's SimplerEnv eval).
+* :func:`resize_uint8` — plain bilinear resize (un-prefiltered 2×2 bilinear matching ``cv2.resize(..., INTER_LINEAR)``;
+  Isaac-GR00T's SimplerEnv eval).
 * :func:`resize_with_pad` — aspect-preserving letterbox resize, a bit-exact port of
   ``openpi_client.image_tools.resize_with_pad`` (pinned by ``tests/utils/test_image.py``)
   so OpenPI-family clients do not need ``openpi_client`` installed.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 
 def to_uint8_hwc(image: torch.Tensor | np.ndarray) -> np.ndarray:
@@ -51,18 +53,34 @@ def to_chw_uint8(image: torch.Tensor | np.ndarray) -> np.ndarray:
 
 
 def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarray:
-    """Resize an ``(H, W, 3)`` ``uint8`` image to ``image_size=(h, w)`` with cv2 bilinear filtering.
+    """Resize an ``(H, W, C)`` (or ``(H, W)``) image to ``image_size=(h, w)`` with bilinear filtering.
 
-    No-op when the size already matches. Matches ``gr00t/eval/sim/SimplerEnv/simpler_env.py``.
+    Uses un-prefiltered pixel-center bilinear interpolation (``align_corners=False, antialias=False``),
+    matching ``cv2.resize(..., interpolation=cv2.INTER_LINEAR)`` as used by
+    ``gr00t/eval/sim/SimplerEnv/simpler_env.py``. Non-``uint8`` inputs are rounded and clamped to
+    ``[0, 255]`` on both the resize and same-size paths. Returns a writable, C-contiguous ``uint8``
+    array when resizing (or converting dtype); returns ``image_np`` unchanged when size and ``uint8``
+    dtype already match.
     """
-    import cv2
+    if image_np.ndim not in (2, 3):
+        raise ValueError(f"Expected a 2D (H, W) or 3D (H, W, C) image, got shape {image_np.shape}.")
+    if np.issubdtype(image_np.dtype, np.floating) and not np.isfinite(image_np).all():
+        raise ValueError("resize_uint8 received non-finite floating-point pixel values (NaN or inf).")
 
     h, w = image_size
-    if image_np.shape[:2] != (h, w):
-        image_np = cv2.resize(image_np, (w, h))
-    if image_np.dtype != np.uint8:
-        image_np = image_np.astype(np.uint8)
-    return image_np
+    if image_np.shape[:2] == (h, w):
+        if image_np.dtype == np.uint8:
+            return image_np
+        return np.clip(np.rint(image_np), 0, 255).astype(np.uint8, order="C")
+
+    work_dtype = np.float64 if image_np.dtype == np.float64 else np.float32
+    arr = np.array(image_np, dtype=work_dtype, copy=True, order="C")
+    tensor = torch.from_numpy(arr)
+    tensor = tensor[None, None] if arr.ndim == 2 else tensor.permute(2, 0, 1)[None]
+    resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
+    out = resized[0].round_().clamp_(0, 255).to(torch.uint8)
+    out = out[0] if arr.ndim == 2 else out.permute(1, 2, 0).contiguous()
+    return out.numpy()
 
 
 def resize_with_pad(images: np.ndarray, height: int, width: int) -> np.ndarray:

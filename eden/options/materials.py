@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import ClassVar, Literal, TypeAlias
+from typing import Annotated, ClassVar, Literal, TypeAlias
 
 import genesis as gs
-from pydantic import Field
+from genesis.engine.materials.base import SamplerType as ParticleSampler
+from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
+from pydantic import Field, StrictStr, model_validator
 
 from eden.engine.solvers.mochi import materials as mochi_materials
 from eden.options.options import ConfigurableOptions
+
+MaterialName: TypeAlias = Annotated[StrictStr, Field(min_length=1)]
 
 
 class MaterialOptions(ConfigurableOptions):
@@ -31,6 +35,10 @@ class MaterialOptions(ConfigurableOptions):
         ``scene.build()``. Default is False.
     """
 
+    name: MaterialName | None = None
+    """Optional name identifying this material in ``EnvOptions.material_pairs`` or ``env.set_material_pair(...)``
+    (Genesis 1.8.0+). Entities whose materials share a name match the same material pairs and must use the same
+    material class. Default is None."""
     use_visual_raycasting: bool = False
 
     _genesis_material_cls: ClassVar[type | None] = None
@@ -135,6 +143,9 @@ class RigidMaterialOptions(MaterialOptions):
     coup_friction: float = 0.1
     coup_softness: float = 0.002
     coup_restitution: float = 0.0
+    sph_drop_retention: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    """Dimensionless resistance to sliding for isolated SPH liquid droplets in the legacy coupler.
+    Default is 0.0 (disabled)."""
     sdf_cell_size: float = 0.005
     sdf_min_res: int = 32
     sdf_max_res: int = 128
@@ -146,6 +157,48 @@ class RigidMaterialOptions(MaterialOptions):
     contact_resistance: float | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.Rigid
+
+
+class MaterialPairOptions(ConfigurableOptions):
+    """Contact friction overrides between a pair of rigid materials (Genesis 1.8.0+).
+
+    Maps to ``gs.Scene.set_material_pair(material_a, material_b, gs.options.RigidContact(...))``.
+    Each side is either a non-empty material name matching ``RigidMaterialOptions(name=...)`` or
+    ``None`` to stand for ``gs.materials.Rigid`` (matching any rigid material). Resolution order
+    per coefficient: two named materials > one named material and ``None`` (class) > two ``None``
+    sides (class-class default, applied only when neither geom states its own coefficient) >
+    ``max(geom_a, geom_b)``.
+    """
+
+    material_a: MaterialName | None = None
+    """First material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
+    material_b: MaterialName | None = None
+    """Second material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
+    friction: FrictionType | None = None
+    """Sliding friction coefficient in ``[0.0, 5.0]``. Default is None."""
+    friction_torsional: FrictionTorsionalType | None = None
+    """Torsional friction coefficient in meters (requires ``EnvOptions.enable_torsional_friction=True``).
+    Default is None."""
+    friction_rolling: FrictionRollingType | None = None
+    """Rolling friction coefficient in meters (requires ``EnvOptions.enable_rolling_friction=True`` and
+    ``enable_torsional_friction=True``). Default is None."""
+
+    @model_validator(mode="after")
+    def _validate_contact(self):
+        # Report Genesis's cross-field checks at the material pair's path in the Eden config.
+        try:
+            self.to_genesis_contact()
+        except gs.GenesisException as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
+    def to_genesis_contact(self) -> gs.options.RigidContact:
+        """Convert to Genesis's ``gs.options.RigidContact``."""
+        return gs.options.RigidContact(
+            friction=self.friction,
+            friction_torsional=self.friction_torsional,
+            friction_rolling=self.friction_rolling,
+        )
 
 
 class MPMElasticMaterialOptions(MaterialOptions):
@@ -165,8 +218,8 @@ class MPMElasticMaterialOptions(MaterialOptions):
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     model: str, optional
         Stress model ('corotation', 'neohooken'). Default is 'corotation'.
     """
@@ -176,7 +229,7 @@ class MPMElasticMaterialOptions(MaterialOptions):
     rho: float = 1000.0
     lam: float | None = None
     mu: float | None = None
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
     model: Literal["corotation", "neohooken"] = "corotation"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Elastic
@@ -198,8 +251,8 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     mu: float, optional
         The second Lame's parameter. Default is None, computed by E and nu.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     yield_lower: float, optional
         Lower bound for the yield clamp (ignored if using von Mises). Default is 2.5e-2.
     yield_higher: float, optional
@@ -207,7 +260,8 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     use_von_mises: bool, optional
         Whether to use von Mises yield criterion. Default is True.
     von_mises_yield_stress: float, optional
-        Yield stress for von Mises criterion. Default is 10000.
+        Uniaxial yield stress (Pa) for the von Mises criterion (since Genesis PR #4261, the material flows at this
+        uniaxial stress rather than ``sqrt(3/2)`` times it). Default is 10000.
     """
 
     E: float = 1e6
@@ -215,7 +269,7 @@ class MPMElastoPlasticMaterialOptions(MaterialOptions):
     rho: float = 1000.0
     lam: float | None = None
     mu: float | None = None
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
     yield_lower: float = 2.5e-2
     yield_higher: float = 4.5e-2
     use_von_mises: bool = True
@@ -242,8 +296,8 @@ class MPMLiquidMaterialOptions(MaterialOptions):
     viscous: bool, optional
         Whether the liquid is viscous. Simply set mu to zero when non-viscous. Default is False.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     """
 
     E: float = 1e6
@@ -252,7 +306,7 @@ class MPMLiquidMaterialOptions(MaterialOptions):
     lam: float | None = None
     mu: float | None = None
     viscous: bool = False
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Liquid
 
@@ -275,8 +329,8 @@ class MPMSandMaterialOptions(MaterialOptions):
     friction_angle: float, optional
         Internal friction angle of the granular material (degrees). Default is 45.
     sampler : str | None, optional
-        Particle sampler ('pbs', 'regular', 'random'). Default is None (Genesis picks 'pbs' on supported Linux x86
-        platforms and 'random' otherwise).
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). Default is None (Genesis
+        picks 'pbs' on supported Linux x86 platforms and 'random' otherwise).
     """
 
     E: float = 1e6
@@ -285,7 +339,7 @@ class MPMSandMaterialOptions(MaterialOptions):
     lam: float | None = None
     mu: float | None = None
     friction_angle: float = 45.0
-    sampler: str | None = None
+    sampler: ParticleSampler | None = None
 
     _genesis_material_cls: ClassVar[type] = gs.materials.MPM.Sand
 
@@ -311,16 +365,22 @@ class SPHLiquidMaterialOptions(MaterialOptions):
         at 20 degrees Celsius. Genesis solves SPH with DFSPH alone since genesis-world#3778, which dropped the
         equation-of-state ``stiffness`` and ``exponent``; this replaced the unitless ``gamma`` in genesis-world#3755.
     sampler: str, optional
-        Particle sampler ('pbs', 'regular', 'random'). 'pbs' is only supported on Linux x86. Default is 'regular':
-        SPH is sensitive to the initial particle distribution, which sets the initial density and pressure fields.
-        Irregular samplers ('pbs', 'random') introduce local density fluctuations at initialization, which cause
-        large spurious pressure forces and can make the simulation unstable or diverge.
+        Particle sampler ('pbs', 'pbs-<res>', 'regular', 'regular-min-volume', 'random'). 'pbs' is only supported on
+        Linux x86. Default is 'regular-min-volume' (matching Genesis PR #4174): SPH is sensitive to the initial
+        particle distribution, which sets the initial density and pressure fields. Irregular samplers ('pbs',
+        'random') introduce local density fluctuations at initialization, which cause large spurious pressure forces
+        and can make the simulation unstable or diverge.
     """
 
     rho: float = 1000.0
+    bulk_modulus: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    """Bulk modulus of the liquid (Pa). If None, Genesis derives it from solver settings. Default is None."""
     mu: float = 0.005
+    slip_length: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    """Navier slip length (m) at rigid surfaces in the legacy coupler. ``None`` (the default) gives free slip;
+    ``0`` gives a no-slip wall, and a positive length gives partial slip."""
     surface_tension: float = 0.0728
-    sampler: str = "regular"
+    sampler: ParticleSampler = "regular-min-volume"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.SPH.Liquid
     _retired_fields: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -352,7 +412,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     rho : float, optional
         Rest density of the fluid. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'pbs-<res>', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     density_relaxation : float, optional
         Relaxation factor for the density (incompressibility) constraint. Larger
@@ -363,7 +423,7 @@ class PBDLiquidMaterialOptions(MaterialOptions):
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular"] = "pbs"
+    sampler: ParticleSampler = "pbs"
     density_relaxation: float = 0.2
     viscosity_relaxation: float = 0.01
 
@@ -472,12 +532,12 @@ class PBDParticleMaterialOptions(MaterialOptions):
     rho : float, optional
         Material density. Default is 1000.0.
     sampler : str, optional
-        Particle sampler ('pbs', 'random', 'regular'). 'pbs' is only supported on
+        Particle sampler ('pbs', 'pbs-<res>', 'random', 'regular', 'regular-min-volume'). 'pbs' is only supported on
         Linux x86. Default is 'pbs'.
     """
 
     rho: float = 1000.0
-    sampler: Literal["pbs", "random", "regular"] = "pbs"
+    sampler: ParticleSampler = "pbs"
 
     _genesis_material_cls: ClassVar[type] = gs.materials.PBD.Particle
 

@@ -153,7 +153,7 @@ def _preload_dataset(cfg, device: torch.device) -> None:
     Datasets that lack pre-computed link velocities (e.g. LAFAN1) call
     ``DatasetBase._forward_velocity_kinematics`` from inside ``prepare()``,
     which spawns a temporary headless ``gs.Scene`` to forward-integrate FK.
-    If that runs *after* the inference env's pyrender viewer thread is
+    If that runs *after* the inference env's rasterizer viewer thread is
     live, the second scene's build pulls the GL context out from under the
     viewer and the next help-text draw raises ``OpenGL.error.Error: no
     valid context``. Instantiating the dataset here forces ``prepare()`` to

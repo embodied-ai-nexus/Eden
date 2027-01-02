@@ -25,12 +25,14 @@ import sys
 from enum import Enum
 from functools import lru_cache
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Annotated, Any, Union, get_args, get_origin
 
 import numpy as np
 import torch
 import yaml
-from genesis.options.renderers import RendererOptions
+from genesis.datatypes import List as GenesisList
+from genesis.options.renderers import Rasterizer, RendererOptions, SphereLight
+from genesis.options.surfaces import Surface
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import eden as en
@@ -55,6 +57,7 @@ from eden.options._metadata import OPTION_METADATA_KEYS
 from eden.options._retired_fields import retired_fields
 from eden.options.options import ConfigurableOptions, Options, unknown_fields_message
 from eden.options.splat import NyxSplatOptions, SplatOptions
+from eden.options.surfaces import SurfaceOptions
 from eden.utils.misc import describe_provenance_change, get_eden_provenance, get_package_provenance
 
 
@@ -254,7 +257,7 @@ class EdenConfig(ConfigurableOptions):
     sensors_options: SensorsOptions | None = SensorsOptions()
     metric_options: MetricManagerOptions | None = MetricManagerOptions()
     recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
-    renderer_options: RendererOptions | None = RendererOptions()
+    renderer_options: RendererOptions | None = Rasterizer()
 
     language_instructions: list[str] = []
 
@@ -288,6 +291,8 @@ class EdenConfig(ConfigurableOptions):
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
+        A recording follows the ray tracer's selected env or the default rasterizer's first rendered env.
+        Set ``env_separate_rigid=True`` on the rasterizer for one video per env.
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
         would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
         it lacks are named in a warning.
@@ -296,7 +301,11 @@ class EdenConfig(ConfigurableOptions):
             self.cameras_options = CamerasOptions()
         declared = getattr(self.cameras_options, "rec", None)
         if declared is None:
-            self.cameras_options.rec = self.recording_camera()
+            camera = self.recording_camera()
+            # The scene can override both the renderer and split_envs after this config is saved.
+            if camera.sensor_options is None and camera.env_idx is None and not camera.debug:
+                camera = camera.model_copy(update={"env_idx": "auto"})
+            self.cameras_options.rec = camera
             return
         # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
         # declared types again, so a tuple is not a list).
@@ -892,28 +901,85 @@ def _is_options_class(value) -> bool:
     return isinstance(value, type) and issubclass(value, Options)
 
 
+class _AnnotationChoices:
+    """Flat union of candidate annotations without constructing a ``typing.Union`` (which hashes ``Annotated`` args)."""
+
+    __slots__ = ("arms",)
+
+    def __init__(self, arms: tuple[Any, ...]) -> None:
+        self.arms = arms
+
+
+def _annotations_equal(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except (ValueError, TypeError):
+        return False
+
+
+def _dedupe_annotations(arms: list[Any]) -> tuple[Any, ...]:
+    """Deduplicate annotations in order without requiring hashability (``Annotated`` metadata may be unhashable)."""
+    if len(arms) <= 1:
+        return tuple(arms)
+    unique: list[Any] = []
+    for arm in arms:
+        if not any(_annotations_equal(existing, arm) for existing in unique):
+            unique.append(arm)
+    return tuple(unique)
+
+
+def _collapse_annotation_arms(arms: list[Any]):
+    unique = _dedupe_annotations(arms)
+    if not unique:
+        return None
+    return unique[0] if len(unique) == 1 else _AnnotationChoices(unique)
+
+
+def _union_arms(annotation) -> tuple[Any, ...]:
+    """Flatten ``Annotated``, ``Union``, and ``_AnnotationChoices`` wrappers into unique leaf type arms."""
+    if isinstance(annotation, _AnnotationChoices):
+        children = annotation.arms
+    else:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            return _union_arms(get_args(annotation)[0])
+        if origin not in (Union, UnionType):
+            return (annotation,)
+        children = get_args(annotation)
+    return _dedupe_annotations([leaf for arg in children for leaf in _union_arms(arg)])
+
+
 def _enum_class_from_annotation(annotation):
-    """Return the ``Enum`` subclass named by ``annotation`` (unwrapping ``Optional``/``Union``), else None.
+    """Return the ``Enum`` subclass named by ``annotation`` (unwrapping ``Annotated``/``Optional``/``Union``), else None.
 
     Returns the *first* enum found in a union: a field annotated with two enum types whose
     serialized values overlap (e.g. ``EventMode | MetricMode``) would coerce to the first arm.
     No built-in field does this — avoid multi-enum unions in options, or the load is ambiguous
     anyway (the dump keeps only ``.value``).
     """
-    if isinstance(annotation, type) and issubclass(annotation, Enum):
-        return annotation
-    if get_origin(annotation) in (Union, UnionType):
-        for arg in get_args(annotation):
-            enum_cls = _enum_class_from_annotation(arg)
-            if enum_cls is not None:
-                return enum_cls
+    if isinstance(annotation, type):
+        return annotation if issubclass(annotation, Enum) else None
+    if annotation is None:
+        return None
+    for arm in _union_arms(annotation):
+        if isinstance(arm, type) and issubclass(arm, Enum):
+            return arm
     return None
 
 
 @lru_cache(maxsize=None)
-def _type_adapter(annotation) -> TypeAdapter:
-    """Cached ``TypeAdapter`` for an annotation (config annotations are few and hashable)."""
+def _cached_type_adapter(annotation) -> TypeAdapter:
     return TypeAdapter(annotation)
+
+
+def _type_adapter(annotation) -> TypeAdapter:
+    """Cached ``TypeAdapter`` for hashable annotations, uncached when ``Annotated`` metadata is unhashable."""
+    try:
+        return _cached_type_adapter(annotation)
+    except TypeError:
+        return TypeAdapter(annotation)
 
 
 def _validate_against_annotation(value, annotation):
@@ -933,74 +999,118 @@ def _validate_against_annotation(value, annotation):
         return value
 
 
-def _option_class_from_annotation(annotation, value=None):
-    if annotation is None:
+def _validate_enum_choices(value, choices: _AnnotationChoices):
+    """Validate ``value`` against an ``_AnnotationChoices`` containing at least one enum arm.
+
+    Enum-bearing arms run first (preserving any ``Annotated`` validators on them) so serialized
+    enum strings coerce to their enum even alongside ``str``. Non-enum arms are checked strictly
+    next so valid sibling values (e.g. ``bool``/``int``/``float``/``str``) keep their exact type
+    without lax cross-coercion or spurious warnings.
+    """
+    enum_arms: list[Any] = []
+    other_arms: list[Any] = []
+    for arm in choices.arms:
+        (enum_arms if _enum_class_from_annotation(arm) is not None else other_arms).append(arm)
+    for strict, arms in ((None, enum_arms), (True, other_arms)):
+        for arm in arms:
+            try:
+                return _type_adapter(arm).validate_python(value, strict=strict)
+            except (ValidationError, ValueError, TypeError):
+                continue
+    en.logger.warning(f"Could not validate {value!r} against {choices.arms!r}; leaving value as-is.")
+    return value
+
+
+def _option_class_from_arms(arms: tuple[Any, ...], value: dict):
+    # A union that explicitly admits a dict form — bare ``dict`` (e.g. the
+    # ``morph: Morph | dict | None`` escape hatch) or parameterized ``dict[K, V]`` —
+    # declares a plain dict to be a legal raw value for the field. Dicts that are
+    # serialized Options carry ``_option_class_`` metadata and are resolved before
+    # annotation dispatch, so a metadata-less dict here must stay a dict — rebuilding it
+    # via ``model_construct`` on the Options arm would fabricate every field as "set"
+    # (e.g. a ``{"pos": ...}`` morph override coming back as a full ``Morph`` whose
+    # ``quat=None`` then clobbers the entity default).
+    if any(arm is dict or get_origin(arm) is dict for arm in arms):
         return None
-    if _is_options_class(annotation):
-        return annotation
-
-    origin = get_origin(annotation)
-    if origin in (Union, UnionType):
-        # A union that explicitly admits a dict form — bare ``dict`` (e.g. the
-        # ``morph: Morph | dict | None`` escape hatch) or parameterized ``dict[K, V]`` —
-        # declares a plain dict to be a legal raw value for the field. Dicts that are
-        # serialized Options carry ``_option_class_`` metadata and are resolved before
-        # annotation dispatch, so a metadata-less dict here must stay a dict — rebuilding it
-        # via ``model_construct`` on the Options arm would fabricate every field as "set"
-        # (e.g. a ``{"pos": ...}`` morph override coming back as a full ``Morph`` whose
-        # ``quat=None`` then clobbers the entity default).
-        if isinstance(value, dict) and any(arg is dict or get_origin(arg) is dict for arg in get_args(annotation)):
-            return None
-        option_classes = []
-        for arg in get_args(annotation):
-            option_cls = _option_class_from_annotation(arg)
-            if option_cls is not None and option_cls not in option_classes:
-                option_classes.append(option_cls)
-        if len(option_classes) == 1:
-            return option_classes[0]
-        # Multiple candidates (e.g. `SurfaceOptions | Surface`): a dict with class
-        # metadata is handled before we get here, so this one carries none (a
-        # hand-written override). Disambiguate by field-key overlap — the class whose
-        # declared fields best cover the dict's keys.
-        if len(option_classes) > 1 and isinstance(value, dict):
-            keys = set(value) - set(OPTION_METADATA_KEYS)
-            return max(option_classes, key=lambda cls: len(keys & set(getattr(cls, "model_fields", {}))))
+    option_classes = [arm for arm in arms if _is_options_class(arm)]
+    if len(option_classes) == 1:
+        return option_classes[0]
+    # Multiple candidates (e.g. `SurfaceOptions | Surface`, `LightOption`, `AreaShape`): a dict
+    # with class metadata is handled before we get here, so this one carries none (a hand-written
+    # override). Disambiguate by field-key overlap when one candidate uniquely covers more keys;
+    # refuse an ambiguous tie rather than silently picking declaration order.
+    if len(option_classes) > 1:
+        keys = set(value) - set(OPTION_METADATA_KEYS)
+        scores = [(cls, len(keys & set(getattr(cls, "model_fields", {})))) for cls in option_classes]
+        best = max(score for _, score in scores)
+        winners = [cls for cls, score in scores if score == best]
+        if len(winners) == 1:
+            return winners[0]
+        # Untagged entity surfaces have always accepted shared fields such as color.
+        # Keep them deferred until build, when Genesis can construct the surface.
+        if set(winners) == {SurfaceOptions, Surface} and keys <= SurfaceOptions.model_fields.keys():
+            return SurfaceOptions
+        modules = {cls.__module__ for cls in winners}
+        names = ", ".join(cls.__name__ for cls in winners)
+        if len(modules) == 1:
+            tag_hint = f"add '_option_module_': '{next(iter(modules))}' and '_option_class_': one of [{names}]"
+        else:
+            qualified = ", ".join(f"{cls.__module__}.{cls.__name__}" for cls in winners)
+            tag_hint = f"add '_option_module_' and '_option_class_' for one of [{qualified}]"
+        raise ValueError(
+            f"Ambiguous untagged option dict with keys {sorted(keys, key=str)!r}: equally matches [{names}]. "
+            f"Disambiguate it by adding class tags ({tag_hint})."
+        )
     return None
 
 
-def _item_annotation(annotation):
-    origin = get_origin(annotation)
-    if origin in (list, tuple):
-        args = get_args(annotation)
-        if args:
-            return args[0]
-    return None
+def _is_fixed_tuple_arm(arm) -> bool:
+    if get_origin(arm) is not tuple:
+        return False
+    args = get_args(arm)
+    return bool(args) and (len(args) != 2 or args[1] is not Ellipsis)
 
 
-def _value_annotation(annotation):
-    origin = get_origin(annotation)
-    if origin is dict:
-        args = get_args(annotation)
-        if len(args) == 2:
-            return args[1]
-    return None
+def _item_annotation_from_arms(arms: tuple[Any, ...], index: int | None = None):
+    elem_arms: list[Any] = []
+    for arm in arms:
+        origin = get_origin(arm)
+        if origin not in (list, GenesisList, tuple):
+            continue
+        args = get_args(arm)
+        if not args:
+            continue
+        if _is_fixed_tuple_arm(arm):
+            if index is not None:
+                if 0 <= index < len(args):
+                    elem_arms.append(args[index])
+            else:
+                elem_arms.extend(args)
+        else:
+            elem_arms.append(args[0])
+    return _collapse_annotation_arms(elem_arms)
 
 
-def _key_annotation(annotation):
-    origin = get_origin(annotation)
-    if origin is dict:
-        args = get_args(annotation)
-        if len(args) == 2:
-            return args[0]
-    return None
+def _dict_annotations(arms: tuple[Any, ...]) -> tuple[Any, Any]:
+    key_arms: list[Any] = []
+    val_arms: list[Any] = []
+    for arm in arms:
+        if get_origin(arm) is dict:
+            args = get_args(arm)
+            if len(args) == 2:
+                key_arms.append(args[0])
+                val_arms.append(args[1])
+    return _collapse_annotation_arms(key_arms), _collapse_annotation_arms(val_arms)
 
 
 def _coerce_dict_key(key, key_type):
-    if key_type is int and isinstance(key, str):
-        try:
-            return int(key)
-        except ValueError:
-            return key
+    if key_type is not None and isinstance(key, str):
+        key_arms = _union_arms(key_type)
+        if int in key_arms and str not in key_arms:
+            try:
+                return int(key)
+            except ValueError:
+                return key
     return key
 
 
@@ -1041,33 +1151,32 @@ def _config_path(exc: BaseException) -> str:
 
 def _convert_value(value, target_annotation=None):
     """Recursively convert values, handling dynamic configs and nested structures."""
-    # Handle dynamic config instances
-    if isinstance(value, dict) and _is_dynamic_config(value):
-        option_module = value.get("_option_module_", None)
-        option_class = value.get("_option_class_", None)
-        ResolvedClass = get_options_class_from_qualname(f"{option_module}.{option_class}")
-        return _construct_options(ResolvedClass, value, recorded=True)
+    if isinstance(value, dict):
+        if _is_dynamic_config(value):
+            cls = get_options_class_from_qualname(f"{value['_option_module_']}.{value['_option_class_']}")
+            return _construct_options(cls, value, recorded=True)
 
-    target_options_cls = _option_class_from_annotation(target_annotation, value)
-    if isinstance(value, dict) and target_options_cls is not None:
-        return _construct_options(target_options_cls, value, recorded=False)
-
-    # Handle dicts (may contain dynamic configs)
-    elif isinstance(value, dict):
-        nested_annotation = _value_annotation(target_annotation)
-        kt = _key_annotation(target_annotation)
+        arms = _union_arms(target_annotation) if target_annotation is not None else ()
+        if (cls := _option_class_from_arms(arms, value)) is not None:
+            return _construct_options(cls, value, recorded=False)
+        kt, nested_annotation = _dict_annotations(arms)
         return {_coerce_dict_key(k, kt): _convert_at(f"[{k!r}]", v, nested_annotation) for k, v in value.items()}
-    # Handle lists (may contain nested dynamic configs; NamedTuple rows load via target_annotation)
+    # Handle lists (may contain nested dynamic configs; NamedTuple and tuple-annotated fields load via target_annotation)
     elif isinstance(value, (list, tuple)):
         # A NamedTuple field, or an Optional/Union one with a NamedTuple arm (``TemperatureGrid.default_properties``)
-        arms = (
-            get_args(target_annotation) if get_origin(target_annotation) in (Union, UnionType) else (target_annotation,)
-        )
+        arms = _union_arms(target_annotation) if target_annotation is not None else ()
         rows = [arm for arm in arms if _is_namedtuple_class(arm) and len(arm._fields) == len(value)]
         if len(rows) == 1:
             return rows[0](*(_convert_at(f"[{i}]", v, None) for i, v in enumerate(value)))
-        nested_annotation = _item_annotation(target_annotation)
-        return [_convert_at(f"[{i}]", item, nested_annotation) for i, item in enumerate(value)]
+        if any(_is_fixed_tuple_arm(arm) for arm in arms):
+            items = [_convert_at(f"[{i}]", item, _item_annotation_from_arms(arms, i)) for i, item in enumerate(value)]
+        else:
+            uniform_ann = _item_annotation_from_arms(arms)
+            items = [_convert_at(f"[{i}]", item, uniform_ann) for i, item in enumerate(value)]
+        origins = {get_origin(arm) or arm for arm in arms}
+        if origins == {GenesisList}:
+            return GenesisList(items)
+        return tuple(items) if (tuple in origins and list not in origins and GenesisList not in origins) else items
     # Coerce serialized enum values (dumped as their ``.value``) back to the enum instance. Load
     # reconstructs options via ``model_construct`` (validators skipped — see ``_safe_model_construct``),
     # so declared enum fields would otherwise come back as bare ``str``. Lenient (strict=False): an
@@ -1075,6 +1184,8 @@ def _convert_value(value, target_annotation=None):
     else:
         enum_cls = _enum_class_from_annotation(target_annotation)
         if enum_cls is not None and not isinstance(value, enum_cls) and value is not None:
+            if isinstance(target_annotation, _AnnotationChoices):
+                return _validate_enum_choices(value, target_annotation)
             return _validate_against_annotation(value, target_annotation)
         return value
 
@@ -1165,6 +1276,12 @@ def _safe_model_construct(cls: type, data: dict, *, recorded: bool = True):
             if set(unknown) & set(retired_fields(cls)):
                 _mark_retired_fields(error)
             raise error
+    # ``genesis.options.lights`` classes use ``Field(strict=False)`` vector/float coercion, vector
+    # normalization (``dir`` / ``quat``), and float->unit wrapping in ``model_post_init`` (which
+    # requires ``int`` -> ``float`` coercion first). Validate them so saved configs and overrides
+    # fail fast on bad ranges and never leave raw ints in ``intensity`` or unnormalized directions.
+    if cls is SphereLight or any(base.__module__ == "genesis.options.lights" for base in cls.__mro__):
+        return cls.model_validate(data)
     return cls.model_construct(**data)
 
 

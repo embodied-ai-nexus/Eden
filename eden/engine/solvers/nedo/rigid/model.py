@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 import genesis as gs
 import numpy as np
+from genesis.engine.solvers.rigid.rigid_solver import DEFAULT_FRICTION
 from genesis.utils import geom as gu
 
 from eden.engine.solvers.nedo.data import BODY_FLAG_DYNAMIC, BODY_FLAG_KINEMATIC
@@ -427,9 +428,8 @@ def authored_links(description: "RigidEntityDescription") -> tuple[AuthoredLink,
         for geom in link.geoms:
             g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(_f64(geom.pos), _f64(geom.quat), *move)
             data = None if geom.data is None else _f64(geom.data)
-            geoms.append(
-                AuthoredGeom(int(geom.type), data, g_pos, g_quat, geom.contype, geom.conaffinity, float(geom.friction))
-            )
+            friction = DEFAULT_FRICTION if geom.friction is None else float(geom.friction)
+            geoms.append(AuthoredGeom(int(geom.type), data, g_pos, g_quat, geom.contype, geom.conaffinity, friction))
         vgeoms = []
         for vgeom in link.vgeoms:
             g_pos, g_quat = gu.transform_pos_quat_by_trans_quat(_f64(vgeom.pos), _f64(vgeom.quat), *move)

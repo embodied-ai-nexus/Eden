@@ -1,13 +1,17 @@
 """Top-level environment configuration options (sim, solvers, batching)."""
 
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, TypeAlias, get_args
 
 import genesis as gs
-from genesis.typing import Vec2FType, Vec3FType
-from pydantic import NonNegativeInt, PositiveFloat, PositiveInt
+from genesis.typing import UnitIntervalVec3Type, Vec2FType, Vec3FType
+from pydantic import Field, NonNegativeInt, PositiveFloat, PositiveInt
 
 from eden.engine.solvers.mochi.options import MochiOptions
+from eden.options.materials import MaterialPairOptions
 from eden.options.options import ConfigurableOptions
+
+LightOption: TypeAlias = gs.lights.DirectionalLight | gs.lights.PointLight | gs.lights.SpotLight | gs.lights.AreaLight
+LIGHT_OPTION_TYPES: tuple[type, ...] = get_args(LightOption)
 
 
 class CudaGraphOptions(ConfigurableOptions):
@@ -148,9 +152,9 @@ class EnvOptions(ConfigurableOptions):
     enable_rolling_friction: bool
         Opt-in rolling friction: whether contacts also resist rolling about their tangent axes
         (two extra constraint axes per contact). Requires ``enable_torsional_friction``. Strength
-        is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling`` or
-        ``default_geoms_friction_rolling``. Defaults to False. Enable it when rolling resistance
-        matters (e.g. a ball settling on a plane).
+        is per geom like the torsional axis, from ``RigidMaterialOptions.friction_rolling``,
+        ``default_geoms_friction_rolling``, or ``material_pairs``. Defaults to False. Enable it when
+        rolling resistance matters (e.g. a ball settling on a plane).
     friction_cone: Literal["pyramidal", "elliptic"] | None
         Shape of the friction cone. ``"pyramidal"`` is robust and easy to solve; ``"elliptic"``
         is the exact isotropic cone, harder to solve but the only one that supports
@@ -305,12 +309,20 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
+    material_pairs: list[MaterialPairOptions] = Field(default_factory=list)
+    """Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before ``scene.build()``
+    (Genesis 1.8.0+). Lets a slippery object slide on a rough ground without lowering the ground's friction for other
+    entities. Match materials with ``RigidMaterialOptions(name=...)`` (or leave a side ``None`` to match any
+    ``gs.materials.Rigid``). Defaults to empty."""
     friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
     noslip_iterations: int = 0
     use_hibernation: bool = False
 
     env_separate_rigid: bool = False
+    vis_options: gs.options.VisOptions | None = None
+    """Explicit Genesis visualization options replace the defaults built from fields such as
+    ``env_separate_rigid`` and ``ambient_light``. Eden saves ``EnvBase(vis_options=...)`` here for replay."""
     env_spacing: Vec2FType = (0.0, 0.0)
     center_envs_at_origin: bool = False
     show_link_frame: bool = False
@@ -321,6 +333,21 @@ class EnvOptions(ConfigurableOptions):
     show_FPS: bool = False
     enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
+    ambient_light: UnitIntervalVec3Type | None = None
+    """RGB ambient light color (each component in ``[0, 1]``) for the rasterizer. ``None`` uses Genesis's default
+    ``(0.1, 0.1, 0.1)``. Overridden if a raw ``vis_options=...`` is passed via ``EnvBase`` kwargs or extras;
+    headless ``RasterizerCameraOptions`` sensors build their own standalone ``VisOptions`` and do not inherit
+    ``ambient_light`` (unlike ``EnvOptions.lights``)."""
+    lights: list[LightOption] = Field(default_factory=list)
+    """Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on
+    ``env.lights`` (physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). After
+    ``env.build()``, each handle supports per-environment runtime setters/getters (``set_color``, ``set_dimmer``,
+    ``set_pos``, ``set_quat``, ``set_dir``; restored on ``env.reset()`` for unattached lights), and
+    ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()`` work before or after
+    ``env.build()``. Used by the interactive viewer, scene cameras, and rasterizer camera sensors;
+    ``BatchRenderer`` also consumes unattached directional, point, and spot lights (without ``range``,
+    ``texture``, or runtime mutations) when ``BatchRendererOptions.lights`` is empty, while ``RayTracer``
+    ignores them. Empty (default) lets Genesis use its default directional light."""
     rasterizer_shadows: bool = True
 
     record_final_observations: bool = False
@@ -349,6 +376,48 @@ class EnvOptions(ConfigurableOptions):
                 changed.append(name)
         return changed
 
+    def validate_material_pair_friction(
+        self,
+        pair: MaterialPairOptions | gs.options.RigidContact,
+        *,
+        source: str,
+        rigid_options: gs.options.RigidOptions | None = None,
+    ) -> None:
+        """Fail fast when a material pair sets torsional/rolling friction whose solver switch is off."""
+        # Explicit scene kwargs can override the switches after EnvOptions has been validated.
+        switches = self if rigid_options is None else rigid_options
+        owner = "EnvOptions" if rigid_options is None else "RigidOptions"
+        if pair.friction_torsional is not None and not switches.enable_torsional_friction:
+            raise ValueError(
+                f"{source} sets friction_torsional={pair.friction_torsional}, but "
+                f"{owner}.enable_torsional_friction is False (the solver would ignore it). "
+                f"Set enable_torsional_friction=True on {owner}, or leave friction_torsional=None."
+            )
+        if pair.friction_rolling is not None and not (
+            switches.enable_rolling_friction and switches.enable_torsional_friction
+        ):
+            raise ValueError(
+                f"{source} sets friction_rolling={pair.friction_rolling}, but "
+                f"rolling friction requires both {owner}.enable_rolling_friction=True and "
+                f"{owner}.enable_torsional_friction=True (the solver would ignore it). "
+                f"Enable both switches on {owner}, or leave friction_rolling=None."
+            )
+
+    def validate_unique_material_pairs(self) -> None:
+        """Reject duplicate declarative pairs, including edits made after config construction."""
+        seen_pairs: dict[frozenset[str | None], int] = {}
+        for i, pair in enumerate(self.material_pairs):
+            pair_key = frozenset((pair.material_a, pair.material_b))
+            if pair_key in seen_pairs:
+                prev = seen_pairs[pair_key]
+                raise ValueError(
+                    f"EnvOptions.material_pairs[{i}] duplicates the unordered material pair "
+                    f"({pair.material_a!r}, {pair.material_b!r}) already declared at material_pairs[{prev}]. "
+                    "Genesis replaces the entire RigidContact on a repeated pair, which would silently drop earlier "
+                    "coefficients; combine all coefficients for a pair into one MaterialPairOptions entry."
+                )
+            seen_pairs[pair_key] = i
+
     def model_post_init(self, context):
         super().model_post_init(context)
 
@@ -358,6 +427,17 @@ class EnvOptions(ConfigurableOptions):
             raise ValueError(
                 "`requires_grad` must be False when using MochiOptions: the MochiSolver is not differentiable."
             )
+
+        if self.mochi_options is not None and self.material_pairs:
+            raise ValueError(
+                "EnvOptions.material_pairs is not supported with mochi_options: Mochi scenes forbid mixing with "
+                "Genesis's RigidSolver, so rigid material pairs would be ignored or fail at build. Remove "
+                "material_pairs and configure friction on each Mochi material instead."
+            )
+
+        self.validate_unique_material_pairs()
+        for i, pair in enumerate(self.material_pairs):
+            self.validate_material_pair_friction(pair, source=f"EnvOptions.material_pairs[{i}]")
 
         if isinstance(self.coupler_options, gs.options.IPCCouplerOptions):
             if self.batch_dofs_info:

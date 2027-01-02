@@ -79,6 +79,33 @@ def test_smoke_run_runs_the_example_in_the_given_directory(tmp_path, monkeypatch
     assert (scratch / "output.txt").read_text() == "1"
 
 
+def test_smoke_run_defaults_genesis_hf_consent_and_honors_override(tmp_path, monkeypatch):
+    """Headless smoke runs approve Genesis's on-demand HF downloads by default, unless the caller opts out."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "check_env.py").write_text(
+        "import os, pathlib\npathlib.Path('consent.txt').write_text(os.environ.get('GS_HF_ASSETS_ACCEPT_DOWNLOAD', ''))\n"
+    )
+    monkeypatch.setattr(example_smoke, "REPO_ROOT", repo)
+    spec = ExampleSpec(
+        key="check_env",
+        path="check_env.py",
+        tier="recipe",
+        purpose="records GS_HF_ASSETS_ACCEPT_DOWNLOAD",
+        capabilities=(),
+        hardware="cpu",
+        run="python check_env.py",
+    )
+
+    monkeypatch.delenv("GS_HF_ASSETS_ACCEPT_DOWNLOAD", raising=False)
+    assert smoke_run(spec, timeout=60, cwd=tmp_path).returncode == 0
+    assert (tmp_path / "consent.txt").read_text() == "1"
+
+    monkeypatch.setenv("GS_HF_ASSETS_ACCEPT_DOWNLOAD", "0")
+    assert smoke_run(spec, timeout=60, cwd=tmp_path).returncode == 0
+    assert (tmp_path / "consent.txt").read_text() == "0"
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("spec", _RECIPES, ids=lambda s: s.key)
 def test_recipe_smoke(spec, tmp_path):

@@ -667,11 +667,12 @@ class MotionPhaseGraph:
 
 
 class MaskedSceneResetFastPath:
-    """Sync-free, CUDA-graphed masked ``scene.reset`` for pure rigid-body RL scenes on CUDA.
+    """CUDA-graphed masked ``scene.reset`` for pure rigid-body RL scenes on CUDA.
 
     Replaces the per-step ``reset_buf.nonzero()`` GPU->CPU sync and ``scene.reset(envs_idx=ids)``
     Python loop with a single CUDA-graphed pass of on-device ``torch.where`` / ``masked_fill_``
-    over Genesis' zero-copy rigid-solver state buffers.
+    over Genesis' zero-copy rigid-solver state buffers. Resetting runtime light edits
+    can still synchronize when Genesis selects the affected environments.
     """
 
     def __init__(self, env: RLEnvBase) -> None:
@@ -712,11 +713,15 @@ class MaskedSceneResetFastPath:
             self._pairs.append((live, saved.contiguous(), mask_shape))
             self._arrays.append(item.array)
 
+        # Both buffers must alias Genesis storage for the graphed masked fills to reset the live scene.
+        steps = misc.qd_to_torch(self._sim.sim_state.steps, copy=False)
         errno = misc.qd_to_torch(self._rigid_solver._errno, copy=False)
-        if not gs.use_zerocopy or errno is None or not errno.is_cuda or errno.shape != (self._num_envs,):
+        if not gs.use_zerocopy or any(
+            buf is None or not buf.is_cuda or buf.shape != (self._num_envs,) for buf in (steps, errno)
+        ):
             self._supported = False
             return
-        self._zero_1d = (self._sim._steps, errno)
+        self._zero_1d = (steps, errno)
 
     @property
     def supported(self) -> bool:
@@ -730,6 +735,9 @@ class MaskedSceneResetFastPath:
             buf.masked_fill_(mask, 0)
 
     def __call__(self, mask: torch.Tensor) -> None:
+        # Match Scene.reset outside graph capture. LightArray tracks writes in Python
+        # and returns immediately when no lights have been edited.
+        self._env.scene._lights.reset(mask)
         self._mask_buf.copy_(mask)
         if self._graph is None:
             self._restore_body()

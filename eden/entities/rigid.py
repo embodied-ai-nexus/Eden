@@ -71,17 +71,7 @@ LINK_REF_FRAMES: dict[str, gs.link_ref_frame] = {
 }
 
 
-# The ``RigidGeom`` setter of each per-link friction field, and of each material friction coefficient.
-_GEOM_FRICTION_SETTERS = {
-    "default_geoms_friction": "set_friction",
-    "default_geoms_friction_torsional": "set_friction_torsional",
-    "default_geoms_friction_rolling": "set_friction_rolling",
-}
-_MATERIAL_FRICTION_SETTERS = {
-    "friction": "set_friction",
-    "friction_torsional": "set_friction_torsional",
-    "friction_rolling": "set_friction_rolling",
-}
+_FRICTION_FIELDS = ("friction", "friction_torsional", "friction_rolling")
 
 
 def resolve_link_ref_frame(ref: str | gs.link_ref_frame) -> gs.link_ref_frame:
@@ -843,6 +833,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         self._refuse_variant_density_without_density_mass()
         self._validate_opt_in_friction_axes()
         self._apply_collision_link_mask()
+        self._apply_geom_friction()
 
     def _downgrade_kinematic_collision_vis_mode(self) -> None:
         """Render a kinematic entity's visual mesh when collision geometry was asked for.
@@ -1562,15 +1553,14 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
         self.control_dofs_pos(targets, dofs_idx_local=dofs_idx_local)
 
     def _apply_constraint_sol_params(self) -> None:
-        """Apply the entity's declared equality/geom constraint-solver parameters and geom friction.
+        """Apply the entity's declared equality/geom constraint-solver parameters.
 
         All come from options and are written once at build. Genesis clamps every
         solref ``timeconst`` to ``2 * substep_dt`` (with a warning), so a stiff value
         only takes full effect when ``sim_dt / sim_substeps`` is small enough. Contact
         pairs mix the *mean* of the two geoms' parameters (geom ``priority`` is not
         honored), so partner geoms should be stiffened too — see
-        ``default_geoms_sol_params`` in the options docs. Friction, in contrast, combines as
-        ``max(a, b)`` on all three axes, so one side of the pair carrying the value is enough.
+        ``default_geoms_sol_params`` in the options docs.
 
         Every write below goes through ``self.geoms`` or ``self._entity.equalities``, neither of
         which a kinematic entity has (see :attr:`is_kinematic`), so a kinematic entity carrying any
@@ -1605,24 +1595,40 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             for equality in equalities:
                 equality.set_sol_params(sol_params)
 
-        # A heterogeneous entity's variants may each have their own material friction, which Genesis could not
-        # build (it takes one material per entity); written first, so the per-link coefficients below win, as
-        # they win over the material's for any entity.
-        self._apply_variant_material_friction()
-
         for patterns, geoms, scope in self._geom_field_targets("default_geoms_sol_params"):
             for pattern, sol_params in patterns.items():
                 matched = self._match_geoms("default_geoms_sol_params", pattern, geoms, scope)
                 self._env.set_sol_params(normalize_sol_params(sol_params), geoms_idx=[geom.idx for geom in matched])
 
-        # The three per-geom friction coefficients: sliding (unitless), plus the opt-in torsional and
-        # rolling ones (in meters, and only read by the solver when the matching EnvOptions switch is
-        # on — checked in ``_validate_opt_in_friction_axes``).
-        for option_name, setter_name in _GEOM_FRICTION_SETTERS.items():
+    def _apply_geom_friction(self) -> None:
+        """Declare friction before Genesis decides which geoms inherit a class-pair default.
+
+        Genesis reads each coefficient from the geom description when building the contact table.
+        A post-build setter changes the geom alone and leaves that table unchanged.
+        """
+        if self.is_kinematic:
+            return
+
+        def assign(geoms, name, value):
+            # Validate with Genesis's coefficient bounds before writing the mutable description.
+            contact = gs.options.RigidContact(**{name: value})
+            for geom in geoms:
+                setattr(geom.desc, name, getattr(contact, name))
+
+        # Genesis builds variants with the group's material. Per-link settings take precedence
+        # over a variant's material just as they do for an ungrouped entity.
+        if self._variant_materials is not None:
+            for variant, material in enumerate(self._variant_materials):
+                for name in _FRICTION_FIELDS:
+                    value = getattr(material, name)
+                    if value is not None and value != getattr(self.material, name):
+                        assign(self._variant_geoms(variant), name, value)
+
+        for name in _FRICTION_FIELDS:
+            option_name = f"default_geoms_{name}"
             for patterns, geoms, scope in self._geom_field_targets(option_name):
                 for pattern, value in patterns.items():
-                    for geom in self._match_geoms(option_name, pattern, geoms, scope):
-                        getattr(geom, setter_name)(value)
+                    assign(self._match_geoms(option_name, pattern, geoms, scope), name, value)
 
     def _match_geoms(
         self, option_name: str, pattern: str, geoms: list[RigidGeom] | None = None, scope: str = ""
@@ -1682,17 +1688,6 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             )
             for value, variants in variants_by_value
         ]
-
-    def _apply_variant_material_friction(self) -> None:
-        """Write each variant's own material friction coefficients over its geoms (``GroupedEntityOptions``)."""
-        if self._variant_materials is None:
-            return
-        for variant, material in enumerate(self._variant_materials):
-            for name, setter_name in _MATERIAL_FRICTION_SETTERS.items():
-                value = getattr(material, name)
-                if value is not None and value != getattr(self.material, name):
-                    for geom in self._variant_geoms(variant):
-                        getattr(geom, setter_name)(value)
 
     def _apply_variant_densities(self) -> None:
         """Give each env's variant of a heterogeneous entity its own density (``GroupedEntityOptions``).

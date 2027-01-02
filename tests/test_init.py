@@ -510,22 +510,90 @@ def test_import_eden_names_the_genesis_to_install_when_the_installed_one_predate
         en._require_genesis_api()
     assert "uv sync" in str(raised.value) and (GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised.value))
     assert str(old) in str(raised.value)  # the Genesis it found, which may shadow the one installed
-    assert "1.5.0" in str(raised.value) and "1.7.0" in str(raised.value)
+    assert "1.5.0" in str(raised.value) and "1.8.0" in str(raised.value)
     sourceless = old / "engine" / "render_context.pyc"
     sourceless.touch()
-    # A 1.5.0 Genesis has `render_context` but lacks the 1.5.1+ API (fisheye shaders, anchored sensors, etc.)
-    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_150:
-        en._require_genesis_api()
-    assert "1.5.1" in str(raised_150.value) and "1.7.0" in str(raised_150.value)
-    fisheye_shader = old / "ext" / "pyrender" / "shaders" / "fisheye.vert"
-    fisheye_shader.parent.mkdir(parents=True)
-    fisheye_shader.touch()
-    # A 1.5.1/1.6.0 Genesis has the fisheye shader but lacks the 1.7.0 rigid motion planner package.
+    # A 1.5.x/1.6.0 Genesis has `render_context` but lacks the 1.7.0 rigid motion planner package.
     with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_151:
         en._require_genesis_api()
     assert "1.7.0" in str(raised_151.value)
     (old / "engine" / "solvers" / "rigid" / "planner").mkdir(parents=True)
+    # Released 1.7.0 has the rigid planner but lacks the post-1.7.0 on-demand asset/checkpoint API.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_170:
+        en._require_genesis_api()
+    assert "genesis.utils.assets" in str(raised_170.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_170.value)
+    (old / "utils").mkdir(parents=True)
+    assets_py = old / "utils" / "assets.py"
+    assets_py.touch()
+    # A commit with `genesis.utils.assets` but without `genesis.options.lights` (PR #4193) is still rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_lights:
+        en._require_genesis_api()
+    assert "genesis.options.lights" in str(raised_lights.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_lights.value)
+    (old / "options").mkdir(parents=True)
+    lights_py = old / "options" / "lights.py"
+    lights_py.touch()
+    # A commit with `genesis.options.lights` but still using `ext/pyrender` instead of `vis/rasterizer` (PR #4256)
+    # is rejected as predating the promoted rasterizer / runtime-lights API.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_rast:
+        en._require_genesis_api()
+    assert "genesis.vis.rasterizer" in str(raised_rast.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_rast.value)
+    fisheye_shader = old / "vis" / "rasterizer" / "shaders" / "fisheye.vert"
+    fisheye_shader.parent.mkdir(parents=True)
+    fisheye_shader.touch()
+    # A commit with `genesis.vis.rasterizer` but without `genesis.utils.registry` (PR #4262) is still rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_reg:
+        en._require_genesis_api()
+    assert "genesis.utils.registry" in str(raised_reg.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_reg.value)
+    registry_py = old / "utils" / "registry.py"
+    registry_py.touch()
+    # A commit with `genesis.utils.registry` but without `genesis.options.contacts` (1.8.0, PR #4263) is rejected.
+    with pytest.raises(ImportError, match="predates the Genesis API Eden is written for") as raised_contacts:
+        en._require_genesis_api()
+    assert "genesis.options.contacts" in str(raised_contacts.value)
+    assert GENESIS_SOURCE is None or GENESIS_SOURCE in str(raised_contacts.value)
+    contacts_py = old / "options" / "contacts.py"
+    contacts_py.touch()
     en._require_genesis_api()
+    contacts_py.unlink()
+    contacts_pyc = old / "options" / "contacts.pyc"
+    contacts_pyc.touch()
+    en._require_genesis_api()
+    contacts_pyc.unlink()
+    (old / "options" / "contacts").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "options" / "contacts").rmdir()
+    contacts_py.touch()
+    registry_py.unlink()
+    registry_pyc = old / "utils" / "registry.pyc"
+    registry_pyc.touch()
+    en._require_genesis_api()
+    registry_pyc.unlink()
+    (old / "utils" / "registry").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "utils" / "registry").rmdir()
+    registry_py.touch()
+    lights_py.unlink()
+    lights_pyc = old / "options" / "lights.pyc"
+    lights_pyc.touch()
+    en._require_genesis_api()
+    lights_pyc.unlink()
+    (old / "options" / "lights").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "options" / "lights").rmdir()
+    lights_py.touch()
+    assets_py.unlink()
+    assets_pyc = old / "utils" / "assets.pyc"
+    assets_pyc.touch()
+    en._require_genesis_api()
+    assets_pyc.unlink()
+    (old / "utils" / "assets").mkdir()  # a package
+    en._require_genesis_api()
+    (old / "utils" / "assets").rmdir()
+    assets_py.touch()
     sourceless.unlink()
     (old / "engine" / "render_context").mkdir()  # a package
     en._require_genesis_api()

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from genesis.options.vis import FisheyeLens, ThinLens
-from genesis.typing import UnitVec4FType, Vec2IType, Vec3FType
+from genesis.typing import NonNegativeInt, UnitVec4FType, Vec2IType, Vec3FType
 from pydantic import model_validator
 
 from eden.options.options import ConfigurableOptions, DynamicConfigurableOptions
@@ -140,6 +140,13 @@ class CameraOptions(ConfigurableOptions):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
+    env_idx: NonNegativeInt | Literal["first_rendered", "auto"] | None = None
+    """Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
+    from that environment instead of a batched ``(N, H, W, 3)`` frame. Use ``"first_rendered"`` to select the
+    first visible environment at build time (normally env 0). Automatic recordings use ``"auto"`` to follow the
+    ray tracer's selected environment or the first visible one on an unsplit rasterizer and stay batched otherwise.
+    All ray tracer cameras share one environment. Debug cameras need ``EnvOptions(env_separate_rigid=True)`` to bind
+    one of several visible environments. Sensor-backed cameras do not support this option. Defaults to ``None``."""
 
     follow_entity_name: str = ""
     attach_entity_name: str = ""

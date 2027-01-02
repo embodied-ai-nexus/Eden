@@ -681,7 +681,8 @@ class MochiSoftEntity(Entity):
             gs.raise_exception(f"The {kind} must be set before the scene is built.")
         if self._is_shell or self._is_rod:
             gs.raise_exception(f"Only solid (tetrahedral) entities can carry an embedded {kind}.")
-        mesh = trimesh.load(file, force="mesh", process=False)
+        # Use Genesis's load_trimesh so assets cached via HF snapshot symlinks still resolve sibling .mtl/textures.
+        mesh = mu.load_trimesh(file, force="mesh", process=False)
         quat = gu.xyz_to_quat(np.asarray(euler, dtype=np.float64), rpy=True, degrees=True)
         verts = mesh.vertices * float(scale) @ gu.quat_to_R(quat).T + np.asarray(pos, dtype=np.float64)
         # Mirror the placement of the simulation mesh: the pre-rotation transform of `sample` (the morph scale and

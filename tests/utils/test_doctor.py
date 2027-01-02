@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 
 import eden.__main__ as m
@@ -96,6 +97,35 @@ def test_offline_asset_miss_names_file_dataset_cache_and_marks_unknown_deps(tmp_
     assert str(tmp_path) in first_missing["local_dir"]
     assert first_missing["transitive_deps_status"] == "unknown"
     assert payload["next_actions"]
+
+
+def test_missing_genesis_assets_point_to_the_hub_cache_online_and_offline(tmp_path, monkeypatch):
+    from eden.options import EntityOptions, SceneOptions
+    import eden.tasks
+    from eden.tasks.registry import TaskRegistry
+    from eden.utils.configs import EdenConfig
+    from eden.utils.misc import get_gs_assets_dir
+
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("EDEN_ASSETS_DIR", str(tmp_path / "eden"))
+    registry = TaskRegistry()
+    monkeypatch.setattr(eden.tasks, "TASK_REGISTRY", registry)
+
+    @registry.register(name="genesis_asset")
+    class AssetConfig(EdenConfig):
+        scene_options: SceneOptions = SceneOptions(
+            duck=EntityOptions(file=str(Path(get_gs_assets_dir()) / "meshes/duck/duck.obj"))
+        )
+
+    for offline, status in ((True, "fail"), (False, "warn")):
+        check, actions = doctor.check_task_assets("genesis_asset", offline=offline)
+        assert check["status"] == status
+        assert str(hub) in check["message"]
+        assert "HF_HUB_CACHE" in actions[0].summary
+        assert "EDEN_ASSETS_DIR" not in actions[0].summary
+        assert not hub.exists()
 
 
 def test_inspect_asset_cache_checks_local_urdf_dependencies_read_only(tmp_path):

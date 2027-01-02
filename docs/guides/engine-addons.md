@@ -25,21 +25,22 @@ Whether a component fits is decided by whether Genesis already has a seam where 
 
 | Component | Genesis change needed | Where it goes |
 |---|---|---|
-| Sensor | none: `SensorManager.SENSOR_TYPES_MAP` is an open registry | `eden/engine/sensors/` |
-| Recorder, viewer plugin | none: `@register_recording`, `Viewer.add_plugin` | `eden/engine/`, once the first one arrives |
-| A new solver with its own materials, alone in its scene | `Simulator.__init__` builds a fixed list of solvers | `eden/engine/solvers/`, installed per scene |
-| A constraint-solver flavor | `RigidSolver` hardcodes its constraint solver | a Genesis fork pin |
-| A coupler | `Simulator.__init__` picks it from a closed `isinstance` chain | a Genesis fork pin |
+| Sensor | none: `Sensor[OptionsT, ArrayT]` registers in `SensorManager.SENSOR_TYPES_MAP` | `eden/engine/sensors/` |
+| Recorder, renderer, viewer plugin, coupler | none: `Recorder[OptionsT]`, `Renderer[OptionsT]`, `ViewerPlugin[OptionsT]` (`ViewerOptions.plugins` / `Viewer.add_plugin`), `Coupler[OptionsT]` | `eden/engine/`, once the first one arrives |
+| A replacement for one of the six built-in solvers (e.g. a custom `RigidSolver`) | none: `Solver[OptionsT]` registers in `SOLVERS_MAP` for a subclass of that solver's options | `eden/engine/solvers/` |
+| An extra solver with its own materials alongside the built-in solvers | `Simulator.__init__` builds a fixed six-slot solver list | `eden/engine/solvers/`, installed per scene |
+| A constraint-solver flavor | `RigidSolver` hardcodes its constraint solver | a custom `RigidSolver` subclass or a Genesis fork pin |
 
-Genesis has no entry-point or plugin discovery; the open registries above are its whole extension surface, and they
-are what Genesis' own out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.
+Genesis has no entry-point or plugin discovery; the open `Registry` maps above (`SENSOR_TYPES_MAP`, `SOLVERS_MAP`,
+`COUPLERS_MAP`, `RENDERERS_MAP`, `VIEWER_PLUGINS_MAP`, `RECORDER_TYPES_MAP`) are its extension surface, and they are
+what Genesis' own out-of-tree Nyx plugin (`gs_nyx_plugin`) uses.
 
-**What stays out** is a component that must change a solver that other scenes use, or run beside one. A
-constraint-solver flavor or a coupler replaces a Genesis attribute for every scene in the process. For those, pin a
-Genesis fork that carries the component and keep only the Genesis-side code there: the options classes, the entity
-wrappers and the validation stay in `eden/options` and `eden/entities`, so a saved config still names Eden modules.
-Check what such a component gives up before adopting it: a faster constraint solver without static friction, for
-example, silently breaks every grasp.
+**What stays out** is a component that must patch a Genesis class globally for every scene in the process. If a
+component cannot be expressed through a custom `Solver` / `Coupler` / `Renderer` / `ViewerPlugin` options subclass or
+per-scene hosting, pin a Genesis fork that carries the component and keep only the Genesis-side code there: the options
+classes, the entity wrappers and the validation stay in `eden/options` and `eden/entities`, so a saved config still
+names Eden modules. Check what such a component gives up before adopting it: a faster constraint solver without static
+friction, for example, silently breaks every grasp.
 
 ## Hosting a solver: the MochiSolver
 

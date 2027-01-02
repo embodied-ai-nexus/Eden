@@ -16,6 +16,7 @@ import pytest
 import torch
 from genesis.options.sensors import RasterizerCameraOptions, RaytracerCameraOptions
 from genesis.utils.geom import trans_quat_to_T, transform_by_quat
+from genesis.vis.batch_renderer import BatchRenderer as GenesisBatchRenderer
 from PIL import Image
 
 from eden.entities.camera import (
@@ -25,7 +26,13 @@ from eden.entities.camera import (
     _rasterizer_shadows_off,
     resolved_cam_fov,
 )
-from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
+from eden.entities.camera_overlays import (
+    CAMERA_OVERLAY_REGISTRY,
+    BackgroundImageComposite,
+    CameraOverlay,
+    PlanePaintOverlay,
+    SplatComposite,
+)
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -122,7 +129,6 @@ def env(tmp_path_factory):
     env.cameras["splat_default"] = SplatCamera("splat_default", env, CameraOptions(**LOOK, debug=True))
     env.build()
     env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     try:
         env.cameras["cam"].render_rgb()
     except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
@@ -144,6 +150,13 @@ def _stop_dangling_recordings(request):
 
 
 # ============================================ pose ============================================
+
+
+def test_unbatched_view_has_one_observation_row(env):
+    cam = env.cameras["cam"]
+    frame = cam.render_rgb()
+    assert frame.shape == (48, 64, 3)
+    assert cam.as_observation(frame).shape == (1, 48, 64, 3)
 
 
 def test_is_attached_reports_the_mount(env):
@@ -604,7 +617,6 @@ def shadowed(tmp_path_factory):
             pytest.skip(f"background shadows need a GPU-backed OpenGL context: {e}")
         raise
     env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     env.entities["cube"].set_pos(torch.tensor([[0.0, 0.0, 0.4], [0.0, 20.0, 0.4]], device=env.device))
     env.scene.visualizer.update()
     try:
@@ -676,11 +688,19 @@ def test_torch_frames_are_shaded_like_numpy_frames(shadowed, monkeypatch):
     np.testing.assert_array_equal(from_torch.numpy(), from_numpy)
 
 
-def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
+@pytest.mark.parametrize(
+    ("rasterizer_shadows", "light_shadows", "match"),
+    [(False, True, "rasterizer_shadows=True"), (True, False, "enable_shadows=True")],
+)
+def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path, rasterizer_shadows, light_shadows, match):
     Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
     env = EnvBase.from_config(
         EdenConfig(
-            env_options=EnvOptions(num_envs=1, rasterizer_shadows=False),
+            env_options=EnvOptions(
+                num_envs=1,
+                rasterizer_shadows=rasterizer_shadows,
+                lights=[gs.lights.DirectionalLight(enable_shadows=light_shadows)],
+            ),
             scene_options=SceneOptions(floor=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
             cameras_options=CamerasOptions(
                 cam=CameraOptions(
@@ -693,7 +713,7 @@ def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
         show_viewer=False,
     )
     try:
-        with pytest.raises(ValueError, match="rasterizer_shadows=True"):
+        with pytest.raises(ValueError, match=match):
             env.build()
     finally:
         env.destroy()
@@ -723,7 +743,7 @@ def test_a_camera_has_one_background_and_a_splat_needs_a_splat_env(tmp_path):
             EnvBase.from_config(config, show_viewer=False)
 
 
-class _BatchRendererLights:
+class _BatchRendererLights(GenesisBatchRenderer):
     """Stands in for Genesis' ``BatchRenderer``, which needs gs-madrona and a GPU the suite does not build on.
 
     It carries only the lights, the one thing the camera's build check reads from it.
@@ -731,6 +751,12 @@ class _BatchRendererLights:
 
     def __init__(self, *castshadow):
         self._lights = [type("Light", (), {"castshadow": flag})() for flag in castshadow]
+
+
+class _RaytracerStandIn:
+    """Stands in for Genesis' ``Raytracer``, which needs LuisaRenderPy that the suite does not build with."""
+
+    _options = gs.renderers.RayTracer()
 
 
 @pytest.mark.parametrize(
@@ -744,12 +770,13 @@ class _BatchRendererLights:
 def test_a_renderer_that_draws_no_shadows_to_carry_is_refused(shadowed, monkeypatch, boundary, match):
     """None of these can be built on the suite's machine, so the one Genesis boundary each needs is stood in for."""
     cam = shadowed.cameras["image"]
-    if boundary == "software_gl":  # pyrender drops shadows on llvmpipe whatever the scene asks for
-        monkeypatch.setattr(type(shadowed.scene.visualizer), "is_software", property(lambda self: True))
+    if boundary == "software_gl":  # rasterizer drops shadows on llvmpipe whatever the scene asks for
+        offscreen = shadowed.scene.visualizer.rasterizer._renderer
+        monkeypatch.setattr(type(offscreen), "is_software", property(lambda self: True))
     elif boundary == "batch_renderer_without_shadow_light":
-        monkeypatch.setattr(cam._cam, "_batch_renderer", _BatchRendererLights(False, False))
+        monkeypatch.setattr(cam._cam, "_renderer", _BatchRendererLights(False, False))
     else:
-        monkeypatch.setattr(cam._cam, "_raytracer", object())
+        monkeypatch.setattr(cam._cam, "_renderer", _RaytracerStandIn())
     with pytest.raises(ValueError, match=match):
         cam._overlays[0].build()
 
@@ -761,7 +788,7 @@ def test_the_batch_renderer_refuses_an_image_textured_background(shadowed, monke
     ``cube_image`` replaces the plain-coloured cube instead, which the estimate handles exactly.
     """
     cam = shadowed.cameras[name]
-    monkeypatch.setattr(cam._cam, "_batch_renderer", _BatchRendererLights(True))
+    monkeypatch.setattr(cam._cam, "_renderer", _BatchRendererLights(True))
     if refused:
         with pytest.raises(ValueError, match=r"background entity 'floor' is image-textured.*PlaneOptions\(color="):
             cam._overlays[0].build()
@@ -772,34 +799,48 @@ def test_the_batch_renderer_refuses_an_image_textured_background(shadowed, monke
 class _VisualizerWithViewer:
     """Stands in for a Genesis visualizer with its viewer window open, which the suite cannot open.
 
-    With a viewer, the rasterizer renders through it and reads its ``render_flags["shadows"]``, not
+    With a viewer, the rasterizer renders through it and reads its ``_window.shadow``, not
     ``context.shadow``.
     """
 
-    def __init__(self, viewer_shadows=True, *, flags=True):
+    def __init__(self, viewer_shadows=True, *, has_shadow=True):
         self.context = type("Context", (), {"shadow": True})()
-        pyrender_viewer = type("PyrenderViewer", (), {})()
-        if flags:
-            pyrender_viewer.render_flags = {"shadows": viewer_shadows}
-        self.viewer = type("Viewer", (), {"_pyrender_viewer": pyrender_viewer})()
+        window = type("RasterizerWindow", (), {})()
+        if has_shadow:
+            window.shadow = viewer_shadows
+        self.viewer = type("Viewer", (), {"_window": window})()
 
 
 @pytest.mark.parametrize("viewer_shadows", [True, False])
 def test_the_shadow_free_pass_turns_off_an_open_viewers_shadows_and_restores_both(viewer_shadows):
     """Clearing only ``context.shadow`` shades nothing with the viewer open; each switch is restored as it was."""
     visualizer = _VisualizerWithViewer(viewer_shadows)
-    flags = visualizer.viewer._pyrender_viewer.render_flags
+    window = visualizer.viewer._window
     with pytest.raises(RuntimeError, match="render failed"), _rasterizer_shadows_off(visualizer):
-        assert (visualizer.context.shadow, flags["shadows"]) == (False, False)
+        assert (visualizer.context.shadow, window.shadow) == (False, False)
         raise RuntimeError("render failed")
-    assert (visualizer.context.shadow, flags["shadows"]) == (True, viewer_shadows)
+    assert (visualizer.context.shadow, window.shadow) == (True, viewer_shadows)
 
 
 def test_the_shadow_free_pass_raises_when_genesis_reworks_the_viewer():
     """A flag nothing reads would leave the viewer path silently unshaded, so a reworked Genesis must raise."""
+    import inspect
+
+    from genesis.vis.rasterizer.offscreen import OffscreenRenderer
+    from genesis.vis.rasterizer.viewer import Viewer as RasterizerViewer
+    from genesis.vis.viewer import Viewer as GenesisViewer
+
+    # Pin the real Genesis contract behind ``_VisualizerWithViewer`` and ``_is_software_rasterizer`` so an upstream
+    # rename fails headlessly.
+    assert "_window" in inspect.getsource(GenesisViewer)
+    assert "shadow" in inspect.signature(RasterizerViewer.__init__).parameters
+    assert "self.shadow" in inspect.getsource(RasterizerViewer.__init__)
+    assert isinstance(getattr(RasterizerViewer, "is_software", None), property)
+    assert isinstance(getattr(OffscreenRenderer, "is_software", None), property)
+
     with (
         pytest.raises(RuntimeError, match="re-point `_rasterizer_shadows_off`"),
-        _rasterizer_shadows_off(_VisualizerWithViewer(flags=False)),
+        _rasterizer_shadows_off(_VisualizerWithViewer(has_shadow=False)),
     ):
         pass
 
@@ -883,6 +924,232 @@ def test_link_level_mask_covers_every_link_of_a_background_entity(batched, tmp_p
     assert set(composite.background_ids) == {0, *robot_ids}
 
 
+def test_default_rasterizer_recording_writes_one_video_for_parallel_envs(tmp_path):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
+    )
+    config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    env = _build_or_skip(config)
+    try:
+        camera = env.cameras["rec"]
+        path = tmp_path / "rollout.mp4"
+        camera.start_recording(str(path), fps=30)
+        assert camera.render_rgb().shape == (RES[1], RES[0], 3)
+        camera.stop_recording()
+        assert list(tmp_path.glob("*.mp4")) == [path]
+        assert len(_decode(path)[0]) == 1
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_default_recording_keeps_filtered_views_and_split_after_reload(tmp_path, split):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=3),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
+        renderer_options=gs.renderers.BatchRenderer(),
+    )
+    config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    path = tmp_path / "recording.json"
+    config.save_as_file(str(path))
+    loaded = EdenConfig.load_from_file(str(path))
+    env = EnvBase(
+        env_options=loaded.env_options,
+        scene_options=loaded.scene_options,
+        cameras_options=loaded.cameras_options,
+        renderer_options=loaded.renderer_options,
+        renderer=gs.renderers.Rasterizer(),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 1), split_envs=split),
+        show_viewer=False,
+    )
+    try:
+        assert loaded.env_options.vis_options is None
+        env.config.save_as_file(str(path))
+        assert loaded.cameras_options.rec.env_idx == "auto"
+    finally:
+        env.destroy()
+
+    restored = EnvBase.from_config(EdenConfig.load_from_file(str(path)))
+    try:
+        restored.build()
+        rec = restored.cameras["rec"]
+        assert tuple(restored.scene.options.vis.rendered_envs_idx) == (2, 1)
+        assert rec._cam.env_idx == (None if split else 2)
+        shape = (RES[1], RES[0], 3)
+        assert rec.render_rgb().shape == ((2, *shape) if split else shape)
+    finally:
+        restored.destroy()
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_recording_stays_unbound_with_batch_or_split_scene_overrides(batch):
+    config = EdenConfig(env_options=EnvOptions(num_envs=2), scene_options=SceneOptions(robot=BoxOptions()))
+    config.add_recording_camera()
+    env = EnvBase(
+        env_options=config.env_options,
+        scene_options=config.scene_options,
+        cameras_options=config.cameras_options,
+        renderer=gs.renderers.BatchRenderer() if batch else gs.renderers.Rasterizer(),
+        vis_options=gs.options.VisOptions(split_envs=not batch),
+        show_viewer=False,
+    )
+    try:
+        # Camera registration precedes the GPU-only Madrona build.
+        env.pre_build_setup()
+        assert env.cameras["rec"]._cam.env_idx is None
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("visible", [(1, 0), (0,)])
+def test_batch_renderer_refuses_camera_poses_misaligned_with_worlds(visible):
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=2),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK)),
+        renderer=gs.renderers.BatchRenderer(),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=visible),
+    )
+    try:
+        with pytest.raises(ValueError, match="BatchRenderer.*scene order.*rendered_envs_idx=None"):
+            env.pre_build_setup()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_viewer_sensor_refuses_reordered_views_or_a_single_ray_tracer_recording(monkeypatch, record):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(robot=BoxOptions()),
+        cameras_options=CamerasOptions(sensor=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions())),
+    )
+    if record:
+        monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock()))
+        config.renderer_options = gs.renderers.RayTracer(env_surface=None)
+        config.add_recording_camera()
+    else:
+        config.env_options.vis_options = gs.options.VisOptions(rendered_envs_idx=(1, 0))
+    env = EnvBase.from_config(config)
+    try:
+        # Only the viewer is absent. The sensor and the final visibility list are Genesis's.
+        with monkeypatch.context() as viewer:
+            viewer.setattr(gs.Scene, "viewer", property(lambda self: object()))
+            with pytest.raises(ValueError, match="RasterizerCameraOptions.*show_viewer=False"):
+                env.pre_build_setup()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_ray_tracer_scene_shows_only_the_bound_environment(monkeypatch, automatic):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    # Stand in for the optional LuisaRender backend. The scene, visibility and camera registration are real.
+    monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock()))
+    config = EdenConfig(env_options=EnvOptions(num_envs=3), scene_options=SceneOptions(robot=BoxOptions()))
+    if automatic:
+        config.add_recording_camera()
+    else:
+        config.cameras_options = CamerasOptions(rec=CameraOptions(**LOOK, env_idx=1))
+    vis = gs.options.VisOptions(rendered_envs_idx=(2, 1))
+    renderer = gs.renderers.RayTracer(env_surface=None)
+    renderer.lights.append({"intensity": 3.0})
+    env = EnvBase(
+        env_options=config.env_options,
+        scene_options=config.scene_options,
+        cameras_options=config.cameras_options,
+        renderer=renderer,
+        vis_options=vis,
+        show_viewer=False,
+    )
+    try:
+        env.pre_build_setup()
+        expected = 2 if automatic else 1
+        assert env.cameras["rec"]._cam.env_idx == expected
+        assert tuple(env.scene.options.vis.rendered_envs_idx) == (expected,)
+        assert tuple(vis.rendered_envs_idx) == (2, 1)
+        assert env.scene.options.renderer.lights[-1].intensity == 3.0
+        assert renderer.lights[-1] == {"intensity": 3.0}
+    finally:
+        env.destroy()
+
+
+@CAMERA_OVERLAY_REGISTRY.register()
+class WorldPointsTestOverlay(CameraOverlay):
+    _needs_pointcloud = True
+
+    def paint(self, rgb, buffers, envs_idx):
+        self.points = buffers.pointcloud[buffers.pointcloud_valid].cpu().numpy()
+        return rgb
+
+
+@pytest.mark.parametrize("rec_first", [True, False])
+def test_ray_tracer_recording_follows_an_explicit_view_and_preserves_local_pose(monkeypatch, rec_first):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2, env_spacing=(4.0, 4.0)),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.4, 0.4, 0.4), default_root_pos=(0.0, 0.0, 0.3))),
+        renderer_options=gs.renderers.RayTracer(env_surface=None),
+    )
+    if rec_first:
+        config.add_recording_camera()
+    config.cameras_options.observer = CameraOptions(**LOOK, env_idx=1, overlays=[WorldPointsTestOverlay.configure()])
+    if not rec_first:
+        config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    # As in Genesis's ray tracer, use the real rasterizer for depth. Only the optional RGB backend is absent.
+    ray = Mock(is_batched=False, _options=config.renderer_options)
+    monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock(return_value=ray)))
+    env = EnvBase.from_config(config)
+    try:
+        rasterizer = env.scene.visualizer.rasterizer
+        ray.add_camera = rasterizer.add_camera
+        ray.update_camera = rasterizer.update_camera
+        ray.render_camera = rasterizer.render_camera
+        env.build()
+        cam = env.cameras["observer"]
+        assert env.cameras["rec"]._cam.env_idx == cam._cam.env_idx == 1
+        assert tuple(env.scene.options.vis.rendered_envs_idx) == (1,)
+        assert np.any(env.scene.envs_offset[1])
+        np.testing.assert_allclose(cam.get_pos().cpu(), LOOK["cam_pos"], atol=1e-6)
+        np.testing.assert_allclose(cam.get_lookat().cpu(), LOOK["cam_lookat"], atol=1e-6)
+        before = cam.render_depth().copy()
+        points, valid = cam.render_pointcloud(world_frame=True)
+        assert valid.any() and np.abs(points[valid, 1]).max() < 0.21
+        cam.render_rgb()
+        np.testing.assert_allclose(cam._overlays[0].points, points[valid], atol=1e-5)
+        cam.set_pose(transform=cam.get_transform())
+        np.testing.assert_allclose(cam.get_pos().cpu(), LOOK["cam_pos"], atol=1e-6)
+        np.testing.assert_allclose(cam.render_depth(), before, atol=1e-4)
+    finally:
+        env.destroy()
+
+
+def test_ray_tracer_refuses_conflicting_or_hidden_camera_bindings():
+    for idx, message in ((1, "same environment"), (2, "rendered_envs_idx")):
+        with pytest.raises(ValueError, match=message):
+            EnvBase(
+                env_options=EnvOptions(num_envs=3),
+                scene_options=SceneOptions(),
+                cameras_options=CamerasOptions(a=CameraOptions(env_idx=0), b=CameraOptions(env_idx=idx)),
+                renderer_options=gs.renderers.RayTracer(env_surface=None),
+                vis_options=gs.options.VisOptions(rendered_envs_idx=(0, 1)),
+                show_viewer=False,
+            )
+
+
 def test_batched_camera_records_one_video_per_env(batched, tmp_path):
     """A camera rendering several envs writes ``{stem}_{i}.mp4`` for each, env ``i``'s image going to video ``i``."""
     cam, out = batched.cameras["cam"], tmp_path / "batched.mp4"
@@ -911,6 +1178,38 @@ def test_batched_attach_offsets_give_per_env_poses(batched):
     pos = cam.get_pos()
     # The two mounts differ by 1 m along the hand's z; the composed poses must too, wherever that axis points.
     assert float((pos[1] - pos[0]).norm()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_camera_pose_selectors_use_scene_ids_in_a_reordered_subset():
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=3),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK)),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 0)),
+        show_viewer=False,
+    )
+    try:
+        env.build()
+        cam = env.cameras["cam"]
+        cam.set_pos((3.0, 0.0, 1.0), envs_idx=[0])
+        with pytest.raises(ValueError, match="every environment exactly once"):
+            cam.frame_rows_by_env()
+        before = cam.get_pos().clone()
+        assert before[:, 0].tolist() == [1.5, 3.0]
+        cam.set_quat((1.0, 0.0, 0.0, 0.0), envs_idx=[2])
+        cam.set_quat((0.0, 1.0, 0.0, 0.0), envs_idx=torch.tensor([True, False, False]))
+        torch.testing.assert_close(cam.get_pos(), before)
+        assert abs(cam.get_quat(2)[0].item()) == pytest.approx(1.0)
+        assert abs(cam.get_quat(0)[1].item()) == pytest.approx(1.0)
+        for read in (cam.get_pos, cam.get_quat, cam.get_lookat, cam.get_up, cam.get_transform):
+            torch.testing.assert_close(read(2), read()[0])
+            torch.testing.assert_close(read([0, 2]), read()[[1, 0]])
+            with pytest.raises(IndexError, match="rendered_envs_idx"):
+                read([1])
+        with pytest.raises(IndexError, match="rendered_envs_idx"):
+            cam.set_quat((1.0, 0.0, 0.0, 0.0), envs_idx=[1])
+    finally:
+        env.destroy()
 
 
 @pytest.mark.parametrize("envs_idx_form", ["int", "slice", "list", "index_tensor", "bool_mask"])
@@ -1144,5 +1443,87 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         assert isinstance(cam.lens, gs.options.ThinLens)
         assert cam.lens.aperture == pytest.approx(4.0)
         assert not any("thinlens" in w or "aperture" in w for w in warnings_logged), warnings_logged
+    finally:
+        env.destroy()
+
+
+def test_bound_debug_camera_needs_split_views_and_only_renders_its_environment():
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2, env_spacing=(0.0, 0.0)),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(), box=BoxOptions(size=(0.4, 0.4, 0.4), default_root_pos=(0.0, 0.0, 0.5))
+        ),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, debug=True, env_idx=1)),
+    )
+    env = EnvBase.from_config(config, show_viewer=False)
+    try:
+        with pytest.raises(ValueError, match="env_idx=1.*env_separate_rigid=True"):
+            env.build()
+    finally:
+        env.destroy()
+
+    config.env_options.env_separate_rigid = True
+    env = _build_or_skip(config)
+    try:
+        cam = env.cameras["cam"]
+        box = env.entities["box"]
+        box.set_pos(torch.tensor([[0.0, 0.0, 0.5], [0.0, 5.0, 0.5]]))
+        before = np.asarray(cam.render_rgb()).copy()
+        assert before.shape == (RES[1], RES[0], 3)
+        box.set_pos(torch.tensor([[0.0, 6.0, 0.5]]), envs_idx=torch.tensor([0]))
+        np.testing.assert_array_equal(cam.render_rgb(), before)
+        box.set_pos(torch.tensor([[0.0, 0.0, 0.5]]), envs_idx=torch.tensor([1]))
+        assert np.any(np.asarray(cam.render_rgb()) != before)
+    finally:
+        env.destroy()
+
+
+def test_rasterizer_camera_batches_parallel_envs_unless_bound_via_env_idx(tmp_path, monkeypatch):
+    """Genesis PR #4262 renders non-debug rasterizer cameras per env ``(N, H, W, 3)``; ``env_idx`` binds one env."""
+    with pytest.raises(ValueError):
+        CameraOptions(**LOOK, env_idx=-1)
+    with pytest.raises(ValueError):
+        CameraOptions(**LOOK, env_idx=True)
+    with pytest.raises(ValueError, match="does not support binding to a single env_idx"):
+        build_env(
+            EdenConfig(
+                env_options=EnvOptions(num_envs=2),
+                scene_options=SceneOptions(floor=PlaneOptions()),
+                cameras_options=CamerasOptions(
+                    cam=CameraOptions(**LOOK, env_idx=0, sensor_options=RasterizerCameraOptions())
+                ),
+            )
+        )
+    with pytest.raises(gs.GenesisException, match="rendered_envs_idx"):
+        build_env(
+            EdenConfig(
+                env_options=EnvOptions(num_envs=2),
+                scene_options=SceneOptions(floor=PlaneOptions()),
+                cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, env_idx=2)),
+            )
+        )
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(
+            batched=CameraOptions(**LOOK),
+            bound=CameraOptions(**LOOK, env_idx=1),
+        ),
+    )
+    saved = tmp_path / "camera_env_idx.json"
+    config.save_as_file(str(saved))
+    restored = EdenConfig.load_from_file(str(saved))
+    assert restored.cameras_options.bound.env_idx == 1
+
+    env = _build_or_skip(restored)
+    try:
+        assert env.cameras["batched"].render_rgb().shape == (2, RES[1], RES[0], 3)
+        assert env.cameras["bound"].render_rgb().shape == (RES[1], RES[0], 3)
+        assert env.cameras["bound"]._cam.env_idx == 1
+        assert env.cameras["bound"]._frame_envs_idx(1, batched=False) == [1]
+        # Unbatched custom-renderer cameras also honor env_idx in _frame_envs_idx.
+        monkeypatch.setattr(type(env.cameras["bound"]), "renderer_kind", property(lambda self: "custom"))
+        assert env.cameras["bound"]._frame_envs_idx(1, batched=False) == [1]
     finally:
         env.destroy()

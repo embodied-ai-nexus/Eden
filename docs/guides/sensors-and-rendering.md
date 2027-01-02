@@ -66,9 +66,25 @@ On a built env, a camera renders on demand:
 | `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | The raw multi-output pass, `(rgb, depth, segmentation, normal)`. No overlays. |
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
-A camera that renders several environments at once (the batch renderer, the sensor backend, or a scene with
-`EnvOptions.env_separate_rigid=True`) returns one image per environment, with a leading batch dimension. A plain
-rasterizer camera returns the image of the one environment it is bound to.
+Ordinary rasterizer cameras return a batch of images, one per rendered environment. Set
+`CameraOptions(env_idx=0)` to get a single image of environment 0. Use `env_idx="first_rendered"`
+to follow the first entry in `VisOptions.rendered_envs_idx` (normally 0).
+Pose getters and setters take scene environment IDs even when the rendered views are reordered or filtered.
+To keep a custom view order or split layout across saves, pass `gs.options.VisOptions` via
+`EnvOptions.vis_options` or `EnvBase(vis_options=...)`. Both routes save the override in `env.config`.
+For cameras that show every environment, `camera.frame_rows_by_env()[env_id]` gives the corresponding
+row in the RGB, depth, segmentation and point cloud buffers.
+Camera observation terms always return tensors in scene order so a policy sees the image that belongs
+to each environment. They require one view per environment, even when a recording uses a single view.
+Debug cameras show the viewer's shared
+layout by default. To bind a debug camera to one of several visible environments, set
+`EnvOptions(env_separate_rigid=True)`.
+
+Madrona pairs camera poses with worlds in scene order. Leave `rendered_envs_idx=None` for its scene
+cameras. With the viewer open, `RasterizerCameraOptions` sensors also need every environment in scene
+order because they share the viewer's rasterizer. To use them with reordered views or a ray tracer
+recording that selects one of several environments, pass `show_viewer=False`. Headless rasterizer
+sensors render all environments independently.
 
 The pose can be read and moved after the build: `get_pos()`, `get_quat()`, `get_lookat()`, `get_up()`,
 `get_transform()`, `set_pose(transform=None, pos=None, lookat=None, up=None)`, `set_pos(pos)`, `set_quat(quat)`,
@@ -114,12 +130,13 @@ A camera is built one of two ways:
 - **The default backend** (`sensor_options=None`) calls Genesis' `scene.add_camera()`. It renders RGB, depth,
   segmentation, normals and point clouds, through the scene's renderer.
 - **The sensor backend** (`sensor_options=<Genesis camera sensor options>`) calls `scene.add_sensor()`. Use it for
-  Nyx (`NyxCameraOptions`) or for a camera with its own lights (`RasterizerCameraOptions(lights=...)`, as the LIBERO
-  port does). It renders **RGB only**: `render_depth()`, `render_segm()`, `render_normal()`,
-  `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis' `CameraData`, whose
-  `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel. The sensor's `pos`,
-  `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the sensor options.
-  `cam_near` / `cam_far` are passed on too; setting a different plane on both raises rather than letting one win.
+  Nyx (`NyxCameraOptions`) or rasterizer camera sensors (`RasterizerCameraOptions`, which share the scene's
+  `EnvOptions.lights`, as the LIBERO port does). It renders **RGB only**: `render_depth()`, `render_segm()`,
+  `render_normal()`, `render_pointcloud()` and `render()` raise. Read it with `render_rgb()` or `read()` (Genesis'
+  `CameraData`, whose `.rgb` is the image), and use `pick_pixel(camera_index, x, y)` to cast a ray through a pixel.
+  The sensor's `pos`, `lookat`, `up`, `fov` and `res` are filled from the `cam_*` fields unless you set them on the
+  sensor options. `cam_near` / `cam_far` are passed on too; setting a different plane on both raises rather than
+  letting one win.
 
 An overlay that reads segmentation or a point cloud cannot run on the sensor backend and is refused when the env
 is constructed.
@@ -133,23 +150,68 @@ is constructed.
 | Rasterizer | `gs.renderers.Rasterizer()` (the default) | included | Everything by default: debugging, recordings, small vision tasks. |
 | Batch renderer (Madrona) | `BatchRendererOptions` (`eden.options`) | `gs-madrona`, Linux x86-64 only | Training from pixels: one batched render of every environment. |
 | Ray tracer | `RayTracerOptions` (`eden.options`) | Genesis' ray tracer | Offline, high-quality stills. |
-| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `pip install 'eden-world[nyx]'` / `uv sync --inexact --extra nyx`; no macOS build; CUDA only | Photoreal renders and Nyx splat scenes. |
+| Nyx path tracer | per camera: `CameraOptions(sensor_options=NyxCameraOptions(...))` | `uv sync --inexact --extra nyx` (in a checkout); no macOS build; CUDA only | Photoreal renders and Nyx splat scenes. |
 
 ### Rasterizer
 
 The rasterizer draws shadows when `EnvOptions.rasterizer_shadows` is on (the default); Eden applies the switch to
-rasterizer camera sensors too. `EnvOptions.background_color` (default `(0.04, 0.08, 0.12)`) is the empty-space
-colour. Shadows need a GPU-backed OpenGL context: a software renderer (llvmpipe) draws none.
+rasterizer camera sensors too. Genesis renders soft area-light shadows (over `Disc`, `Sphere`, `Rectangle`, and
+`Tube` shapes), unbounded positioned-light shadow distances, and per-environment tiled shadows in multi-env grid
+views (`split_envs=False`) when light poses or `env_spacing` vary across environments. `EnvOptions.background_color`
+(default `(0.04, 0.08, 0.12)`) is the empty-space colour, and `EnvOptions.ambient_light` sets the scene's ambient
+light (overridden if raw `vis_options=...` is passed to `EnvBase`, and not inherited by headless
+`RasterizerCameraOptions` sensors, which construct a standalone `VisOptions`). Shadows need a GPU-backed OpenGL
+context: a software renderer (llvmpipe) draws none.
+
+Scene lights for the interactive viewer, scene cameras and `RasterizerCameraOptions` sensors use Genesis's
+`gs.lights` types (`DirectionalLight`, `PointLight`, `SpotLight`, `AreaLight`) with physical intensity units
+(`Lux`, `Lumen`, `Candela`, `Nit`, `EV100`) and color temperatures (`Kelvin`). Declare them on `EnvOptions.lights`
+(handles are exposed on `env.lights`) or add them before `env.build()` with `env.add_light(...)`. After
+`env.build()`, mutate color, dimmer, position, orientation, or direction per environment at runtime (`set_color`,
+`set_dimmer`, `set_pos`, `set_quat`, `set_dir` and matching `get_*` getters — `env.reset()` restores the build-time
+values of unattached lights), and attach or detach lights on robot/object links before or after `env.build()` via
+`entity.get_link(name).attach_light(light, pos=..., quat=...)` and `light.detach()`. `RayTracer` cameras ignore
+`EnvOptions.lights` (use `RayTracerOptions.lights` or `scene.add_mesh_light` instead), and lights added imperatively
+via `env.add_light(...)` or mutated at runtime are not written back to `env.config`.
+
+```python
+import genesis as gs
+from eden.envs.base import EnvBase
+from eden.options import EnvOptions
+
+env = EnvBase(
+    env_options=EnvOptions(
+        num_envs=4,
+        lights=[
+            gs.lights.AreaLight(
+                pos=(0.6, -0.8, 1.8),
+                shape=gs.lights.Rectangle(width=0.8, height=0.4),
+                intensity=gs.lights.Lumen(90.0),
+            ),
+        ],
+    ),
+)
+env.build()
+env.lights[0].set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+env.lights[0].set_dimmer(0.15, envs_idx=3)
+env.lights[0].set_pos((0.4, -0.6, 1.5), envs_idx=2)
+```
 
 ### Batch renderer
 
-`BatchRendererOptions` subclasses Genesis' `gs.renderers.BatchRenderer` and adds a declarative `lights` list.
+`BatchRendererOptions` subclasses Genesis' `gs.renderers.BatchRenderer` and adds an optional legacy `lights` list.
+When no lights are configured, `BatchRenderer` falls back to Genesis's default directional light
+(`gs.options.lights.DEFAULT_LIGHT`).
 
-!!! warning "Madrona renders ambient-only until you add lights"
-    Without lights the cameras come out near-black, and Madrona bakes the light count when the scene is built, so
-    every light has to exist before `env.build()`. Declare them on `BatchRendererOptions.lights` (one
-    `scene.add_light(**kwargs)` dict each) and Eden adds them right after it creates the scene. Genesis' plain
-    `gs.renderers.BatchRenderer` has no such field.
+You can light a `BatchRenderer` scene in one of two ways (never both at once — Eden rejects combining non-empty
+`EnvOptions.lights` / `env.add_light(...)` with non-empty `BatchRendererOptions.lights`, because
+`BatchRenderer.build()` merges scene lights into its own list):
+
+- **`EnvOptions.lights` / `env.add_light(...)`**: works with unattached `DirectionalLight`, `PointLight`, and
+  `SpotLight` without `range`, `texture`, or runtime `set_*` mutations (`AreaLight` and link-attached lights are
+  not supported by `BatchRenderer`, and `SpotLight.inner_angle` is ignored).
+- **`BatchRendererOptions.lights`**: legacy Madrona light dicts (one `scene.add_light(**kwargs)` dict each), applied
+  before `scene.build()`. Genesis' plain `gs.renderers.BatchRenderer` has no such field.
 
 From `eden/tasks/manipulation/lift_box_rgb/config.py`:
 
@@ -210,6 +272,13 @@ renders a still frame of the rest pose without any error.
 `RayTracerOptions` subclasses Genesis' `gs.renderers.RayTracer` with an indoor environment map (decoded on first
 use) and one overhead light. Several Eden features refuse it at build: the Mochi solver, `PlanePaintOverlay`, and a
 background composite with a non-zero `shadow_strength`.
+
+All ray tracer cameras share one scene. When simulating several environments, set
+`CameraOptions(env_idx=1)` to show only environment 1, or use `env_idx="first_rendered"`.
+The selection also applies to the viewer, debug cameras, depth and segmentation. Eden rejects conflicting
+explicit ray tracer camera selections. Automatic recordings follow that selection, or use the first
+visible environment if no camera selects one. All environments continue to simulate. Camera poses and
+world-frame points use the simulation coordinates of the selected environment, excluding viewer spacing.
 
 ### Surfaces
 
@@ -328,7 +397,8 @@ darken the background wherever the sim pass shows a shadow on the composite's `e
 entity, since the shadows are read from them.
 
 - **Rasterizer:** the camera renders the view a second time with shadows off and compares each pixel with itself, so
-  any surface works. `EnvOptions.rasterizer_shadows` must stay on, and the OpenGL context must be GPU-backed.
+  any surface works. Keep `EnvOptions.rasterizer_shadows` on, set `enable_shadows=True` on at least one scene
+  light, and use a GPU-backed OpenGL context.
 - **Batch renderer:** shadows cannot be switched off per render, so the unshadowed brightness of each background
   entity is estimated from its brightest pixels in view. This is exact for a flat, untextured surface under
   directional lights. An image-textured background entity is refused, and Genesis' plane is one by default (a
@@ -380,7 +450,10 @@ The contract:
 
 `eden inference --rec` records a run without any code: it calls `config.add_recording_camera()`, which adds
 `config.recording_camera()` as a camera named `rec`, and records it every step to the run's log directory. The default
-recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere, or that paints state
+recording camera follows the `robot` entity from 1.5 m out. Its `env_idx="auto"` follows the ray tracer's
+selected environment or the first visible environment on the default rasterizer. For one video per environment,
+use `EnvOptions(env_separate_rigid=True)` with the rasterizer or use the batch renderer.
+A task whose subject is elsewhere, or that paints state
 through an overlay, overrides `recording_camera()`. A `rec` camera the config already declares is kept; if it lacks
 the overlays of the task's own recording camera, Eden warns and names them. The recording camera is a method rather
 than a `cameras_options` entry so that training runs never pay for it.

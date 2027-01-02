@@ -392,6 +392,7 @@ class ParkourDepthImage(ObservationTerm):
                 f"{tuple(camera._options.cam_resolution)}, but the source-fixed crop expects "
                 f"{_DEPTH_RAW_RESOLUTION} (width, height)."
             )
+        camera.frame_rows_by_env()  # Validate coverage before the first scheduled render.
         h, w = self.resized_hw
         # Buffers updated with copy_ (never rebound) — the tick runs under
         # torch.inference_mode and the buffers must stay mutable outside it.
@@ -430,20 +431,12 @@ class ParkourDepthImage(ObservationTerm):
         self._pending_backfill[envs_idx] = True
 
     def _render_frame(self) -> torch.Tensor:
-        depth = self._env.cameras[self.camera_name].render_depth()
-        if not torch.is_tensor(depth):
-            depth = torch.as_tensor(depth, device=self.device)
+        camera = self._env.cameras[self.camera_name]
+        depth = camera.as_observation(camera.render_depth())
         if depth.ndim == 4:  # (N, H, W, 1)
             depth = depth.squeeze(-1)
-        elif depth.ndim == 2:  # unbatched (H, W)
-            depth = depth.unsqueeze(0)
-        if depth.shape[0] != self.num_envs:
-            raise RuntimeError(
-                f"ParkourDepthImage: camera '{self.camera_name}' rendered {depth.shape[0]} envs, "
-                f"expected {self.num_envs}. All envs must be rendered (rendered_envs_idx default)."
-            )
         return process_parkour_depth(
-            depth.to(self.device), near_clip=self.near_clip, far_clip=self.far_clip, resized_hw=self.resized_hw
+            depth, near_clip=self.near_clip, far_clip=self.far_clip, resized_hw=self.resized_hw
         )
 
 

@@ -8,9 +8,11 @@ import xml.etree.ElementTree as ET
 
 import yaml
 import json
-from huggingface_hub import HfApi, snapshot_download
+from huggingface_hub import HfApi, snapshot_download, try_to_load_from_cache
+from huggingface_hub.constants import HF_HUB_CACHE
+from huggingface_hub.file_download import repo_folder_name
 
-from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_cache_dir, resolve_local_dir
+from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_cache_dir, get_gs_assets_dir, resolve_local_dir
 from eden.utils.warning import warn_once
 
 
@@ -451,6 +453,66 @@ def _not_fetched_message(file: str, repo_file: str, repo_id: str, local_dir: str
     )
 
 
+def _genesis_asset_root(file: str) -> str | None:
+    """Only missing files inside Genesis's assets tree need its resolver."""
+    try:
+        root = get_gs_assets_dir()
+    except FileNotFoundError:
+        return None
+    return root if _is_within(os.path.realpath(file), os.path.realpath(root)) else None
+
+
+def _resolve_hf_hub_cache_dir() -> str | None:
+    """Honor changes to Hub cache settings made after huggingface_hub was imported."""
+    for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"):
+        path = os.path.expanduser(os.path.expandvars(os.environ.get(key, "")))
+        if path:
+            return os.path.join(path, "hub") if key == "HF_HOME" else path
+    return None
+
+
+def _inspect_genesis_asset_cache(file: str, root: str) -> dict[str, object]:
+    """Check the pinned Genesis bundle without calling its download or initialization paths."""
+    from genesis.utils import assets as gs_assets
+
+    # Genesis 1.8 exposes its manifest publicly, but only the resolver knows which files travel together.
+    rel = gs_assets._normalize_asset_rel_path(file, root)
+    try:
+        pattern = gs_assets._asset_download_pattern(rel) if rel else None
+    except (OSError, ValueError):  # Missing or invalid bundled manifest.
+        pattern = None
+
+    repo = gs_assets.HF_ASSETS_REPO_ID
+    cache_dir = _resolve_hf_hub_cache_dir()
+    hub_root = os.path.abspath(cache_dir or HF_HUB_CACHE)
+    expected_path = file
+    missing_files = [file]
+    if pattern and rel:
+        revision = gs_assets.get_assets_revision()
+        snapshot = os.path.join(hub_root, repo_folder_name(repo_id=repo, repo_type="dataset"), "snapshots", revision)
+        expected_path = os.path.join(snapshot, rel)
+        missing_files = []
+        for path in gs_assets._match_manifest(gs_assets._normalize_patterns(pattern)):
+            cached = try_to_load_from_cache(
+                repo_id=repo, filename=path, repo_type="dataset", revision=revision, cache_dir=cache_dir
+            )
+            if not isinstance(cached, str) or not os.path.isfile(cached) or os.path.getsize(cached) == 0:
+                missing_files.append(os.path.join(snapshot, path))
+            elif path == rel:
+                expected_path = os.path.abspath(cached)
+    return {
+        "status": "missing" if missing_files else "ok",
+        "file": file,
+        "repo_id": repo,
+        "local_dir": hub_root,
+        "cache_env_var": "HF_HUB_CACHE",
+        "expected_path": expected_path,
+        "missing_files": missing_files,
+        "missing_dependencies": [],
+        "transitive_deps_status": "unknown",
+    }
+
+
 def get_asset_path(
     file: str,
     registry: str | None = "Kashu7100",
@@ -490,6 +552,15 @@ def get_asset_path(
     elif os.path.exists(file):
         return file
     elif os.path.isabs(file):
+        if _genesis_asset_root(file) is not None:
+            from genesis.utils.assets import HF_ASSETS_REPO_ID, resolve_asset_path
+
+            if (resolved := resolve_asset_path(file)) is not None:
+                return resolved
+            raise FileNotFoundError(
+                f"No such local file: {file!r}. It is neither bundled in Genesis's assets directory nor present "
+                f"in Genesis's on-demand asset manifest (`{HF_ASSETS_REPO_ID}`)."
+            )
         raise FileNotFoundError(
             f"No such local file: {file!r}. An absolute path is read from disk, never fetched; only a path "
             f"inside local_dir ({local_dir}) or a repo path names a file of the Hub repo {repo_id!r}."
@@ -625,6 +696,8 @@ def inspect_asset_cache(
         expected_path = file_abs
         repo_file = None
     elif os.path.isabs(file):
+        if (root := _genesis_asset_root(file)) is not None:
+            return _inspect_genesis_asset_cache(file, root)
         return {
             "status": "missing",
             "file": file,

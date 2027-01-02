@@ -3,6 +3,7 @@
 import copy
 import importlib
 import logging
+import os
 import pathlib
 import sys
 import warnings
@@ -224,6 +225,10 @@ def pytest_configure(config):
     Nothing is marked automatically: a ``nodeid``-substring hook once did, and selected nearly the
     opposite of what it read as.
     """
+    # Genesis downloads non-internal assets on demand from Hugging Face and raises in non-interactive
+    # sessions unless GS_HF_ASSETS_ACCEPT_DOWNLOAD is set. Default to accepting in pytest (while still
+    # honoring an explicit user override such as GS_HF_ASSETS_ACCEPT_DOWNLOAD=0).
+    os.environ.setdefault("GS_HF_ASSETS_ACCEPT_DOWNLOAD", "1")
     config.addinivalue_line("markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')")
     config.addinivalue_line("markers", "requires_genesis: marks tests requiring Genesis simulator")
     config.addinivalue_line(

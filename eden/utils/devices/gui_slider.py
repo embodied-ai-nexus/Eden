@@ -12,7 +12,7 @@ import eden as en
 from eden.utils.devices.base import DeviceBase
 
 if TYPE_CHECKING:
-    from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+    from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
     from genesis.vis.viewer import Viewer
 
 
@@ -20,7 +20,7 @@ class SliderGUI(DeviceBase):
     """
     ImGui-based slider device for teleoperation.
 
-    Attaches an :class:`~genesis.ext.pyrender.overlay.ImGuiOverlayPlugin` to the Genesis
+    Attaches an :class:`~genesis.vis.rasterizer.overlay.ImGuiOverlayPlugin` to the Genesis
     viewer and registers a custom side panel with one slider per named DoF plus a Reset
     button. The current slider values are polled via :meth:`get_command`, shape ``(1, n_dofs)``.
 
@@ -54,7 +54,7 @@ class SliderGUI(DeviceBase):
         initial_position: torch.Tensor | None = None,
         plugin: ImGuiOverlayPlugin | None = None,
     ):
-        from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+        from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
 
         super().__init__()
 

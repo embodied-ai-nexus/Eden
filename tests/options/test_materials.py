@@ -106,6 +106,69 @@ def test_a_negative_rigid_friction_axis_is_rejected_at_construction(field):
         RigidMaterialOptions(**{field: -1.0})
 
 
+def test_rigid_sph_drop_retention_forwards_and_validates():
+    """Genesis PR #4174 added Rigid.sph_drop_retention (non-negative finite)."""
+    assert RigidMaterialOptions(sph_drop_retention=0.5).to_genesis_material().sph_drop_retention == 0.5
+    with pytest.raises(ValidationError, match="greater_than_equal"):
+        RigidMaterialOptions(sph_drop_retention=-0.1)
+    with pytest.raises(ValidationError, match="finite"):
+        RigidMaterialOptions(sph_drop_retention=float("inf"))
+
+
+def test_sph_liquid_forwards_bulk_modulus_slip_length_and_defaults_to_regular_min_volume():
+    """Genesis PR #4174 added bulk_modulus/slip_length and switched the default SPH sampler to regular-min-volume."""
+    default_mat = SPHLiquidMaterialOptions().to_genesis_material()
+    assert default_mat.sampler == "regular-min-volume"
+
+    configured = SPHLiquidMaterialOptions(bulk_modulus=2.2e9, slip_length=1e-4).to_genesis_material()
+    assert configured.bulk_modulus == 2.2e9
+    assert configured.slip_length == 1e-4
+    assert SPHLiquidMaterialOptions(slip_length=0.0).to_genesis_material().slip_length == 0.0
+
+    for bad_modulus in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValidationError):
+            SPHLiquidMaterialOptions(bulk_modulus=bad_modulus)
+    for bad_slip in (-1e-3, float("inf")):
+        with pytest.raises(ValidationError):
+            SPHLiquidMaterialOptions(slip_length=bad_slip)
+
+
+@pytest.mark.parametrize(
+    "options_cls",
+    [
+        MPMElasticMaterialOptions,
+        MPMElastoPlasticMaterialOptions,
+        MPMLiquidMaterialOptions,
+        MPMSandMaterialOptions,
+        SPHLiquidMaterialOptions,
+        PBDLiquidMaterialOptions,
+        PBDParticleMaterialOptions,
+    ],
+)
+@pytest.mark.parametrize("sampler", ["regular-min-volume", "regular", "random", "pbs", "pbs-64"])
+def test_particle_materials_accept_all_genesis_samplers(options_cls, sampler):
+    assert options_cls(sampler=sampler).to_genesis_material().sampler == sampler
+
+
+@pytest.mark.parametrize(
+    "options_cls",
+    [
+        MPMElasticMaterialOptions,
+        MPMElastoPlasticMaterialOptions,
+        MPMLiquidMaterialOptions,
+        MPMSandMaterialOptions,
+        SPHLiquidMaterialOptions,
+        PBDLiquidMaterialOptions,
+        PBDParticleMaterialOptions,
+    ],
+)
+@pytest.mark.parametrize("bad_sampler", ["bogus", "pbs-0", "pbs--4", ""])
+def test_particle_materials_reject_invalid_samplers_at_construction(options_cls, bad_sampler):
+    with pytest.raises(ValidationError) as exc:
+        options_cls(sampler=bad_sampler)
+    assert exc.value.errors()[0]["type"] == "invalid_sampler"
+
+
 # --- Mochi (implicit multi-physics) materials -----------------------------------------------------------------
 
 MOCHI_MATERIAL_CASES = [
@@ -353,3 +416,32 @@ def test_kinematic_with_use_visual_raycasting_still_rejects_visualize_contact():
             env.build()
     finally:
         env.destroy()
+
+
+def test_material_name_forwards_to_genesis_and_material_pair_options_validates():
+    from eden.options.materials import MaterialPairOptions
+
+    named = RigidMaterialOptions(name="ice", friction=0.05).to_genesis_material()
+    assert named.name == "ice" and named.friction == pytest.approx(0.05)
+    assert RigidMaterialOptions().to_genesis_material().name is None
+    assert MPMElasticMaterialOptions(name="jelly").to_genesis_material().name == "jelly"
+
+    with pytest.raises(ValidationError):
+        RigidMaterialOptions(name="")
+    with pytest.raises(ValidationError, match="at least one coefficient"):
+        MaterialPairOptions(material_a="ice", material_b="ground")
+    with pytest.raises(ValidationError):
+        MaterialPairOptions(material_a="", friction=0.2)
+    for bad in (float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction=bad)
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction_torsional=bad)
+        with pytest.raises(ValidationError):
+            MaterialPairOptions(material_a="ice", friction_rolling=bad)
+
+    pair = MaterialPairOptions(material_a="ice", friction=0.05)
+    contact = pair.to_genesis_contact()
+    assert isinstance(contact, gs.options.RigidContact)
+    assert contact.friction == pytest.approx(0.05)
+    assert contact.friction_torsional is None and contact.friction_rolling is None

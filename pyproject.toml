@@ -51,10 +51,8 @@ classifiers = [
 ]
 dependencies = [
   # A released version, never a git reference: PyPI rejects a direct reference in the published metadata, and
-  # .github/workflows/release.yml refuses to publish one. 1.7.0 is genesis-world commit 1b0fa634 (tag v1.7.0), the
-  # first release with the batched GPU-first motion planner (#3109, #4146), batched torch `detect_collision` (#4136),
-  # redesigned sensor handle/array architecture (#3478), and overhauled non-convex rigid collision (#4075, #4126).
-  "genesis-world==1.7.0",
+  # .github/workflows/release.yml refuses to publish one.
+  "genesis-world==1.8.0",
   "torch>=2.9.2",
   "torchvision>=0.19.0",
   "numpy>=1.26.4",
@@ -566,7 +564,11 @@ include = ["eden"]
 # override replaces every requirement on trimesh, extras and bounds included, so it keeps the `easy`
 # extra yourdfpy asks for (shapely for eden.utils.mesh, pycollada for .dae meshes) and viser's `<6`
 # cap. Drop it once an eden-soma-retargeter release admits trimesh 5.
+# genesis-world==1.8.0: gs-nyx-plugin 0.2.1 (the latest release on PyPI) declares genesis-world~=1.7.0, which makes
+# the universal lockfile unsatisfiable when Eden pins genesis-world==1.8.0. Drop this override (and the `nyx` entry in
+# `eden.utils.distribution.UV_ONLY_EXTRAS`) once a gs-nyx-plugin release admits genesis-world 1.8.
 override-dependencies = [
+  "genesis-world==1.8.0",
   "pymeshlab<2025.7",
   "trimesh[easy]>=5.0.0,<6"
 ]

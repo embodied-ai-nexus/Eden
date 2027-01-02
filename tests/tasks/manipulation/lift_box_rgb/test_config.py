@@ -17,7 +17,7 @@ def test_renderer_options_accepts_none(task_name):
 
 @pytest.mark.parametrize("task_name", RGB_TASKS)
 def test_madrona_lights_survive_reconstruction(task_name):
-    """Madrona renders ambient-only without lights, so a reconstruction must keep the light-carrying subclass."""
+    """A reconstruction must keep the light-carrying BatchRendererOptions subclass and its workspace lights."""
     cfg = TASK_REGISTRY.build(task_name)
     for label, candidate in (("built", cfg), ("reconstructed", cfg.with_overrides_from_dict({}))):
         renderer = candidate.renderer_options

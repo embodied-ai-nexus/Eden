@@ -31,7 +31,7 @@ from eden.engine.solvers.nedo import (
     install_nedo_solver,
 )
 from eden.envs.base import EnvBase
-from eden.options import EnvOptions, SceneOptions
+from eden.options import CameraOptions, CamerasOptions, EnvOptions, SceneOptions
 from eden.options.robots import OliNoHands, OliWuji
 from eden.utils.assets import get_asset_path
 from eden.utils.geom import transform_points
@@ -148,19 +148,25 @@ def main():
         body.default_dofs_pos.update(left_shoulder_roll_joint=0.91, right_shoulder_roll_joint=-0.91)
     rig = OliWuji(robot=body)
     env = EnvBase(
-        env_options=EnvOptions(num_envs=1, sim_dt=1 / HZ, decimation=1, enable_self_collision=False),
-        scene_options=SceneOptions(robot=rig),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(-1.9, -1.45, 1.25), camera_lookat=(0, 0, 0.96), camera_fov=46
-        ),
-        vis_options=gs.options.VisOptions(
+        env_options=EnvOptions(
+            num_envs=1,
+            sim_dt=1 / HZ,
+            decimation=1,
+            enable_self_collision=False,
             show_world_frame=False,
             background_color=(0.09, 0.13, 0.18),
             ambient_light=(0.3, 0.3, 0.34),
             lights=[
-                {"type": "directional", "dir": (1, 0.55, -1), "color": (1.0, 0.94, 0.88), "intensity": 3.5},
-                {"type": "directional", "dir": (-1, -1, -0.6), "color": (0.72, 0.85, 1.0), "intensity": 3.0},
+                gs.lights.DirectionalLight(dir=(1, 0.55, -1), color=(1.0, 0.94, 0.88), intensity=3.5),
+                gs.lights.DirectionalLight(dir=(-1, -1, -0.6), color=(0.72, 0.85, 1.0), intensity=3.0),
             ],
+        ),
+        scene_options=SceneOptions(robot=rig),
+        cameras_options=CamerasOptions(rec=CameraOptions(cam_resolution=(960, 960), cam_fov=46, env_idx=0))
+        if args.record
+        else None,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-1.9, -1.45, 1.25), camera_lookat=(0, 0, 0.96), camera_fov=46
         ),
         show_viewer=args.vis and not en.is_smoke(),
     )
@@ -177,9 +183,6 @@ def main():
                 width=0.38,
                 length=0.76,
             )
-        if args.record:
-            radius, focus = (1.78, 1.12) if args.garment == "shirt" else (2.35, 0.87)
-            camera = env.scene.add_camera(res=(960, 960), fov=46, GUI=False)
         env.build()
         robot = env.entities[rig.robot_name]
         home = robot.get_dofs_pos()
@@ -206,8 +209,10 @@ def main():
             targets[:, :, rolls] *= (0.65 + 0.35 * phases.cos()).float()[:, None, None]
         targets = targets.to(home.device)
         if args.record:
+            radius, focus = (1.78, 1.12) if args.garment == "shirt" else (2.35, 0.87)
+            camera = env.cameras["rec"]
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            camera.start_recording(save_to_filename=str(args.output), fps=30)
+            camera.start_recording(video_path=str(args.output), fps=30)
         for i in range(steps):
             robot.control_dofs_pos(targets[i])
             env.step()
@@ -217,7 +222,7 @@ def main():
                 camera.set_pose(
                     pos=(radius * math.cos(angle), radius * math.sin(angle), 1.2), lookat=(0, 0, focus), up=(0, 0, 1)
                 )
-                camera.render()
+                camera.render_rgb()
         if args.record:
             camera.stop_recording()
         if not torch.isfinite(cloth.get_particles_pos()).all():

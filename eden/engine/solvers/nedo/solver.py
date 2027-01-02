@@ -155,7 +155,7 @@ class NedoStepper:
         """
 
 
-class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
+class NedoSolver(GravityMixin, TimeBasedMixin, Solver[NedoOptions]):
     """
     Cloth and tetrahedral solids stepped by NeDO, next to Genesis' RigidSolver, whose geoms they collide with.
 
@@ -823,7 +823,7 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
     # ------------------------------------- stepping -------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self) -> None:
+    def substep_pre_coupling(self, i_substep: int = 0) -> None:
         if self.is_active and self._n_colliders:
             kernel_nedo_read_colliders(
                 self._kernel_sizes,
@@ -840,11 +840,12 @@ class NedoSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         self._pin_target_callbacks.append(callback)
 
-    def substep_post_coupling(self) -> None:
+    def substep_post_coupling(self, i_substep: int | None = None) -> None:
         if not self.is_active:
             return
         subcycles, substeps = self._options.subcycles, self._sim.substeps
-        i_substep = self._sim.cur_substep_global % substeps
+        if i_substep is None:
+            i_substep = self._sim.cur_substep_global % substeps
         later_steps = (substeps - 1 - i_substep) * subcycles
         if self._pin_target_callbacks:
             if substeps > 1 and self._n_particles:

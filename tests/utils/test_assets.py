@@ -782,3 +782,150 @@ def test_model_checkpoints_lists_a_runs_checkpoints_by_iteration_not_by_name(tmp
 
     assert model_checkpoints(str(tmp_path)) == [(9, "model_9.pt"), (10, "model_10.pt"), (100, "model_100.pt")]
     assert find_latest_checkpoint(str(tmp_path)) == str(tmp_path / "model_100.pt")
+
+
+def test_genesis_assets_path_delegates_to_genesis_resolver_when_not_bundled(tmp_path, monkeypatch):
+    """Legacy callers pass ``os.path.join(get_gs_assets_dir(), ...)``; Genesis resolves those via HF on demand."""
+    import genesis.utils.assets as gs_assets
+
+    from eden.utils.misc import get_gs_assets_dir
+
+    fake_resolved = tmp_path / "cloth.obj"
+    fake_resolved.write_text("v 0 0 0\n")
+    legacy_path = os.path.join(get_gs_assets_dir(), "meshes", "cloth.obj")
+    seen: list[str] = []
+
+    def fake_resolve(path: str) -> str | None:
+        seen.append(path)
+        return str(fake_resolved) if path == legacy_path else None
+
+    monkeypatch.setattr(gs_assets, "resolve_asset_path", fake_resolve)
+
+    assert assets.get_asset_path(legacy_path) == str(fake_resolved)
+    assert seen == [legacy_path]
+
+    # ``registry=None`` / ``dataset=None`` stays strictly local/no-fetch and does not invoke Genesis's resolver.
+    assert assets.get_asset_path(legacy_path, registry=None, dataset=None) is None
+    assert seen == [legacy_path]
+
+    # Missing paths outside Genesis's assets dir fail fast without touching Genesis's resolver.
+    missing_elsewhere = str(tmp_path / "not_in_genesis.obj")
+    with pytest.raises(FileNotFoundError, match="An absolute path is read from disk"):
+        assets.get_asset_path(missing_elsewhere)
+    assert seen == [legacy_path]
+
+    # Missing paths under Genesis's assets dir check the manifest and report both locations.
+    missing_under_gs = os.path.join(get_gs_assets_dir(), "meshes", "does_not_exist_anywhere.obj")
+    with pytest.raises(FileNotFoundError, match="Genesis-Intelligence/assets"):
+        assets.get_asset_path(missing_under_gs)
+    assert seen == [legacy_path, missing_under_gs]
+
+
+def test_inspect_asset_cache_requires_the_whole_genesis_bundle(tmp_path, monkeypatch):
+    from genesis.utils.assets import get_assets_revision
+
+    revision = get_assets_revision()
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    bundle = hub / "datasets--Genesis-Intelligence--assets" / "snapshots" / revision / "meshes" / "duck"
+    bundle.mkdir(parents=True)
+    (bundle / "duck.obj").write_text("mtllib material.mtl\n")
+    (bundle / "material_0.png").write_bytes(b"texture")
+    model = os.path.join(assets.get_gs_assets_dir(), "meshes/duck/duck.obj")
+    material = bundle / "material.mtl"
+
+    for empty_file in (False, True):
+        if empty_file:
+            material.touch()
+        report = assets.inspect_asset_cache(model)
+        assert report["status"] == "missing"
+        assert report["local_dir"] == str(hub)
+        assert report["expected_path"] == str(bundle / "duck.obj")
+        assert report["missing_files"] == [str(material)]
+
+    material.write_text("newmtl yellow\n")
+    assert assets.inspect_asset_cache(model)["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "path, file_count",
+    [
+        ("meshes/cloth.obj", 1),
+        ("xml/ant.xml", 3),  # Includes tet.obj and thin_cube.obj.
+        ("meshes/glb/chopper.glb", 1),
+        ("meshes/yup_zup_coverage/cannon_y_-z.obj", 3),
+        ("urdf/table_bussing/bread/bread.glb", 1),
+        ("meshes/duck/duck.obj", 3),
+    ],
+)
+def test_offline_bundle_selection_matches_the_pinned_genesis_resolver(path, file_count, tmp_path, monkeypatch):
+    from genesis.utils import assets as gs_assets
+
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty"))
+    monkeypatch.setattr(
+        gs_assets, "download_assets", lambda *a, **kw: pytest.fail("offline check attempted a download")
+    )
+    report = assets.inspect_asset_cache(os.path.join(assets.get_gs_assets_dir(), path))
+    assert report["status"] == "missing"
+    assert len(report["missing_files"]) == file_count
+    assert report["expected_path"] in report["missing_files"]
+    assert report["expected_path"].endswith(os.path.normpath(path))
+    assert not (tmp_path / "empty").exists()
+
+
+def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, monkeypatch):
+    """Consult Genesis's pinned manifest and the local HF cache without downloading."""
+    gs_assets_dir = pathlib.Path(assets.get_gs_assets_dir())
+
+    cached_file = tmp_path / "hf_cache" / "cloth.obj"
+    cached_file.parent.mkdir()
+    cached_file.write_text("v 0 0 0\n")
+
+    legacy_path = str(gs_assets_dir / "meshes" / "cloth.obj")
+    seen_cache_dirs: list[str | None] = []
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "custom_hf_cache"))
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HF_HOME", raising=False)
+
+    def _fake_cache_lookup(**kw):
+        seen_cache_dirs.append(kw.get("cache_dir"))
+        return str(cached_file)
+
+    monkeypatch.setattr(assets, "try_to_load_from_cache", _fake_cache_lookup)
+    hit = assets.inspect_asset_cache(legacy_path)
+    assert hit["status"] == "ok"
+    assert hit["repo_id"] == "Genesis-Intelligence/assets"
+    assert hit["expected_path"] == str(cached_file)
+    assert hit["transitive_deps_status"] == "unknown"
+    assert seen_cache_dirs == [str(tmp_path / "custom_hf_cache")]
+
+    # Empty HF_HUB_CACHE falls through to HUGGINGFACE_HUB_CACHE (with $VAR expansion), then HF_HOME/hub.
+    monkeypatch.setenv("HF_HUB_CACHE", "$EMPTY_HF_VAR")
+    monkeypatch.setenv("EMPTY_HF_VAR", "")
+    monkeypatch.setenv("HUGGINGFACE_HUB_CACHE", "$CUSTOM_HF_ROOT/hub_legacy")
+    monkeypatch.setenv("CUSTOM_HF_ROOT", str(tmp_path))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf_home"))
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] == str(tmp_path / "hub_legacy")
+
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] == str(tmp_path / "hf_home" / "hub")
+
+    # When all HF cache env vars are empty/unset, cache_dir=None delegates to huggingface_hub defaults.
+    monkeypatch.delenv("HF_HOME", raising=False)
+    assert assets.inspect_asset_cache(legacy_path)["status"] == "ok"
+    assert seen_cache_dirs[-1] is None
+
+    monkeypatch.setattr(assets, "try_to_load_from_cache", lambda **kw: None)
+    miss = assets.inspect_asset_cache(legacy_path)
+    assert miss["status"] == "missing"
+    assert miss["repo_id"] == "Genesis-Intelligence/assets"
+    assert miss["transitive_deps_status"] == "unknown"
+
+    # An unmanifested path under Genesis's assets dir still reports Genesis's repo, not Eden's.
+    unmanifested_path = str(gs_assets_dir / "meshes" / "not_in_manifest.obj")
+    unmanifested = assets.inspect_asset_cache(unmanifested_path)
+    assert unmanifested["status"] == "missing"
+    assert unmanifested["repo_id"] == "Genesis-Intelligence/assets"
+    assert unmanifested["transitive_deps_status"] == "unknown"

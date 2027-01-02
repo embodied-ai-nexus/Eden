@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import genesis as gs
+from genesis.engine.couplers.base_coupler import Coupler
 from genesis.engine.scene import Scene
 from genesis.engine.simulator import Simulator
 from genesis.utils.warnings import warn_once
@@ -20,10 +21,12 @@ from genesis.vis.visualizer import Visualizer
 from eden.engine._surface import require_members
 
 # The instance attributes this module writes or reads (`Simulator._solvers`, `Simulator._solvers_by_spec_cls`,
-# `Scene.options`) are not class members; tests/engine/solvers/{mochi,nedo}/test_hosting.py pin what they do.
+# `Simulator._coupler`, `Scene.options`) are not class members; tests/engine/solvers/{mochi,nedo}/test_hosting.py pin
+# what they do.
 require_members(
     __name__,
     {
+        Coupler: ("check_entity",),
         Scene: (
             "__reduce__",
             "add_entity",
@@ -35,7 +38,7 @@ require_members(
             "visualizer",
         ),
         Simulator: ("add_entity", "solvers"),
-        Visualizer: ("batch_renderer", "raytracer"),
+        Visualizer: ("rasterizer", "renderer"),
     },
 )
 
@@ -67,8 +70,8 @@ def check_hosted_install_preconditions(
         gs.raise_exception(
             f"This scene already has a {solver_name}: install it once, then add every {entity_label} entity to it."
         )
-    renderer = scene.visualizer.raytracer or scene.visualizer.batch_renderer
-    if renderer is not None:
+    renderer = scene.visualizer.renderer
+    if renderer is not scene.visualizer.rasterizer:
         gs.raise_exception(
             f"The {solver_name} cannot be drawn by {type(renderer).__name__}: Eden draws its bodies with the "
             f"rasterizer only (its render context, `{render_context}`, is checked against no other renderer). Pass "
@@ -93,6 +96,8 @@ def register_hosted_solver(
     # `Simulator.add_entity` hands a spec to the solver its class maps to, the nearest along the MRO of the class.
     for spec_cls in spec_classes:
         sim._solvers_by_spec_cls[spec_cls] = solver
+    # `Entity.__init__` calls `solver.check_entity(desc)`, which `Simulator.__init__` binds on every built-in solver.
+    solver.check_entity = sim._coupler.check_entity
     setattr(scene, attr_name, solver)
 
 

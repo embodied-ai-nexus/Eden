@@ -690,6 +690,33 @@ coefficients below.
 Set friction entity-wide with `material=RigidMaterialOptions(friction=...)`, or per link pattern with
 `default_geoms_friction={pattern: value}`, which is applied at build and leaves collision as it is.
 
+To override friction for a specific **pair of materials** instead of taking `max` (e.g. a slippery puck on a rough
+floor without lowering the floor's friction for everything else), name the materials with
+`RigidMaterialOptions(name=...)` and declare `EnvOptions.material_pairs` (or call `env.set_material_pair(...)` before
+`env.build()`):
+
+```python
+from eden.options import BoxOptions, EnvOptions, MaterialPairOptions, PlaneOptions, SceneOptions
+from eden.options.materials import RigidMaterialOptions
+
+scene_options = SceneOptions(
+    ground=PlaneOptions(material=RigidMaterialOptions(name="ground", friction=1.0)),
+    ice=BoxOptions(size=(0.1,) * 3, material=RigidMaterialOptions(name="ice", friction=0.05)),
+)
+env_options = EnvOptions(
+    material_pairs=[
+        MaterialPairOptions(material_a="ice", material_b="ground", friction=0.05),
+        # Leave a side unset (`None`) to match any `gs.materials.Rigid` as a fallback:
+        MaterialPairOptions(material_a="ice", friction=0.05),
+    ],
+)
+```
+
+Genesis resolves each friction axis (sliding, torsional, rolling) independently: two named materials > one named
+material and `None` (`gs.materials.Rigid`) > two `None` sides (a default applied only when neither geom sets its own
+coefficient) > `max(geom_a, geom_b)`. `set_friction_ratio` still scales pair-overridden friction; `set_friction` does
+not. Note that the SAP and IPC couplers refuse material pairs.
+
 ### Torsional and rolling friction are opt-in, and their strength is per geom
 
 Sliding friction is always on. Resistance to *spin about the contact normal* (torsional) and to *rolling about

@@ -180,6 +180,7 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
 
         reads_camera = self.object_cloud == "camera" or self.filter_collisions
         self.camera: Camera | None = self._resolve_camera() if reads_camera else None
+        self._camera_rows = self.camera.frame_rows_by_env() if self.camera is not None else ()
 
         # Resolved now, so a typo fails here rather than leaving the arm in the obstacle cloud. Only the
         # names are kept: deployment can swap ``env.entities[name]``, so each call re-reads the entities.
@@ -424,7 +425,8 @@ class GraspSamplerBase(ConfigurableMixin[GraspSamplerOptions], ABC):
         surface = self._surface_points(entity, envs_idx) if self.object_cloud == "surface" else None
         clouds = []
         for k, env_idx in enumerate(envs_idx):
-            env_segmentation, env_points, env_valid = segmentation[env_idx], points[env_idx], valid[env_idx]
+            row = self._camera_rows[env_idx]
+            env_segmentation, env_points, env_valid = segmentation[row], points[row], valid[row]
             object_mask = env_valid & np.isin(env_segmentation, target_ids)
             scene_mask = env_valid & ~object_mask
             for ids in ignored_ids:

@@ -114,9 +114,9 @@ these loads for comparisons within this model.
 
 ### Three-dimensional test models
 
-Use the textured OBJ models shipped with Genesis. These options load
-`Airplane/airplane.obj`, `dragon/dragon.obj` and `duck/duck.obj` under
-`genesis/assets/meshes`. The recipe centers each bounding box, turns the
+Use the textured OBJ models from Genesis's asset store (`meshes/Airplane/airplane.obj`,
+`meshes/dragon/dragon.obj` and `meshes/duck/duck.obj`, fetched on demand via
+`genesis.utils.assets.get_asset_path`). The recipe centers each bounding box, turns the
 model into the wind and scales its longest dimension to 430, 320 or
 265 mm respectively. The airplane's propeller stays fixed.
 
