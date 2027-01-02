@@ -7,6 +7,8 @@ import genesis as gs
 import pytest
 import torch
 
+HAS_CUDA = torch.version.cuda is not None and torch.cuda.is_available()
+
 
 @pytest.fixture
 def runtime(request):
@@ -46,7 +48,7 @@ def test_overflow_latches_across_steps(runtime):
         assert status[4:7].tolist() == expected
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="DAT uses CUDA warp-ballot compaction")
+@pytest.mark.skipif(not HAS_CUDA, reason="DAT uses CUDA warp-ballot compaction")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_garment_dat_projection(runtime):
     from eden.engine.solvers.nedo.garment.config import Material, PhysicsConfig
@@ -97,7 +99,7 @@ def test_garment_dat_projection(runtime):
         assert actual.needs_refresh.item() == 0
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Scatter requires CUDA block synchronization")
+@pytest.mark.skipif(not HAS_CUDA, reason="Scatter requires CUDA block synchronization")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_bucket_scatter_preserves_pairs(runtime):
     from eden.engine.solvers.nedo.garment.compat import launch_qd
@@ -123,7 +125,7 @@ def test_bucket_scatter_preserves_pairs(runtime):
         torch.testing.assert_close(outputs[i + 1], ids + 1)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="External capture requires CUDA")
+@pytest.mark.skipif(not HAS_CUDA, reason="External capture requires CUDA")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_graph_replay_preserves_bound_arguments(runtime):
     from eden.engine.solvers.nedo.garment.compat import capture_bindings, launch_qd
@@ -155,7 +157,7 @@ def test_graph_replay_preserves_bound_arguments(runtime):
     del graph, bindings
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Shared garment gradients require CUDA.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Shared garment gradients require CUDA.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_shared_garment_gradients(runtime):
     """Many rows target each vertex. Every contribution is exactly representable in FP32."""
@@ -177,7 +179,7 @@ def test_shared_garment_gradients(runtime):
     torch.testing.assert_close(grad, n * x.new_tensor([[-2, -1, 0], [1, 0.5, 0], [1, 0.5, 0]]), rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="The counting grid uses CUDA warp intrinsics.")
+@pytest.mark.skipif(not HAS_CUDA, reason="The counting grid uses CUDA warp intrinsics.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_broad_phase_grid_specializations(runtime):
     """Padding with distant triangles switches grid size without changing the first two triangles' contacts."""
@@ -205,7 +207,7 @@ def test_broad_phase_grid_specializations(runtime):
     assert contacts(2) == small
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Counting grid requires CUDA.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Counting grid requires CUDA.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_grid_split_tiers_and_filters(runtime):
     """Check the exact pairs for stacked triangles with known closest features."""
@@ -246,7 +248,7 @@ def test_grid_split_tiers_and_filters(runtime):
         assert set(zip(a.tolist(), b.tolist(), strict=True)) == expected_ee
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Narrow-phase compaction requires CUDA.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Narrow-phase compaction requires CUDA.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_narrow_cutoff_and_degenerate_features(runtime):
     from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
@@ -282,7 +284,7 @@ def test_narrow_cutoff_and_degenerate_features(runtime):
     assert (stats[5].item(), src[0].item(), dst[0].item(), stats[24].item()) == (1, 3, 9, 1)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 @pytest.mark.parametrize("components", [1, 2])
 def test_garment_contact_planes_after_refit(runtime, components):
@@ -312,7 +314,7 @@ def test_garment_contact_planes_after_refit(runtime, components):
         vertices = moved
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_open_body_rim(runtime):
     from eden.engine.solvers.nedo.garment.body import GarmentBodyQuery
@@ -327,7 +329,7 @@ def test_open_body_rim(runtime):
     assert (gap[:2] < 0).all() and (gap[2:] > 0).all()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Mesh refit uses CUDA BVH kernels.")
+@pytest.mark.skipif(not HAS_CUDA, reason="Mesh refit uses CUDA BVH kernels.")
 @pytest.mark.parametrize("runtime", [gs.cuda], indirect=True)
 def test_body_parity_shared_edge(runtime):
     """Diagonal rays exit the box through a vertex or a shared face diagonal."""
@@ -385,7 +387,7 @@ def test_grid_filter_setup(runtime):
     assert high.item() & mask == sum(1 << i for i in {((c * 2654435761) & 0xFFFFFFFF) >> 26 for c in cols})
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Conditional replay requires CUDA")
+@pytest.mark.skipif(not HAS_CUDA, reason="Conditional replay requires CUDA")
 def test_nested_grid_conditions_read_live_flags():
     pytest.importorskip("cuda.bindings")
     from eden.engine.solvers.nedo.garment.cuda import Grid

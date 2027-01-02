@@ -1,31 +1,15 @@
-"""The self-contact force storages on CUDA: "per_slot" and "gather" give the same bits there too (the CPU half is in
+"""The self-contact force storages on GPU: "per_slot" and "gather" give the same bits there too (the CPU half is in
 test_self_contact.py).
 """
 
-import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
-import torch
 
-import eden as en
 from eden.engine.solvers.nedo.collision.self_contact import SCAN_TILE, _array, _tiled_scan
 from tests.engine.solvers.nedo.collision.test_self_contact import RECORDED, per_slot_and_gather_forces
 
-if not torch.cuda.is_available():
-    pytest.skip("the GPU half of the storage test needs a CUDA device", allow_module_level=True)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 @pytest.mark.parametrize("capacities", [(32, 64), (2, 3)], ids=["capacities 32-64", "capacities 2-3"])

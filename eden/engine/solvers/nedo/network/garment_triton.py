@@ -13,7 +13,7 @@ Pipeline per solver iteration (batch size 1):
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from triton.language.extra import libdevice
 
 from eden.engine.solvers.nedo.network.common import LAYER_NORM_EPS
 from eden.engine.solvers.nedo.network.garment import History

@@ -1,6 +1,6 @@
 # Standalone NeDO inference in Eden
 
-The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network requires CUDA. NeDO inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
+The runner reads the 15 example plans from [zhojyu/nedo at 7fdfb8c](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933) and the released three-axis checkpoints. It runs the learned optimizer, mechanics and contact kernels in Quadrants by default. The optional Triton network runs on CUDA or ROCm. NeDO inference needs neither Warp nor training code. Existing Newton checkpoints keep the default one-scale deformable path.
 
 ## Run one scene
 
@@ -15,9 +15,40 @@ uv run python -m examples.recipes.nedo.standalone \
     --output outputs/beam --backend cpu
 ```
 
-Add `--steps 1` to export the initial and first frames for a quick check. Omit the flag for the duration from the plan. `--backend cuda` selects the Quadrants GPU backend. Dense garment scenes and the 76,309-vertex ball require considerable memory. The runner checks for contact overflow and non-finite results.
+Add `--steps 1` to export the initial and first frames for a quick check. Omit the flag for the duration from the plan. Select NVIDIA with `--backend cuda` or AMD with `--backend amdgpu`. Dense garment scenes and the 76,309-vertex ball require considerable memory. The runner checks for contact overflow and non-finite results.
 
 Each output directory receives `plan.yaml`, `rollout.npz`, `metrics.jsonl` and `result.json`. The archive contains saved step numbers and times, deformable and body positions, display faces, and component labels. The last interval may be shorter than the recording stride. Use the original rendering environment with `python render.py /absolute/path/to/outputs/beam` from the standalone checkout. This export handles the teapot surface skin and the full display mesh for bodies whose hands are excluded from contact. Genesis cameras also display the embedded teapot skin and animated bodies. The body uses a separate display mesh with the same entity segmentation ID as the deformable.
+
+## AMD GPUs (ROCm)
+
+Use the [ROCm installation instructions](../getting-started/installation.md#amd-gpus-rocm) with a matching PyTorch, torchvision and Triton stack. Genesis 1.7.0 requires PyTorch 2.11 or newer on AMD. From the repository root, install the checkout with `PIP_CONSTRAINT=rocm-constraints.txt pip install -e .` in the project’s ROCm virtual environment. Use `uv run --no-sync` to keep the pinned wheels.
+
+Start with the default Quadrants FP32 network, then repeat with Triton. Check `backend`, `network_backend`, `precision` and `status` in each `result.json`.
+
+```bash
+for network in quadrants triton; do
+    uv run --no-sync python -m examples.recipes.nedo.standalone \
+        --config ../nedo/examples/configs/beam-stiffness-ratio.yaml \
+        --weights ../nedo/checkpoints/2026-12-05.pt \
+        --backend amdgpu --network-backend "$network" --precision auto \
+        --no-warp-contacts --steps 10 --output "outputs/beam-amd-$network"
+done
+```
+
+In Python, call `eden.init(backend=gs.amdgpu)` or use `gs.gpu` for automatic GPU selection. With AMD, `NedoOptions()` uses Quadrants for both the deformable and rigid networks. To run Triton, use `NedoOptions(network_backend="triton", precision="auto")` with Genesis' default zero-copy ndarrays. PyTorch exposes HIP tensors through its `cuda` device type. Automatic precision uses TF32 when the selected AMD target supports it in the installed Triton build, otherwise FP32. Explicit unsupported TF32 raises at build time. Use `--precision fp32` for comparisons across devices.
+
+For recorded outfits, keep `--no-warp-contacts` and omit `--predictor-stretch`. The optional [garment graph](nedo-garment-graph.md) depends on NVIDIA's driver, NVRTC broad phase and CUDA conditional nodes. The native solver can still use Triton inference.
+
+Run GPU suites in separate processes to isolate Genesis runtime initialization. The CLI test generates its own garment and weights. The recording comparisons additionally need the external reference data.
+
+```bash
+V=tests/engine/solvers/nedo
+uv run --no-sync pytest -q "$V/test_standalone.py" -k standalone_backend_in_fresh_process
+for module in test_network_triton test_network_graph test_optimizer_cuda collision/test_self_contact_cuda \
+              test_launch test_stepper_cuda test_quadrants_cuda rigid/test_forces_cuda rigid/test_optimizer_cuda rigid/test_step_cuda; do
+    uv run --no-sync pytest -q "$V/$module.py" || exit 1
+done
+```
 
 ## Multiple garments on a moving human
 
@@ -147,9 +178,9 @@ done
 
 ### Native options
 
-- Leave the backend at Quadrants FP32 for reference comparisons. On CUDA with ndarray storage, `--network-backend triton` selects the fused network with TF32 products. Use `--precision fp32` for IEEE products. The optional `--precision fp16` path uses half-precision matrix operands and hidden state, FP32 accumulation, folded normalization and an FP32 scale head. This matches the precision choices of the released fused network. Floating-point reductions and geometry can still cause drift. Mechanics and contact stay in Quadrants.
+- Leave the backend at Quadrants FP32 for reference comparisons. On CUDA and ROCm with zero-copy ndarray storage, `--network-backend triton` selects the fused network with TF32 products where supported. Use `--precision fp32` for IEEE products. The optional `--precision fp16` path uses half-precision matrix operands and hidden state, FP32 accumulation, folded normalization and an FP32 scale head. This matches the precision choices of the released fused network. Floating-point reductions and geometry can still cause drift. Mechanics and contact stay in Quadrants.
 - `solver.cuda_graph` controls replay of the particle step kernels and network. When false, the kernels use ordinary launches.
-- For coupled motion with graph replay, Quadrants can run the cloth and body proposals in parallel. With Triton, Quadrants prepares both networks' inputs in parallel, then one Torch CUDA graph runs the two networks on separate streams. The streams rejoin before Quadrants reads either result. Both paths apply joint DAT limits and commit the two clipped updates to optimizer history in the same projection graph. Predictor projections leave history untouched. Eager execution and runtimes without parallel graph support run the networks sequentially.
+- For coupled motion with graph replay, Quadrants can run the cloth and body proposals in parallel. With Triton, Quadrants prepares both networks' inputs in parallel, then a single PyTorch graph runs both networks. On CUDA, the networks run on separate streams that rejoin before Quadrants reads either result. On ROCm, they run sequentially on one stream to preserve input ordering without synchronizing with the host. Both paths apply joint DAT limits and commit the two clipped updates to optimizer history in the same projection graph. Predictor projections leave history untouched. Eager execution and runtimes without parallel graph support run the networks sequentially.
 - When both contact sets use counting with symmetric force accumulation and the runtime supports parallel graph loops, each search runs in the same branch as its force calculation. Reusing a contact list skips the search but still recomputes the forces at the current positions. Garment constraints run after both branches finish.
 - The plan selects `solver.initialization` from `inertial`, `gravity` and `adaptive`. With `solver.dat: false`, self-contact forces can still run, but updates have no displacement bound. Joint body projection requires DAT.
 - With DAT, clipping a displacement to the query budget triggers a refresh even when rounding places the endpoint just inside the boundary. Hitting only a separation plane ends the predictor. The continuous unpinned runner can reuse valid queries across steps, including for co-simulated surfaces. The two meshes share a motion budget and refresh together. With Quadrants graph loops, coupled prediction runs up to `init_substeps` passes and exits when the query budget allows. The last pass leaves any pending refresh for the first learned iteration. By default each learned iteration packs the two meshes and runs both masked searches in one graph. GPUs with conditional graph support evaluate the loop on the device. Other runtimes may check the counter on the host. Eager execution and runtimes without graph loops check the predictor refresh flag in Python. Both pair sets lower a shared array of displacement limits before either mesh moves. Direct scene stepping always starts a fresh query. Moving attachments on prescribed bodies default to fresh queries. Use `--fresh-contacts` or `--reuse-contacts` to override the policy. Check `continuous_contacts` in the result for the effective behavior.

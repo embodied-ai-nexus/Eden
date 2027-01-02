@@ -9,33 +9,18 @@ import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
-import torch
 from genesis.engine import state_change
 from genesis.engine.state_change import untracked_launches
 from genesis.utils.data import Config
 from quadrants.lang import impl
 
-import eden as en
 from eden.engine.solvers.nedo.collision.self_contact import without_fast_math
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support, retain_contexts
 from tests.engine.solvers.nedo.recorded_scenes import build_scene, nedo_step_untracked, step_arrays
 
-if not torch.cuda.is_available():
-    pytest.skip("bound launches are timed and used on CUDA, and torch sees no CUDA device", allow_module_level=True)
-
 N = 1000
 
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 class _Sizes(Config):
@@ -238,8 +223,8 @@ def test_a_step_through_the_bound_launches_gives_the_bits_of_quadrants_own_calls
     written only into ``nedo_info.dt``. Every array a step writes has the same bits after every step, and from the
     second step on every launch but the step start takes the bound path.
     """
-    bound = build_scene(scene_name, network_backend="triton", precision="tf32", bound_launches=True)
-    plain = build_scene(scene_name, network_backend="triton", precision="tf32", bound_launches=False)
+    bound = build_scene(scene_name, network_backend="triton", precision="auto", bound_launches=True)
+    plain = build_scene(scene_name, network_backend="triton", precision="auto", bound_launches=False)
     launches = _bound_launches(bound.nedo_solver.stepper)
     assert launches and not _bound_launches(plain.nedo_solver.stepper)
     with retain_contexts() as capture:
@@ -279,7 +264,7 @@ def test_bound_launch_recovers_after_runtime_reinit():
     _check_replay(bound)
 
     gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
+    gs.init(backend=gs.gpu, precision="32", seed=0, logging_level="warning", theme="raw")
     args2 = (sizes, *_arrays(1))
     ref = (sizes, *_arrays(1))
     bound.rebind(*args2)

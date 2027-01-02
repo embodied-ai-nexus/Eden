@@ -564,6 +564,7 @@ def rollout(example, weights, output, steps=None, *, morton=False, **overrides):
 
 def _save_rollout(output, example, saved, positions, bodies, faces, body_faces, result, **extra):
     """Serialize both solver paths with identical mesh, timing and metadata conventions."""
+    result["backend"] = gs.backend.name
     np.savez(
         output / "rollout.npz",
         positions=positions,
@@ -613,7 +614,9 @@ def _rollout(example, weights, output, steps, morton, overrides, retries):
             or cfg.get("vt_buffer_size") is not None
             or cfg.get("ee_buffer_size") is not None
         ):
-            raise ValueError("warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse.")
+            raise ValueError(
+                "warp_contacts requires recorded CUDA cloth, Triton FP16, counting DAT and contact reuse. Use --no-warp-contacts for the native solver."
+            )
         simulation, inverse = _morton_order(example)
         try:
             scene, _, motion = simulation.build(weights, **overrides)
@@ -837,9 +840,10 @@ def main():
     )
     parser.add_argument("--body-query-radius-scale", type=float, help="Multiplier for the joint contact query radius.")
     parser.add_argument("--collision-backend", choices=("grid", "counting"), help="Broad-phase contact search.")
-    parser.add_argument("--backend", choices=("cpu", "cuda"), default="cpu", help="Simulation device (default: cpu).")
+    backends = {"cpu": gs.cpu, "cuda": gs.cuda, "amdgpu": gs.amdgpu}
+    parser.add_argument("--backend", choices=tuple(backends), default="cpu", help="Simulation device (default: cpu).")
     args = parser.parse_args()
-    eden.init(backend=gs.cpu if args.backend == "cpu" else gs.cuda)
+    eden.init(backend=backends[args.backend])
     try:
         example = load_example(args.config, args.assets, component_ids=args.component_ids)
         if args.predictor_stretch is not None:

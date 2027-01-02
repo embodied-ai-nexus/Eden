@@ -57,10 +57,9 @@ The iterate is the solver's ``nedo_state.particles.pos``: a step writes it in pl
 so ``scene.reset(state, envs_idx)`` restores the particles and the history of the environments together; the initial
 state holds the history a fresh optimizer starts with, which is what the PR's ``SolverNeDO.reset`` gives a masked world.
 
-The network. ``NedoOptions.network_backend="auto"`` runs the Triton network
-(:class:`~eden.engine.solvers.nedo.network.triton.NedoTritonNetwork`) on CUDA and the float32 quadrants network
-(:class:`~eden.engine.solvers.nedo.network.NedoNetwork`) elsewhere. ``precision="auto"`` is TF32 for Triton (the PR's
-CUDA default) and IEEE float32 for quadrants. Triton reads and writes the optimizer's arrays through zero-copy torch
+The network. With ``network_backend="auto"``, Newton checkpoints use Triton on CUDA ndarrays. Standalone
+checkpoints and other backends use Quadrants. Explicit Triton also supports ROCm. Automatic precision chooses
+TF32 for Triton where supported and FP32 otherwise. Triton reads and writes the optimizer's arrays through zero-copy torch
 views made once at build, checked there for shape, layout and shared memory.
 
 The launches. A step reads nothing back to the host: the iteration count, the detection schedule and every launch
@@ -134,6 +133,7 @@ from eden.engine.solvers.nedo.forces import NedoForceBuffers, NedoForceElements,
 from eden.engine.solvers.nedo.launch import NedoBoundLaunch, check_bound_launch_support
 from eden.engine.solvers.nedo.network import NedoNetwork
 from eden.engine.solvers.nedo.network.cuda_graph import NedoTorchGraph
+from eden.engine.solvers.nedo.network.target import triton_precision
 from eden.engine.solvers.nedo.optimizer import (
     HISTORY_AT_STEP_START,
     INITIALIZATIONS,
@@ -1182,7 +1182,7 @@ def _shared_view(array: qd.Tensor, shape: tuple[int, ...], name: str) -> torch.T
         gs.raise_exception(
             f"The zero-copy torch view of the optimizer's '{name}' is {view.dtype} of shape {tuple(view.shape)} with "
             f"strides {view.stride()} on {view.device}; the Triton network takes contiguous float32 of shape {shape} on "
-            f"CUDA.\n{fix}"
+            f"a CUDA or ROCm GPU.\n{fix}"
         )
     # Verify memory sharing on a single scalar element (avoiding cloning/copying the entire tensor at build time)
     probe = view.reshape(-1)[0]
@@ -1234,7 +1234,7 @@ class _TritonNetwork:
         self, checkpoint: NedoCheckpoint, topology, n_envs: int, precision: str, features, log_scale, direction,
         new_log_scale, *, single_body=False,
     ):  # fmt: skip
-        from eden.engine.solvers.nedo.network.triton import NedoTritonNetwork  # needs triton, CUDA only
+        from eden.engine.solvers.nedo.network.triton import NedoTritonNetwork  # optional dependency
 
         if single_body and topology.node_count == n_envs == topology.edge_count == 1:
             from eden.engine.solvers.nedo.network.single_body import SingleBodyNetwork
@@ -1254,16 +1254,24 @@ class _TritonNetwork:
         self._graph = NedoTorchGraph(self.forward, outputs=(self._direction, self._new_log_scale))
 
     def paired_graph(self, other):
-        """Capture independent optimizer networks on two streams, joined before the next Quadrants launch."""
-        stream = torch.cuda.Stream(device=self._direction.device)
-
-        def forward():
-            main = torch.cuda.current_stream(stream.device)
-            stream.wait_stream(main)
-            with torch.cuda.stream(stream):
+        """Capture independent optimizer networks on two streams, joined before the next Quadrants launch. On ROCm
+        both go on one stream.
+        """
+        if torch.version.hip is not None:
+            # A replayed HIP graph with two streams can start before the Quadrants kernels that write its inputs end
+            def forward():
                 other.forward()
-            self.forward()
-            main.wait_stream(stream)
+                self.forward()
+        else:
+            stream = torch.cuda.Stream(device=self._direction.device)
+
+            def forward():
+                main = torch.cuda.current_stream(stream.device)
+                stream.wait_stream(main)
+                with torch.cuda.stream(stream):
+                    other.forward()
+                self.forward()
+                main.wait_stream(stream)
 
         return NedoTorchGraph(
             forward, outputs=(self._direction, self._new_log_scale, other._direction, other._new_log_scale)
@@ -1516,26 +1524,27 @@ class NedoLearnedStepper(NedoStepper):
     @staticmethod
     def _resolve_network(options) -> tuple[str, str]:
         """The network backend and precision the options ask for on this Genesis backend."""
-        on_cuda = gs.backend == gs.cuda
         backend = options.network_backend
         if options.checkpoint_format == "standalone" and backend == "auto":
             backend = "quadrants"
         if backend == "auto":
-            backend = "triton" if (on_cuda and gs.use_ndarray) else "quadrants"
-        if backend == "triton" and not on_cuda:
-            gs.raise_exception(
-                f"NedoOptions(network_backend='triton') runs on CUDA only, and Genesis runs on {gs.backend}.\n"
-                "Fix: network_backend='auto' or 'quadrants' (the float32 quadrants network, any backend)."
-            )
+            backend = "triton" if (gs.backend == gs.cuda and gs.use_ndarray) else "quadrants"
+        if backend == "triton":
+            if gs.backend not in (gs.cuda, gs.amdgpu) or not gs.use_ndarray or not gs.use_zerocopy.is_supported:
+                gs.raise_exception(
+                    "NedoOptions(network_backend='triton') requires CUDA or ROCm with zero-copy ndarrays. "
+                    f"Genesis is using {gs.backend}, use_ndarray={gs.use_ndarray}, use_zerocopy={gs.use_zerocopy}.\n"
+                    "Fix: use network_backend='quadrants' or enable GPU ndarrays and zero-copy views."
+                )
+            return backend, triton_precision(options.precision, gs.device)
         precision = options.precision
         if precision == "auto":
-            precision = "tf32" if backend == "triton" else "fp32"
-        if precision in ("tf32", "fp16") and backend != "triton":
+            precision = "fp32"
+        if precision in ("tf32", "fp16"):
             gs.raise_exception(
                 f"NedoOptions(precision={precision!r}) is a precision of the Triton network, and the network runs in "
                 f"quadrants here (network_backend={options.network_backend!r} on {gs.backend}).\n"
-                "Fix: precision='fp32' or 'auto' with the quadrants network; reduced precision needs network_backend='triton' on "
-                "CUDA."
+                "Fix: use precision='fp32' or 'auto' with Quadrants, or network_backend='triton' on CUDA or ROCm."
             )
         return backend, precision
 

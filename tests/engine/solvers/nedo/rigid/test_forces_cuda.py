@@ -1,17 +1,14 @@
-"""The rigid objective of a NeDO step on CUDA, where its start and force kernels run as CUDA graphs (``graph=True``).
+"""The rigid objective of a NeDO step on GPU, including the start and force kernels.
 
 Checked here: each phase against the PR's CPU float32 recordings within twice the PR's own CUDA-vs-CPU difference, the
 graph kernels against the same loops run as plain kernels bit for bit over several calls (replays included), reruns
 bit for bit, and one environment alone against the same environment in a batch, bit for bit.
 """
 
-import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
-import torch
 
-import eden as en
 from eden.engine.solvers.nedo.data import NedoBodies, NedoBodiesInfo, NedoJointsInfo
 from eden.engine.solvers.nedo.optimizer import INITIALIZATIONS
 from eden.engine.solvers.nedo.rigid.forces import (
@@ -34,20 +31,7 @@ from tests.engine.solvers.nedo.rigid.test_forces import (
     worst_errors,
 )
 
-if not torch.cuda.is_available():
-    pytest.skip("the CUDA graphs run on CUDA, and torch sees no device", allow_module_level=True)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 @pytest.mark.parametrize("scene", RIGID_SCENES)

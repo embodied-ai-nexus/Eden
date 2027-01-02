@@ -135,11 +135,11 @@ class NedoOptions(GravityMixin, TimeBasedMixin):
         Hub dataset Kashu7100/eden_policies, downloaded on first use. Defaults to "nedo/nedo_deformable.pt",
         the original 9-input file. Pass the latest PR 8 nedo_deformable.pt path for 22 inputs.
     network_backend : str, optional
-        What runs the network: "quadrants" (float32 reference), "triton" (CUDA only) or "auto" (Triton on CUDA,
-        quadrants elsewhere). Standalone checkpoints default to Quadrants even on CUDA.
+        "quadrants" runs the float32 reference. "triton" requires CUDA or ROCm with zero-copy ndarrays.
+        "auto" selects Triton for Newton checkpoints on CUDA ndarrays and Quadrants otherwise, including on AMD.
     precision : str, optional
         Network product format. Both networks support "fp32". The Triton network also supports "tf32" and
-        "fp16" with float32 accumulation. The default "auto" selects TF32 for Triton and FP32 for Quadrants.
+        "fp16" with float32 accumulation. The default "auto" selects TF32 for Triton where supported and FP32 otherwise.
     subcycles : int, optional
         NeDO steps per Genesis substep. The rigid colliders move linearly between the substep's start and end poses
         over them. Defaults to 1.

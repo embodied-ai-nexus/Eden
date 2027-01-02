@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import genesis as gs
@@ -61,7 +63,7 @@ def weights(tmp_path):
     return path
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="The fused garment optimizer runs on CUDA.")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="The fused garment optimizer requires CUDA or ROCm.")
 def test_garment_optimizer_uses_bound_graph(weights):
     pytest.importorskip("triton")
     from eden.engine.solvers.nedo.network.garment import History, MeshGraph
@@ -465,6 +467,47 @@ def check_coupled_replay(recorded, weights, interval, backend, resident=False, b
 
     for actual, expected in zip(run(True), run(False), strict=True):
         np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("network", ["quadrants", "triton"])
+def test_standalone_backend_in_fresh_process(recorded, weights, tmp_path, network):
+    """Exercise the CLI with a tiny recorded garment without changing the parent Genesis runtime."""
+    backend = "cpu"
+    if torch.cuda.is_available():
+        backend = "amdgpu" if torch.version.hip else "cuda"
+    if network == "triton":
+        if backend == "cpu":
+            pytest.skip("Triton requires a CUDA or ROCm GPU")
+        pytest.importorskip("triton")
+    output = tmp_path / "cli"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "examples.recipes.nedo.standalone",
+            "--config",
+            tmp_path / "test.yaml",
+            "--weights",
+            weights,
+            "--output",
+            output,
+            "--backend",
+            backend,
+            "--no-warp-contacts",
+            "--steps",
+            "2",
+            *(["--network-backend", "triton"] if network == "triton" else []),
+        ],
+        env={**os.environ, "EDEN_SMOKE": "0"},  # Keep both steps under pytest to exercise replay.
+        check=True,
+        timeout=600,
+    )
+    result = json.loads((output / "result.json").read_text())
+    assert (result["status"], result["steps"]) == ("complete", 2)
+    assert (result["backend"], result["network_backend"]) == (backend, network)
+    with np.load(output / "rollout.npz") as data:
+        np.testing.assert_array_equal(data["saved_steps"], [0, 2])
+        assert np.isfinite(data["positions"]).all()
 
 
 def test_export_and_reset(tmp_path, weights, recorded):

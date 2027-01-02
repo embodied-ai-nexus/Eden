@@ -1,4 +1,4 @@
-"""The coupled NeDO step of bodies and particles on CUDA with the Triton network (task S3.7): the six rigid examples of
+"""The coupled NeDO step of bodies and particles on CUDA and ROCm with the Triton network (task S3.7): the six rigid examples of
 newton-neural PR 8 over their full rollouts, held to their own ``test_final`` and to the PR's babel CUDA runs, and
 reruns and batches bit for bit.
 
@@ -17,28 +17,18 @@ import numpy as np
 import pytest
 import torch
 
-import eden as en
+from eden.engine.solvers.nedo.network.target import triton_precision
 from tests.engine.solvers.nedo.rigid.examples import RECORDINGS, RIGID_EXAMPLES, build_rigid_example
 from tests.engine.solvers.nedo.rigid.rollouts import EXAMPLE_STEPS, body_poses, example_criterion, run_example
 
 if not torch.cuda.is_available():
-    pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
+    pytest.skip("requires a CUDA or ROCm GPU", allow_module_level=True)
 pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 
 #: The port's network precision and the config of the PR's babel runs it is held to.
 CONFIGS = {"fp32": "cuda-fp32", "tf32": "cuda-tf32-compiled"}
 
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 def _cuda_finals() -> dict[str, torch.Tensor]:
@@ -58,9 +48,14 @@ def test_the_example_ends_among_the_pr_cuda_runs(name, precision, tmp_path):
     """Each example over its full rollout passes its ``test_final``, and every final body origin is within
     ``max(3 spread, 1.5 d)`` of the mean of the PR's CUDA runs of the same precision (module docstring).
     """
+    if precision == "tf32" and triton_precision("auto", gs.device) != "tf32":
+        pytest.skip("TF32 products unavailable on this GPU")
     finals = _cuda_finals()
     config = CONFIGS[precision]
-    scene, entities, _ = build_rigid_example(name, tmp_path, options={"precision": precision})
+    scene, entities, _ = build_rigid_example(
+        name, tmp_path, options={"network_backend": "triton", "precision": precision}
+    )
+    assert scene.nedo_solver.stepper.network_backend == "triton"
     run_example(scene, entities, name, EXAMPLE_STEPS[name])
     result = example_criterion(scene.nedo_solver, name)
     assert result["pass"], f"{name} ({precision}) fails {result['failed']} after {EXAMPLE_STEPS[name]} steps: {result}"
@@ -86,6 +81,7 @@ def _state(solver) -> list[np.ndarray]:
     return arrays
 
 
+@pytest.mark.skipif(torch.version.hip is not None, reason="The bound rigid contact graph requires CUDA.")
 def test_bound_rigid_step_matches_individual_launches(tmp_path):
     """Compare the contact graph and combined update against the same functions launched separately."""
     states = []
@@ -106,7 +102,8 @@ def test_bound_rigid_step_matches_individual_launches(tmp_path):
 @pytest.mark.parametrize("name", ["box_stack", "grasp"])
 def test_reruns_give_the_same_bits(name, tmp_path):
     """Two runs of 40 steps from a reset end with the same bits."""
-    scene, entities, _ = build_rigid_example(name, tmp_path)
+    scene, entities, _ = build_rigid_example(name, tmp_path, options={"network_backend": "triton"})
+    assert scene.nedo_solver.stepper.network_backend == "triton"
     run_example(scene, entities, name, 40)
     first = _state(scene.nedo_solver)
     scene.reset()
@@ -120,7 +117,9 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(tmp_path):
     has the bits of the same scene of one environment started where environment 2 is.
     """
     n_envs, b = 4, 2
-    batch, batch_entities, _ = build_rigid_example("grasp", tmp_path, n_envs=n_envs)
+    batch, batch_entities, _ = build_rigid_example(
+        "grasp", tmp_path, n_envs=n_envs, options={"network_backend": "triton"}
+    )
     gripper = batch_entities[-1]
     start = gripper.get_links_pos()
     offsets = torch.tensor(
@@ -128,7 +127,7 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(tmp_path):
     )[:, None, :]
     gripper.set_links_pose(pos=start + offsets)
     run_example(batch, batch_entities, "grasp", 40)
-    alone, alone_entities, _ = build_rigid_example("grasp", tmp_path)
+    alone, alone_entities, _ = build_rigid_example("grasp", tmp_path, options={"network_backend": "triton"})
     gripper = alone_entities[-1]
     gripper.set_links_pose(pos=gripper.get_links_pos() + offsets[b])
     run_example(alone, alone_entities, "grasp", 40)

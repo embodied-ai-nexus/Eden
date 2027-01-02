@@ -1,17 +1,14 @@
-"""The NeDO rigid optimizer on CUDA: its input and commit kernels run as CUDA graphs (``graph=True``) only there.
+"""The NeDO rigid optimizer on GPU, including the input and commit kernels.
 
 Checked here: the stages against the PR's CPU float32 recordings at the CPU tolerance, each graph kernel against the
 same loops run as plain kernels bit for bit over several calls (replays included), reruns bit for bit, and one
 environment against the same environment in a batch.
 """
 
-import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
-import torch
 
-import eden as en
 from eden.engine.solvers.nedo.rigid.optimizer import (
     NedoRigidOptimizerGraph,
     NedoRigidOptimizerHistory,
@@ -35,20 +32,7 @@ from tests.engine.solvers.nedo.rigid.test_optimizer import (
     worst_errors,
 )
 
-if not torch.cuda.is_available():
-    pytest.skip("the CUDA graphs run on CUDA, and torch sees no device", allow_module_level=True)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 @pytest.fixture(scope="module")

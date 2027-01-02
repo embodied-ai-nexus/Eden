@@ -4,36 +4,24 @@ no host sync; a capture leaves the outputs as it found them; a dropped graph is 
 refused; the rigid network replays as the deformable one does.
 """
 
-import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
 import torch
 from genesis.utils.misc import qd_to_torch
 
-import eden as en
 from eden.engine.solvers.nedo.network.cuda_graph import NedoTorchGraph
 from tests.engine.solvers.nedo.test_network import checkpoint, grasp_topology, rigid_checkpoint, rigid_inputs  # noqa: F401 -- fixtures
 from tests.engine.solvers.nedo.test_network_triton import grid_topology
 from tests.engine.solvers.nedo.test_standalone import check_coupled_replay, recorded, weights  # noqa: F401 -- fixtures
 
 if not torch.cuda.is_available():
-    pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
+    pytest.skip("requires a CUDA or ROCm GPU", allow_module_level=True)
 network_triton = pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 
 ENVS = 3
 
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, so that the quadrants arrays of the ordering
-    test live on the GPU, then leave it as the suite's session fixture (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 @pytest.mark.parametrize("interval", [None, 2])
@@ -51,9 +39,9 @@ def _inputs(topology, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
 
 @pytest.fixture(scope="module")
 def case(checkpoint):  # noqa: F811
-    """A 48 x 48 grid of two groups over three environments, its TF32 network, and the four fixed tensors."""
+    """A 48 x 48 grid of two groups over three environments, its Triton network, and the four fixed tensors."""
     topology = grid_topology(48, 48)
-    network = network_triton.NedoTritonNetwork(checkpoint, topology, ENVS, precision="tf32")
+    network = network_triton.NedoTritonNetwork(checkpoint, topology, ENVS, precision="auto")
     features, log_scale = _inputs(topology, 0)
     direction = torch.empty((topology.node_count, ENVS, 3), dtype=torch.float32, device="cuda")
     new_log_scale = torch.empty_like(log_scale)
@@ -165,7 +153,7 @@ def test_refuses_to_capture_on_another_stream(case):
 def test_rigid_replays_give_the_eager_bits(rigid_checkpoint):  # noqa: F811
     """The rigid network's launches (width 192, the log-reciprocal response) replay as the deformable ones do."""
     topology = grasp_topology()
-    network = network_triton.NedoTritonNetwork(rigid_checkpoint, topology, ENVS, precision="tf32")
+    network = network_triton.NedoTritonNetwork(rigid_checkpoint, topology, ENVS, precision="auto")
     features, log_scale = (value.cuda() for value in rigid_inputs(topology, ENVS, seed=0))
     direction = torch.empty((topology.node_count, ENVS, 6), dtype=torch.float32, device="cuda")
     new_log_scale = torch.empty_like(log_scale)

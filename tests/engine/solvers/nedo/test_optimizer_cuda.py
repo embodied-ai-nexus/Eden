@@ -1,4 +1,4 @@
-"""The NeDO deformable optimizer on CUDA: the block reductions and the CUDA graphs that run only there.
+"""The NeDO deformable optimizer on GPU, including block reductions and graph kernels.
 
 On the CPU a block of the group reductions is one thread (``test_optimizer.py`` holds the CPU to the PR's sums bit for
 bit). On CUDA a block of ``threads`` threads combines its nodes with a tree in shared memory, and the input and commit
@@ -9,14 +9,12 @@ plain kernels bit for bit, reruns bit for bit, and one environment against the s
 
 import types
 
-import genesis as gs
 import numpy as np
 import pytest
 import quadrants as qd
 import torch
 from genesis.utils.data import DataKind, iter_data
 
-import eden as en
 from eden.engine.solvers.nedo.optimizer import (
     CHUNK_ROWS,
     NedoOptimizer,
@@ -37,20 +35,7 @@ from tests.engine.solvers.nedo.test_optimizer import (
     worst_errors,
 )
 
-if not torch.cuda.is_available():
-    pytest.skip("the block reductions and CUDA graphs run on CUDA, and torch sees no device", allow_module_level=True)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def genesis_on_cuda():
-    """Initialize Genesis on CUDA in single precision for this module, then leave it as the suite's session fixture
-    (``tests/conftest.py``) left it.
-    """
-    gs.destroy()
-    gs.init(backend=gs.cuda, precision="32", seed=0, logging_level="warning", theme="raw")
-    yield
-    gs.destroy()
-    en.init(debug=True)
+pytestmark = pytest.mark.usefixtures("genesis_on_gpu")
 
 
 @pytest.fixture(scope="module")

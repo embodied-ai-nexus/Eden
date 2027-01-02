@@ -29,9 +29,21 @@ from tests.engine.solvers.nedo.test_network import (
 )
 
 if not torch.cuda.is_available():
-    pytest.skip("the Triton network runs on CUDA, and torch sees no CUDA device", allow_module_level=True)
+    pytest.skip("requires a CUDA or ROCm GPU", allow_module_level=True)
 network_triton = pytest.importorskip("eden.engine.solvers.nedo.network.triton", reason="needs the triton package")
 NedoTritonNetwork, TILE_ROWS = network_triton.NedoTritonNetwork, network_triton.TILE_ROWS
+triton, tl = network_triton.triton, network_triton.tl
+_round_tf32 = network_triton._round_tf32
+AUTO_PRECISION = network_triton.triton_precision("auto", torch.device("cuda"))
+HAS_TF32 = AUTO_PRECISION == "tf32"
+PRECISIONS = ["fp32", pytest.param("tf32", marks=pytest.mark.skipif(not HAS_TF32, reason="no TF32 products"))]
+
+
+@triton.jit
+def _round_kernel(x_ptr, y_ptr, N: tl.constexpr):
+    i = tl.arange(0, N)
+    tl.store(y_ptr + i, _round_tf32(tl.load(x_ptr + i)))
+
 
 #: The PR's tolerances of a deployed call against eager IEEE float32 (``_src/core/precision.py:38``).
 TOLERANCE = {"fp32": 1.0e-4, "tf32": 2.0e-2}
@@ -94,7 +106,7 @@ def grid_case(checkpoint):  # noqa: F811
 
 
 @pytest.mark.parametrize("tile_rows", TILE_ROWS)
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_matches_the_quadrants_network(checkpoint, parity, precision, tile_rows):  # noqa: F811
     """S1.7 acceptance: within 1e-4 of the float32 network in IEEE float32, within the PR's 2e-2 in TF32."""
     topology = parity_topology(parity)
@@ -108,7 +120,7 @@ def test_matches_the_quadrants_network(checkpoint, parity, precision, tile_rows)
         assert output_error(direction, new_log_scale, *expected, log_scale) < TOLERANCE[precision]
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_matches_the_quadrants_network_on_a_grid_of_several_tiles_per_group(checkpoint, grid_case, precision):  # noqa: F811
     topology, features, log_scale, expected = grid_case
     for tile_rows in TILE_ROWS:
@@ -118,7 +130,7 @@ def test_matches_the_quadrants_network_on_a_grid_of_several_tiles_per_group(chec
 
 
 @pytest.mark.parametrize("scene", RECORDED_SCENES)
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_matches_the_recorded_network_calls_of_the_pr(checkpoint, scene, precision):  # noqa: F811
     """Every network call of the PR's CPU float32 run within the PR's tolerance of the precision, the TF32 one widened
     to what the PR's own TF32 network gives on these inputs.
@@ -131,7 +143,7 @@ def test_matches_the_recorded_network_calls_of_the_pr(checkpoint, scene, precisi
         assert error < RECORDED_TOLERANCE[precision], f"{scene} {name}: {error:.3g}"
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_reruns_give_the_same_bits(checkpoint, grid_case, precision):  # noqa: F811
     topology, features, log_scale, _ = grid_case
     first = run_triton(NedoTritonNetwork(checkpoint, topology, 3, precision=precision), features, log_scale)
@@ -141,7 +153,7 @@ def test_reruns_give_the_same_bits(checkpoint, grid_case, precision):  # noqa: F
         assert all(torch.equal(a, b) for a, b in zip(first, again))
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_an_environment_alone_gives_its_bits_in_a_batch(checkpoint, parity, grid_case, precision):  # noqa: F811
     cases = [
         grid_case[:3],
@@ -158,7 +170,7 @@ def test_an_environment_alone_gives_its_bits_in_a_batch(checkpoint, parity, grid
 
 
 @pytest.mark.parametrize(
-    ("precision", "envs_per_program"), [("fp32", None), *(("tf32", e) for e in (None, 1, 2, 4, 8))]
+    ("precision", "envs_per_program"), [("fp32", None), *(("tf32", e) for e in (None, 1, 2, 4, 8) if HAS_TF32)]
 )
 def test_an_environment_alone_gives_its_bits_in_batches_of_up_to_1024(checkpoint, precision, envs_per_program):  # noqa: F811
     """S2.4 and S2.8 acceptance: environment ``b`` alone, one environment per program, gives the bits it gives in
@@ -183,6 +195,7 @@ def test_an_environment_alone_gives_its_bits_in_batches_of_up_to_1024(checkpoint
             assert torch.equal(single[b][1][:, 0], batch[1][:, b]), f"log scale of {where}"
 
 
+@pytest.mark.skipif(not HAS_TF32, reason="variable environment counts require TF32")
 def test_envs_per_program_follows_the_batch_and_the_gpu(checkpoint):  # noqa: F811
     topology = grid_topology(33, 33, 1)
     assert NedoTritonNetwork(checkpoint, topology, 1).envs_per_program == 1
@@ -192,6 +205,42 @@ def test_envs_per_program_follows_the_batch_and_the_gpu(checkpoint):  # noqa: F8
         NedoTritonNetwork(checkpoint, topology, 4, envs_per_program=3)
     with pytest.raises(ValueError, match="envs_per_program=2 with precision='fp32'; IEEE float32 runs one"):
         NedoTritonNetwork(checkpoint, topology, 4, precision="fp32", envs_per_program=2)
+
+
+def test_the_kernels_round_to_tf32_as_the_host_does():
+    """``_round_tf32`` gives the bits of ``_round_tf32_host`` on finite values, ties included, on either GPU vendor
+    (PTX on CUDA, integer rounding on AMD), and keeps NaN a NaN and infinity infinite.
+    """
+    finite = np.random.default_rng(0).standard_normal(1000).astype(np.float32)
+    ties = (np.arange(1, 9, dtype=np.uint32) << 13 | 0x1000 | 0x3F800000).view(np.float32)
+    special = np.array([np.finfo(np.float32).max, np.nan, -np.nan, np.inf, -np.inf, 0.0, -0.0], dtype=np.float32)
+    values = np.concatenate([finite, ties, -ties, special])
+    x = torch.zeros(1024, device="cuda")
+    x[: len(values)] = torch.from_numpy(values)
+    y = torch.empty_like(x)
+    _round_kernel[(1,)](x, y, N=1024)
+    got = y[: len(values)].cpu().numpy()
+    finite_values = np.isfinite(values)
+    expected = network_triton._round_tf32_host(values[finite_values])
+    np.testing.assert_array_equal(got[finite_values].view(np.uint32), expected.view(np.uint32))
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(values))
+    np.testing.assert_array_equal(got[np.isinf(values)], values[np.isinf(values)])
+
+
+def test_tf32_follows_the_triton_target(checkpoint):  # noqa: F811
+    topology = grid_topology(5, 4)
+    network = NedoTritonNetwork(checkpoint, topology, 1)
+    if torch.version.hip is not None:
+        from triton.backends.amd.compiler import HIPBackend
+
+        current = triton.runtime.driver.active.get_current_target()
+        allowed = HIPBackend(current).parse_options({}).allowed_dot_input_precisions
+        assert network.precision == ("tf32" if "tf32" in allowed else "fp32")
+    else:
+        assert network.precision == "tf32"
+    if not HAS_TF32:
+        with pytest.raises(ValueError, match="precision='tf32'.*gfx"):
+            NedoTritonNetwork(checkpoint, topology, 1, precision="tf32")
 
 
 def test_tile_choice_depends_on_the_mesh_alone(checkpoint):  # noqa: F811
@@ -225,7 +274,7 @@ def chain_topology(bodies: int = 40, groups: int = 4) -> NetworkTopology:
 
 
 @pytest.mark.parametrize("tile_rows", [rows for rows in TILE_ROWS if rows <= network_triton.max_program_rows(192)])
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_rigid_matches_the_quadrants_network(rigid_checkpoint, rigid_parity, precision, tile_rows):  # noqa: F811
     """S3.1 acceptance (a): on the PR's rigid parity inputs, within 1e-4 of the float32 network in IEEE float32 and
     within the PR's 2e-2 in TF32.
@@ -238,7 +287,7 @@ def test_rigid_matches_the_quadrants_network(rigid_checkpoint, rigid_parity, pre
     assert output_error(direction, new_log_scale, *expected, log_scale) < TOLERANCE[precision]
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_rigid_matches_the_quadrants_network_on_random_inputs(rigid_checkpoint, precision):  # noqa: F811
     for topology in (grasp_topology(), chain_topology()):
         features, log_scale = rigid_inputs(topology, 5, seed=11)
@@ -249,7 +298,7 @@ def test_rigid_matches_the_quadrants_network_on_random_inputs(rigid_checkpoint, 
 
 
 @pytest.mark.parametrize("scene", RIGID_SCENES)
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_rigid_matches_the_recorded_network_calls_of_the_pr(rigid_checkpoint, scene, precision):  # noqa: F811
     """Every rigid network call of the PR's CPU float32 run within the PR's tolerance of the precision."""
     topology, calls = rigid_recorded_calls(scene)
@@ -260,7 +309,7 @@ def test_rigid_matches_the_recorded_network_calls_of_the_pr(rigid_checkpoint, sc
         assert error < TOLERANCE[precision], f"{scene} {name}: {error:.3g}"
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_rigid_reruns_give_the_same_bits(rigid_checkpoint, precision):  # noqa: F811
     """S3.1 acceptance (b) on CUDA: three reruns give the bits of a first network's call."""
     for topology in (grasp_topology(), chain_topology()):
@@ -272,6 +321,7 @@ def test_rigid_reruns_give_the_same_bits(rigid_checkpoint, precision):  # noqa: 
             assert all(torch.equal(a, b) for a, b in zip(first, again))
 
 
+@pytest.mark.skipif(not HAS_TF32, reason="the parallel rigid MLP requires TF32")
 @pytest.mark.parametrize("envs", [1, 23, 256])
 def test_parallel_rigid_mlp_matches_the_fused_network_bit_for_bit(rigid_checkpoint, envs):  # noqa: F811
     """Cover both product tile sizes and a partially filled final row tile."""
@@ -297,7 +347,7 @@ def valid_envs_per_program(network) -> list[int]:
     return [e for e in (1, 2, 4, 8) if least <= e <= most]
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_rigid_environment_alone_gives_its_bits_in_a_batch(rigid_checkpoint, precision):  # noqa: F811
     """S3.1 acceptance (b) on CUDA: environment ``b`` alone gives the bits it gives in batches of 4 and 256, at every
     number of environments per program the network accepts and at the GPU's choice. The grasp's 3 bodies take 4-row
@@ -328,9 +378,10 @@ def test_rigid_environment_alone_gives_its_bits_in_a_batch(rigid_checkpoint, pre
 
 def test_rigid_tiles_and_programs(rigid_checkpoint, checkpoint):  # noqa: F811
     """Groups of at most 8 bodies take tiles of the next power of two (at least 4 rows), and a program holds at least
-    16 rows; at width 192 it holds at most 32, so 16-row tiles take 2 environments where the deformable width takes 4.
-    The deformable choices are unchanged.
+    16 rows; at width 192 it holds at most 32 (16 on a GPU with less than 99 KiB of shared memory per block), so 16-row
+    tiles take 2 environments (1) where the deformable width takes 4. The deformable choices are unchanged.
     """
+    wide = network_triton.max_program_rows(192)
     grasp = NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 4096)
     assert (grasp.tile_rows, grasp.encode_envs_per_program) == (4, 4) and grasp.envs_per_program in (4, 8)
     assert NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 1).envs_per_program == 4
@@ -339,28 +390,46 @@ def test_rigid_tiles_and_programs(rigid_checkpoint, checkpoint):  # noqa: F811
     five = NetworkTopology.from_pairs(pairs, 5, np.zeros(5, dtype=np.int64))
     assert NedoTritonNetwork(rigid_checkpoint, five, 1).tile_rows == 8
     chain = NedoTritonNetwork(rigid_checkpoint, chain_topology(), 4096)
-    assert (chain.tile_rows, chain.envs_per_program, chain.encode_envs_per_program) == (16, 2, 1)
+    per_program = wide // 16 if HAS_TF32 else 1
+    assert (chain.tile_rows, chain.envs_per_program, chain.encode_envs_per_program) == (16, per_program, 1)
     deformable = NedoTritonNetwork(checkpoint, grid_topology(33, 33, 1), 1024)
-    assert deformable.envs_per_program == network_triton.ENVS_PER_PROGRAM["tf32"]
+    assert deformable.envs_per_program == network_triton.ENVS_PER_PROGRAM[AUTO_PRECISION]
     assert deformable.encode_envs_per_program == 1
-    with pytest.raises(ValueError, match=r"envs_per_program=2 with tiles of 4 rows; .* at least 4 \(16 rows"):
-        NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 8, envs_per_program=2)
+    if HAS_TF32:
+        with pytest.raises(ValueError, match=r"envs_per_program=2 with tiles of 4 rows; .* at least 4 \(16 rows"):
+            NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 8, envs_per_program=2)
     with pytest.raises(ValueError, match=r"envs_per_program=8 with precision='fp32'; IEEE float32 runs 4 environments"):
         NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 8, precision="fp32", envs_per_program=8)
 
 
 def test_rigid_refuses_programs_larger_than_the_shared_memory(rigid_checkpoint, checkpoint):  # noqa: F811
-    """At width 192 a program of 64 rows needs 112 KiB of shared memory; the constructor refuses it before a launch
-    would, and the tile choice keeps under it on any graph.
+    """At width 192 a program of 64 rows needs 112 KiB of shared memory, and one of 32 rows 80 KiB on a 64 KiB GPU; the
+    constructor refuses them before a launch would, and the tile choice keeps under them on any graph.
     """
-    assert network_triton.max_program_rows(96) == 128 and network_triton.max_program_rows(192) == 32
-    with pytest.raises(ValueError, match=r"tile_rows=64 at width 192; a block program of this width holds at most 32"):
-        NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 1, tile_rows=64)
-    with pytest.raises(ValueError, match=r"envs_per_program=4 with tiles of 16 rows; .* at most 32 rows per program"):
-        NedoTritonNetwork(rigid_checkpoint, chain_topology(), 8, envs_per_program=4)
+    wide = network_triton.max_program_rows(192)
+    assert network_triton.max_program_rows(96) == 128 and wide in (16, 32)
+    if HAS_TF32:
+        refused_envs = rf"envs_per_program=4 with tiles of 16 rows; .* at most {wide} rows per program"
+        with pytest.raises(ValueError, match=refused_envs):
+            NedoTritonNetwork(rigid_checkpoint, chain_topology(), 8, envs_per_program=4)
+    for rows in (rows for rows in network_triton.TILE_ROWS if rows > wide):
+        with pytest.raises(ValueError, match=rf"tile_rows={rows} at width 192; .* at most {wide}"):
+            NedoTritonNetwork(rigid_checkpoint, grasp_topology(), 1, tile_rows=rows)
     large = chain_topology(4000, 1)
-    assert NedoTritonNetwork(rigid_checkpoint, large, 1).tile_rows <= 32
-    assert NedoTritonNetwork(checkpoint, grid_topology(317, 317, 1), 1).tile_rows == 64
+    assert NedoTritonNetwork(rigid_checkpoint, large, 1).tile_rows <= wide
+    expected = 64 if HAS_TF32 else 32
+    assert NedoTritonNetwork(checkpoint, grid_topology(317, 317, 1), 1).tile_rows == expected
+
+
+def test_rigid_fp16_fits_small_shared_memory(rigid_checkpoint, monkeypatch):  # noqa: F811
+    from eden.engine.solvers.nedo.network import target
+
+    monkeypatch.setattr(target, "_shared_memory_of", lambda index: 64 * 1024)
+    topology = chain_topology()
+    network = NedoTritonNetwork(rigid_checkpoint, topology, 3, precision="fp16")
+    assert (network.tile_rows, network.envs_per_program) == (16, 1)
+    outputs = run_triton(network, *rigid_inputs(topology, 3, seed=37))
+    assert all(torch.isfinite(value).all() for value in outputs)
 
 
 def test_rigid_refuses_misshaped_inputs(rigid_checkpoint):  # noqa: F811
@@ -371,7 +440,7 @@ def test_rigid_refuses_misshaped_inputs(rigid_checkpoint):  # noqa: F811
         network.forward(features, log_scale)
 
 
-@pytest.mark.parametrize("precision", ["fp32", "tf32"])
+@pytest.mark.parametrize("precision", PRECISIONS)
 def test_nan_in_one_environment_does_not_contaminate_other_environments(checkpoint, precision):  # noqa: F811
     """Packing multiple environments into one block program (E > 1) must isolate NaN/Inf in env 0 from envs 1..3."""
     topology = grid_topology(8, 8, groups=1)

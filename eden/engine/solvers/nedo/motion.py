@@ -389,7 +389,9 @@ class MotionStepper(NedoLearnedStepper):
             )
         if solver.options.warp_contacts:
             if gs.backend != gs.cuda or not gs.use_ndarray or not solver.model.particle_free.all():
-                raise ValueError("warp_contacts requires CUDA ndarrays and unpinned cloth.")
+                raise ValueError(
+                    "warp_contacts requires CUDA ndarrays and unpinned cloth. Set warp_contacts=False for the native solver."
+                )
         else:
             self.constraints = GarmentConstraints(self.garment, solver.n_particles, len(self.vertices), self.plan)
             super().build(solver)
