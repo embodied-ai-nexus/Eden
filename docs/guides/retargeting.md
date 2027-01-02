@@ -465,6 +465,63 @@ pose is imposed. The result reports joint errors in degrees, root and center err
 metres, lift and the fraction of steps in contact with each entity. Contact alone does
 not establish a stable grasp.
 
+#### Testing an upright bottle pickup under gravity
+
+Use `plan_bottle_pickup` for an isolated right-handed grasp on G1 + Wuji or
+Oli + Wuji. It uses a retargeted standing pose as an IK seed. Start with the
+robot facing world −Y, within reach of an upright bottle on a fixed support.
+The plan starts with an open hand positioned around the bottle, replaces the
+right arm and hand targets, and holds the other body targets fixed. It does
+not plan an approach from the side or a subsequent drinking motion.
+
+The calibration targets the GRAB bottle (about 60 mm across, 136 mm tall,
+64 g). Use the resting **simulation body origin** for `center`. On a mesh
+with an off-center mass, the geometric center can be several millimetres away.
+The tested scene uses 200 Hz controls, five 1 ms substeps, elliptic friction
+and a 2 ms constraint time constant. Coarser contact settings can lose the
+grasp even at the same control rate.
+
+```python
+from eden.extensions.retargeting.surface.pickup import plan_bottle_pickup
+from eden.extensions.retargeting.surface.evaluation import replay_tracking
+from eden.options import EnvOptions
+
+# Use these options when building the dedicated single-robot scene.
+options = EnvOptions(
+    num_envs=1, sim_dt=0.005, sim_substeps=5,
+    friction_cone="elliptic", constraint_timeconst=0.002,
+)
+# Supply the built scene, its RigKinematics, a standing configuration,
+# and the initial position and wxyz orientation of the free bottle.
+pickup = plan_bottle_pickup(kin, seed, center, duration=12)
+bottle = env.entities["bottle"]
+height = []
+
+def record(step, qpos):
+    height.append(float(bottle.get_pos()[0, 2]) - center[2])
+
+stats = replay_tracking(
+    env, kin, pickup.qpos, pickup.fps, prop=bottle,
+    centers=pickup.centers, initial_quat=wxyz, feedback=pickup.feedback,
+    observe=record,
+)
+print("Minimum lift over the final second (m)", min(height[-round(1 / stats["dt"]):]))
+```
+
+The controller uses the Wuji contact Jacobian to preload the wrap, curls the
+little finger beneath the base after lift-off and reduces the squeeze. At
+1.1 s it reads the bottle position in the measured wrist frame once. A
+center more than 61 mm along wrist +Y selects a 16° tilt toward the palm.
+Otherwise the wrist tilts 12°. Both trajectories share the same pickup.
+Only joint commands change. After initialization no pose, velocity or force
+is imposed on the bottle. The floating robot base remains guided.
+
+`pickup.centers` scores the desired lift and `pickup.qpos` scores tracking
+against the nominal path. Check the measured height and hand and support
+contacts throughout the hold. The integration test in
+`tests/extensions/retargeting/surface/test_pickup.py` uses a free cylinder
+with a similar radius and mass and requires no GRAB assets.
+
 ### Python batches
 
 For sustained throughput, build a dedicated one-environment scene and reuse the calibration
