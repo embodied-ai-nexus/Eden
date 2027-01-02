@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import copy
 import functools
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, TypeAlias
 
@@ -31,7 +31,7 @@ from genesis.typing import (
     Vec2FType,
     Vec3FType,
 )
-from pydantic import AfterValidator, BeforeValidator, Field, field_validator
+from pydantic import AfterValidator, BeforeValidator, Field, PrivateAttr, field_validator
 
 from eden.engine.solvers.mochi.morphs import Rod
 from eden.options.actuators import ActuatorSpecOptions
@@ -1333,6 +1333,8 @@ class GroupedEntityOptions(BaseEntityOptions):
 
     # TODO: add TerrainOptions support
     grouped_entities: list[EntityOptions | PrimitiveOptions] = Field(default_factory=list)
+    # A compiled child may repeat or reorder morphs. The original bank remains the source of authored values.
+    _native_slots: tuple[int, ...] | None = PrivateAttr(default=None)
 
     def model_post_init(self, context):
         super().model_post_init(context)
@@ -1898,30 +1900,38 @@ class SceneOptions(DynamicConfigurableOptions):
     """
 
     attachments_dict: dict[str, AttachmentSpec] = {}
+    _variant_slots: dict[str, tuple[int, ...]] = PrivateAttr(default_factory=dict)
 
     if TYPE_CHECKING:
         # Unpacking ``dict[str, EntityOptions]`` (``SceneOptions(**scene_kwargs)``) cannot match a
         # named ``attachments_dict`` kwarg in Python typing, so accept both in ``**entities``.
         def __init__(self, **entities: BaseEntityOptions | EntityOptionsLike | dict[str, AttachmentSpec]) -> None: ...
 
+    def _entity_items(self) -> Iterator[tuple[str, BaseEntityOptions | CompositeEntityOptions]]:
+        """Enumerate declared and dynamic placements without caching a keys closure on the scene."""
+        for key in type(self).model_fields:
+            if key != "attachments_dict":
+                yield key, getattr(self, key)
+        for key, entity in (self.__pydantic_extra__ or {}).items():
+            if not key.startswith("_option_"):
+                yield key, entity
+
     def model_post_init(self, context):
         super().model_post_init(context)
+        _validate_mochi_exclusivity(self.named_entities())
 
-        # The declared field (attachments_dict) lives on the instance,
-        # not in __pydantic_extra__, so iterating extras gives us only the
-        # user-provided named entity kwargs.
-        extra = self.__pydantic_extra__ or {}
+    def resolve_entities(
+        self, *, copy_composites: bool = False
+    ) -> tuple[dict[str, BaseEntityOptions], dict[str, AttachmentSpec]]:
+        """Resolve placements and welds, checking names again after any task edits.
 
-        # Validate entity types and that the scene is self-consistent. Composites
-        # (e.g. a Droid manipulator) are kept as-is and round-trip through the config;
-        # the env build loop expands them into their sub-entities + welds. Here we only
-        # check, cheaply and without expanding, that: the placement key names the
-        # composite's primary body, and no two entities (plain or composite-produced)
-        # share a name. (Entity/DOF handle resolution stays deferred to build.)
+        Planning and task checks read the authored bodies. Environment construction
+        requests fresh composite bodies so multiple placements can share a rig.
+        """
+        entities: dict[str, BaseEntityOptions] = {}
+        attachments = dict(self.attachments_dict or {})
         owner_of: dict[str, str] = {}  # final entity name -> scene key that produces it
-        for key, entity in extra.items():
-            if key.startswith("_option_"):
-                continue
+        for key, entity in self._entity_items():
             if isinstance(entity, CompositeEntityOptions):
                 if key != entity.primary_name:
                     raise ValueError(
@@ -1930,9 +1940,13 @@ class SceneOptions(DynamicConfigurableOptions):
                         f"'{entity.primary_name}=...'), or set the composite's names so its "
                         f"primary body matches the key."
                     )
-                names = entity.entity_names
+                if copy_composites:
+                    parts, welds = entity.expand()
+                else:
+                    parts, welds = entity.entity_options(), entity.attachments()
+                attachments.update(welds)
             elif isinstance(entity, BaseEntityOptions):
-                names = [key]
+                parts = {key: entity}
             elif key == "splat_options":
                 # splat_options lives on the config root, because it selects the env class and
                 # `env_class_for_config` cannot see into the scene. Extras land in this entity loop, so
@@ -1948,7 +1962,7 @@ class SceneOptions(DynamicConfigurableOptions):
                     f"Invalid entity type: {type(entity)}, expected BaseEntityOptions or "
                     f"CompositeEntityOptions (or subclass), got {type(entity)}"
                 )
-            for name in names:
+            for name, part in parts.items():
                 if name in owner_of:
                     raise ValueError(
                         f"Entity name '{name}' (from '{key}') collides with the entity from "
@@ -1956,20 +1970,13 @@ class SceneOptions(DynamicConfigurableOptions):
                         f"manipulator as Droid(arm_name='left', gripper_name='left_gripper')."
                     )
                 owner_of[name] = key
-
-        _validate_mochi_exclusivity(self.named_entities())
+                entities[name] = part
+        return entities, attachments
 
     def named_entities(self) -> dict[str, BaseEntityOptions]:
         """Every entity the scene will build, keyed by final entity name (composites expanded)."""
-        out: dict[str, BaseEntityOptions] = {}
-        for key, entity in (self.__pydantic_extra__ or {}).items():
-            if key.startswith("_option_"):
-                continue
-            if isinstance(entity, CompositeEntityOptions):
-                out.update(entity.entity_options())
-            elif isinstance(entity, BaseEntityOptions):
-                out[key] = entity
-        return out
+        entities, _ = self.resolve_entities()
+        return entities
 
     def remove_entity(self, name: str) -> None:
         """Remove the entity placed under scene key ``name``, together with its own attachment.
@@ -2050,8 +2057,7 @@ class SceneOptions(DynamicConfigurableOptions):
                 f"from a SceneOptions class that does not declare it."
             )
         # A composite's bodies are scene entities by name but not scene keys, wherever the composite is.
-        placed = {key: getattr(self, key) for key in declared} | (self.__pydantic_extra__ or {})
-        for key, value in placed.items():
+        for key, value in self._entity_items():
             if isinstance(value, CompositeEntityOptions) and name in value.entity_names:
                 prefix = (
                     f"Entity '{name}' is a body of the composite '{key}' ({type(value).__name__}), not a scene "

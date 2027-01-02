@@ -25,7 +25,7 @@ import sys
 from enum import Enum
 from functools import lru_cache
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Any, Self, Union, get_args, get_origin
 
 import numpy as np
 import torch
@@ -215,99 +215,8 @@ def default_recording_camera(follow_entity_name: str = "robot") -> CameraOptions
     return CameraOptions(cam_pos=(1.5, 1.0, 2.0), cam_lookat=(0.0, 0.0, 1.0), follow_entity_name=follow_entity_name)
 
 
-class EdenConfig(ConfigurableOptions):
-    """
-    Base configuration for all Eden environments (EnvBase).
-
-    Parameters
-    ----------
-    env_options: EnvOptions
-        Environment options (sim dt, num_envs, etc.).
-    scene_options: SceneOptions
-        Scene options (entities, attachments).
-    observation_options: ObservationManagerOptions
-        Observation manager options.
-    action_options: ActionManagerOptions
-        Action manager options.
-    event_options: EventManagerOptions
-        Event manager options.
-    cameras_options: CamerasOptions
-        Cameras options.
-    sensors_options: SensorsOptions
-        Sensors options.
-    metric_options: MetricManagerOptions
-        Metric manager options.
-    recorder_options: RecorderManagerOptions
-        Recorder manager options.
-    renderer_options: RendererOptions
-        Renderer options.
-    language_instructions: list[str]
-        Language instructions for the task.
-    """
-
-    env_options: EnvOptions = EnvOptions()
-    scene_options: SceneOptions = SceneOptions()
-    observation_options: ObservationManagerOptions = ObservationManagerOptions()
-    action_options: ActionManagerOptions | None = ActionManagerOptions()
-    event_options: EventManagerOptions = EventManagerOptions()
-    cameras_options: CamerasOptions | None = CamerasOptions()
-    sensors_options: SensorsOptions | None = SensorsOptions()
-    metric_options: MetricManagerOptions | None = MetricManagerOptions()
-    recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
-    renderer_options: RendererOptions | None = RendererOptions()
-
-    language_instructions: list[str] = []
-
-    def check_bindings(self) -> None:
-        """Raise if a field this config leaves for a :class:`~eden.tasks.registry.TaskMod` to fill is unset.
-
-        :meth:`eden.envs.base.EnvBase.from_config` calls this before it constructs the env. A task
-        whose robot (or data) binding lives in a TaskMod ships the robot-specific fields as empty
-        sentinels, and a config that reaches an env without the mod -- ``TASK_REGISTRY.get(name)()``,
-        a subclass registered with ``modifiers=()``, a subclass of an unregistered base -- otherwise
-        fails deep in ``env.build()`` on a pattern error that names neither the field nor the mod,
-        or does not fail at all where an empty link list resolves to no links. The base checks
-        nothing; a config with mod-bound fields overrides this to name them and the mod
-        (``VelocityTrackingBaseConfig`` is the worked example).
-        """
-
-    def recording_camera(self) -> CameraOptions:
-        """The camera a recording of this task renders, added as ``rec`` by :meth:`add_recording_camera`.
-
-        ``eden inference --rec`` adds it; so does any script that records the task and calls
-        :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
-        builds it: a camera in the training config costs every training run its setup (and whatever its overlays
-        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default,
-        :func:`default_recording_camera`, follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot
-        stands at its default root pose, which suits a locomoting robot; a task whose subject is
-        elsewhere, or whose recording paints state the scene does not render (a camera overlay,
-        :mod:`eden.entities.camera_overlays`), overrides it.
-        """
-        return default_recording_camera()
-
-    def add_recording_camera(self) -> None:
-        """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
-
-        A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
-        would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
-        it lacks are named in a warning.
-        """
-        if self.cameras_options is None:
-            self.cameras_options = CamerasOptions()
-        declared = getattr(self.cameras_options, "rec", None)
-        if declared is None:
-            self.cameras_options.rec = self.recording_camera()
-            return
-        # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
-        # declared types again, so a tuple is not a list).
-        dropped = [overlay for overlay in self.recording_camera().overlays if overlay not in declared.overlays]
-        if dropped:
-            en.logger.warning(
-                f"The config declares its own `rec` camera, which replaces {type(self).__name__}.recording_camera() "
-                f"whole, so the recording leaves out that camera's overlays {[overlay.name for overlay in dropped]} "
-                "(task state the scene does not render, such as ink). To keep them, add them to "
-                "cameras_options.rec.overlays, e.g. the entries of config.recording_camera().overlays."
-            )
+class SavedConfig(ConfigurableOptions):
+    """Shared JSON and YAML persistence for task and grouped learner configurations."""
 
     def _serialize(self) -> dict:
         """
@@ -315,9 +224,6 @@ class EdenConfig(ConfigurableOptions):
 
         The ``_meta`` key is placed under a dedicated namespace to avoid collisions with config field names.
         """
-        config_data = {}
-        for key in type(self).model_fields:
-            config_data[key] = serialize_obj_with_metadata(getattr(self, key))
         return {
             "_meta": {
                 "eden": get_eden_provenance(),
@@ -325,7 +231,7 @@ class EdenConfig(ConfigurableOptions):
                 "_option_module_": self.__module__,
                 "_option_class_": self.__class__.__name__,
             },
-            "config": config_data,
+            "config": self._to_dict(),
         }
 
     def save_as_file(self, path: str, lock_config: bool = True):
@@ -412,7 +318,7 @@ class EdenConfig(ConfigurableOptions):
         self.save_as_file(path, lock_config)
 
     @classmethod
-    def load_from_file(cls, path: str) -> "EdenConfig":
+    def load_from_file(cls, path: str) -> Self:
         """
         Load the config from a JSON or YAML file, reconstructing its saved class.
 
@@ -440,7 +346,7 @@ class EdenConfig(ConfigurableOptions):
         return cls.load_from_data(read_config_file(path), path)
 
     @classmethod
-    def load_from_data(cls, data: dict, source: str = "<data>") -> "EdenConfig":
+    def load_from_data(cls, data: dict, source: str = "<data>") -> Self:
         """Reconstruct a saved config from already-read data — see :meth:`load_from_file`.
 
         Split out so a caller that has to *inspect* the data before deciding what to do with it
@@ -501,7 +407,7 @@ class EdenConfig(ConfigurableOptions):
         return options
 
     @classmethod
-    def _saved_config_class(cls, meta: dict, path: str) -> type["EdenConfig"]:
+    def _saved_config_class(cls, meta: dict, path: str) -> type[Self]:
         """The config class ``path`` was saved from, validated against the requested ``cls``.
 
         Falls back to ``cls`` when the file records no class — pre-metadata saves, and
@@ -549,7 +455,7 @@ class EdenConfig(ConfigurableOptions):
             )
         return saved_cls
 
-    def with_overrides_from_file(self, path: str) -> "EdenConfig":
+    def with_overrides_from_file(self, path: str) -> Self:
         """Create a new config by merging this config with values from a partial config file.
 
         The current config is not modified.
@@ -566,7 +472,7 @@ class EdenConfig(ConfigurableOptions):
         """
         return self.with_overrides_from_dict(read_config_file(path), source=path)
 
-    def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> "EdenConfig":
+    def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> Self:
         """Create a new config by merging a partial config onto this one.
 
         The current config is not modified.
@@ -596,6 +502,105 @@ class EdenConfig(ConfigurableOptions):
         for key in type(self).model_fields:
             result[key] = serialize_obj_with_metadata(getattr(self, key))
         return result
+
+
+class EdenConfig(SavedConfig):
+    """
+    Base configuration for all Eden environments (EnvBase).
+
+    Parameters
+    ----------
+    env_options: EnvOptions
+        Environment options (sim dt, num_envs, etc.).
+    scene_options: SceneOptions
+        Scene options (entities, attachments).
+    observation_options: ObservationManagerOptions
+        Observation manager options.
+    action_options: ActionManagerOptions
+        Action manager options.
+    event_options: EventManagerOptions
+        Event manager options.
+    cameras_options: CamerasOptions
+        Cameras options.
+    sensors_options: SensorsOptions
+        Sensors options.
+    metric_options: MetricManagerOptions
+        Metric manager options.
+    recorder_options: RecorderManagerOptions
+        Recorder manager options.
+    renderer_options: RendererOptions
+        Renderer options.
+    language_instructions: list[str]
+        Language instructions for the task.
+    """
+
+    env_options: EnvOptions = EnvOptions()
+    scene_options: SceneOptions = SceneOptions()
+    observation_options: ObservationManagerOptions = ObservationManagerOptions()
+    action_options: ActionManagerOptions | None = ActionManagerOptions()
+    event_options: EventManagerOptions = EventManagerOptions()
+    cameras_options: CamerasOptions | None = CamerasOptions()
+    sensors_options: SensorsOptions | None = SensorsOptions()
+    metric_options: MetricManagerOptions | None = MetricManagerOptions()
+    recorder_options: RecorderManagerOptions | None = RecorderManagerOptions()
+    renderer_options: RendererOptions | None = RendererOptions()
+
+    language_instructions: list[str] = []
+
+    def check_bindings(self) -> None:
+        """Check task-specific requirements after applying scene edits and task modifiers.
+
+        Both ordinary and grouped environments call this hook before allocating scenes.
+        A task can require named entities and check their properties here. For example,
+        RobosuitePickPlaceConfig checks that its placement targets exist and can move.
+
+        :meth:`eden.envs.base.EnvBase.from_config` calls this before it constructs the env. A task
+        whose robot (or data) binding lives in a TaskMod ships the robot-specific fields as empty
+        sentinels, and a config that reaches an env without the mod -- ``TASK_REGISTRY.get(name)()``,
+        a subclass registered with ``modifiers=()``, a subclass of an unregistered base -- otherwise
+        fails deep in ``env.build()`` on a pattern error that names neither the field nor the mod,
+        or does not fail at all where an empty link list resolves to no links. The base checks
+        nothing; a config with mod-bound fields overrides this to name them and the mod
+        (``VelocityTrackingBaseConfig`` is the worked example).
+        """
+
+    def recording_camera(self) -> CameraOptions:
+        """The camera a recording of this task renders, added as ``rec`` by :meth:`add_recording_camera`.
+
+        ``eden inference --rec`` adds it; so does any script that records the task and calls
+        :meth:`add_recording_camera`. A method rather than a ``cameras_options`` entry so that only a recording run
+        builds it: a camera in the training config costs every training run its setup (and whatever its overlays
+        allocate) though nothing renders it, and a checkpoint replays the config it was trained with. The default,
+        :func:`default_recording_camera`, follows the ``robot`` entity from 1.5 m out and 2 m up, measured while the robot
+        stands at its default root pose, which suits a locomoting robot; a task whose subject is
+        elsewhere, or whose recording paints state the scene does not render (a camera overlay,
+        :mod:`eden.entities.camera_overlays`), overrides it.
+        """
+        return default_recording_camera()
+
+    def add_recording_camera(self) -> None:
+        """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
+
+        A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
+        would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
+        it lacks are named in a warning.
+        """
+        if self.cameras_options is None:
+            self.cameras_options = CamerasOptions()
+        declared = getattr(self.cameras_options, "rec", None)
+        if declared is None:
+            self.cameras_options.rec = self.recording_camera()
+            return
+        # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
+        # declared types again, so a tuple is not a list).
+        dropped = [overlay for overlay in self.recording_camera().overlays if overlay not in declared.overlays]
+        if dropped:
+            en.logger.warning(
+                f"The config declares its own `rec` camera, which replaces {type(self).__name__}.recording_camera() "
+                f"whole, so the recording leaves out that camera's overlays {[overlay.name for overlay in dropped]} "
+                "(task state the scene does not render, such as ink). To keep them, add them to "
+                "cameras_options.rec.overlays, e.g. the entries of config.recording_camera().overlays."
+            )
 
 
 class EdenRLConfig(EdenConfig):
@@ -783,7 +788,10 @@ def serialize_obj_with_metadata(obj):
         # among `model_fields_set` divides the sim dt by it (`MochiOptions(dt=None)` would crash the build).
         unset_none = {name for name in type(obj).model_fields if name not in obj.model_fields_set}
         unset_none = {name for name in unset_none if getattr(obj, name, None) is None}
-        result: dict = obj.model_dump(exclude=unset_none)
+        # Dynamic children may be added after the live metadata. Always write metadata
+        # last so saving and reloading preserves the order used for plan fingerprints
+        # and task comparisons, including the relative order of all authored fields.
+        result: dict = obj.model_dump(exclude=unset_none.union(OPTION_METADATA_KEYS))
 
         # Stamp type metadata at dump time. The getattr fallback covers extra="forbid" options
         # (which don't carry it in __pydantic_extra__), so entities stored as unannotated scene

@@ -244,14 +244,11 @@ class _RmaDepthDistillationRunner(OnPolicyRunner):
     def _validate_env_cadence(self) -> None:
         """Fail fast if a refresh-cadenced observation term runs off the encoder's cadence."""
         manager = self.env.unwrapped.observation_manager
-        group_terms = manager.group_term_names
         interval = self.alg.update_interval
-        cadences: dict[str, int] = {}
-        for group in [*self.cfg["obs_groups"]["actor"], self.alg.depth_obs_group]:
-            for name in group_terms[group]:
-                term_interval = getattr(manager.get_term(name), "update_interval", None)
-                if term_interval is not None:
-                    cadences[f"{group}/{name}"] = term_interval
+        groups = {*self.cfg["obs_groups"]["actor"], self.alg.depth_obs_group}
+        cadences = {
+            f"{group}/{name}": refresh for (group, name), refresh in manager.update_intervals.items() if group in groups
+        }
         if not any(key.startswith(f"{self.alg.depth_obs_group}/") for key in cadences):
             raise ValueError(
                 f"No term of the '{self.alg.depth_obs_group}' group declares an update_interval, so the depth "

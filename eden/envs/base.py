@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Generator, Hashable
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generic, Self, get_args, get_origin, overload
 from typing_extensions import TypeVar
 
 import genesis as gs
@@ -63,10 +63,11 @@ from eden.options import (
     CameraOptions,
     CamerasOptions,
     CommandManagerOptions,
-    CompositeEntityOptions,
     CurriculumManagerOptions,
     EnvOptions,
     EventManagerOptions,
+    GroupedEntityOptions,
+    GroupedSceneOptions,
     MetricManagerOptions,
     MotionManagerOptions,
     ObservationManagerOptions,
@@ -79,7 +80,7 @@ from eden.options import (
     TerrainOptions,
 )
 from eden.options._metadata import OPTION_METADATA_KEYS
-from eden.types import VecEnvReset, VecEnvStep
+from eden.types import LearnerAction, LearnerStep, VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
     assert_built,
@@ -99,8 +100,16 @@ if TYPE_CHECKING:
     from eden.engine.solvers.mochi.mochi_solver import MochiSolver
     from eden.entities.base import Entity
     from eden.entities.camera import Camera
-    from eden.managers import CommandManager, CurriculumManager, MetricManager
-    from eden.options.entities import EntityOptionsLike
+    from eden.envs.grouped import GroupedEnv, GroupedRLConfig
+    from eden.managers import (
+        ActionManager,
+        CommandManager,
+        CurriculumManager,
+        MetricManager,
+        ObservationManager,
+        RewardManager,
+        TerminationManager,
+    )
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
 
@@ -317,6 +326,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
     #: reward/termination — are deliberately left undefaulted: none of them is ever ``None``, so
     #: reading one before build is a mistake that should still raise.
     metric_manager: MetricManager | None = None
+    # Installed by _load_managers from the factory table during build.
+    action_manager: ActionManager
+    observation_manager: ObservationManager
 
     #: The only config fields an env does not own; no env constructor takes them, so
     #: :attr:`config` carries them over from the source config rather than reading them live.
@@ -414,6 +426,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._source_config: EdenConfig | None = None
 
         # Handling of default arguments
+        if isinstance(scene_options, GroupedSceneOptions):
+            raise TypeError("EnvBase owns one SceneOptions. Pass GroupedSceneOptions to eden.envs.grouped.GroupedEnv.")
         self.env_options = env_options or EnvOptions()
         self.scene_options = scene_options or SceneOptions()
         self.observation_options = observation_options or ObservationManagerOptions()
@@ -564,26 +578,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             for light in self.renderer_options.lights:
                 self.scene.add_light(**light)
 
-        entity_data: dict[str, EntityOptionsLike] = {}
-        composite_attachments: dict[str, tuple[str, str]] = {}
-        for key in self.scene_options.keys():
-            if key == "attachments_dict":
-                continue
-            value = getattr(self.scene_options, key)
-            if isinstance(value, CompositeEntityOptions):
-                # A composite (e.g. a Droid manipulator) is stored in the scene as one
-                # unit and unfolds here into its sub-entities + welds. The scene stays the
-                # source of truth (it round-trips as the composite); expansion is local to
-                # the build. Name collisions / primary-key were checked in SceneOptions.
-                sub_entities, sub_attachments = value.expand()
-                entity_data.update(sub_entities)
-                composite_attachments.update(sub_attachments)
-            else:
-                entity_data[key] = value
-
-        # Composite welds join the scene's own attachments; both feed the topo sort below
-        # and the attach loop that welds children onto parents.
-        attachments_dict = {**(self.scene_options.attachments_dict or {}), **composite_attachments}
+        entity_data, attachments_dict = self.scene_options.resolve_entities(copy_composites=True)
         if attachments_dict:
             # Order so each attachment parent is immediately followed by its attached
             # subtree. genesis' ``attach`` requires a welded child to be instantiated
@@ -629,7 +624,13 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         self.entities: dict[str, Entity] = {}
         for entity_name in ordered_keys:
-            entity_options: EntityOptionsLike = entity_data[entity_name]
+            entity_options = entity_data[entity_name]
+            if entity_name in self.scene_options._variant_slots:
+                if not isinstance(entity_options, GroupedEntityOptions):
+                    raise ValueError(f"Scene plan expects a GroupedEntityOptions at {entity_name!r}.")
+                # Two names may refer to the same authored bank but require different native slots.
+                entity_options = entity_options.updated()
+                entity_options._native_slots = self.scene_options._variant_slots[entity_name]
             entity_cls = _entity_class_for_options(entity_options)
             entity = entity_cls(env=self, options=entity_options)
             entity._name = entity_name
@@ -940,6 +941,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             for callback in self._substep_callbacks:
                 callback()
 
+    def _prepare_clock(self) -> None:
+        # Genesis receives the physics timestep and row buffers at construction.
+        # Decimation and the episode horizon can still change before build.
+        if self.env_options.sim_dt != self.sim_dt or self.env_options.num_envs != self.num_envs:
+            raise ValueError("Set sim_dt and num_envs on the config before constructing the environment.")
+        if type(self.env_options.decimation) is not int or self.env_options.decimation <= 0:
+            raise ValueError(f"Expected a positive integer decimation, got {self.env_options.decimation!r}.")
+        self.dt = self.sim_dt * self.env_options.decimation
+
     @assert_unbuilt
     def build(
         self,
@@ -960,6 +970,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             Whether to center the grid of environments at the world origin.
             Falls back to ``env_options.center_envs_at_origin`` when None.
         """
+        self._prepare_clock()
         env_spacing = env_spacing if env_spacing is not None else self.env_options.env_spacing
         center_envs_at_origin = (
             center_envs_at_origin if center_envs_at_origin is not None else self.env_options.center_envs_at_origin
@@ -1305,7 +1316,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         return gs.device
 
     @property
-    def config(self) -> EdenConfig:
+    def config(self) -> TConfig:
         """The config describing this environment — a *round trip* of the config it was built from.
 
         Built via :meth:`from_config`, this returns a new instance of the **source config's own
@@ -1965,6 +1976,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
     #: class-level ``None`` default so that idiom also holds *before* build.
     command_manager: CommandManager | None = None
     curriculum_manager: CurriculumManager | None = None
+    reward_manager: RewardManager
+    termination_manager: TerminationManager
 
     #: The CUDA graph :meth:`step` replays its graded phase from (``EnvOptions.cuda_graph_options``); ``None``
     #: runs it eagerly. Created in :meth:`post_build_setup`, once the managers exist.
@@ -2098,6 +2111,18 @@ class RLEnvBase(EnvBase[TRLConfig]):
         self.curriculum_options = curriculum_options or CurriculumManagerOptions()
         self.command_options = command_options or CommandManagerOptions()
 
+        self._refresh_episode_length()
+        self.common_step_counter = 0
+
+        # Lazily allocated zero-initialized cache for ``extras['final_observations']``.
+        # See ``EnvOptions.record_final_observations`` and ``RLEnvBase.step()``.
+        self._final_obs_cache: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
+
+    def _prepare_clock(self) -> None:
+        super()._prepare_clock()
+        self._refresh_episode_length()
+
+    def _refresh_episode_length(self) -> None:
         self.max_episode_length_s = self.env_options.episode_length_s
         if not np.isfinite(self.max_episode_length_s) or self.max_episode_length_s <= 0.0:
             # inf/NaN would die two lines below with an opaque OverflowError,
@@ -2109,11 +2134,6 @@ class RLEnvBase(EnvBase[TRLConfig]):
                 "and omit the `time_out` termination term instead — truncation then never fires."
             )
         self.max_episode_length = int(np.ceil(self.max_episode_length_s / self.dt))
-        self.common_step_counter = 0
-
-        # Lazily allocated zero-initialized cache for ``extras['final_observations']``.
-        # See ``EnvOptions.record_final_observations`` and ``RLEnvBase.step()``.
-        self._final_obs_cache: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
 
     def _manager_factories(self) -> dict[str, Callable[[], Any]]:
         """Add the RL managers to the base map; :meth:`_manager_order` decides when each is built.
@@ -2156,8 +2176,8 @@ class RLEnvBase(EnvBase[TRLConfig]):
 
     def step(
         self,
-        action: torch.Tensor | dict[str, torch.Tensor] | None = None,
-    ) -> VecEnvStep:
+        action: LearnerAction | None = None,
+    ) -> LearnerStep:
         """Advance the RL environment by one control step.
 
         Applies ``action``, runs ``decimation`` physics sub-steps, then computes
@@ -2172,7 +2192,7 @@ class RLEnvBase(EnvBase[TRLConfig]):
 
         Returns
         -------
-        VecEnvStep
+        LearnerStep
             A ``(obs, reward, terminated, timeouts, info)`` tuple.
         """
         if action is not None:
@@ -2485,8 +2505,8 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
 
     def step(
         self,
-        action: torch.Tensor | dict[str, torch.Tensor] | None = None,
-    ) -> VecEnvStep:
+        action: LearnerAction | None = None,
+    ) -> LearnerStep:
         """Advance the motion-imitation environment by one control step.
 
         Updates the motion reference for the current step, then delegates to
@@ -2499,7 +2519,7 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
 
         Returns
         -------
-        VecEnvStep
+        LearnerStep
             A ``(obs, reward, terminated, timeouts, info)`` tuple.
         """
         self.motion_manager.compute(dt=self.dt)
@@ -2548,11 +2568,24 @@ class MimicRLEnvBase(RLEnvBase[EdenMimicConfig]):
         super()._post_reset_idx(envs_idx)
 
 
-def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
+@overload
+def env_class_for_config(cfg: EdenRLConfig) -> type[RLEnvBase]: ...
+
+
+@overload
+def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]: ...
+
+
+@overload
+def env_class_for_config(cfg: GroupedRLConfig) -> type[GroupedEnv]: ...
+
+
+def env_class_for_config(cfg: EdenConfig | GroupedRLConfig) -> type[EnvBase] | type[GroupedEnv]:
     """Return the env class that builds ``cfg``.
 
     Maps each config leaf to its env class, mirroring the parallel hierarchies:
 
+    * ``GroupedRLConfig`` → ``GroupedEnv``
     * ``EdenMimicConfig`` → ``MimicRLEnvBase``
     * ``EdenSplatRLConfig`` → ``SplatRLEnvBase``
     * ``EdenSplatConfig``   → ``SplatEnvBase``
@@ -2612,4 +2645,8 @@ def env_class_for_config(cfg: EdenConfig) -> type[EnvBase]:
     ):
         if isinstance(cfg, cfg_cls):
             return env_cls
+    from eden.envs.grouped import GroupedEnv, GroupedRLConfig
+
+    if isinstance(cfg, GroupedRLConfig):
+        return GroupedEnv
     raise TypeError(f"No env class for config of type {type(cfg).__name__}")

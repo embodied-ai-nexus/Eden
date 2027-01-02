@@ -30,6 +30,20 @@ training wrappers (below) build and reset inside their own `from_config`.
 
 ::: eden.envs.base.env_class_for_config
 
+## Grouped scenes
+
+See [Grouped scenes](../guides/grouped-scenes.md) for planning, replay and global row order.
+
+::: eden.envs.scene_plan.ScenePlan
+
+::: eden.envs.grouped.GroupedEnv
+
+::: eden.envs.grouped.GroupedRLConfig
+
+::: eden.envs.grouped.BatchEnvOptions
+
+::: eden.envs.grouped.GroupingOptions
+
 ## Gaussian-splat environments
 
 Environments that composite a Gaussian-splat background behind the simulated scene, with the gsplat backend
@@ -70,10 +84,22 @@ when a term reads a value back to the host during capture.
         - GradedPhaseGraph
         - BakedHostReadError
 
+## Shared learner interface
+
+Import `LearnerConfig`, `LearnerEnv`, `make_learner_env` and `load_learner_config` from
+`eden.envs`. An `RLEnvBase` and a
+[`GroupedEnv` built from RL tasks](../guides/grouped-scenes.md#switch-a-learner-between-one-scene-and-many)
+both supply the interface.
+
+::: eden.envs.learner.make_learner_env
+
+::: eden.envs.learner.load_learner_config
+
+::: eden.envs.learner.LearnerEnv
+
 ## RL-library wrappers
 
-The wrappers adapt an `RLEnvBase` to an RL library's vectorized-env interface. They live in `eden/envs/wrappers/`,
-which has no `__init__.py`, so the API generator cannot render them here; read their docstrings in the source.
+See the wrapper docstrings in `eden/envs/wrappers/` for library-specific behavior.
 
 | Module | Classes and functions | Library |
 |---|---|---|

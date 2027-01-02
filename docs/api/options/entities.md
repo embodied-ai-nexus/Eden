@@ -18,6 +18,12 @@ Quaternion fields (`default_root_quat`, ...) are **wxyz**.
 
 ::: eden.options.entities.SceneOptions
 
+::: eden.options.grouped.GroupedSceneOptions
+
+::: eden.options.grouped.VariantSamplingOptions
+
+See [Grouped scenes](../../guides/grouped-scenes.md) for scene selection and nested entity variants.
+
 ## Base and asset entities
 
 ::: eden.options.entities.BaseEntityOptions

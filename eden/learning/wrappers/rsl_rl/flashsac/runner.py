@@ -12,6 +12,7 @@ import torch
 from tensordict import TensorDict
 
 import eden as en
+from eden.envs.grouped import GroupedRLConfig
 from eden.envs.wrappers.rsl_rl_compat import MEAN_REWARD_KEY, ppo_stats
 from eden.envs.wrappers.rsl_rl_env import EDEN_RUNNER_MIXINS, DDPRunnerMixin, RslRlVecEnvWrapper
 from eden.learning.wrappers.rsl_rl.flashsac.options import RslRlFlashSacRunnerOptions
@@ -21,7 +22,7 @@ from eden.utils.distribution import install_hint
 from eden.utils.configs import EdenMimicConfig
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
     from eden.utils.configs import EdenConfig
 
 
@@ -158,7 +159,7 @@ def _runner_class(distributed: bool) -> type:
     return type(name, (*mixins, _import_runner()), {"__module__": __name__, "__qualname__": name})
 
 
-def _refuse_unsupported(config: EdenConfig, *, training: bool) -> None:
+def _refuse_unsupported(config: EdenConfig | GroupedRLConfig, *, training: bool) -> None:
     """Raise if ``config`` asks FlashSAC for what it cannot do: bootstrap time-outs without the pre-reset observation,
     or (``training``) train a motion-weight curriculum.
 
@@ -170,9 +171,17 @@ def _refuse_unsupported(config: EdenConfig, *, training: bool) -> None:
             "FlashSAC bootstraps truncated episodes from their last observation, but the env does not record it: "
             "set `env_options.record_final_observations=True` in the task config."
         )
-    adaptive = config.motion_options.adaptive_motion_terms() if isinstance(config, EdenMimicConfig) else []
-    if training and adaptive:
-        fields = ", ".join(f"`motion_options.{name}.adaptive_motion_weights=False`" for name in adaptive)
+    if not training:
+        return
+    tasks = config.tasks if isinstance(config, GroupedRLConfig) else (config,)
+    for i, task in enumerate(tasks):
+        if not isinstance(task, EdenMimicConfig) or task.motion_options is None:
+            continue
+        adaptive = task.motion_options.adaptive_motion_terms()
+        if not adaptive:
+            continue
+        prefix = f"tasks[{i}]." if isinstance(config, GroupedRLConfig) else ""
+        fields = ", ".join(f"`{prefix}motion_options.{name}.adaptive_motion_weights=False`" for name in adaptive)
         raise ValueError(
             f"Motion term(s) {adaptive} mine hard motions (adaptive_motion_weights=True), but FlashSAC's runner never "
             "steps that curriculum, so their weights would stay at their initial values for the whole run. "
@@ -199,7 +208,7 @@ class FlashSacVecEnvWrapper(RslRlVecEnvWrapper):
     runner does not step that curriculum.
     """
 
-    def __init__(self, env: RLEnvBase, options: RslRlFlashSacRunnerOptions) -> None:
+    def __init__(self, env: LearnerEnv, options: RslRlFlashSacRunnerOptions) -> None:
         if not isinstance(options, RslRlFlashSacRunnerOptions):
             raise TypeError(
                 f"FlashSacVecEnvWrapper takes RslRlFlashSacRunnerOptions, got {type(options).__name__}; build a PPO "
@@ -212,7 +221,7 @@ class FlashSacVecEnvWrapper(RslRlVecEnvWrapper):
 
     @classmethod
     def from_config(
-        cls, cfg, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
+        cls, cfg: LearnerConfig, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
     ) -> FlashSacVecEnvWrapper:
         """:meth:`RslRlVecEnvWrapper.from_config`, refusing what FlashSAC cannot do before the env is built.
 

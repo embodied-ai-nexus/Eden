@@ -1,6 +1,6 @@
 """What every Eden env wrapper shares, whichever RL library it serves.
 
-Five wrappers present an :class:`RLEnvBase` to an RL library: ``RslRlVecEnvWrapper`` and
+Five wrappers present a :class:`LearnerEnv` to an RL library: ``RslRlVecEnvWrapper`` and
 ``RlGamesVecEnvWrapper``, which ``eden train`` drives, and the gymnasium, stable-baselines3 and skrl
 wrappers, which share :class:`~eden.envs.wrappers.vec_env_mixin.VecEnvMixin` on top of this module.
 :class:`EnvWrapperMixin` gives all five the same ``from_config`` build, env ownership and action clamp;
@@ -23,8 +23,29 @@ import torch
 import eden as en
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
-    from eden.utils.configs import EdenRLConfig
+    from eden.envs.learner import LearnerConfig, LearnerEnv
+
+
+def __getattr__(name: str):
+    # Gym registration imports this module before Genesis should be loaded.
+    if name in {"LearnerConfig", "LearnerEnv"}:
+        from eden.envs import learner
+
+        return getattr(learner, name)
+    raise AttributeError(name)
+
+
+def restore_runner_env_state(env: LearnerEnv, state: dict[str, Any], source: str) -> None:
+    """A different batch can reuse policy weights. Malformed state must still fail."""
+    from eden.envs.grouped import GroupedCheckpointMismatch
+
+    try:
+        env.load_state_dict(state)
+    except GroupedCheckpointMismatch as exc:
+        en.logger.warning(
+            f"{source} is a warm start. {exc} Keeping this run's schedule at "
+            f"common_step_counter={env.common_step_counter} instead of restoring {state['common_step_counter']}."
+        )
 
 
 class EnvWrapperMixin:
@@ -48,7 +69,7 @@ class EnvWrapperMixin:
     # default, so a wrapper whose __init__ raised still closes (as a no-op).
     _owns_env: bool = False
 
-    env: RLEnvBase
+    env: LearnerEnv
     clip_actions: float | None
 
     @classmethod
@@ -67,7 +88,7 @@ class EnvWrapperMixin:
 
     @classmethod
     def _build_and_wrap(
-        cls, cfg: EdenRLConfig, *, seed: int | None, show_viewer: bool, eval_mode: bool, **init_kwargs: Any
+        cls, cfg: LearnerConfig, *, seed: int | None, show_viewer: bool, eval_mode: bool, **init_kwargs: Any
     ) -> Self:
         """Build the env ``cfg`` describes and wrap it as ``cls(env, **init_kwargs)``, owning the env.
 
@@ -77,14 +98,10 @@ class EnvWrapperMixin:
         tell before calling this. If the build or the wrapper fails, the env is destroyed before the
         error propagates.
         """
-        from eden.envs.base import env_class_for_config
-        from eden.utils.random import apply_run_seed
+        from eden.envs.learner import _build_learner_env
 
-        if seed is not None:
-            apply_run_seed(seed)
-        env = env_class_for_config(cfg).from_config(cfg, show_viewer=show_viewer, eval_mode=eval_mode)
+        env = _build_learner_env(cfg, seed=seed, show_viewer=show_viewer, eval_mode=eval_mode)
         try:
-            env.build()
             en.logger.info(env.summary())
             wrapper = cls(env, **init_kwargs)  # ty: ignore[too-many-positional-arguments]
         except BaseException:

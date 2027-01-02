@@ -402,6 +402,15 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
             ):
                 yield group_name, name, term
 
+    @property
+    def update_intervals(self) -> dict[tuple[str, str], int]:
+        """Refresh intervals of rate-limited terms, indexed by observation group and term."""
+        return {
+            (group, name): interval
+            for group, name, term in self.iter_terms()
+            if (interval := getattr(term, "update_interval", None)) is not None
+        }
+
     def get_term(self, name: str) -> ObservationTermLike:
         # term_keys() (not keys()) so declared config fields aren't iterated as obs groups.
         for group_name in self._options.term_keys():
@@ -504,6 +513,11 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
     @property
     def group_obs_dim(self) -> dict[str, tuple[int, ...] | list[tuple[int, ...]]]:
         return self._group_obs_dim
+
+    @property
+    def group_obs_term_dtypes(self) -> dict[str, list[torch.dtype]]:
+        """Dtypes from the same build-time probes that determine observation widths."""
+        return self._group_obs_term_dtypes
 
     @property
     def group_obs_term_dim(self) -> dict[str, list[tuple[int, ...]]]:
@@ -771,6 +785,7 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
         # The class terms only — the ones with lifecycle hooks (``reset`` / ``post_physics_refresh``). A
         # function term's wrapper has nothing to dispatch to; it is stateless by construction.
         self._group_obs_class_terms: dict[str, list[tuple[str, ObservationTerm]]] = defaultdict(list)
+        self._group_obs_term_dtypes: dict[str, list[torch.dtype]] = defaultdict(list)
         self._group_obs_term_dim: dict[str, list[tuple[int, ...]]] = defaultdict(list)
         # The *raw* compute() shape per term, batch dim included — unlike ``_group_obs_term_dim``, which is
         # history-expanded and batch-stripped. Kept because that is the shape a vector ``scale`` is matched
@@ -913,6 +928,7 @@ class ObservationManager(ManagerBase[ObservationManagerOptions]):
                 self._group_obs_class_terms[group_name].append((term_name, term))
 
             probe = term.compute()
+            self._group_obs_term_dtypes[group_name].append(probe.dtype)
             obs_dims = tuple(probe.shape)
             self._build_term_modifiers(group_name, term_name, term, probe)
             self._group_obs_term_raw_dim[group_name].append(obs_dims)

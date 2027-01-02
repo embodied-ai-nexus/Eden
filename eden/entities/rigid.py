@@ -780,13 +780,22 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             getattr(self, setter_name)(value)
         return value
 
+    def _authored_variant(self, slot: int) -> int:
+        """Translate a native morph slot for a user-facing bank diagnostic."""
+        slots = self._options._native_slots
+        return slot if slots is None else slots[slot]
+
     def _require_batched_dofs_info(self, attr_name: str) -> None:
         """Raise unless per-env DOF info is on, which a heterogeneous entity's per-variant ``attr_name`` needs."""
         if self.has_batched_dofs_info:
             return
         values = self._variant_fields.get(attr_name)
+        details = ""
+        if values is not None:
+            authored = {self._authored_variant(i): value for i, value in enumerate(values)}
+            details = f" (grouped_entities index to value {authored})"
         raise ValueError(
-            f"scene_options.{self.name} gives its variants different {attr_name} ({values}, one per variant), which "
+            f"scene_options.{self.name} gives its variants different {attr_name}{details}, which "
             f"is written to the simulator per env, and per-env DOF values need EnvOptions(batch_dofs_info=True). "
             f"Fix: set EnvOptions(batch_dofs_info=True), or give every variant the same {attr_name} (set it on the "
             f"GroupedEntityOptions and remove it from the variants)."
@@ -1678,7 +1687,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             (
                 value,
                 [geom for variant in variants for geom in self._variant_geoms(variant)],
-                f" in scene_options.{self.name}.grouped_entities {variants}",
+                f" in scene_options.{self.name}.grouped_entities {sorted({self._authored_variant(i) for i in variants})}",
             )
             for value, variants in variants_by_value
         ]
@@ -1726,6 +1735,7 @@ class RigidEntity(Entity, SupportSurfaceMixin, DofDefaultsMixin):
             return
         for variant, (material, morph) in enumerate(zip(self._variant_materials, self.morph)):
             if material.rho != self.material.rho and not isinstance(morph, (gs.morphs.Mesh, gs.morphs.Primitive)):
+                variant = self._authored_variant(variant)
                 options = self._options.grouped_entities[variant]
                 raise ValueError(
                     f"scene_options.{self.name}.grouped_entities[{variant}] ({type(options).__name__}) has its own "

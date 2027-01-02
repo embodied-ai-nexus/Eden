@@ -1273,6 +1273,50 @@ def _record_a_failure_on(mimic_env, motion: int):
     )
 
 
+@pytest.mark.requires_genesis
+def test_grouped_ppo_drains_each_adaptive_curriculum(mixin_library, pendulum_file, tmp_path, monkeypatch):
+    from eden.envs.grouped import GroupedRLConfig
+    from eden.options import BoxOptions
+    from eden.options.robots.unitree_g1 import G1Dofs29
+    from eden.utils.configs import EdenMimicConfig
+    from tests.envs.wrappers.conftest import gym_pendulum_config
+
+    base = gym_pendulum_config(pendulum_file, num_envs=4)
+    base.scene_options.robot = G1Dofs29(default_root_pos=(2.0, 0.0, 0.8))
+    first = EdenMimicConfig(
+        env_options=base.env_options,
+        scene_options=base.scene_options,
+        action_options=base.action_options,
+        observation_options=base.observation_options,
+        reward_options=base.reward_options,
+        termination_options=base.termination_options,
+        motion_options=manager_options(
+            terms={"default": term_options(mixin_library, entities=("robot",), adaptive_motion_weights=True)}
+        ),
+        runner_options=rsl_rl_runner_options(),
+    )
+    second = first.updated()
+    second.scene_options.wall = BoxOptions(is_fixed_base=True, default_root_pos=(4.0, 0.0, 0.5))
+    wrapper = RslRlVecEnvWrapper.from_config(GroupedRLConfig.from_configs([first, second], num_envs=8))
+    try:
+        runner = make_rsl_rl_runner(wrapper, log_dir=str(tmp_path))
+        left, right = (g.env for g in wrapper.unwrapped.groups)
+        _record_a_failure_on(left, 1)
+        _record_a_failure_on(right, 0)
+        runner.learn(num_learning_iterations=1)
+        assert _weights(left).tolist() == [0.0, 1.0]
+        assert _weights(right).tolist() == [1.0, 0.0]
+
+        wandb = _Wandb()
+        monkeypatch.setattr(rsl_rl_env, "_wandb", wandb)
+        _Runner(wrapper).learn(num_iters=1)
+        [(metrics, step)] = wandb.logged
+        assert step == 0
+        assert {"group_0/MotionWeights/entropy", "group_1/MotionWeights/entropy"} <= metrics.keys()
+    finally:
+        wrapper.close()
+
+
 def test_every_iteration_drains_the_curriculum_and_logs_to_wandb(mimic_env, monkeypatch):
     wandb = _Wandb()
     monkeypatch.setattr(rsl_rl_env, "_wandb", wandb)

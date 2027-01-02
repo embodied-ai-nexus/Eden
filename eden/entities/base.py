@@ -89,6 +89,7 @@ class Entity(ConfigurableMixin[EntityOptions]):
         # Heterogeneous only: the variant each env holds, (num_envs,) long, and the first env holding each variant
         # present (all of them, unless there are fewer envs than variants).
         self._env_variant_idx: torch.Tensor | None = None
+        self._authored_variant_idx: torch.Tensor | None = None
         self._variant_first_envs: list[int] = []
         # Heterogeneous only: each present variant's value for a per-variant field they differ in; a field
         # they all resolve alike is mirrored as that one value instead. And each variant's material, present or
@@ -236,7 +237,10 @@ class Entity(ConfigurableMixin[EntityOptions]):
 
         morphs_heterogeneous = []
         variants_pos, variants_quat = [], []
-        for entity_options in self._options.grouped_entities:
+        slots = self._options._native_slots
+        variants = self._options.grouped_entities
+        for index in slots if slots is not None else range(len(variants)):
+            entity_options = variants[index]
             # Prevent nested grouped entities, which would cause infinite recursion
             if isinstance(entity_options, GroupedEntityOptions):
                 raise ValueError(
@@ -273,6 +277,11 @@ class Entity(ConfigurableMixin[EntityOptions]):
         self._variant_default_root_pos = torch.stack(variants_pos)[env_variant]
         self._variant_default_root_quat = torch.stack(variants_quat)[env_variant]
         self._env_variant_idx = env_variant.to(torch.long)
+        self._authored_variant_idx = self._env_variant_idx
+        if slots is not None:
+            self._authored_variant_idx = torch.tensor(slots, dtype=torch.long, device=self.device)[
+                self._env_variant_idx
+            ]
         # The present variants are 0..k-1 in block order, so each one's first env is where its value first changes.
         self._variant_first_envs = np.unique(env_variant_np, return_index=True)[1].tolist()
         if self._env.num_envs < len(morphs_heterogeneous):
@@ -291,11 +300,11 @@ class Entity(ConfigurableMixin[EntityOptions]):
     def env_variant_idx(self) -> torch.Tensor:
         """The variant each env holds, ``(num_envs,)`` long, indexing ``GroupedEntityOptions.grouped_entities``.
 
-        Fixed at build: a reset re-poses an env's variant but never swaps it. This is the mapping Genesis itself
-        distributes the variants by (contiguous, balanced env blocks), not an inference from the built geometry.
+        A reset preserves this index. In a grouped scene it refers to the original bank even when the
+        planner has reordered or repeated morphs to realize the requested combinations.
         """
         self._require_heterogeneous("env_variant_idx")
-        return self._env_variant_idx
+        return self._authored_variant_idx
 
     def _require_heterogeneous(self, what: str) -> None:
         if not self.is_heterogeneous:
@@ -315,15 +324,17 @@ class Entity(ConfigurableMixin[EntityOptions]):
         # The options checked these at construction; an edit made since (a TaskMod assigning a field) was not.
         self._options.check_variants()
         n_present = len(self._variant_first_envs)
+        slots = self._options._native_slots
         for name, value in self._options.shared_dof_fields().items():
             setattr(self, name, copy.deepcopy(value))
         for name, values in self._options.variant_values().items():
-            values = values[:n_present]
+            values = values[:n_present] if slots is None else [values[i] for i in slots[:n_present]]
             if all(value == values[0] for value in values[1:]):
                 setattr(self, name, copy.deepcopy(values[0]))
             else:
                 self._variant_fields[name] = copy.deepcopy(values)
-        self._variant_materials = self._options.variant_materials
+        materials = self._options.variant_materials
+        self._variant_materials = materials if slots is None else [materials[i] for i in slots]
 
     def get_default_root_pose(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Get the default root pose for all environments, ``(num_envs, 3)`` / ``(num_envs, 4)``.

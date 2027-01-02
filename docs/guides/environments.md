@@ -19,6 +19,7 @@ Each environment class reads exactly one config class (its *config leaf*). The p
 | `splat.SplatEnvBase` | `EdenSplatConfig` | a Gaussian-splat background (gsplat), on a non-RL environment |
 | `splat.SplatRLEnvBase` | `EdenSplatRLConfig` | the same splat background, on an RL environment |
 | `nyx_splat.NyxSplatEnvBase` | `EdenNyxSplatConfig` | a path-traced splat background (Nyx), on a non-RL environment |
+| `grouped.GroupedEnv` | `GroupedRLConfig` | a [batch of compatible tasks](grouped-scenes.md#use-task-configurations) with one learner interface |
 
 ```mermaid
 classDiagram
@@ -59,7 +60,7 @@ env = RslRlVecEnvWrapper.from_config(config)   # seeds, constructs, builds and r
 !!! warning "What `from_config()` does depends on the class"
     | Call | Constructs | `build()` | `reset()` | Seeds the RNGs |
     |---|:---:|:---:|:---:|:---:|
-    | `EnvBase` / `RLEnvBase` / `MimicRLEnvBase.from_config(cfg)` | yes | no, call it yourself | no | no: an env has no `runner_options` to read a seed from |
+    | `EnvBase` / `RLEnvBase` / `MimicRLEnvBase` / `GroupedEnv.from_config(cfg)` | yes | no, call it yourself | no | no |
     | `RslRlVecEnvWrapper` / `RlGamesVecEnvWrapper.from_config(cfg)` | yes | yes | yes, in the wrapper's `__init__` | yes, from `runner_options.seed`, before it constructs the env |
 
     A raw environment is unbuilt: its managers, entity handles and buffers do not exist until `build()`,
@@ -74,8 +75,10 @@ env = RslRlVecEnvWrapper.from_config(config)   # seeds, constructs, builds and r
 turns on. `en.init()` also sets up the run's log directory and the console log theme; see
 [Training runs](training-runs.md).
 
-`from_config()` does not copy the config. The environment holds the config's own option objects, so an
-edit to `env.env_options` after construction is also an edit to `config.env_options`.
+Single-scene environments hold the config's own option objects, so an edit to
+`env.env_options` after construction also edits `config.env_options`.
+`GroupedRLConfig.from_configs()` copies its input tasks. A grouped environment
+owns its options and returns an editable snapshot from `env.config`.
 
 **Seeding is the wrapper's job.** Put the seed on the config (`cfg.runner_options.seed = ...`) instead of
 seeding around a wrapper's `from_config()`, which would overwrite it. If you build a raw environment and
@@ -99,13 +102,14 @@ config), dispatch on the config's type:
 ```python
 from eden.envs.base import env_class_for_config
 
-env = env_class_for_config(cfg).from_config(cfg, show_viewer=True)
+env = env_class_for_config(cfg).from_config(cfg)
 env.build()
 env.reset()
 ```
 
-`env_class_for_config` (`eden/envs/base.py`) is the single source of the mapping. It checks the most
-specific leaf first, because the configs form an inheritance chain:
+`env_class_for_config` (`eden/envs/base.py`) handles both single and grouped configs.
+It checks the most specific subclasses of `EdenConfig` first. A `GroupedRLConfig`
+contains complete tasks and uses headless operation.
 
 | Config | Env class |
 |---|---|
@@ -115,6 +119,7 @@ specific leaf first, because the configs form an inheritance chain:
 | `EdenMimicConfig` | `MimicRLEnvBase` |
 | `EdenRLConfig` | `RLEnvBase` |
 | `EdenConfig` | `EnvBase` |
+| `GroupedRLConfig` | `GroupedEnv` |
 
 A config of none of these types raises `TypeError`. The splat classes are imported only when a splat
 config asks for them, so a splat config without the optional renderer dependencies raises `ImportError`
@@ -122,8 +127,9 @@ config asks for them, so a splat config without the optional renderer dependenci
 inference`, the training wrappers and the smoke harness (`eden.utils.smoke.build_and_step`) all dispatch
 through it, and new code should too.
 
-Before it constructs anything, `from_config()` also calls `cfg.check_bindings()`, which names any field a
-TaskMod should have filled ([TaskMods](task-mods.md#check_bindings-name-what-is-still-unset)).
+Before allocating scenes, Eden calls each task's `check_bindings()` to verify
+its scene requirements and any fields a [TaskMod](task-mods.md#check_bindings-name-what-is-still-unset)
+should have filled.
 
 ### What construction and `build()` do
 

@@ -69,6 +69,28 @@ env.build()
 observations, _ = env.reset()
 ```
 
+### One policy for Lift and PickPlace-can
+
+The multi-task PPO recipe interleaves equal numbers of Lift and PickPlace-can environments.
+A two-value goal identifies the task in the policy and
+critic observations. Both tasks share one actor with 51 inputs and seven actions.
+
+```bash
+uv run python examples/recipes/heterogeneous/multitask_ppo.py --warm-start -b 2048 -s 200 -o logs/lift_and_place_can
+```
+
+`--warm-start` collects six rounds of simulated demonstrations, trains the actor to imitate a side grasp
+and release, and saves `warm.pt` before the first PPO update. The saved actor configuration keeps
+the demonstration input scale fixed when training resumes. The critic continues to update its own
+statistics. Only the actor controls the robot during PPO and inference.
+Compare checkpoints on **both** tasks. Faster placement can coincide with lower
+cube-lift success. Omitting the flag starts PPO from random weights, which can stall at gripping the can.
+
+The recipe bounds Gaussian standard deviations to 0.06–1.0. PPO retains its original samples for
+likelihoods. Action commands and the previous-action observation are clipped to ±2.5 because the arm
+applies `tanh` and the gripper uses only the sign. Import the recipe before loading its saved config
+to register the goal observation.
+
 ## The MDP
 
 **Timing.** robosuite steps MuJoCo at 500 Hz and its policy at 20 Hz. Eden keeps the 20 Hz control rate over a
@@ -95,8 +117,9 @@ All of these are deliberate. Each config's module docstring lists the task-speci
   (`eden.tasks.robosuite.common.EPISODE_LENGTH_S`). For parity, pass
   `--override 'env_options: {episode_length_s: 50}'`.
 - **Reward composition.** robosuite returns the success reward *instead of* the shaping terms (or the `max` of its
-  staged rewards). Eden sums separate terms, weighted by robosuite's multipliers. The ordering of states is the same
-  (a solved state always beats an unsolved one); the absolute scale is not robosuite's.
+  staged rewards). Eden sums separate terms. PickPlace uses incremental weights so an unfinished
+  object earns at most 0.70 per second and a released object in its quadrant earns 1.00. The can grasp bonus
+  favors gripping across its diameter so the fingers have room to open. The success test still uses pad contact.
 - **Fixed object sizes.** robosuite resamples cube, peg and hammer dimensions on every hard reset. Genesis builds
   geometry once, so each task fixes them at the midpoint of robosuite's range.
 - **Placement without rejection sampling.** Where robosuite draws several objects from one region and rejects

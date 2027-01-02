@@ -169,6 +169,12 @@ class TestSanitizeEnvsIdx:
         assert sanitize_envs_idx(None, num_envs=4) == slice(None)
         assert sanitize_envs_idx(slice(0, 10), num_envs=4) == slice(0, 4, 1)
 
+    @pytest.mark.parametrize("selector", [slice(3, 1), slice(0, 2, -1), slice(None, None, -1), slice(0, 4, 2)])
+    def test_materialized_slices_match_python_ranges(self, selector):
+        ids, count = sanitize_envs_idx(selector, num_envs=4, prefer_slice=False, return_n_envs=True)
+        assert ids.tolist() == list(range(4)[selector])
+        assert count == len(ids)
+
 
 class TestInvertSegmentationIdxDict:
     """Genesis maps segmentation id -> scene element; at link/geom level one entity owns several ids."""

@@ -32,7 +32,14 @@ from tensordict import TensorDict
 
 import eden as en
 from eden.envs.base import MimicRLEnvBase
-from eden.envs.wrappers.core import EnvWrapperMixin, action_space, observation_space, time_outs
+from eden.envs.grouped import GroupedEnv
+from eden.envs.wrappers.core import (
+    EnvWrapperMixin,
+    action_space,
+    observation_space,
+    restore_runner_env_state,
+    time_outs,
+)
 from eden.envs.wrappers.rsl_rl_compat import (
     FINAL_OBS_KEY,
     current_iteration,
@@ -60,7 +67,7 @@ except ImportError:
     _wandb = None
 
 if TYPE_CHECKING:
-    from eden.envs.base import RLEnvBase
+    from eden.envs.wrappers.core import LearnerConfig, LearnerEnv
     from eden.options.learning.rsl_rl.rl import RslRlBaseRunnerOptions
 
 
@@ -73,7 +80,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     Parameters
     ----------
-    env: RLEnvBase
+    env: LearnerEnv
         The environment to wrap, already built.
     options: RslRlBaseRunnerOptions
         The runner options; their ``clip_actions`` clamps the actions.
@@ -81,7 +88,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     def __init__(
         self,
-        env: RLEnvBase,
+        env: LearnerEnv,
         options: RslRlBaseRunnerOptions | None,
     ):
         # Optional in the signature only so a task with no `runner_options` reaches this
@@ -111,13 +118,13 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
 
     @classmethod
     def from_config(
-        cls, cfg, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
+        cls, cfg: LearnerConfig, *, show_viewer: bool = False, eval_mode: bool = False, apply_seed: bool = True
     ) -> "RslRlVecEnvWrapper":
         """Create a wrapper from a configuration object.
 
         Parameters
         ----------
-        cfg: EdenRLConfig
+        cfg: LearnerConfig
             The configuration object.
         show_viewer: bool
             Whether to show the viewer.
@@ -222,7 +229,7 @@ class RslRlVecEnvWrapper(EnvWrapperMixin, VecEnv, gym.Env):
         return cls.__name__
 
     @property
-    def unwrapped(self) -> RLEnvBase:  # ty: ignore[incompatible-property-override]
+    def unwrapped(self) -> LearnerEnv:  # ty: ignore[incompatible-property-override]
         """Returns the base environment of the wrapper."""
         return self.env.unwrapped
 
@@ -361,17 +368,23 @@ class MotionWeightCurriculumMixin:
     hook is reversible — the original ``alg.update`` is restored in a
     ``finally`` block so the runner is unmodified after ``learn`` returns.
 
-    The mixin no-ops when the env is not a ``MimicRLEnvBase`` or its motion
-    manager has no adaptive motion terms, so applying it unconditionally
-    adds zero overhead to non-mimic tasks.
+    Each physical scene owns its own motion outcomes. Drain each enabled manager once per
+    update and keep the same group prefixes as the step logs. Tasks without an adaptive
+    manager run the original training loop.
     """
 
     def learn(self, *args, **kwargs):  # type: ignore[no-untyped-def]
         env_unwrapped = self.env.unwrapped
-        if not isinstance(env_unwrapped, MimicRLEnvBase):
-            return super().learn(*args, **kwargs)
-        mm = env_unwrapped.motion_manager
-        if not mm.has_adaptive_motion_weights:
+        if isinstance(env_unwrapped, GroupedEnv):
+            scenes = [(f"{group.log_key}/", group.env) for group in env_unwrapped.groups]
+        else:
+            scenes = [("", env_unwrapped)]
+        managers = [
+            (prefix, scene.motion_manager)
+            for prefix, scene in scenes
+            if isinstance(scene, MimicRLEnvBase) and scene.motion_manager.has_adaptive_motion_weights
+        ]
+        if not managers:
             return super().learn(*args, **kwargs)
 
         original_update = self.alg.update
@@ -383,15 +396,16 @@ class MotionWeightCurriculumMixin:
 
         def update_with_curriculum(*update_args, **update_kwargs):
             result = original_update(*update_args, **update_kwargs)
-            mm.update_motion_weight_curriculum()
+            for _, manager in managers:
+                manager.update_motion_weight_curriculum()
             if _wandb is not None and _wandb.run is not None:
-                summary = mm._collect_log_extras()
-                # Per-motion histograms are emitted on the wandb-direct path
-                # ONLY (never through ``extras["log"]`` / rsl_rl's per-step
-                # Logger), so the 9k-motion fan-out can't reach the rsl-rl
-                # print loop or inflate ``ep_extras``. See
-                # ``MotionManager.collect_per_motion_distributions``.
-                summary.update(mm.collect_per_motion_distributions(_wandb))
+                # Histograms go directly to wandb, avoiding per-step logger overhead.
+                # One log call per iteration keeps all scenes on the same wandb step.
+                summary = {}
+                for prefix, manager in managers:
+                    metrics = manager._collect_log_extras()
+                    metrics.update(manager.collect_per_motion_distributions(_wandb))
+                    summary.update({prefix + key: value for key, value in metrics.items()})
                 if summary:
                     _wandb.log(summary, step=iter_count[0])
             iter_count[0] += 1
@@ -794,7 +808,7 @@ class EnvStateCheckpointMixin:
                 f"module or class name, keep their schedule: {keep_schedule}"
             )
             return
-        env.load_state_dict(record["env"])
+        restore_runner_env_state(env, record["env"], f"Checkpoint {path}")
 
     def _derive_step_counter(self, env: Any, iteration: int, path: str, restarts: str) -> None:
         """Set the counter of a resumed checkpoint saved before the env-state record: ``iteration * num_steps_per_env``.
@@ -806,6 +820,14 @@ class EnvStateCheckpointMixin:
         earlier resume re-ran the iteration it loaded.
         """
         known = f"Checkpoint {path} records no env state (it was saved before Eden recorded one)"
+        if isinstance(env, GroupedEnv):
+            # All grouped runs share a config class. Its name cannot identify a task list or assignment.
+            en.logger.warning(
+                f"Checkpoint {path} records no env state. The grouped task list and scene plan cannot be verified, "
+                f"so this warm start keeps common_step_counter={env.common_step_counter}. "
+                "Use a checkpoint with grouped env state to resume its schedule."
+            )
+            return
         keep_schedule = "subtract the steps the checkpoint trained for from each stage's `step` with --override."
         task = config_qualname(env.config)
         saved_task, unreadable = _sibling_config_qualname(path)
@@ -920,7 +942,18 @@ class MaskedResetLogFilterMixin:
         logger = getattr(self, "logger", None)
         env = getattr(self, "env", None)
         unwrapped = getattr(env, "unwrapped", None)
-        if logger is None or getattr(unwrapped, "_masked_reset", None) is None:
+        if logger is None:
+            return
+        masked_groups = {}
+        if isinstance(unwrapped, GroupedEnv):
+            # The runner can log on a different device from the simulator.
+            log_device = getattr(logger, "device", unwrapped.device)
+            masked_groups = {
+                group.log_key: group.envs_idx.to(log_device)
+                for group in unwrapped.groups
+                if getattr(group.env, "_masked_reset", None) is not None
+            }
+        if not masked_groups and getattr(unwrapped, "_masked_reset", None) is None:
             return
         orig_log = logger.log
 
@@ -934,8 +967,21 @@ class MaskedResetLogFilterMixin:
                     "may be diluted. Set CudaGraphOptions(fast_masked_reset=False) to disable fast masked reset."
                 )
             elif pending and ep_extras and len(pending) == len(ep_extras):
-                has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
-                logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
+                if masked_groups:
+                    # A reset in one child does not make another child's zero metrics valid.
+                    # Reduce global done masks per physical group, then sync once per iteration.
+                    masks = torch.stack([mask for mask, _ in pending])
+                    fired = torch.stack(
+                        [masks.index_select(1, rows).any(dim=1) for rows in masked_groups.values()], dim=1
+                    ).tolist()
+                    filtered = []
+                    for info, flags in zip(ep_extras, fired, strict=True):
+                        idle = {key for key, done in zip(masked_groups, flags, strict=True) if not done}
+                        filtered.append({k: v for k, v in info.items() if k.partition("/")[0] not in idle})
+                    logger.ep_extras = filtered
+                else:
+                    has_done = torch.stack([mask.any() for mask, _ in pending]).tolist()
+                    logger.ep_extras = [info for info, fired in zip(ep_extras, has_done) if fired]
             return orig_log(*log_args, **log_kwargs)
 
         logger.log = _filtered_log

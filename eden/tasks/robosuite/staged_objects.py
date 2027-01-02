@@ -21,8 +21,7 @@ from eden.tasks.robosuite import custom_terms
 from eden.terms import MetricTerm
 
 #: robosuite's ``staged_rewards`` multipliers, in stage order: reach, grasp, lift, hover, placed.
-#: robosuite ``max``-es the stages over the objects still to place; the ports sum one set per object,
-#: which keeps the same ordering of states with a dense signal throughout.
+#: NutAssembly retains these original multipliers. PickPlace supplies incremental stage weights.
 STAGE_WEIGHTS = {"reach": 0.1, "grasp": 0.35, "lift": 0.5, "hover": 0.7, "placed": 1.0}
 
 
@@ -66,28 +65,32 @@ def staged_object_rewards(
     target_xy: tuple[float, float],
     lift_height: float,
     placed_key: str,
+    weights: dict[str, float] = STAGE_WEIGHTS,
+    reach: RewardTermOptions | None = None,
+    grasp: RewardTermOptions | None = None,
+    hover_coef: float = 10.0,
 ) -> dict[str, RewardTermOptions]:
-    """The ``staged_rewards`` robosuite computes for one object, weighted by :data:`STAGE_WEIGHTS`.
+    """The five additive rewards for one object, with task-specific reach and grasp overrides.
 
     The grasp, lift and placed stages read the metrics :func:`staged_object_metrics` declares for the
     same object, so the two must be built with the same ``name`` and ``placed_key``.
     """
 
     def metric(stage: str, metric_name: str) -> RewardTermOptions:
-        return rewards.MetricReward.configure(metric_name=metric_name, weight=STAGE_WEIGHTS[stage])
+        return rewards.MetricReward.configure(metric_name=metric_name, weight=weights[stage])
 
     return {
-        f"reach_{name}": custom_terms.ReachTanh.configure(
-            rig=rig.arm_name, object_name=name, coef=10.0, weight=STAGE_WEIGHTS["reach"]
-        ),
-        f"grasp_{name}": metric("grasp", f"grasping_{name}"),
+        f"reach_{name}": reach
+        if reach is not None
+        else custom_terms.ReachTanh.configure(rig=rig.arm_name, object_name=name, coef=10.0, weight=weights["reach"]),
+        f"grasp_{name}": grasp if grasp is not None else metric("grasp", f"grasping_{name}"),
         f"lift_{name}": metric("lift", f"lifted_{name}"),
         f"hover_{name}": custom_terms.HoverOverPoint.configure(
             object_name=name,
             point_xy=target_xy,
             lift_height=lift_height,
-            coef=10.0,
-            weight=STAGE_WEIGHTS["hover"],
+            coef=hover_coef,
+            weight=weights["hover"],
         ),
         placed_key: metric("placed", placed_key),
     }

@@ -1,7 +1,8 @@
 # Using Eden with Another RL Library
 
 `eden train` drives rsl_rl and rl_games through a task's `runner_options` ([Training Runs](training-runs.md)). Any
-other RL library reaches an Eden task through a wrapper around the `RLEnvBase`. This page covers the gymnasium vector
+other RL library reaches an Eden task through a wrapper around an `RLEnvBase` or a
+[grouped RL batch](grouped-scenes.md#switch-a-learner-between-one-scene-and-many). This page covers the gymnasium vector
 env (for CleanRL or a loop of your own), stable-baselines3 and skrl, and how to add a wrapper for another library.
 
 | Library | Entry point | Install |

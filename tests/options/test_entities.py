@@ -259,6 +259,22 @@ class _SceneWithDeclaredEntities(SceneOptions):
     robot: PandaFrankaHand = PandaFrankaHand()
 
 
+def test_named_entities_expands_declared_composites_alongside_dynamic_entities():
+    scene = _SceneWithDeclaredEntities(cube=BoxOptions(), attachments_dict={"cube": ("gripper", "hand")})
+    authored = scene.named_entities()
+    built, attachments = scene.resolve_entities(copy_composites=True)
+    assert authored.keys() == built.keys() == {"robot", "gripper", "cube"}
+    assert authored["gripper"] is scene.robot.gripper
+    assert built["gripper"] is not authored["gripper"]
+    assert attachments == {"gripper": ("robot", "attachment"), "cube": ("gripper", "hand")}
+    assert scene.attachments_dict == {"cube": ("gripper", "hand")}
+
+
+def test_dynamic_entity_cannot_shadow_a_declared_composite_body():
+    with pytest.raises(ValueError, match="'gripper'.*collides.*'robot'"):
+        _SceneWithDeclaredEntities(gripper=BoxOptions())
+
+
 def test_a_declared_entity_is_not_removable():
     scene = _SceneWithDeclaredEntities(cube=BoxOptions())
 
