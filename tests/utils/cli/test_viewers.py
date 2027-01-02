@@ -179,6 +179,8 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     alive_checks = iter([True, False])
 
     class _FakeViewerWindow:
+        run_in_thread = True
+
         def show_image(self, title: str, image: np.ndarray) -> None:
             shown.append((title, image.shape))
 
@@ -187,7 +189,6 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
 
     class _FakeViewer:
         _window = _FakeViewerWindow()
-        _run_in_thread = True
         camera_pos = (1.0, 2.0, 3.0)
         camera_lookat = (0.0, 0.0, 0.0)
 
@@ -252,18 +253,26 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     assert shown == [("Eden Splat Viewer (Nyx)", (4, 6, 3))]
     assert closed == ["Eden Splat Viewer (Nyx)"]
 
-    # Non-threaded viewer (e.g. macOS): pumps viewer.update() on the main thread each tick.
+    # Non-threaded viewer (e.g. macOS): pumps viewer.update() on the main thread and exits immediately without
+    # rendering an extra Nyx frame if viewer.update() closes the window.
     updates: list[None] = []
-    alive_non_threaded = iter([True, False])
+    non_threaded_shown_before = len(shown)
+
+    class _NonThreadedViewerWindow(_FakeViewerWindow):
+        run_in_thread = False
 
     class _NonThreadedViewer(_FakeViewer):
-        _run_in_thread = False
+        _window = _NonThreadedViewerWindow()
+
+        def __init__(self):
+            self._alive = True
 
         def is_alive(self) -> bool:
-            return next(alive_non_threaded, False)
+            return self._alive
 
         def update(self) -> None:
             updates.append(None)
+            self._alive = False
 
     class _NonThreadedScene(_FakeScene):
         def __init__(self, **kwargs):
@@ -272,6 +281,7 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     monkeypatch.setattr(gs, "Scene", _NonThreadedScene)
     view_splat(str(ply))
     assert len(updates) == 1
+    assert len(shown) == non_threaded_shown_before
 
     # Fallback ImageWindow path when no viewer window is present: updates, dispatches events, exits when closed.
     win_events: list[str] = []

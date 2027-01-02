@@ -84,7 +84,19 @@ def test_resize_uint8_resizes_without_cv2_and_preserves_matching_size():
     const = np.full((10, 12, 3), 137, dtype=np.uint8)
     np.testing.assert_array_equal(resize_uint8(const, (5, 6)), np.full((5, 6, 3), 137, dtype=np.uint8))
 
-    # Un-prefiltered 2x2 bilinear: downsampling [0, 100, 100, 200] by 2x averages adjacent pairs -> [50, 150].
-    ramp = np.array([[0.4, 100.4, 100.4, 200.4]] * 2, dtype=np.float32)[:, :, None]
+    # Un-prefiltered 2x2 bilinear in float32 before rounding: [0.8, 100.8, 100.8, 200.8] averages to [50.8, 150.8]
+    # -> rounds to [51, 151] (truncating to uint8 first would have given [50, 150]).
+    ramp = np.array([[0.8, 100.8, 100.8, 200.8]] * 2, dtype=np.float32)[:, :, None]
     down = resize_uint8(ramp, (1, 2))
-    np.testing.assert_array_equal(down, np.array([[[50], [150]]], dtype=np.uint8))
+    np.testing.assert_array_equal(down, np.array([[[51], [151]]], dtype=np.uint8))
+
+    # Same-size float inputs round and clamp to [0, 255] identically to the resize path.
+    out_of_range = np.array([[-5.0, 100.8, 300.0]], dtype=np.float32)[:, :, None]
+    np.testing.assert_array_equal(resize_uint8(out_of_range, (1, 3)), np.array([[[0], [101], [255]]], dtype=np.uint8))
+    np.testing.assert_array_equal(resize_uint8(out_of_range, (2, 3))[0], np.array([[0], [101], [255]], dtype=np.uint8))
+
+    # Invalid ndim (1D or 4D) raises ValueError even when leading shape[:2] matches image_size.
+    with pytest.raises(ValueError, match="2D .* or 3D"):
+        resize_uint8(np.zeros((6,), dtype=np.uint8), (6, 8))
+    with pytest.raises(ValueError, match="2D .* or 3D"):
+        resize_uint8(np.zeros((6, 8, 3, 1), dtype=np.uint8), (6, 8))

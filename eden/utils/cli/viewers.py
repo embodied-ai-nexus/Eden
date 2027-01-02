@@ -137,8 +137,10 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
             if viewer is not None:
                 if not viewer.is_alive():
                     break
-                if not getattr(viewer, "_run_in_thread", True):
+                if viewer_window is not None and not getattr(viewer_window, "run_in_thread", True):
                     viewer.update()
+                    if not viewer.is_alive():
+                        break
             elif image_window is not None:
                 if sys.platform != "win32":
                     pyglet.app.platform_event_loop.step(0.0)

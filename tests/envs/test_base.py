@@ -2358,7 +2358,7 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
     """
     from eden.engine.solvers.mochi import MochiOptions
     from eden.options import BoxOptions, MaterialPairOptions, PlaneOptions
-    from eden.options.materials import MPMElasticMaterialOptions, RigidMaterialOptions
+    from eden.options.materials import MochiRigidMaterialOptions, MPMElasticMaterialOptions, RigidMaterialOptions
 
     with pytest.raises(ValueError, match="enable_torsional_friction is False"):
         EnvOptions(material_pairs=[MaterialPairOptions(material_a="ice", material_b="ground", friction_torsional=0.01)])
@@ -2381,13 +2381,42 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             material_pairs=[MaterialPairOptions(material_a="ice", friction=0.05)],
         )
 
-    # Imperative set_material_pair also rejects Mochi scenes before build.
+    # Imperative set_material_pair rejects Mochi scenes (both with explicit mochi_options and lazily installed via
+    # Mochi*MaterialOptions without mochi_options), and rejects torsional/rolling pairs when switches are off.
     mochi_env = EnvBase(env_options=EnvOptions(num_envs=1, mochi_options=MochiOptions()), scene_options=SceneOptions())
     try:
-        with pytest.raises(ValueError, match="not supported when EnvOptions.mochi_options is set"):
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
             mochi_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.1))
     finally:
         mochi_env.destroy()
+
+    with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+        EnvBase(
+            env_options=EnvOptions(
+                num_envs=1,
+                material_pairs=[MaterialPairOptions(material_a=None, material_b=None, friction=0.5)],
+            ),
+            scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), material=MochiRigidMaterialOptions())),
+        )
+
+    lazy_mochi_env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(box=BoxOptions(size=(0.1, 0.1, 0.1), material=MochiRigidMaterialOptions())),
+    )
+    try:
+        with pytest.raises(ValueError, match="not supported on a Mochi scene"):
+            lazy_mochi_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.1))
+    finally:
+        lazy_mochi_env.destroy()
+
+    no_spin_env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions())
+    try:
+        with pytest.raises(ValueError, match="enable_torsional_friction is False"):
+            no_spin_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_torsional=0.01))
+        with pytest.raises(ValueError, match="enable_rolling_friction=True"):
+            no_spin_env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_rolling=0.01))
+    finally:
+        no_spin_env.destroy()
 
     ice_mat = RigidMaterialOptions(name="ice", friction=0.05)
     ground_mat = RigidMaterialOptions(name="ground", friction=1.5)
@@ -2438,12 +2467,24 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             )
         with pytest.raises(TypeError, match="gs.options.RigidContact"):
             env.set_material_pair("ice", "ground", {"friction": 0.1})  # ty: ignore[invalid-argument-type]
-        # Named RigidMaterialOptions unwraps cleanly and updates the pair.
-        env.set_material_pair(ice_mat, ground_mat, gs.options.RigidContact(friction=0.02))
+        # Named RigidMaterialOptions unwraps cleanly and preserves sliding, torsional, and rolling coefficients.
+        env.set_material_pair(
+            ice_mat,
+            ground_mat,
+            gs.options.RigidContact(friction=0.02, friction_torsional=0.001, friction_rolling=0.0002),
+        )
 
         env.build()
         with pytest.raises(Exception, match="built"):
             env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.5))
+
+        # Verify sliding, torsional, and rolling pair coefficients survived into the built solver contact table.
+        import numpy as np
+
+        contact_table = env.rigid_solver.data_manager.rigid_info.contact_groups_friction.to_numpy()
+        assert np.isclose(contact_table[..., 0], 0.02).any()
+        assert np.isclose(contact_table[..., 1], 0.001).any()
+        assert np.isclose(contact_table[..., 2], 0.0002).any()
 
         # Launch both boxes horizontally with the same velocity: the ice box slides much farther than the rough box
         # even though the ground itself has friction=1.5 (which would dominate under max(0.05, 1.5) without the pair).

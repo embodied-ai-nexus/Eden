@@ -308,9 +308,11 @@ class EnvOptions(ConfigurableOptions):
     enable_multi_contact: bool = True
     enable_torsional_friction: bool = False
     enable_rolling_friction: bool = False
-    #: Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before ``scene.build()``
-    #: (Genesis 1.8.0+). Match materials with ``RigidMaterialOptions(name=...)`` or ``None`` for ``gs.materials.Rigid``.
     material_pairs: list[MaterialPairOptions] = Field(default_factory=list)
+    """Pairwise rigid contact friction overrides registered via ``scene.set_material_pair`` before ``scene.build()``
+    (Genesis 1.8.0+). Lets a slippery object slide on a rough ground without lowering the ground's friction for other
+    entities. Match materials with ``RigidMaterialOptions(name=...)`` (or leave a side ``None`` to match any
+    ``gs.materials.Rigid``). Defaults to empty."""
     friction_cone: Literal["pyramidal", "elliptic"] | None = None
     contact_resolution: Literal["convex", "signorini"] | None = None
     noslip_iterations: int = 0
@@ -327,10 +329,21 @@ class EnvOptions(ConfigurableOptions):
     show_FPS: bool = False
     enable_default_keybinds: bool = True
     background_color: Vec3FType = (0.04, 0.08, 0.12)
-    #: RGB ambient light color (each component in ``[0, 1]``) for the rasterizer. ``None`` uses Genesis's default.
     ambient_light: UnitIntervalVec3Type | None = None
-    #: Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on ``env.lights``.
+    """RGB ambient light color (each component in ``[0, 1]``) for the rasterizer. ``None`` uses Genesis's default
+    ``(0.1, 0.1, 0.1)``. Overridden if a raw ``vis_options=...`` is passed via ``EnvBase`` kwargs or extras;
+    headless ``RasterizerCameraOptions`` sensors build their own standalone ``VisOptions`` and do not inherit
+    ``ambient_light`` (unlike ``EnvOptions.lights``)."""
     lights: list[LightOption] = Field(default_factory=list)
+    """Scene lights registered via ``scene.add_light`` before ``scene.build()`` and exposed as handles on
+    ``env.lights`` (physical units ``Lux``, ``Lumen``, ``Candela``, ``Nit``, ``EV100``, ``Kelvin``). After
+    ``env.build()``, each handle supports per-environment runtime setters/getters (``set_color``, ``set_dimmer``,
+    ``set_pos``, ``set_quat``, ``set_dir``; restored on ``env.reset()`` for unattached lights), and
+    ``entity.get_link(name).attach_light(light, pos=..., quat=...)`` / ``light.detach()`` work before or after
+    ``env.build()``. Used by the interactive viewer, scene cameras, and rasterizer camera sensors;
+    ``BatchRenderer`` also consumes unattached directional, point, and spot lights (without ``range``,
+    ``texture``, or runtime mutations) when ``BatchRendererOptions.lights`` is empty, while ``RayTracer``
+    ignores them. Empty (default) lets Genesis use its default directional light."""
     rasterizer_shadows: bool = True
 
     record_final_observations: bool = False

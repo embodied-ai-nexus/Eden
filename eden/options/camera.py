@@ -140,10 +140,10 @@ class CameraOptions(ConfigurableOptions):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
-    #: Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
-    #: instead of a batched ``(N, H, W, 3)`` frame. Required by ``RayTracer`` with parallel envs; unsupported on
-    #: sensor-backed cameras.
     env_idx: NonNegativeInt | None = None
+    """Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
+    from that environment instead of a batched ``(N, H, W, 3)`` frame. Required by Genesis's ``RayTracer`` when
+    several environments are rendered; unsupported on sensor-backed cameras. Defaults to ``None``."""
 
     follow_entity_name: str = ""
     attach_entity_name: str = ""

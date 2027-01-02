@@ -592,17 +592,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                     "`BatchRendererOptions(lights=[...])`."
                 )
 
+        # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
+        self._mochi_solver: MochiSolver | None = None
+        self._has_material_pairs = False
         self.scene = gs.Scene(**scene_kwargs)
         for light_options in self.env_options.lights:
             self.add_light(light_options)
-        for pair in self.env_options.material_pairs:
-            self.set_material_pair(
-                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
-                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
-                pair.to_genesis_contact(),
-            )
-        # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
-        self._mochi_solver: MochiSolver | None = None
         # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
         # reset or a setter cleared, per system, which the next control step raises (see `get_solver_error_envs_mask`),
         # and whether any were kept since. Allocated on the first use.
@@ -689,6 +684,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             entity = entity_cls(env=self, options=entity_options)
             entity._name = entity_name
             self.entities[entity_name] = entity
+
+        # Register declarative material pairs after self.entities is populated so Mochi scenes without
+        # explicit EnvOptions.mochi_options are caught immediately instead of failing at build().
+        for pair in self.env_options.material_pairs:
+            self.set_material_pair(
+                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
+                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
+                pair.to_genesis_contact(),
+            )
 
         for entity_name, spec in attachments_dict.items():
             attach_to_entity_name, attach_to_link_name = spec[0], spec[1]
@@ -924,9 +928,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         """
         from eden.options.materials import MaterialOptions, RigidMaterialOptions
 
-        if self.env_options.mochi_options is not None:
+        if self._is_mochi_scene():
             raise ValueError(
-                "EnvBase.set_material_pair is not supported when EnvOptions.mochi_options is set: Mochi scenes "
+                "EnvBase.set_material_pair is not supported on a Mochi scene: Mochi scenes "
                 "do not use Genesis's RigidSolver. Configure friction on each Mochi material instead."
             )
         if not isinstance(options, gs.options.RigidContact):
@@ -967,6 +971,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             else:
                 resolved.append(side)
         self.scene.set_material_pair(resolved[0], resolved[1], options)
+        self._has_material_pairs = True
 
     @assert_unbuilt
     def register_pre_build_hook(self, hook: Callable[[], None]) -> None:
@@ -1440,6 +1445,23 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             )
         return self._mochi_solver
 
+    def _is_mochi_scene(self) -> bool:
+        """Whether this env uses Mochi (via explicit ``mochi_options``, an installed solver, or any Mochi entity)."""
+        from eden.options.materials import MochiMaterialOptions
+
+        if self.env_options.mochi_options is not None or self._mochi_solver is not None:
+            return True
+        for entity in self.entities.values():
+            opts = getattr(entity, "options", None)
+            if opts is None:
+                continue
+            if isinstance(getattr(opts, "material", None), MochiMaterialOptions):
+                return True
+            for sub in getattr(opts, "grouped_entities", ()) or ():
+                if isinstance(getattr(sub, "material", None), MochiMaterialOptions):
+                    return True
+        return False
+
     def _install_mochi_solver(self, subject: str) -> MochiSolver:
         """The scene's MochiSolver, installed with ``EnvOptions.mochi_options`` the first time an entity needs it.
 
@@ -1453,6 +1475,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                     f"{subject} takes a Mochi material, but the env has EnvOptions(requires_grad=True) and the "
                     f"MochiSolver is not differentiable. Set requires_grad=False, or give every entity a non-Mochi "
                     f"material."
+                )
+            if self._has_material_pairs:
+                raise ValueError(
+                    f"{subject} takes a Mochi material, but rigid material pairs were already registered on this env "
+                    "(via EnvOptions.material_pairs or env.set_material_pair). Mochi scenes do not use Genesis's "
+                    "RigidSolver, so remove material_pairs and configure friction on each Mochi material instead."
                 )
             from eden.engine.solvers.mochi.hosting import install_mochi_solver
 
