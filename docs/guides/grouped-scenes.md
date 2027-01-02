@@ -161,7 +161,9 @@ Author layouts independently with `SceneOptions`. For learning, group complete
 tasks. Each task owns its scene, including any nested `GroupedEntityOptions`.
 The task's `check_bindings()` method checks what it needs from the scene.
 For example, a layout without a can is valid for physics, but a PickPlace task
-configured to move the can requires that object to be present and free to move.
+configured to move the can requires that object to be present, free to move
+and able to collide with the gripper. Each variant of a grouped target needs
+`collision=True`.
 Use `TASK_REGISTRY.build("robosuite_pick_place", object="can")` to select the
 can together with its observations, rewards, placement events and success metrics.
 
@@ -314,7 +316,9 @@ of the runner defaults. Make shared clock edits on `cfg.env_options`. Conflictin
 edits to the task copies raise an error. Use `cfg.grouping.weights` and
 `cfg.grouping.sampling` to edit the selectors before locking the config.
 Use `cfg.grouping.env_scene_idx` for explicit layout IDs, including in dictionary
-overrides. Locking also protects nested selector lists and dictionaries from
+overrides. A partial `sampling` override keyed by scene ID updates just those
+rules, even if the original config uses a list. A list override replaces all
+rules. Locking also protects nested selector lists and dictionaries from
 in-place edits. Use `cfg.updated()` to make an independent, editable copy.
 
 Save either kind of learner config as JSON or YAML and use

@@ -41,6 +41,7 @@ from typing import Annotated, Literal
 
 from eden import EventMode, events, metrics, observations, terminations
 from eden.options.camera import CamerasOptions
+from eden.options.entities import GroupedEntityOptions
 from eden.options.learning.rsl_rl import RslRlOnPolicyRunnerOptions
 from eden.options.managers.events import EventTermOptions
 from eden.options.managers.metrics import MetricTermOptions
@@ -353,8 +354,18 @@ class RobosuitePickPlaceConfig(RobosuiteTaskConfig):
                     "Provide a ManipulatorOptions rig with an arm and gripper."
                 )
         for name in targets:
-            if entities[name].is_fixed_base or name in attachments:
+            target = entities[name]
+            if target.is_fixed_base or name in attachments:
                 raise ValueError(
                     f"{type(self).__name__} must be able to lift {name!r}. "
                     f"Provide a free object named {name!r} with is_fixed_base=False and no attachment."
                 )
+            # Genesis builds each variant's morph with its own collision flag.
+            variants = target.grouped_entities if isinstance(target, GroupedEntityOptions) else [target]
+            for index, variant in enumerate(variants):
+                if not variant.collision:
+                    slot = f"{name}.grouped_entities[{index}]" if isinstance(target, GroupedEntityOptions) else name
+                    raise ValueError(
+                        f"{type(self).__name__} cannot grasp scene_options.{slot} with collision=False. "
+                        f"Set scene_options.{slot}.collision=True to enable finger contact."
+                    )

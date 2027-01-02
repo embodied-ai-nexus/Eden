@@ -26,6 +26,7 @@ from eden.utils.configs import (
     EdenConfig,
     EdenRLConfig,
     SavedConfig,
+    _deep_merge,
     config_qualname,
     same_config_class,
     serialize_obj_with_metadata,
@@ -334,9 +335,20 @@ class GroupedRLConfig(SavedConfig):
         return super()._to_dict()
 
     def with_overrides_from_dict(self, data_dict: dict, source: str = "an override") -> Self:
-        """Merge scene IDs under the saved field name, regardless of the input spelling."""
+        """Merge sparse sampling edits by scene ID for both list and mapping configs."""
         if isinstance(grouping := data_dict.get("grouping"), dict):
-            data_dict = {**data_dict, "grouping": GroupingOptions.normalize_overrides(grouping)}
+            grouping = GroupingOptions.normalize_overrides(grouping)
+            sampling = self.grouping.sampling
+            if isinstance(sampling, list) and isinstance(patch := grouping.get("sampling"), dict):
+                # SavedConfig replaces lists wholesale. Apply sparse edits to a copy
+                # first so untouched scenes and omitted fields keep their settings.
+                rules = serialize_obj_with_metadata(sampling)
+                for index, change in patch.items():
+                    if not 0 <= index < len(rules):
+                        raise ValueError(f"sampling scene index {index} must be in [0, {len(rules)}).")
+                    rules[index] = _deep_merge(rules[index], change) if isinstance(change, dict) else change
+                grouping["sampling"] = rules
+            data_dict = {**data_dict, "grouping": grouping}
         return super().with_overrides_from_dict(data_dict, source=source)
 
     @property
@@ -710,15 +722,14 @@ class GroupedEnv(Generic[_Step]):
             raise ValueError("Checkpoint needs the saved task classes in declaration order.")
         children = state.get("children")
         step = state.get("common_step_counter")
-        if (
-            type(step) is not int
-            or not isinstance(children, list)
-            or not children
-            or any(not isinstance(child, dict) or child.get("common_step_counter") != step for child in children)
-        ):
-            raise ValueError(
-                "Checkpoint needs one matching step counter per physical scene. Use a complete checkpoint."
-            )
+        if type(step) is not int or step < 0 or not isinstance(children, list) or not children:
+            raise ValueError("Checkpoint needs a nonnegative integer step counter and one child per physical scene.")
+        for index, child in enumerate(children):
+            child_step = child.get("common_step_counter") if isinstance(child, dict) else None
+            if type(child_step) is not int or child_step != step:
+                raise ValueError(
+                    f"Checkpoint child {index} has step counter {child_step!r}. Expected the integer {step}."
+                )
         if len(tasks) != len(self._configs) or not all(
             same_config_class(saved, config_qualname(task)) for saved, task in zip(tasks, self._configs, strict=True)
         ):

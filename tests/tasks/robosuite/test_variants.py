@@ -96,3 +96,19 @@ def test_pick_place_object_must_be_free_to_move(fixed):
         cfg.scene_options.attachments_dict["milk"] = ("bin1", "base")
     with pytest.raises(ValueError, match="lift 'milk'"):
         cfg.check_bindings()
+
+
+@pytest.mark.parametrize("bank", [False, True])
+def test_pick_place_requires_collisions_for_every_target_variant(bank):
+    from eden.options import BoxOptions, GroupedEntityOptions, SphereOptions
+
+    cfg = TASK_REGISTRY.build("robosuite_pick_place", object="can")
+    if bank:
+        cfg.scene_options.can = GroupedEntityOptions(grouped_entities=[BoxOptions(), SphereOptions()])
+        target = cfg.scene_options.can.grouped_entities[1]
+    else:
+        target = cfg.scene_options.can
+    cfg.check_bindings()
+    target.collision = False
+    with pytest.raises(ValueError, match="can.*collision"):
+        cfg.check_bindings()

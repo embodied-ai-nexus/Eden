@@ -541,6 +541,9 @@ def test_checkpoint_recognizes_script_tasks_and_checks_all_children_before_resto
             {"task_classes": [saved["task_classes"][0], "other.Task"]},
             {"children": [saved["children"][0], {}]},
             {"children": [saved["children"][0], {"common_step_counter": 18}]},
+            {"children": [saved["children"][0], {"common_step_counter": 17.0}]},
+            {"common_step_counter": 1, "children": [{"common_step_counter": 1}, {"common_step_counter": True}]},
+            {"common_step_counter": -1, "children": [{"common_step_counter": -1}] * 2},
         ):
             with pytest.raises(ValueError, match="Checkpoint"):
                 env.load_state_dict({**saved, **change})
@@ -755,16 +758,27 @@ def test_sparse_sampling_config_replays_and_locks(tasks, tmp_path):
         restored.check_bindings()
 
 
-def test_json_sampling_override_merges_into_the_existing_scene_rule(tasks, tmp_path):
-    cfg = GroupedRLConfig.from_configs(
-        tasks, sampling={1: VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]})}
-    )
+@pytest.mark.parametrize("by_id", [True, False])
+def test_json_sampling_override_merges_into_the_existing_scene_rule(tasks, tmp_path, by_id):
+    rules = [VariantSamplingOptions(mode="random", variant_weights={"item": [0, 1]}) for _ in tasks]
+    cfg = GroupedRLConfig.from_configs(tasks, sampling=dict(enumerate(rules)) if by_id else rules)
     override = tmp_path / "override.json"
     override.write_text('{"grouping": {"sampling": {"1": {"variant_weights": {"item": [1, 0]}}}}}')
     changed = cfg.with_overrides_from_file(str(override))
     assert changed.grouping.sampling[1].mode == "random"
-    assert GroupedEnv.from_config(changed).plan.layouts[1].choices == ((0,), (0,))
+    layouts = GroupedEnv.from_config(changed).plan.layouts
+    assert layouts[0].choices == ((1,), (1,))
+    assert layouts[1].choices == ((0,), (0,))
     assert GroupedEnv.from_config(cfg).plan.layouts[1].choices == ((1,), (1,))
+
+
+def test_sampling_list_override_replaces_rules_and_sparse_edits_check_bounds(tasks):
+    cfg = GroupedRLConfig.from_configs(tasks, sampling=[VariantSamplingOptions(mode="random") for _ in tasks])
+    for index in (-1, len(tasks)):
+        with pytest.raises(ValueError, match=f"sampling scene index {index}"):
+            cfg.with_overrides_from_dict({"grouping": {"sampling": {index: {"mode": "paired"}}}})
+    changed = cfg.with_overrides_from_dict({"grouping": {"sampling": [{}, {"mode": "paired"}]}})
+    assert [rule.mode for rule in changed.grouping.sampling] == ["cartesian", "paired"]
 
 
 @pytest.mark.requires_genesis
