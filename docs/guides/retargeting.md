@@ -465,6 +465,39 @@ pose is imposed. The result reports joint errors in degrees, root and center err
 metres, lift and the fraction of steps in contact with each entity. Contact alone does
 not establish a stable grasp.
 
+#### Optional pickup planning after a Surface batch
+
+`SurfacePipeline.retarget_many` runs independently of physics. To check
+upright GRAB bottle pickups, construct one `BottlePickupPlanner` per
+robot calibration and reuse it across batches. The planner reads one
+pre-grasp pose and the initial bottle pose per selected clip. It leaves
+the input results intact. It returns a list in the same order, with
+`None` for clips without the named object.
+
+```python
+from eden.extensions.retargeting.surface.pickup import BottlePickupPlanner
+
+planner = BottlePickupPlanner(pipeline.kin)
+results = pipeline.retarget_many(jobs, batch_mode="mixed", batch_size=6)
+# Frame 4 is a pre-grasp pose for this window of waterbottle_drink_1.
+# Group other windows by their own pre-grasp frame.
+pickups = planner.from_surface(results, seed_frame=4, duration=12)
+```
+
+Use `object_name` to select a different name for the same bottle.
+The default `origin_offset=(0, 0, -0.008)` is in world metres for the
+upright centered mesh. Supply the actual offset when the simulated body
+origin differs. For already extracted poses, `planner.plan_many(seeds,
+centers)` accepts arrays of shape `[B, Q]` and `[B, 3]`.
+
+Planning batches the moving part of the trajectory on the CPU. It
+evaluates the entire rig once per batch, then updates only the seven
+right arm joints, reusing solutions for identical targets across time.
+Measure this stage in milliseconds per selected pickup. Repeating a
+stationary hold adds output frames without more IK solves. A plan alone
+cannot establish whether the grip will hold. Use a separate simulation
+on selected examples for that check.
+
 #### Testing an upright bottle pickup under gravity
 
 Use `plan_bottle_pickup` for an isolated right-handed grasp on G1 + Wuji or
@@ -473,6 +506,9 @@ robot facing world −Y, within reach of an upright bottle on a fixed support.
 The plan starts with an open hand positioned around the bottle, replaces the
 right arm and hand targets, and holds the other body targets fixed. It does
 not plan an approach from the side or a subsequent drinking motion.
+For a plan returned by `from_surface`, use `pickup.initial_quat` as
+`wxyz` and `pickup.centers[0]` as `center` below. Skip the call to
+`plan_bottle_pickup` when you already have the plan.
 
 The calibration targets the GRAB bottle (about 60 mm across, 136 mm tall,
 64 g). Use the resting **simulation body origin** for `center`. On a mesh
