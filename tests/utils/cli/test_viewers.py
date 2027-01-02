@@ -176,6 +176,7 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     shown: list[tuple[str, tuple[int, ...]]] = []
     closed: list[str] = []
     pose_updates: list[tuple[tuple[float, ...], tuple[float, ...]]] = []
+    reads: list[None] = []
     alive_checks = iter([True, False])
 
     class _FakeViewerWindow:
@@ -200,6 +201,7 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
             pose_updates.append((pos, lookat))
 
         def read(self):
+            reads.append(None)
             return types.SimpleNamespace(rgb=torch.zeros((1, 4, 6, 3), dtype=torch.uint8))
 
     class _FakeScene:
@@ -254,9 +256,12 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     assert closed == ["Eden Splat Viewer (Nyx)"]
 
     # Non-threaded viewer (e.g. macOS): pumps viewer.update() on the main thread and exits immediately without
-    # rendering an extra Nyx frame if viewer.update() closes the window.
+    # rendering an extra Nyx frame if viewer.update() closes the window, while still closing the auxiliary window.
     updates: list[None] = []
     non_threaded_shown_before = len(shown)
+    non_threaded_poses_before = len(pose_updates)
+    non_threaded_reads_before = len(reads)
+    non_threaded_closed_before = len(closed)
 
     class _NonThreadedViewerWindow(_FakeViewerWindow):
         run_in_thread = False
@@ -282,6 +287,9 @@ def test_view_splat_delegates_display_to_viewer_window_and_closes_on_exit(tmp_pa
     view_splat(str(ply))
     assert len(updates) == 1
     assert len(shown) == non_threaded_shown_before
+    assert len(pose_updates) == non_threaded_poses_before
+    assert len(reads) == non_threaded_reads_before
+    assert len(closed) == non_threaded_closed_before + 1
 
     # Fallback ImageWindow path when no viewer window is present: updates, dispatches events, exits when closed.
     win_events: list[str] = []

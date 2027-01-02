@@ -109,6 +109,18 @@ if TYPE_CHECKING:
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
 
+def _options_use_mochi(entity_options: Any) -> bool:
+    """Whether an entity options object (including composites and grouped entities) uses a Mochi material."""
+    from eden.options.materials import MochiMaterialOptions
+
+    if isinstance(getattr(entity_options, "material", None), MochiMaterialOptions):
+        return True
+    if isinstance(entity_options, CompositeEntityOptions):
+        sub_entities, _ = entity_options.expand()
+        return any(_options_use_mochi(sub) for sub in sub_entities.values())
+    return any(_options_use_mochi(sub) for sub in (getattr(entity_options, "grouped_entities", ()) or ()))
+
+
 _STARTUP, _RESET, _INTERVAL = EventMode
 
 # `EnvOptions` spells the rigid-solver enums as strings so a config round-trips as plain
@@ -592,12 +604,32 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                     "`BatchRendererOptions(lights=[...])`."
                 )
 
+        if self.env_options.material_pairs and (
+            self.env_options.mochi_options is not None
+            or any(
+                _options_use_mochi(getattr(self.scene_options, k))
+                for k in self.scene_options.keys()
+                if k != "attachments_dict"
+            )
+        ):
+            raise ValueError(
+                "EnvOptions.material_pairs is not supported on a Mochi scene: Mochi scenes do not use Genesis's "
+                "RigidSolver. Remove material_pairs and configure friction on each Mochi material instead."
+            )
+
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
         self._has_material_pairs = False
+        self.entities: dict[str, Entity] = {}
         self.scene = gs.Scene(**scene_kwargs)
         for light_options in self.env_options.lights:
             self.add_light(light_options)
+        for pair in self.env_options.material_pairs:
+            self.set_material_pair(
+                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
+                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
+                pair.to_genesis_contact(),
+            )
         # The systems whose error flags Eden reads (see `_error_systems`), the misconfiguration flags of the envs a
         # reset or a setter cleared, per system, which the next control step raises (see `get_solver_error_envs_mask`),
         # and whether any were kept since. Allocated on the first use.
@@ -677,22 +709,12 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         else:
             ordered_keys = list(entity_data.keys())
 
-        self.entities: dict[str, Entity] = {}
         for entity_name in ordered_keys:
             entity_options: EntityOptionsLike = entity_data[entity_name]
             entity_cls = _entity_class_for_options(entity_options)
             entity = entity_cls(env=self, options=entity_options)
             entity._name = entity_name
             self.entities[entity_name] = entity
-
-        # Register declarative material pairs after self.entities is populated so Mochi scenes without
-        # explicit EnvOptions.mochi_options are caught immediately instead of failing at build().
-        for pair in self.env_options.material_pairs:
-            self.set_material_pair(
-                pair.material_a if pair.material_a is not None else gs.materials.Rigid,
-                pair.material_b if pair.material_b is not None else gs.materials.Rigid,
-                pair.to_genesis_contact(),
-            )
 
         for entity_name, spec in attachments_dict.items():
             attach_to_entity_name, attach_to_link_name = spec[0], spec[1]
@@ -1452,14 +1474,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         if self.env_options.mochi_options is not None or self._mochi_solver is not None:
             return True
         for entity in self.entities.values():
-            opts = getattr(entity, "options", None)
-            if opts is None:
-                continue
-            if isinstance(getattr(opts, "material", None), MochiMaterialOptions):
+            if isinstance(getattr(entity, "material", None), MochiMaterialOptions):
                 return True
-            for sub in getattr(opts, "grouped_entities", ()) or ():
-                if isinstance(getattr(sub, "material", None), MochiMaterialOptions):
-                    return True
+            opts = getattr(entity, "options", None)
+            if opts is not None and _options_use_mochi(opts):
+                return True
         return False
 
     def _install_mochi_solver(self, subject: str) -> MochiSolver:

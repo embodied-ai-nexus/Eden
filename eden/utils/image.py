@@ -65,12 +65,14 @@ def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarra
 
     if image_np.ndim not in (2, 3):
         raise ValueError(f"Expected a 2D (H, W) or 3D (H, W, C) image, got shape {image_np.shape}.")
+    if np.issubdtype(image_np.dtype, np.floating) and not np.isfinite(image_np).all():
+        raise ValueError("resize_uint8 received non-finite floating-point pixel values (NaN or inf).")
 
     h, w = image_size
     if image_np.shape[:2] == (h, w):
         if image_np.dtype == np.uint8:
             return image_np
-        return np.clip(np.rint(image_np), 0, 255).astype(np.uint8)
+        return np.clip(np.rint(image_np), 0, 255).astype(np.uint8, order="C")
 
     arr = np.array(image_np, dtype=np.float32, copy=True, order="C")
     if arr.ndim == 2:

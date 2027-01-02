@@ -90,12 +90,43 @@ def test_resize_uint8_resizes_without_cv2_and_preserves_matching_size():
     down = resize_uint8(ramp, (1, 2))
     np.testing.assert_array_equal(down, np.array([[[51], [151]]], dtype=np.uint8))
 
-    # Same-size float inputs round and clamp to [0, 255] identically to the resize path.
+    # Same-size float inputs round, clamp to [0, 255], and return writable C-contiguous uint8 even for Fortran /
+    # transposed non-contiguous arrays; signed/unsigned integer inputs clamp identically on both paths.
     out_of_range = np.array([[-5.0, 100.8, 300.0]], dtype=np.float32)[:, :, None]
-    np.testing.assert_array_equal(resize_uint8(out_of_range, (1, 3)), np.array([[[0], [101], [255]]], dtype=np.uint8))
+    same_float = resize_uint8(out_of_range, (1, 3))
+    np.testing.assert_array_equal(same_float, np.array([[[0], [101], [255]]], dtype=np.uint8))
+    assert same_float.flags.c_contiguous and same_float.flags.writeable
     np.testing.assert_array_equal(resize_uint8(out_of_range, (2, 3))[0], np.array([[0], [101], [255]], dtype=np.uint8))
 
-    # Invalid ndim (1D or 4D) raises ValueError even when leading shape[:2] matches image_size.
+    transposed_f = np.asfortranarray(np.full((6, 4, 3), 12.6, dtype=np.float32)).transpose(1, 0, 2)
+    assert not transposed_f.flags.c_contiguous
+    same_t = resize_uint8(transposed_f, (4, 6))
+    assert same_t.shape == (4, 6, 3) and same_t.flags.c_contiguous and same_t.flags.writeable
+    assert (same_t == 13).all()
+
+    signed_int = np.array([[-10, 120, 400]], dtype=np.int16)[:, :, None]
+    np.testing.assert_array_equal(resize_uint8(signed_int, (1, 3)), np.array([[[0], [120], [255]]], dtype=np.uint8))
+    np.testing.assert_array_equal(resize_uint8(signed_int, (2, 3))[0], np.array([[0], [120], [255]], dtype=np.uint8))
+
+    u16 = np.array([[0, 200, 1000]], dtype=np.uint16)[:, :, None]
+    np.testing.assert_array_equal(resize_uint8(u16, (1, 3)), np.array([[[0], [200], [255]]], dtype=np.uint8))
+    np.testing.assert_array_equal(resize_uint8(u16, (2, 3))[0], np.array([[0], [200], [255]], dtype=np.uint8))
+
+    readonly = img.copy()
+    readonly.flags.writeable = False
+    assert resize_uint8(readonly, (12, 16)) is readonly
+    resized_ro = resize_uint8(readonly, (6, 8))
+    assert resized_ro.flags.writeable and resized_ro.flags.c_contiguous
+
+    # Non-finite float inputs (NaN / inf) fail fast on both same-size and resize paths.
+    for bad in (np.nan, np.inf, -np.inf):
+        bad_arr = np.full((4, 4, 3), bad, dtype=np.float32)
+        with pytest.raises(ValueError, match="non-finite"):
+            resize_uint8(bad_arr, (4, 4))
+        with pytest.raises(ValueError, match="non-finite"):
+            resize_uint8(bad_arr, (2, 2))
+
+    # Invalid ndim (1D or 4D, including when 4D leading shape[:2] matches image_size) raises ValueError.
     with pytest.raises(ValueError, match="2D .* or 3D"):
         resize_uint8(np.zeros((6,), dtype=np.uint8), (6, 8))
     with pytest.raises(ValueError, match="2D .* or 3D"):
