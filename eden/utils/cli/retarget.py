@@ -1,4 +1,4 @@
-"""Motion-retargeting commands: ``eden retarget {omniretarget|otretarget|soma|dex|flashdex}``.
+"""Motion-retargeting commands: ``eden retarget {omniretarget|otretarget|surface|soma|dex|flashdex}``.
 
 Each handler is a self-contained batch driver over one of the retargeting
 backends in :mod:`eden.extensions.retargeting`. The backends have
@@ -832,3 +832,275 @@ def _run_flashdex_kinematic(extra_args: list[str]) -> None:
     motion = run_kinematic_retargeting(options)
     if motion is not None:
         en.logger.info(f"Done: {motion}")
+
+
+def _run_surface(extra_args: list[str]) -> None:
+    """Retarget OMOMO, GRAB or SEED clips with the offline batched solver."""
+    p = argparse.ArgumentParser(
+        prog="eden retarget surface", description="Fit robot and object trajectories to a human surface clip."
+    )
+    p.add_argument("--source", choices=("omomo", "grab", "seed"), required=True)
+    p.add_argument("--src", type=Path, required=True, help="OMOMO sequence, GRAB .npz, SEED .bvh or directory of clips")
+    p.add_argument(
+        "--objects", "--objects-dir", type=Path, help="OMOMO objects directory or GRAB release root containing tools/"
+    )
+    p.add_argument("--body-model-path", type=Path, required=True, help="SMPL-X directory or SEED SOMA_neutral.npz")
+    p.add_argument("--rig", choices=(*_OTR_RIGS, "wuji_left", "wuji_right"), default="g1_wuji")
+    p.add_argument("--out", type=Path, required=True, help="Single .npz or a bulk output directory")
+    p.add_argument("--start", type=int, default=0, help="First 30 Hz frame")
+    end = p.add_mutually_exclusive_group()
+    end.add_argument("--stop", type=int, help="Exclusive end at 30 Hz")
+    end.add_argument("--num-frames", type=int, help="Maximum number of 30 Hz frames from --start")
+    p.add_argument("--skip-existing", action="store_true", help="Skip a clip if the output file exists")
+    p.add_argument(
+        "--interactions",
+        choices=("v2", "graph", "v4"),
+        help="Interaction solver (default v4 with Wuji hands, v2 otherwise)",
+    )
+    p.add_argument(
+        "--priority",
+        choices=("balanced", "object-hand-body"),
+        help="Default to object-hand-body for v4 with Wuji hands, balanced for adaptive motion or other rigs",
+    )
+    p.add_argument(
+        "--object-motion",
+        choices=("adaptive", "source", "bounded"),
+        help="Default to bounded translations for ordered v4 grasps. Use source to disable grasp translations.",
+    )
+    p.add_argument(
+        "--max-object-shift",
+        type=float,
+        default=0.020,
+        help="Translation budget in metres relative to the supported path for --object-motion bounded",
+    )
+    scaling = p.add_mutually_exclusive_group()
+    scaling.add_argument(
+        "--scale-object-motion",
+        action="store_true",
+        help="Shorten movable prop paths around the grounded pelvis by the robot to human height ratio",
+    )
+    scaling.add_argument(
+        "--scale-by-reach",
+        dest="scale_object_motion",
+        action="store_const",
+        const="reach",
+        help="Shorten compact prop trajectories only for grasps near the calibrated reach limit",
+    )
+    scaling.add_argument(
+        "--optimize-scale",
+        dest="scale_object_motion",
+        action="store_const",
+        const="optimize",
+        help="Choose a clip-wide prop scale using subsampled arm, grasp and clearance costs",
+    )
+    p.add_argument(
+        "--fit-tool-height",
+        action="store_true",
+        help="Lower out-of-reach overhead strikes before fitting. This changes the reference for --max-object-shift.",
+    )
+    p.add_argument(
+        "--adapt-lift",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Allow height adaptation. In source and bounded modes, only a lower-face interaction can adapt the lift.",
+    )
+    p.add_argument("--cpu", action="store_true", help="Use CPU even if CUDA is available")
+    p.add_argument(
+        "--acceleration",
+        type=float,
+        default=64.0,
+        help="Temporal regularization at 30 Hz, 0 disables acceleration smoothing",
+    )
+    p.add_argument("--clearance", type=float, default=0.002, help="Object separation margin in metres")
+    p.add_argument(
+        "--field-cache",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reuse object fields under the Eden cache directory",
+    )
+    p.add_argument(
+        "--cuda-graphs",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Replay repeated solver steps on CUDA (default for v4)",
+    )
+    p.add_argument(
+        "--keyframe-stride",
+        type=int,
+        help="Surface v4 knot spacing in frames (default 4 at 30 Hz with smoothing, 1 for full rate)",
+    )
+    p.add_argument(
+        "--repair-passes",
+        type=int,
+        choices=(1, 2),
+        help="Use two passes for ordered v4 knot fits by default, one otherwise",
+    )
+    p.add_argument(
+        "--smooth-grasps",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reduce joint jerk in recovered grasps while constraining object-relative slip",
+    )
+    p.add_argument(
+        "--whole-body-refinement",
+        action="store_true",
+        default=None,
+        help="Refine ordered grasps with stance-constrained whole-body motion",
+    )
+    p.add_argument(
+        "--grasp-approach",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Use all grasp passes (default for ordered bounded single-prop fits with temporal filtering)",
+    )
+    p.add_argument(
+        "--persistent-grasps",
+        action="store_true",
+        default=None,
+        help="Include whole-body refinement and retain object-relative grips during collision recovery",
+    )
+    p.add_argument("--steady-grip", action="store_true", help="Reduce object-relative slip in sustained grasps")
+    p.add_argument("--contact-stability", type=float, default=20.0, help="Grip stabilization weight, 0 permits sliding")
+    p.add_argument("--shard", default="0/1", help="K/N after clip selection, before resume")
+    p.add_argument(
+        "--clip-list", type=Path, help="One clip name per line without extension. Include GRAB subject folders."
+    )
+    p.add_argument(
+        "--keep-going", action="store_true", help="Record per-clip errors and exit nonzero after processing the rest"
+    )
+    p.add_argument("--batch-size", type=int, default=6, help="Maximum clips loaded together")
+    p.add_argument(
+        "--batch-mode",
+        choices=("stable", "packed", "mixed"),
+        help="Directory scheduling, default mixed for v4 CUDA, stable otherwise",
+    )
+    p.add_argument("--supports", action="store_true", help="Infer fixed OMOMO support plates and save their geometry")
+    p.add_argument(
+        "--preserve-pickup",
+        action="store_true",
+        help="Anchor the initial resting position for prescribed object motion",
+    )
+    p.add_argument(
+        "--human-only", action="store_true", help="Ignore interaction objects (automatic for standalone Wuji and SEED)"
+    )
+    args = p.parse_args(extra_args)
+    hand = args.rig.startswith("wuji_")
+    args.human_only = args.human_only or hand or args.source == "seed"
+    if args.objects is None and (args.source == "grab" or not args.human_only):
+        p.error(
+            "GRAB needs the release root and OMOMO object fits need the objects folder. Use --objects or --objects-dir."
+        )
+    if args.source == "seed" and (hand or args.objects is not None):
+        p.error("SEED requires a humanoid rig and no --objects")
+    if args.supports and (args.source != "omomo" or args.human_only or args.scale_object_motion):
+        p.error("--supports requires unscaled OMOMO object motion")
+    if args.human_only and (
+        args.scale_object_motion
+        or args.fit_tool_height
+        or args.preserve_pickup
+        or args.object_motion
+        or args.whole_body_refinement
+        or args.persistent_grasps
+        or args.grasp_approach
+        or args.priority == "object-hand-body"
+    ):
+        p.error("Object fitting options require object tracks")
+    if args.batch_size < 1:
+        p.error("--batch-size must be positive")
+    from eden.extensions.retargeting.surface.mapping import _default_passes, _object_policy
+
+    args.interactions, priority, args.object_motion = _object_policy(
+        args.interactions,
+        args.priority.replace("-", "_") if args.priority else None,
+        args.object_motion,
+        whole_body=args.rig.endswith("_wuji") and not args.human_only,
+        scale_object_motion=args.scale_object_motion,
+    )
+    if priority == "object_hand_body" and (args.interactions != "v4" or args.object_motion == "adaptive"):
+        p.error("--priority object-hand-body requires --interactions v4 and source or bounded object motion")
+    if (args.whole_body_refinement or args.persistent_grasps or args.grasp_approach) and (
+        priority != "object_hand_body" or args.acceleration <= 0 or args.contact_stability <= 0
+    ):
+        option = "--persistent-grasps" if args.persistent_grasps else "--whole-body-refinement"
+        if args.grasp_approach:
+            option = "--grasp-approach"
+        p.error(f"{option} requires ordered grasps, positive acceleration and positive contact stability")
+    if args.repair_passes is None:
+        args.repair_passes = _default_passes(priority, 30, args.keyframe_stride, args.acceleration)
+    if args.scale_object_motion and args.object_motion == "adaptive":
+        flag = {"reach": "--scale-by-reach", "optimize": "--optimize-scale"}.get(
+            args.scale_object_motion, "--scale-object-motion"
+        )
+        p.error(f"{flag} requires --object-motion source or bounded")
+    if args.preserve_pickup and args.object_motion == "adaptive":
+        p.error("--preserve-pickup requires --object-motion source or bounded")
+    if args.fit_tool_height and (args.object_motion == "adaptive" or args.repair_passes != 2):
+        p.error("--fit-tool-height requires --object-motion source or bounded and --repair-passes 2")
+    if args.object_motion == "bounded" and args.interactions != "v4":
+        p.error("--object-motion bounded requires --interactions v4")
+    if not 0 <= args.max_object_shift < float("inf"):
+        p.error("--max-object-shift must be finite and nonnegative")
+    if args.repair_passes == 2 and (
+        args.interactions != "v4"
+        or args.keyframe_stride == 1
+        or (args.keyframe_stride is None and not args.acceleration)
+    ):
+        p.error("--repair-passes 2 requires --interactions v4 and a knot stride above 1")
+    if args.keyframe_stride is not None:
+        if args.keyframe_stride < 1:
+            p.error("--keyframe-stride must be at least 1")
+        if args.keyframe_stride > 1 and args.interactions != "v4":
+            p.error("--keyframe-stride above 1 requires --interactions v4")
+    if args.num_frames is not None:
+        if args.num_frames < 1:
+            p.error("--num-frames must be positive")
+        args.stop = args.start + args.num_frames
+    if args.start < 0 or (args.stop is not None and args.stop <= args.start):
+        p.error("Provide a nonempty interval with a nonnegative start")
+    if args.batch_mode == "mixed" and args.interactions != "v4":
+        p.error("--batch-mode mixed requires --interactions v4")
+    from eden.utils.cli.surface_batch import plan, run
+
+    jobs = plan(args, p)
+    if not jobs:
+        return
+    import eden as en
+    from eden.extensions.retargeting.common import PRESETS, for_body_model
+    from eden.extensions.retargeting.surface import wuji_hand_preset
+
+    if hand:
+        preset = wuji_hand_preset(args.rig.split("_")[1])
+        cls = en.robots.WujiHand2_2_R if args.rig == "wuji_right" else en.robots.WujiHand2_2_L
+        robot = cls(is_fixed_base=True, with_mount=False)
+    else:
+        preset = for_body_model(PRESETS[args.rig], "soma" if args.source == "seed" else "smplx")
+        robot = _otr_rig_options(args.rig)
+    env = _build_single_env(robot, cpu=True, precision="64")
+    run(
+        args,
+        jobs,
+        env,
+        preset,
+        {
+            "floor": None if hand else 0.0,
+            "object_motion": args.object_motion,
+            "priority": priority,
+            "smooth_grasps": args.smooth_grasps,
+            "whole_body_refinement": args.whole_body_refinement,
+            "persistent_grasps": args.persistent_grasps,
+            "grasp_approach": args.grasp_approach,
+            "max_object_shift": args.max_object_shift,
+            "adapt_lift": args.adapt_lift,
+            "fit_tool_height": args.fit_tool_height,
+            "preserve_pickup": args.preserve_pickup,
+            "scale_object_motion": args.scale_object_motion,
+            "acceleration": args.acceleration,
+            "clearance": args.clearance,
+            "contact_stability": args.contact_stability,
+            "steady_grip": args.steady_grip,
+            "interactions": args.interactions,
+            "cuda_graphs": args.cuda_graphs,
+            "keyframe_stride": args.keyframe_stride,
+            "repair_passes": args.repair_passes,
+        },
+    )

@@ -402,7 +402,7 @@ def wxyz_to_xyzw(q):
 
 
 def segment_closest_points(p0, p1, q0, q1):
-    """Closest points between segment batches ``[p0, p1]`` and ``[q0, q1]``, all ``(..., 3)`` numpy arrays.
+    """Closest points between segment batches ``[p0, p1]`` and ``[q0, q1]``, all ``(..., 3)`` arrays or tensors.
 
     Returns ``(on_p, on_q)``, each ``(..., 3)``. A zero-length segment is a point, in either slot; parallel
     segments return one of their equally close pairs.
@@ -417,6 +417,14 @@ def segment_closest_points(p0, p1, q0, q1):
     b = (d1 * d2).sum(-1)
     denom = a * e - b * b
     eps = 1e-12
+    if isinstance(p0, torch.Tensor):
+        s = torch.where(denom > eps, ((b * f - c * e) / denom.clamp_min(eps)).clamp(0, 1), 0.0)
+        t = torch.where(e > eps, (b * s + f) / e.clamp_min(eps), 0.0)
+        tc = t.clamp(0, 1)
+        s = torch.where(
+            (t != tc) | (e <= eps), torch.where(a > eps, ((b * tc - c) / a.clamp_min(eps)).clamp(0, 1), 0.0), s
+        )
+        return p0 + s[..., None] * d1, q0 + tc[..., None] * d2
     s = np.where(denom > eps, np.clip((b * f - c * e) / np.maximum(denom, eps), 0.0, 1.0), 0.0)
     t = np.where(e > eps, (b * s + f) / np.maximum(e, eps), 0.0)
     # Re-clamp t, then recompute s for the clamped t. A point second segment (e = 0) fixes t = 0 unclamped, so s is

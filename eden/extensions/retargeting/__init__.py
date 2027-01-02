@@ -1,4 +1,4 @@
-"""Retargeting extensions (dex-retargeting, SOMA, OmniRetarget, OTRetarget, FlashDexRetarget) with lazy imports."""
+"""Motion retargeting extensions with lazy backend imports."""
 
 from eden.extensions.retargeting.base import RetargetingBase
 
@@ -12,6 +12,10 @@ def __getattr__(name: str):
         from eden.extensions.retargeting.dex_retargeter import DexRetargeter
 
         return DexRetargeter
+    if name in ("SurfacePipeline", "SurfaceRetargeter"):
+        from eden.extensions.retargeting import surface
+
+        return getattr(surface, name)
     if name == "OTRetargeter":
         from eden.extensions.retargeting.otretarget import OTRetargeter
 

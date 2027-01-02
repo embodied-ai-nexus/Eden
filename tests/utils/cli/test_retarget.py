@@ -16,6 +16,7 @@ from eden.utils.cli.retarget import (
     _run_omniretarget,
     _run_otretarget,
     _run_soma,
+    _run_surface,
     _with_io_retries,
 )
 from tests.support.soma_retargeter import NOT_INSTALLED, install_soma_stand_in
@@ -29,8 +30,8 @@ _HANDLERS = pytest.mark.parametrize(
 
 @pytest.mark.parametrize(
     "handler",
-    [_run_omniretarget, _run_soma, _run_dex, _run_flashdex_import, _run_flashdex_kinematic],
-    ids=["omniretarget", "soma", "dex", "flashdex-import", "flashdex-kinematic"],
+    [_run_omniretarget, _run_soma, _run_dex, _run_flashdex_import, _run_flashdex_kinematic, _run_surface],
+    ids=["omniretarget", "soma", "dex", "flashdex-import", "flashdex-kinematic", "surface"],
 )
 def test_help_reaches_argparse_without_the_backend_installed(handler):
     """An ImportError here would mean the backend import ran before argument parsing."""
@@ -230,3 +231,190 @@ def test_flashdex_import_lists_every_source_the_importer_reads():
     from eden.utils.cli.retarget import _FLASHDEX_SOURCES
 
     assert sorted(_FLASHDEX_SOURCES) == sorted(SOURCE_DATASETS)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--interactions", "v2"],
+        ["--interactions", "v4", "--keyframe-stride", "1"],
+        ["--interactions", "v4", "--acceleration", "0"],
+    ],
+)
+def test_surface_repair_requires_knot_solver(capsys, options):
+    with pytest.raises(SystemExit) as exc:
+        _run_surface(
+            [
+                "--source",
+                "grab",
+                "--src",
+                "missing",
+                "--objects",
+                "x",
+                "--out",
+                "result.npz",
+                "--body-model-path",
+                "x",
+                "--repair-passes",
+                "2",
+                *options,
+            ]
+        )
+    assert exc.value.code == 2
+    assert "--repair-passes 2 requires" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["--interactions", "v2", "--object-motion", "bounded"], "requires --interactions v4"),
+        (["--rig", "g1", "--priority", "object-hand-body"], "requires --interactions v4"),
+        (["--repair-passes", "2", "--object-motion", "bounded"], "Expected a raw GRAB"),
+        (["--priority", "object-hand-body"], "Expected a raw GRAB"),
+        (["--object-motion", "adaptive"], "Expected a raw GRAB"),
+        (["--interactions", "graph", "--priority", "object-hand-body"], "requires --interactions v4"),
+        (
+            ["--interactions", "v4", "--priority", "object-hand-body", "--object-motion", "adaptive"],
+            "source or bounded",
+        ),
+        (["--fit-tool-height", "--repair-passes", "1"], "--fit-tool-height requires"),
+        (["--fit-tool-height"], "Expected a raw GRAB"),
+        (["--preserve-pickup"], "Expected a raw GRAB"),
+        (["--preserve-pickup", "--object-motion", "adaptive"], "requires --object-motion"),
+        (["--rig", "wuji_left", "--fit-tool-height"], "require object tracks"),
+        (["--rig", "wuji_right", "--batch-mode", "mixed"], "requires --interactions v4"),
+        (["--batch-size", "0"], "must be positive"),
+        (["--scale-object-motion"], "Expected a raw GRAB"),
+        (["--scale-by-reach"], "Expected a raw GRAB"),
+        (["--optimize-scale"], "Expected a raw GRAB"),
+        (["--optimize-scale", "--object-motion", "adaptive"], "--optimize-scale requires"),
+        (["--optimize-scale", "--scale-by-reach"], "not allowed with argument"),
+        (["--scale-by-reach", "--object-motion", "adaptive"], "--scale-by-reach requires"),
+        (["--scale-by-reach", "--scale-object-motion"], "not allowed with argument"),
+        (["--scale-object-motion", "--object-motion", "bounded"], "Expected a raw GRAB"),
+        (["--scale-object-motion", "--object-motion", "adaptive"], "--scale-object-motion requires"),
+        (["--keyframe-stride", "1"], "Expected a raw GRAB"),
+        (["--acceleration", "0"], "Expected a raw GRAB"),
+        (["--no-smooth-grasps"], "Expected a raw GRAB"),
+        (["--whole-body-refinement"], "Expected a raw GRAB"),
+        (["--grasp-approach"], "Expected a raw GRAB"),
+        (["--no-grasp-approach"], "Expected a raw GRAB"),
+        (["--grasp-approach", "--priority", "balanced"], "--grasp-approach requires"),
+        (["--persistent-grasps"], "Expected a raw GRAB"),
+        (["--persistent-grasps", "--priority", "balanced"], "--persistent-grasps requires"),
+        (["--persistent-grasps", "--acceleration", "0"], "--persistent-grasps requires"),
+        (["--persistent-grasps", "--contact-stability", "0"], "--persistent-grasps requires"),
+        (["--whole-body-refinement", "--priority", "balanced"], "--whole-body-refinement requires"),
+        (["--whole-body-refinement", "--acceleration", "0"], "--whole-body-refinement requires"),
+        (["--whole-body-refinement", "--contact-stability", "0"], "--whole-body-refinement requires"),
+        (["--max-object-shift", "-0.1"], "finite and nonnegative"),
+        (["--max-object-shift", "nan"], "finite and nonnegative"),
+        (["--max-object-shift", "inf"], "finite and nonnegative"),
+    ],
+)
+def test_surface_bounded_motion_options(capsys, args, message):
+    base = ["--source", "grab", "--src", "missing", "--objects", "x", "--out", "out.npz", "--body-model-path", "x"]
+    with pytest.raises(SystemExit) as exc:
+        _run_surface([*base, *args])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_surface_resume_and_frame_range(tmp_path):
+    out = tmp_path / "result.npz"
+    out.write_bytes(b"completed")
+    args = [
+        "--source",
+        "grab",
+        "--objects",
+        "objects",
+        "--body-model-path",
+        "model",
+        "--src",
+        "missing.npz",
+        "--out",
+        str(out),
+        "--skip-existing",
+        "--start",
+        "3",
+    ]
+    _run_surface([*args, "--num-frames", "5"])
+    assert out.read_bytes() == b"completed"
+    for invalid in (["--num-frames", "0"], ["--num-frames", "3", "--stop", "6"]):
+        with pytest.raises(SystemExit) as exc:
+            _run_surface([*args, *invalid])
+        assert exc.value.code == 2
+
+
+def _bulk_plan(tmp_path, source="grab", **kwargs):
+    import argparse
+
+    from eden.utils.cli.surface_batch import plan
+
+    opts = {
+        "source": source,
+        "rig": "g1",
+        "src": tmp_path / "inputs",
+        "out": tmp_path / "results",
+        "skip_existing": False,
+        "clip_list": None,
+        "shard": "0/1",
+        "supports": False,
+    }
+    opts.update(kwargs)
+    return plan(argparse.Namespace(**opts), argparse.ArgumentParser())
+
+
+def test_surface_plan_subjects_filter_before_sharding_and_resume(tmp_path):
+    src = tmp_path / "inputs"
+    for subject in ("s1", "s2", "s3", "s4"):
+        (src / subject).mkdir(parents=True)
+        (src / subject / "apple.npz").touch()
+    wanted = tmp_path / "selected.txt"
+    wanted.write_text("s4/apple\ns2/apple\ns3/apple\n")
+    completed = tmp_path / "results/s2/g1_apple.npz"
+    completed.parent.mkdir(parents=True)
+    completed.touch()
+    assert _bulk_plan(tmp_path, clip_list=wanted, shard="0/2", skip_existing=True) == [
+        (src / "s4/apple.npz", tmp_path / "results/s4/g1_apple.npz")
+    ]
+    assert _bulk_plan(tmp_path, clip_list=wanted, shard="1/2") == [
+        (src / "s3/apple.npz", tmp_path / "results/s3/g1_apple.npz")
+    ]
+    for bad in ("", "s1/missing"):
+        wanted.write_text(bad)
+        with pytest.raises(SystemExit):
+            _bulk_plan(tmp_path, clip_list=wanted)
+    for invalid in ({"shard": "2/2"}, {"out": tmp_path / "one.npz"}, {"out": src / "nested"}):
+        with pytest.raises(SystemExit):
+            _bulk_plan(tmp_path, **invalid)
+
+
+def test_surface_plan_seed_omomo_and_input_protection(tmp_path):
+    src = tmp_path / "inputs"
+    for folder in ("a", "b"):
+        (src / folder).mkdir(parents=True)
+        (src / folder / "human.npz").touch()
+        (src / folder / "walk.bvh").touch()
+    with pytest.raises(SystemExit):
+        _bulk_plan(tmp_path, "seed")
+    assert _bulk_plan(tmp_path, "omomo", shard="0/2") == [(src / "a", tmp_path / "results/g1_a.npz")]
+    with pytest.raises(SystemExit):
+        _bulk_plan(tmp_path, "omomo", src=src / "a", out=src / "a/object.npz")
+    (src / "b/walk.bvh").unlink()
+    assert _bulk_plan(tmp_path, "seed") == [(src / "a/walk.bvh", tmp_path / "results/g1_walk.npz")]
+
+
+def test_surface_staged_archive_and_sidecar(tmp_path):
+    import numpy as np
+
+    from eden.extensions.retargeting.common import RetargetResult
+    from eden.utils.cli.surface_batch import _publish
+
+    out = tmp_path / "g1_box.npz"
+    out.with_suffix(".error.txt").write_text("previous failure")
+    _publish(RetargetResult(np.zeros((3, 36)), {}, {}, 30.0), out, [])
+    assert out.with_suffix(".supports.json").read_text() == "[]"
+    assert not out.with_suffix(".error.txt").exists()
+    with np.load(out) as archive:
+        assert archive["qpos"].shape == (3, 36)

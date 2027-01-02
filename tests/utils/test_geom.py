@@ -1348,3 +1348,14 @@ def test_quat_integrate_turns_about_the_world_axis_by_the_rate_times_dt():
     assert geom.quat_error_magnitude(out, expected).max() < 1e-3
     still = geom.quat_integrate(q, torch.zeros(32, 3), dt)
     assert geom.quat_error_magnitude(still, q).max() < 1e-3
+
+
+def test_segment_closest_tensor_matches_numpy():
+    x = np.random.default_rng(3).normal(size=(4, 2, 17, 3))
+    x[1, 0, 0] = x[0, 0, 0]
+    x[3, 1, 1] = x[2, 1, 1]
+    x[2:, :, 2] = x[:2, :, 2]
+    expected = geom.segment_closest_points(*x)
+    actual = geom.segment_closest_points(*torch.as_tensor(x))
+    for a, b in zip(actual, expected):
+        torch.testing.assert_close(a, torch.as_tensor(b))
