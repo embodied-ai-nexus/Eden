@@ -17,6 +17,21 @@ pytestmark = pytest.mark.requires_genesis
 LOOK = {"cam_pos": (1.5, 0.0, 1.0), "cam_lookat": (0.0, 0.0, 0.3), "cam_resolution": (64, 48)}
 
 
+@pytest.mark.parametrize("visible", [(-1, 0), (1, 1)])
+def test_camera_observations_reject_aliases_for_missing_scene_ids(visible):
+    env = RLEnvBase(
+        env_options=EnvOptions(num_envs=2, vis_options=gs.options.VisOptions(rendered_envs_idx=visible)),
+        scene_options=SceneOptions(robot=BoxOptions()),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK)),
+    )
+    try:
+        env.build()
+        with pytest.raises(ValueError, match="every environment exactly once"):
+            env.cameras["cam"].frame_rows_by_env()
+    finally:
+        env.destroy()
+
+
 def test_camera_observations_follow_scene_ids_without_reordering_raw_frames():
     env = RLEnvBase(
         env_options=EnvOptions(num_envs=3, vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 0, 1))),

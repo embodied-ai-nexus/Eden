@@ -1059,10 +1059,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
     @cached_property
     def _frame_rows(self) -> tuple[int, ...]:
         """The inverse mapping for both images and poses. A filtered-out scene has no row."""
-        rows = [-1] * self._env.num_envs
-        for row, env_idx in enumerate(self.frame_envs):
-            rows[env_idx] = row
-        return tuple(rows)
+        if self._uses_sensor_backend:
+            return self.frame_envs  # Sensors always return the full scene in order.
+        if not self._cam._is_batched:
+            return (0,)
+        positions = self._env.scene.visualizer.context._rendered_envs_pos
+        return tuple(positions.get(i, -1) for i in range(self._env.num_envs))
 
     def frame_rows_by_env(self) -> tuple[int, ...]:
         """Return the image row for each scene ID when a camera renders one view per environment.
@@ -1071,10 +1073,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
         environment can resolve this once after the camera builds, without copying any image buffers.
         """
         rows = self._frame_rows
-        if len(self.frame_envs) != len(rows) or -1 in rows:
+        if len(self.frame_envs) != self._env.num_envs or -1 in rows:
             raise ValueError(
                 f"Camera {self.display_name} must render every environment exactly once. "
-                f"Check VisOptions.rendered_envs_idx, got {self.frame_envs} for {len(rows)} environments."
+                f"Check VisOptions.rendered_envs_idx, got {self.frame_envs} for {self._env.num_envs} environments."
             )
         return rows
 
