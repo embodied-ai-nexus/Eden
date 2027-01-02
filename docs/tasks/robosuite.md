@@ -80,8 +80,10 @@ uv run python examples/recipes/heterogeneous/multitask_ppo.py --warm-start -b 20
 ```
 
 `--warm-start` collects six rounds of simulated demonstrations, trains the actor to imitate a side grasp
-and release, and saves `warm.pt` before the first PPO update. Only the actor controls the robot during
-PPO and inference. Compare checkpoints on **both** tasks. Faster placement can coincide with lower
+and release, and saves `warm.pt` before the first PPO update. The saved actor configuration keeps
+the demonstration input scale fixed when training resumes. The critic continues to update its own
+statistics. Only the actor controls the robot during PPO and inference.
+Compare checkpoints on **both** tasks. Faster placement can coincide with lower
 cube-lift success. Omitting the flag starts PPO from random weights, which can stall at gripping the can.
 
 The recipe bounds Gaussian standard deviations to 0.06–1.0. PPO retains its original samples for

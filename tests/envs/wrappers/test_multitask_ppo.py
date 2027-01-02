@@ -4,15 +4,13 @@
 import eden  # noqa: F401 - initialize Eden before Torch
 # isort: on
 
-from importlib.metadata import version
-
 import pytest
 import torch
 
 from eden.envs import load_learner_config
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
 from examples.recipes.heterogeneous._multitask_demos import expert_action
-from examples.recipes.heterogeneous.multitask_ppo import make_config
+from examples.recipes.heterogeneous.multitask_ppo import make_config, train
 
 
 def test_multitask_recipe_rejects_an_unbalanced_batch():
@@ -20,13 +18,45 @@ def test_multitask_recipe_rejects_an_unbalanced_batch():
         make_config(num_envs=3)
 
 
-def test_warm_start_only_changes_exploration_and_update_settings():
+def test_warm_start_preserves_task_assignments_and_uses_small_ppo_steps():
     scratch, warm = make_config(), make_config(warm_start=True)
     assert scratch.runner_options.actor.distribution_cfg.init_std == 0.9
     assert warm.runner_options.actor.distribution_cfg.init_std == 0.1
     assert warm.runner_options.algorithm.desired_kl < scratch.runner_options.algorithm.desired_kl
     assert warm.runner_options.algorithm.learning_rate < scratch.runner_options.algorithm.learning_rate
     assert warm.grouping.env_scene_idx == scratch.grouping.env_scene_idx
+
+
+@pytest.mark.requires_genesis
+def test_warm_config_initializes_actor_and_keeps_scaling_after_resume(tmp_path, monkeypatch):
+    from examples.recipes.heterogeneous import _multitask_demos
+
+    cfg = make_config(num_envs=4, iterations=1, warm_start=True)
+    cfg.env_options.episode_length_s = 0.15
+    cfg.runner_options.num_steps_per_env = 4
+    cfg.save_as_json(str(tmp_path / "source.json"), lock_config=False)
+    cfg = load_learner_config(str(tmp_path / "source.json")).updated()
+    # Keep the real simulator, demonstration collection, optimizer and PPO loop.
+    monkeypatch.setattr(_multitask_demos, "FIT_STEPS", (2, 1))
+    train(cfg, tmp_path)
+    assert (tmp_path / "warm.pt").exists()
+    path = tmp_path / "model_0.pt"
+    env = RslRlVecEnvWrapper.from_config(cfg)
+    try:
+        runner = make_rsl_rl_runner(env, checkpoint=str(path), log_dir=str(tmp_path))
+        actor = runner.alg.actor
+        critic = runner.alg.critic
+        before = actor.obs_normalizer.count.clone()
+        critic_before = critic.obs_normalizer.count.clone()
+        assert before == env.num_envs * env.max_episode_length
+        obs, _ = env.reset()
+        runner.alg.train_mode()
+        actor.update_normalization(obs)
+        critic.update_normalization(obs)
+        torch.testing.assert_close(actor.obs_normalizer.count, before)
+        torch.testing.assert_close(critic.obs_normalizer.count, critic_before + env.num_envs)
+    finally:
+        env.close()
 
 
 def test_demo_closes_for_pickup_then_releases_only_the_can_at_the_destination():
@@ -47,7 +77,6 @@ def test_demo_closes_for_pickup_then_releases_only_the_can_at_the_destination():
 
 
 @pytest.mark.requires_genesis
-@pytest.mark.skipif(int(version("rsl-rl-lib").split(".")[0]) < 5, reason="Gaussian std_range requires rsl-rl >= 5")
 def test_shared_runner_bounds_noise_and_previous_actions_after_config_round_trip(tmp_path):
     cfg = make_config(num_envs=4)
     path = str(tmp_path / "config.json")
@@ -57,6 +86,10 @@ def test_shared_runner_bounds_noise_and_previous_actions_after_config_round_trip
     env = RslRlVecEnvWrapper.from_config(cfg)
     try:
         runner = make_rsl_rl_runner(env, log_dir=str(tmp_path))
+        actor = runner.alg.actor
+        count = actor.obs_normalizer.count.clone()
+        actor.update_normalization(env.get_observations())
+        torch.testing.assert_close(actor.obs_normalizer.count, count + env.num_envs)
         dist = runner.alg.actor.distribution
         # Exercise the actual distribution even if an optimizer step overshoots the limits.
         with torch.no_grad():

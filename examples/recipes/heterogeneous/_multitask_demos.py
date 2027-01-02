@@ -19,6 +19,7 @@ OBJECT = slice(32, 35)
 RELATIVE = slice(39, 42)
 PREVIOUS_GRIPPER = 48
 GOAL = slice(49, 51)
+FIT_STEPS = (2600, 1500)  # first demonstration round and each later round
 
 
 def expert_action(state: torch.Tensor) -> torch.Tensor:
@@ -85,11 +86,9 @@ def initialize_actor(env: RslRlVecEnvWrapper, runner, output: Path) -> None:
             x, y = torch.cat(inputs), torch.cat(labels)
             if i == 0:
                 actor.obs_normalizer.update(x)
-                # Keep the learner's input scale fixed as the visited states change.
-                actor.obs_normalizer.until = 1
                 actor.mlp[0].weight.mul_(mask)
             x = actor.obs_normalizer(x) * mask
-        steps = 2600 if i == 0 else 1500
+        steps = FIT_STEPS[0] if i == 0 else FIT_STEPS[1]
         optimizer = torch.optim.Adam(actor.mlp.parameters(), lr=0.001 if i == 0 else 0.00035)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps, eta_min=2e-5)
         for _ in range(steps):

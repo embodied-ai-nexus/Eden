@@ -2,6 +2,7 @@
 
 - :mod:`.ppo` — CUDA-graphed, sync-free PPO (selected automatically via ``RslRlPpoAlgorithmOptions.use_cuda_graph``).
 - :mod:`.simba` — a SimBaV2 actor / critic behind one encoder per observation group.
+- :mod:`.fixed_normalization` — an MLP actor that keeps its pretrained input scale during PPO.
 - :mod:`.muon_ppo` — PPO whose optimizer is Muon for the 2-D weights and AdamW for the rest.
 - :mod:`.him` — HIMLoco (OpenHomie's ``HIMPPO``): a self-supervised history estimator feeding the
   actor, plus rollout-time symmetry and mirror losses.

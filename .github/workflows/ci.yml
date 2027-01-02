@@ -126,3 +126,4 @@ jobs:
       - name: Run the rsl_rl tests
         run: >-
           uv run --no-sync pytest -q tests/envs/wrappers/test_rsl_rl_compat.py tests/options/learning/rsl_rl/test_translate.py tests/options/learning/rsl_rl/test_rl.py tests/learning/wrappers/rsl_rl tests/envs/wrappers/test_rsl_rl_env.py tests/tasks/extreme_parkour/test_training.py tests/envs/test_scene_plan.py tests/envs/test_grouped.py tests/envs/wrappers/test_grouped_learner.py tests/tasks/robosuite/test_variants.py tests/options/test_entities.py
+          tests/envs/wrappers/test_multitask_ppo.py tests/tasks/robosuite/pick_place/test_rewards.py

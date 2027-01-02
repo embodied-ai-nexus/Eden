@@ -25,6 +25,7 @@ import torch
 
 from eden.envs import GroupedRLConfig
 from eden.envs.wrappers.rsl_rl_env import RslRlVecEnvWrapper, make_rsl_rl_runner
+from eden.learning.wrappers.rsl_rl.fixed_normalization import RslRlFixedNormalizationActorOptions
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY, ObservationTerm
 from eden.options.learning.rsl_rl import RslRlGaussianDistributionOptions
 from eden.tasks import TASK_REGISTRY
@@ -84,20 +85,21 @@ def make_config(
     opts.keep_last_checkpoints = 5
     # IK applies tanh and the gripper reads the sign. Bound both Gaussian exploration
     # and the raw previous-action feedback without clipping PPO's stored samples.
-    opts.actor.distribution_cfg = RslRlGaussianDistributionOptions(
-        init_std=0.1 if warm_start else 0.9, std_range=(0.06, 1.0)
-    )
+    distribution = RslRlGaussianDistributionOptions(init_std=0.1 if warm_start else 0.9, std_range=(0.06, 1.0))
     if warm_start:
+        opts.actor = RslRlFixedNormalizationActorOptions(distribution_cfg=distribution)
         # Take small PPO steps to preserve the side grasp and release learned from demonstrations.
         opts.algorithm.learning_rate = 2e-5
         opts.algorithm.desired_kl = 0.003
+    else:
+        opts.actor.distribution_cfg = distribution
     opts.algorithm.entropy_coef = 0.0015
     opts.clip_actions = 2.5
     cfg.check_bindings()
     return cfg
 
 
-def train(cfg: GroupedRLConfig, output: Path, *, warm_start: bool = False) -> None:
+def train(cfg: GroupedRLConfig, output: Path) -> None:
     cfg.save_as_json(str(output / "config.json"), lock_config=False)
     env = RslRlVecEnvWrapper.from_config(cfg)
     try:
@@ -107,7 +109,7 @@ def train(cfg: GroupedRLConfig, output: Path, *, warm_start: bool = False) -> No
         for key in ("policy", "critic"):
             torch.testing.assert_close(obs[key][:, -len(GOALS) :], expected)
         runner = make_rsl_rl_runner(env, log_dir=str(output))
-        if warm_start:
+        if isinstance(cfg.runner_options.actor, RslRlFixedNormalizationActorOptions):
             if __package__:
                 from examples.recipes.heterogeneous._multitask_demos import initialize_actor
             else:
@@ -136,7 +138,7 @@ def main() -> None:
         cfg = make_config(
             args.num_envs, device="cpu" if args.cpu else "cuda:0", iterations=args.steps, warm_start=args.warm_start
         )
-        train(cfg, output, warm_start=args.warm_start)
+        train(cfg, output)
 
 
 if __name__ == "__main__":
