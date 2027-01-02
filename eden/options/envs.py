@@ -320,6 +320,9 @@ class EnvOptions(ConfigurableOptions):
     use_hibernation: bool = False
 
     env_separate_rigid: bool = False
+    vis_options: gs.options.VisOptions | None = None
+    """Explicit Genesis visualization options replace the defaults built from fields such as
+    ``env_separate_rigid`` and ``ambient_light``. Eden saves ``EnvBase(vis_options=...)`` here for replay."""
     env_spacing: Vec2FType = (0.0, 0.0)
     center_envs_at_origin: bool = False
     show_link_frame: bool = False

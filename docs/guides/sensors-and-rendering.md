@@ -70,6 +70,10 @@ Ordinary rasterizer cameras return a batch of images, one per rendered environme
 `CameraOptions(env_idx=0)` to get a single image of environment 0. Use `env_idx="first_rendered"`
 to follow the first entry in `VisOptions.rendered_envs_idx` (normally 0).
 Pose getters and setters take scene environment IDs even when the rendered views are reordered or filtered.
+To keep a custom view order or split layout across saves, pass `gs.options.VisOptions` via
+`EnvOptions.vis_options` or `EnvBase(vis_options=...)`. Both routes save the override in `env.config`.
+For cameras that show every environment, `camera.frame_rows_by_env()[env_id]` gives the corresponding
+row in the RGB, depth, segmentation and point cloud buffers.
 Debug cameras show the viewer's shared
 layout by default. To bind a debug camera to one of several visible environments, set
 `EnvOptions(env_separate_rigid=True)`. The batch renderer and sensor backend render every environment.
@@ -264,7 +268,9 @@ background composite with a non-zero `shadow_strength`.
 All ray tracer cameras share one scene. When simulating several environments, set
 `CameraOptions(env_idx=1)` to show only environment 1, or use `env_idx="first_rendered"`.
 The selection also applies to the viewer, debug cameras, depth and segmentation. Eden rejects conflicting
-ray tracer camera selections. All environments continue to simulate.
+explicit ray tracer camera selections. Automatic recordings follow that selection, or use the first
+visible environment if no camera selects one. All environments continue to simulate. Camera poses and
+world-frame points use the simulation coordinates of the selected environment, excluding viewer spacing.
 
 ### Surfaces
 
@@ -436,9 +442,9 @@ The contract:
 
 `eden inference --rec` records a run without any code: it calls `config.add_recording_camera()`, which adds
 `config.recording_camera()` as a camera named `rec`, and records it every step to the run's log directory. The default
-recording camera follows the `robot` entity from 1.5 m out. Its `env_idx="auto"` selects the first visible
-environment for the ray tracer and the default rasterizer. Use `EnvOptions(env_separate_rigid=True)` with
-the rasterizer or use the batch renderer for one video per environment.
+recording camera follows the `robot` entity from 1.5 m out. Its `env_idx="auto"` follows the ray tracer's
+selected environment or the first visible environment on the default rasterizer. For one video per environment,
+use `EnvOptions(env_separate_rigid=True)` with the rasterizer or use the batch renderer.
 A task whose subject is elsewhere, or that paints state
 through an overlay, overrides `recording_camera()`. A `rec` camera the config already declares is kept; if it lacks
 the overlays of the task's own recording camera, Eden warns and names them. The recording camera is a method rather

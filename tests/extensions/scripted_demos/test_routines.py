@@ -1,7 +1,7 @@
 """Routine demonstrators on the real robosuite ``Lift`` scene: motions, their outcomes, the trace, and the privilege line.
 
 One ``robosuite_lift`` build (two envs) serves the privileged tests, each resetting it; the camera
-tests build a second one that renders every env.
+tests exercise both natural and reversed render order.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import eden  # noqa: F401 - isolate the DDP rank before importing Torch
 
 import math
 
+import genesis as gs
 import numpy as np
 import pytest
 import torch
@@ -44,11 +45,13 @@ def env():
     return build_env(config, reset=True)
 
 
-@pytest.fixture(scope="module")
-def camera_env():
+@pytest.fixture(scope="module", params=[None, (1, 0)])
+def camera_env(request):
     config = TASK_REGISTRY.build("robosuite_lift")
     config.env_options.num_envs = 2
     config.env_options.env_separate_rigid = True
+    if request.param is not None:
+        config.env_options.vis_options = gs.options.VisOptions(rendered_envs_idx=request.param)
     return build_env(config, reset=True)
 
 

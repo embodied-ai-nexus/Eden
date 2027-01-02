@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import genesis as gs
 import numpy as np
 import pytest
 import torch
@@ -274,10 +275,13 @@ def test_a_camera_shared_by_several_envs_is_refused():
         sampler.sample_grasps("box", env_idx=2)
 
 
-@pytest.fixture(scope="module")
-def separate_env():
-    """Two envs, each rendered by the camera on its own."""
-    return build_env(grasp_scene_config(num_envs=2, env_separate_rigid=True))
+@pytest.fixture(scope="module", params=[None, (1, 0)])
+def separate_env(request):
+    """Two envs rendered independently in scene order or reversed frame order."""
+    config = grasp_scene_config(num_envs=2, env_separate_rigid=True)
+    if request.param is not None:
+        config.env_options.vis_options = gs.options.VisOptions(rendered_envs_idx=request.param)
+    return build_env(config)
 
 
 def test_a_camera_that_renders_each_env_samples_the_env_asked_for(separate_env):

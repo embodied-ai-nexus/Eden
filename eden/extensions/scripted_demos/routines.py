@@ -181,6 +181,7 @@ class RoutineDemonstrator:
             exclusive=exclusive,
         )
         self.cameras = tuple(cameras)
+        self._camera_rows: dict[str, tuple[int, ...]] = {}
         #: Host copies of batched readings and camera frames, valid for the current step.
         self._cache: dict[Any, Any] = {}
         self._check_cameras()
@@ -633,8 +634,9 @@ class RoutineDemonstrator:
                 f"ever show it; the ids map to entities {sorted(self.env.entity_segmentation_ids)}. Check the scene's "
                 f"segmentation level — reading it as 'not seen' would hide the mistake."
             )
-        mask = np.isin(segmentation[env_id], ids)
-        seen = points[env_id][mask]
+        row = self._camera_rows[camera][env_id]
+        mask = np.isin(segmentation[row], ids)
+        seen = points[row][mask]
         if len(seen) < MIN_LOCATE_POINTS:
             return None
         return footprint_from_points(seen)
@@ -681,6 +683,7 @@ class RoutineDemonstrator:
                     f"give every env what env 0 sees. Render each env: --override 'env_options: "
                     f"{{env_separate_rigid: true}}' (or use the batch renderer)."
                 )
+            self._camera_rows[name] = self.env.cameras[name].frame_rows_by_env()
         self._cache.clear()
 
     def _entity(self, name: str):

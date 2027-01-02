@@ -275,6 +275,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         self._sensor_options = self._options.sensor_options
         self._cam = None  # Legacy camera object (set in pre_build)
         self._pose_row_by_env: np.ndarray | None = None
+        self._ray_offset: np.ndarray | None = None
         self._sensor = None  # Sensor object (set in pre_build)
         # A following sensor camera's offset from its entity and its view direction, both (3,), measured in
         # post_build(), and the simulation step _follow_sensor() last moved it at.
@@ -637,6 +638,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 self._follow_offset = cam_pos - entity_pos
                 self._follow_view = cam_lookat - cam_pos
             return
+        # Genesis adds the display grid offset to ray-tracer pose reads and world points, while its
+        # setters and the simulation use environment coordinates. Keep shared debug views in viewer space.
+        if self.renderer_kind == "raytracer":
+            offset = self._env.scene.envs_offset[self._cam.env_idx]
+            if offset.any():
+                self._ray_offset = offset
         # Genesis keeps a following camera at a fixed offset from the entity, measured when follow_entity() is called
         # on a built camera. Inside scene.build() a floating base still stands at its morph pose, which composes
         # default_root_pos with the asset's own root-body pose (the G1 pelvis adds z = 0.793), so an offset measured
@@ -751,7 +758,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise NotImplementedError(
                 "get_pos() is not supported with the sensor backend. Use sensor.read() to get rendered data."
             )
-        return self._cam.get_pos(envs_idx=self._pose_rows(envs_idx))
+        pos = self._cam.get_pos(envs_idx=self._pose_rows(envs_idx))
+        return pos if self._ray_offset is None else pos - pos.new_tensor(self._ray_offset)
 
     def get_quat(self, envs_idx=None):
         """Return the current quaternion of the camera."""
@@ -765,7 +773,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Return the current lookat point of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_lookat() is not supported with the sensor backend.")
-        return self._cam.get_lookat(envs_idx=self._pose_rows(envs_idx))
+        lookat = self._cam.get_lookat(envs_idx=self._pose_rows(envs_idx))
+        return lookat if self._ray_offset is None else lookat - lookat.new_tensor(self._ray_offset)
 
     def get_up(self, envs_idx=None):
         """Return the current up vector of the camera."""
@@ -777,7 +786,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """Return the current transform matrix of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_transform() is not supported with the sensor backend.")
-        return self._cam.get_transform(envs_idx=self._pose_rows(envs_idx))
+        transform = self._cam.get_transform(envs_idx=self._pose_rows(envs_idx))
+        if self._ray_offset is not None:
+            transform = transform.clone()
+            transform[..., :3, 3] -= transform.new_tensor(self._ray_offset)
+        return transform
 
     def set_pose(self, transform=None, pos=None, lookat=None, up=None, envs_idx=None):
         """Set the camera pose.
@@ -1012,8 +1025,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
             return out.to(rgb.device)
         return out.cpu().numpy()
 
-    def _frame_envs_idx(self, n_images: int, batched: bool) -> list[int]:
-        """The env each of the ``n_images`` images of a rendered frame shows.
+    def _frame_envs_idx(self, n_images: int | None, batched: bool) -> list[int]:
+        """The env each image of a rendered frame shows, checking its size when a frame is available.
 
         A single image shows the env the rasterizer camera is bound to (Genesis binds it to
         ``rendered_envs_idx[0]``). A batched legacy camera follows ``rendered_envs_idx``, including custom
@@ -1031,13 +1044,32 @@ class Camera(ConfigurableMixin[CameraOptions]):
         else:
             envs = list(range(self._env.num_envs))
             source = "every env of the scene, which the batch renderer and the sensor backend render"
-        if len(envs) != n_images:
+        if n_images is not None and len(envs) != n_images:
             raise RuntimeError(
                 f"Camera {self.display_name} rendered {n_images} image(s), but its overlays expected one per env of "
                 f"{source} ({len(envs)}), so which env each image shows is unknown and none is painted. Remove the "
                 "camera's overlays, or render every env (leave VisOptions.rendered_envs_idx at its default)."
             )
         return envs
+
+    def frame_rows_by_env(self) -> tuple[int, ...]:
+        """Return the image row for each scene ID when a camera renders one view per environment.
+
+        Point clouds, segmentation and RGB all use the same frame order. Consumers that need every
+        environment can resolve this once after the camera builds, without copying any image buffers.
+        """
+        count = self._env.num_envs
+        batched = self._uses_sensor_backend or self._cam._is_batched
+        envs = self._frame_envs_idx(None, batched)
+        if sorted(envs) != list(range(count)):
+            raise ValueError(
+                f"Camera {self.display_name} must render every environment exactly once. "
+                f"Check VisOptions.rendered_envs_idx, got {envs} for {count} environments."
+            )
+        rows = [0] * count
+        for row, env_idx in enumerate(envs):
+            rows[env_idx] = row
+        return tuple(rows)
 
     def _record_frame(self, rgb, *, may_alias: bool = False) -> None:
         """Append one rendered RGB frame to the active recording, if any.
@@ -1223,6 +1255,8 @@ class Camera(ConfigurableMixin[CameraOptions]):
                 "Use the legacy camera backend (remove sensor_options from CameraOptions)."
             )
         pc, valid_mask = self._cam.render_pointcloud(world_frame=world_frame)
+        if world_frame and self._ray_offset is not None:
+            pc -= self._ray_offset
         return pc, valid_mask
 
     def render_segm(self):

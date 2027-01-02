@@ -931,7 +931,8 @@ def test_default_rasterizer_recording_writes_one_video_for_parallel_envs(tmp_pat
         env.destroy()
 
 
-def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
+@pytest.mark.parametrize("split", [False, True])
+def test_default_recording_keeps_filtered_views_and_split_after_reload(tmp_path, split):
     config = EdenConfig(
         env_options=EnvOptions(num_envs=3),
         scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
@@ -948,17 +949,26 @@ def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
         cameras_options=loaded.cameras_options,
         renderer_options=loaded.renderer_options,
         renderer=gs.renderers.Rasterizer(),
-        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 1)),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 1), split_envs=split),
         show_viewer=False,
     )
     try:
-        env.build()
-        rec = env.cameras["rec"]
-        assert rec._cam.env_idx == 2
-        assert rec.render_rgb().shape == (RES[1], RES[0], 3)
+        assert loaded.env_options.vis_options is None
+        env.config.save_as_file(str(path))
         assert loaded.cameras_options.rec.env_idx == "auto"
     finally:
         env.destroy()
+
+    restored = EnvBase.from_config(EdenConfig.load_from_file(str(path)))
+    try:
+        restored.build()
+        rec = restored.cameras["rec"]
+        assert tuple(restored.scene.options.vis.rendered_envs_idx) == (2, 1)
+        assert rec._cam.env_idx == (None if split else 2)
+        shape = (RES[1], RES[0], 3)
+        assert rec.render_rgb().shape == ((2, *shape) if split else shape)
+    finally:
+        restored.destroy()
 
 
 @pytest.mark.parametrize("batch", [True, False])
@@ -1013,6 +1023,49 @@ def test_ray_tracer_scene_shows_only_the_bound_environment(monkeypatch, automati
         assert tuple(vis.rendered_envs_idx) == (2, 1)
         assert env.scene.options.renderer.lights[-1].intensity == 3.0
         assert renderer.lights[-1] == {"intensity": 3.0}
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("rec_first", [True, False])
+def test_ray_tracer_recording_follows_an_explicit_view_and_preserves_local_pose(monkeypatch, rec_first):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2, env_spacing=(4.0, 4.0)),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.4, 0.4, 0.4), default_root_pos=(0.0, 0.0, 0.3))),
+        renderer_options=gs.renderers.RayTracer(env_surface=None),
+    )
+    if rec_first:
+        config.add_recording_camera()
+    config.cameras_options.observer = CameraOptions(**LOOK, env_idx=1)
+    if not rec_first:
+        config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    # As in Genesis's ray tracer, use the real rasterizer for depth. Only the optional RGB backend is absent.
+    ray = Mock(is_batched=False, _options=config.renderer_options)
+    monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock(return_value=ray)))
+    env = EnvBase.from_config(config)
+    try:
+        rasterizer = env.scene.visualizer.rasterizer
+        ray.add_camera = rasterizer.add_camera
+        ray.update_camera = rasterizer.update_camera
+        ray.render_camera = rasterizer.render_camera
+        env.build()
+        cam = env.cameras["observer"]
+        assert env.cameras["rec"]._cam.env_idx == cam._cam.env_idx == 1
+        assert tuple(env.scene.options.vis.rendered_envs_idx) == (1,)
+        assert np.any(env.scene.envs_offset[1])
+        np.testing.assert_allclose(cam.get_pos().cpu(), LOOK["cam_pos"], atol=1e-6)
+        np.testing.assert_allclose(cam.get_lookat().cpu(), LOOK["cam_lookat"], atol=1e-6)
+        before = cam.render_depth().copy()
+        points, valid = cam.render_pointcloud(world_frame=True)
+        assert valid.any() and np.abs(points[valid, 1]).max() < 0.21
+        cam.set_pose(transform=cam.get_transform())
+        np.testing.assert_allclose(cam.get_pos().cpu(), LOOK["cam_pos"], atol=1e-6)
+        np.testing.assert_allclose(cam.render_depth(), before, atol=1e-4)
     finally:
         env.destroy()
 
@@ -1072,6 +1125,8 @@ def test_camera_pose_selectors_use_scene_ids_in_a_reordered_subset():
         env.build()
         cam = env.cameras["cam"]
         cam.set_pos((3.0, 0.0, 1.0), envs_idx=[0])
+        with pytest.raises(ValueError, match="every environment exactly once"):
+            cam.frame_rows_by_env()
         before = cam.get_pos().clone()
         assert before[:, 0].tolist() == [1.5, 3.0]
         cam.set_quat((1.0, 0.0, 0.0, 0.0), envs_idx=[2])

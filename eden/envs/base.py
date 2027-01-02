@@ -119,13 +119,18 @@ def _ray_tracer_vis_options(
     """
     visible = range(num_envs) if vis.rendered_envs_idx is None else vis.rendered_envs_idx
     selected = None
+    automatic = False
     for name in cameras.keys():
         camera: CameraOptions = getattr(cameras, name)
         if camera.debug or camera.sensor_options is not None or camera.env_idx is None:
             continue
         if not len(visible):
             raise ValueError(f"Camera {name} needs at least one entry in VisOptions.rendered_envs_idx.")
-        idx = int(visible[0]) if camera.env_idx in ("auto", "first_rendered") else camera.env_idx
+        if camera.env_idx == "auto":
+            # An automatic recording follows any explicitly chosen view, regardless of declaration order.
+            automatic = True
+            continue
+        idx = int(visible[0]) if camera.env_idx == "first_rendered" else camera.env_idx
         if idx not in visible or not 0 <= idx < num_envs:
             raise ValueError(f"Camera {name} needs env_idx={idx} to be visible in VisOptions.rendered_envs_idx.")
         if selected is not None and selected != idx:
@@ -134,6 +139,10 @@ def _ray_tracer_vis_options(
                 f"Camera {name} selects env_idx={idx} but another camera selects env_idx={selected}."
             )
         selected = idx
+    if selected is None and automatic:
+        selected = int(visible[0])
+        if not 0 <= selected < num_envs:
+            raise ValueError(f"Invalid first environment {selected} in VisOptions.rendered_envs_idx.")
     if selected is None or len(visible) == 1:
         return vis
     return vis.model_copy(update={"rendered_envs_idx": (selected,)})
@@ -518,7 +527,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 camera_fov=40,
                 enable_default_keybinds=self.env_options.enable_default_keybinds,
             ),
-            vis_options=gs.options.VisOptions(
+            vis_options=self.env_options.vis_options
+            or gs.options.VisOptions(
                 # Genesis renamed ``env_separate_rigid`` to ``split_envs`` and warns on every build that
                 # passes the old keyword, so Eden passes the new one.
                 split_envs=self.env_options.env_separate_rigid,
@@ -593,6 +603,9 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # concrete renderers. Normalize after overrides so env.config also saves the renderer we use.
         effective_renderer = scene_kwargs["renderer"]
         vis_opt = scene_kwargs.get("vis_options")
+        # Preserve explicit overrides without mutating the caller's config or freezing the generated defaults.
+        if "vis_options" in kwargs or "vis_options" in extras:
+            self.env_options = self.env_options.model_copy(update={"vis_options": vis_opt})
         if effective_renderer is None or type(effective_renderer) is RendererOptions:
             effective_renderer = Rasterizer()
         elif isinstance(effective_renderer, RayTracer):

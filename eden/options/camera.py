@@ -143,9 +143,9 @@ class CameraOptions(ConfigurableOptions):
     env_idx: NonNegativeInt | Literal["first_rendered", "auto"] | None = None
     """Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
     from that environment instead of a batched ``(N, H, W, 3)`` frame. Use ``"first_rendered"`` to select the
-    first visible environment at build time (normally env 0). Automatic recordings use ``"auto"`` to select it
-    for the ray tracer or an unsplit rasterizer and stay batched otherwise. All ray tracer cameras in a scene
-    share one visible environment. Debug cameras need ``EnvOptions(env_separate_rigid=True)`` to bind
+    first visible environment at build time (normally env 0). Automatic recordings use ``"auto"`` to follow the
+    ray tracer's selected environment or the first visible one on an unsplit rasterizer and stay batched otherwise.
+    All ray tracer cameras share one environment. Debug cameras need ``EnvOptions(env_separate_rigid=True)`` to bind
     one of several visible environments. Sensor-backed cameras do not support this option. Defaults to ``None``."""
 
     follow_entity_name: str = ""

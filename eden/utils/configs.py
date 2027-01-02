@@ -291,7 +291,7 @@ class EdenConfig(ConfigurableOptions):
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
-        A default rasterizer or ray tracer recording follows the first rendered env (normally env 0).
+        A recording follows the ray tracer's selected env or the default rasterizer's first rendered env.
         Set ``env_separate_rigid=True`` on the rasterizer for one video per env.
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
         would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
