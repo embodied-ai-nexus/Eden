@@ -17,6 +17,20 @@ import torch
 _Components: TypeAlias = tuple[torch.Tensor, ...]
 
 
+def _load_floating_model(path: str) -> mujoco.MjModel:
+    """The MuJoCo model of ``path``, a URDF's jointless root link given the free joint a URDF cannot declare.
+
+    MuJoCo imports a URDF's root link as a body without a joint, and its compiler then fuses that static body into the
+    world: the root link and its name are gone. Adding the free joint before compiling keeps it as the floating base
+    (Genesis loads the same URDF with a free base). An MJCF is compiled as it is.
+    """
+    spec = mujoco.MjSpec.from_file(path)
+    roots = spec.worldbody.bodies
+    if path.lower().endswith(".urdf") and len(roots) == 1 and not roots[0].joints:
+        roots[0].add_freejoint()
+    return spec.compile()
+
+
 class ForwardKinematics(torch.nn.Module):
     """World-frame poses and twists of selected links from the root pose, root twist and joint state.
 
@@ -43,7 +57,7 @@ class ForwardKinematics(torch.nn.Module):
 
     def __init__(self, mjcf_path: str, joint_names: Sequence[str], link_names: Sequence[str]):
         super().__init__()
-        model = mujoco.MjModel.from_xml_path(mjcf_path)
+        model = _load_floating_model(mjcf_path)
         self.joint_names = list(joint_names)
         self.link_names = list(link_names)
 

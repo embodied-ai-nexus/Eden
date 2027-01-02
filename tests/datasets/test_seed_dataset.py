@@ -1,4 +1,4 @@
-"""Tests for ``eden.datasets.seed_dataset.SEEDRetargetedG1Dataset``'s download layout and archive handling.
+"""Tests for ``eden.datasets.seed_dataset``: the G1 split's download layout and archive handling, and the Oli split.
 
 Building the dataset reads SEED CSVs through Genesis FK, so these drive the unpack hook and the explicit-path
 tolerance on an unbuilt instance, over a real ``g1.tar.gz`` written to ``tmp_path``.
@@ -9,9 +9,13 @@ from __future__ import annotations
 import os
 import tarfile
 
+import numpy as np
 import pytest
+import torch
 
-from eden.datasets.seed_dataset import SEEDRetargetedG1Dataset
+from eden.datasets.seed_dataset import SEEDRetargetedG1Dataset, SEEDRetargetedOliDataset, SEEDRootJointsOliDataset
+from eden.options.robots.limx_oli import OLI_DOFS_NAME
+from eden.options.robots.unitree_g1 import G1_DOFS29_NAME
 
 CLIPS = ("g1/csv/2024-01-01/walk.csv", "g1/csv/2024-01-01/run.csv")
 
@@ -143,3 +147,39 @@ class TestReadOnlyCopy:
 
         with pytest.raises(PermissionError, match=r"cannot extract g1\.tar\.gz into .*not writable"):
             _seed()._post_download_process(str(archive_dir))
+
+
+# ---- SEEDRetargetedOliDataset: a local Oli split in the layout of the G1 split ----
+
+_OLI_HEADER = SEEDRetargetedOliDataset._HEADER
+
+
+def _write_oli_clip(path, rows: int, header: list[str] = _OLI_HEADER) -> np.ndarray:
+    """A 120 fps clip whose root walks along x (cm) and whose joint ``j`` is at ``j`` degrees."""
+    data = np.zeros((rows, len(header)))
+    data[:, 0] = np.arange(rows)
+    data[:, 1] = np.arange(rows)  # root_translateX, cm
+    data[:, 3] = 90.0  # root_translateZ, cm
+    data[:, 7:] = np.arange(len(header) - 7)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savetxt(path, data, delimiter=",", header=",".join(header), comments="")
+    return data
+
+
+def test_the_oli_split_reads_root_and_joints_in_oli_dofs_name_order(tmp_path):
+    data = _write_oli_clip(tmp_path / "oli" / "csv" / "2024-01-01" / "walk.csv", rows=24)
+    options = SEEDRootJointsOliDataset.configure(raw_data_path=str(tmp_path / "oli"))
+    sequence = SEEDRootJointsOliDataset(options, torch.device("cpu")).motion_sequences["oli"]
+    assert SEEDRootJointsOliDataset.motion_dofs_name["oli"] == OLI_DOFS_NAME
+    # Resampled from 120 to 50 fps: output frame k is source frame 2.4 k, and the root moves 1 cm per source frame.
+    np.testing.assert_allclose(sequence.base_pos_w[0, :3, 0].numpy(), [0.0, 0.024, 0.048], atol=1e-6)
+    np.testing.assert_allclose(sequence.base_pos_w[0, :3, 2].numpy(), 0.9, atol=1e-6)
+    np.testing.assert_allclose(sequence.dofs_pos[0, 0].numpy(), np.deg2rad(data[0, 7:]), atol=1e-6)
+
+
+def test_a_clip_with_the_g1_columns_is_refused_by_name(tmp_path):
+    g1_header = [*_OLI_HEADER[:7], *(f"{name}_dof" for name in G1_DOFS29_NAME)]
+    _write_oli_clip(tmp_path / "csv" / "2024-01-01" / "walk.csv", rows=24, header=g1_header)
+    options = SEEDRootJointsOliDataset.configure(raw_data_path=str(tmp_path))
+    with pytest.raises(ValueError, match="is not an Oli SEED clip.*SEEDRetargetedG1Dataset"):
+        SEEDRootJointsOliDataset(options, torch.device("cpu"))
