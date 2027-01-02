@@ -1,4 +1,4 @@
-"""Interactive 60 FPS 3D instrument playground (drums, strings, bowed strings, tuned percussion).
+"""Interactive 60 FPS 3D instrument playground (drums, strings, bowed, tuned percussion, winds & brass).
 
 ---
 tier: recipe
@@ -9,11 +9,12 @@ run: uv run python examples/recipes/physics/interactive_instruments.py
 ---
 
 Left-click or drag across the 3D instrument (or bottom quick pads) to strike drumheads/cymbals,
-pluck/strum guitar/bass strings, draw a live bow across violin/cello strings, or strike tuned
-percussion bars and timpani kettles at any position (center / nodal pin / end on bars; playing
-zone / center / rim on timpani). Right-drag to orbit, scroll (+/-) to zoom, Space for a demo
-fill/strum/melody/fanfare, 1-8 for parts/notes, A-K for scale notes, M to cycle mallet/cymbal
-material, V for vibrato/tremolo, P for pizzicato/sustain pedal, [ / ] for timpani pedal pitch bend,
+pluck/strum guitar/bass strings, draw a live bow across violin/cello strings, strike tuned
+percussion bars/timpani, or blow into aero-coupled woodwinds & brass (flute, clarinet, oboe,
+trumpet, french_horn, trombone) with live two-way 3D MACGrid airflow & bell exhaust plumes.
+Right-drag to orbit, scroll (+/-) to zoom, Space for a demo phrase, 1-8 / A-K for notes/parts,
+W for 3D aero crosswind (winds/brass), O for high-jet overblow/fortissimo, V for vibrato/tremolo,
+P for pizzicato/pedal/hand-stop, [ / ] for timpani pedal or brass lip partial, M/H for materials,
 R to reset camera, and Q or Esc to quit.
 """
 
@@ -35,11 +36,13 @@ import trimesh as tm
 from scipy.signal import butter, lfilter, sosfilt
 
 import eden as en
+from eden.engine.couplers import AeroWindCoupler
 from eden.engine.solvers.vibration import (
     MALLET_MATERIALS,
     MEMBRANE_MATERIALS,
     SAMPLE_RATE,
     SHEET_MATERIALS,
+    AeroFlowState,
     Asset,
     BowContact,
     BowedStringSolver,
@@ -50,6 +53,7 @@ from eden.engine.solvers.vibration import (
     String,
     TunedPercussionSolver,
     VibrationSolver,
+    WindInstrumentSolver,
     get_membrane_material,
     get_sheet_material,
     write_wav,
@@ -62,6 +66,7 @@ CYMBAL_CYCLE = ("brass_cuzn37", "bronze_b20", "bronze_b8", "steel", "titanium")
 HEAD_CYCLE = ("mylar_coated", "mylar_clear", "mylar_2ply", "calfskin")
 MALLET_CYCLE = ("brass", "acrylic", "rubber_hard", "yarn_medium", "felt_soft")
 TUNED_PERCUSSION_CASES = ("glockenspiel", "marimba", "vibraphone", "timpani")
+WIND_BRASS_CASES = ("flute", "clarinet", "oboe", "trumpet", "french_horn", "trombone")
 KIT_ORDER = ("kick", "hat", "snare", "highTom", "midTom", "floorTom", "crash", "ride")
 CYMBAL_GEOMETRY = {
     # name -> (thickness_m, damping_scale, shimmer_scale, pan, mix_gain)
@@ -1578,6 +1583,449 @@ class InteractiveTunedPercussion:
         return out
 
 
+class InteractiveWindBrass:
+    """Real-time 48 kHz woodwind/brass playground with live two-way 3D MACGrid aero coupling."""
+
+    SCALE_KEYS: ClassVar[dict[int, int]] = {
+        ord("a"): 0,
+        ord("s"): 2,
+        ord("d"): 4,
+        ord("f"): 5,
+        ord("g"): 7,
+        ord("h"): 9,
+        ord("j"): 11,
+        ord("k"): 12,
+    }
+
+    def __init__(self, case: str):
+        self.case = case
+        self.structure_glb = get_asset_path(f"objects/instruments/{case}/structure.glb")
+        self.active_glb: str | None = None
+        spec = load_spec(case)
+        self.mp_pos = np.asarray(spec["mouthpiece_xyz"], dtype=float)
+        self.mp_dir = np.asarray(spec["mouthpiece_dir"], dtype=float)
+        self.bell_pos = np.asarray(spec["bell_xyz"], dtype=float)
+        self.bell_dir = np.asarray(spec["bell_dir"], dtype=float)
+        self.bell_radius = float(spec.get("bell_radius_m", 0.06))
+        self.keys_meta: list[dict[str, Any]] = spec.get("keys", [])
+        self.valves_meta: list[dict[str, Any]] = spec.get("valves", [])
+        self.slide_p0 = np.asarray(spec["slide_p0_xyz"], dtype=float) if "slide_p0_xyz" in spec else None
+        self.slide_p1 = np.asarray(spec["slide_p1_xyz"], dtype=float) if "slide_p1_xyz" in spec else None
+
+        self.solver = WindInstrumentSolver(case, use_quadrants=True)
+        self.coupler = AeroWindCoupler(
+            self.solver,
+            mouthpiece_pos=self.mp_pos,
+            mouthpiece_dir=self.mp_dir,
+            bell_pos=self.bell_pos,
+            bell_dir=self.bell_dir,
+            dt=1.0 / 60.0,
+            spacing=0.068,
+            margin=0.26,
+            bell_radius=self.bell_radius,
+            device="cpu",
+        )
+
+        # Build a 2D slice of 3D probe points in the instrument's Y=0 midplane for live aero arrow overlay!
+        x_lo = float(min(self.mp_pos[0], self.bell_pos[0]) - 0.14)
+        x_hi = float(max(self.mp_pos[0], self.bell_pos[0]) + 0.22)
+        z_mid = float(0.5 * (self.mp_pos[2] + self.bell_pos[2]))
+        xs = np.linspace(x_lo, x_hi, 14)
+        zs = np.linspace(z_mid - 0.16, z_mid + 0.16, 7)
+        gx, gz = np.meshgrid(xs, zs, indexing="xy")
+        self._slice_pts = np.column_stack([gx.ravel(), np.zeros(gx.size), gz.ravel()])
+        self._slice_vels = np.zeros_like(self._slice_pts, dtype=np.float32)
+
+        # Build quick-play notes / pads
+        if self.keys_meta:
+            self.pad_notes = [(k["name"], float(k["pitch_hz"])) for k in self.keys_meta[:8]]
+        elif case == "trumpet":
+            self.pad_notes = [
+                ("Bb3", 233.08),
+                ("C4", 261.63),
+                ("D4", 293.66),
+                ("Eb4", 311.13),
+                ("F4", 349.23),
+                ("G4", 392.00),
+                ("A4", 440.00),
+                ("Bb4", 466.16),
+            ]
+        elif case == "french_horn":
+            self.pad_notes = [
+                ("F2", 87.31),
+                ("C3", 130.81),
+                ("F3", 174.61),
+                ("A3", 220.00),
+                ("C4", 261.63),
+                ("D4", 293.66),
+                ("F4", 349.23),
+                ("G4", 392.00),
+            ]
+        else:
+            self.pad_notes = [
+                ("E2", 82.41),
+                ("Bb2", 116.54),
+                ("F3", 174.61),
+                ("G3", 196.00),
+                ("A3", 220.00),
+                ("Bb3", 233.08),
+                ("C4", 261.63),
+                ("D4", 293.66),
+            ]
+
+        self._lock = threading.Lock()
+        self.blowing = False
+        self.auto_until = 0.0
+        self.jet_boost = 1.0
+        self.crosswind_on = False
+        self.vibrato_on = case in ("flute", "oboe")
+        if self.vibrato_on:
+            self.solver.set_vibrato(0.16, 5.4)
+        self.valves = [False, False, False]
+        self.partial = self.solver.spec.default_partial
+        self.slide_semi = 0.0
+        self.hand_stopped = False
+        self._target_jet = 0.0
+        self._live_flow = AeroFlowState()
+        self._active_key: int | None = None
+        # (t0, t1, pitch_hz, jet_mul, slide_semi_or_None)
+        self._demo_notes: list[tuple[float, float, float, float, float | None]] = []
+        self._demo_start = 0.0
+
+    def _nominal_jet(self) -> float:
+        return self.solver.spec.nominal_jet_speed * self.jet_boost
+
+    def toggle_crosswind(self) -> str:
+        with self._lock:
+            self.crosswind_on = not self.crosswind_on
+        return f"3D MACGrid crosswind {'ON (9.5 m/s)' if self.crosswind_on else 'OFF'}"
+
+    def toggle_boost(self) -> str:
+        with self._lock:
+            self.jet_boost = 1.95 if self.jet_boost < 1.3 else 1.0
+        if self.case == "flute":
+            lbl = "HIGH (2nd-octave jet overblow!)" if self.jet_boost > 1.3 else "NORMAL (1st octave)"
+        else:
+            lbl = "FORTISSIMO (blazing brassiness!)" if self.jet_boost > 1.3 else "MEZZO-FORTE"
+        return f"Aero blowing jet: {lbl}"
+
+    def toggle_vibrato(self) -> str:
+        with self._lock:
+            self.vibrato_on = not self.vibrato_on
+            self.solver.set_vibrato(0.18 if self.vibrato_on else 0.0, 5.4)
+        return f"Vibrato {'ON' if self.vibrato_on else 'OFF'}"
+
+    def toggle_hand_stop(self) -> str:
+        if self.case != "french_horn":
+            return ""
+        with self._lock:
+            self.hand_stopped = not self.hand_stopped
+            self.solver.set_hand_stop(self.hand_stopped)
+            hz = self.solver.pitch_hz
+        return f"Horn hand-stop {'STOPPED (+1st muted)' if self.hand_stopped else 'OPEN'} ({hz:.1f} Hz)"
+
+    def step_partial(self, delta: int) -> str:
+        if self.solver.spec.family != "brass":
+            return ""
+        with self._lock:
+            self.partial = int(np.clip(self.partial + delta, 2, 8))
+            if self.case == "trombone":
+                hz = self.solver.set_slide(self.slide_semi, partial=self.partial)
+            else:
+                hz = self.solver.set_valves(*self.valves, partial=self.partial)
+        return f"Brass lip partial #{self.partial} ({hz:.1f} Hz)"
+
+    def play_note(self, idx: int, duration: float = 0.65) -> str:
+        idx = int(np.clip(idx, 0, len(self.pad_notes) - 1))
+        name, hz = self.pad_notes[idx]
+        now = time.perf_counter()
+        with self._lock:
+            self._demo_notes.clear()
+            self._active_key = idx
+            self.solver.set_pitch(hz)
+            self._target_jet = self._nominal_jet()
+            self.auto_until = now + duration
+        return f"Blow {self.case} {name} ({hz:.1f} Hz)  |  jet={self._target_jet:.1f} m/s"
+
+    def play_scale_semitone(self, semi: int, duration: float = 0.60) -> str:
+        base_hz = self.solver.spec.default_pitch_hz
+        hz = float(
+            np.clip(base_hz * (2.0 ** (semi / 12.0)), self.solver.spec.min_pitch_hz, self.solver.spec.max_pitch_hz)
+        )
+        now = time.perf_counter()
+        with self._lock:
+            self._demo_notes.clear()
+            self.solver.set_pitch(hz)
+            self._target_jet = self._nominal_jet()
+            self.auto_until = now + duration
+        return f"Blow {self.case} +{semi}st ({hz:.1f} Hz)  |  jet={self._target_jet:.1f} m/s"
+
+    def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[int, float, np.ndarray] | None:
+        """Pick keys (woodwinds), valves (trumpet/horn), or continuous slide (trombone)."""
+        if self.keys_meta:
+            best_d = 0.055
+            best: tuple[int, float, np.ndarray] | None = None
+            for idx, km in enumerate(self.keys_meta):
+                pt = np.asarray(km["xyz"], dtype=float)
+                t = max(0.0, float((pt - ray_o) @ ray_d))
+                d = float(np.linalg.norm((ray_o + t * ray_d) - pt))
+                if d < best_d:
+                    best_d = d
+                    best = (idx, 0.5, pt)
+            return best
+        if self.valves_meta:
+            best_d = 0.055
+            best = None
+            for idx, vm in enumerate(self.valves_meta):
+                pt = np.asarray(vm["xyz"], dtype=float)
+                t = max(0.0, float((pt - ray_o) @ ray_d))
+                d = float(np.linalg.norm((ray_o + t * ray_d) - pt))
+                if d < best_d:
+                    best_d = d
+                    best = (idx, 0.5, pt)
+            if best is not None:
+                return best
+        if self.slide_p0 is not None and self.slide_p1 is not None:
+            dist, t_seg, pt = ray_segment_distance(ray_o, ray_d, self.slide_p0, self.slide_p1)
+            if dist < 0.09:
+                return (0, t_seg, pt)
+        # Fallback: dragging anywhere on the instrument body adjusts blowing jet
+        dist, t_seg, pt = ray_segment_distance(ray_o, ray_d, self.mp_pos, self.bell_pos)
+        if dist < 0.14:
+            return (-1, t_seg, pt)
+        return None
+
+    def zone_label(self, hit_idx: int, frac: float) -> str:
+        if self.keys_meta and 0 <= hit_idx < len(self.keys_meta):
+            return f"key {self.keys_meta[hit_idx]['name']}"
+        if self.valves_meta and 0 <= hit_idx < len(self.valves_meta):
+            return f"valve {self.valves_meta[hit_idx]['name']} (-{self.valves_meta[hit_idx]['drop_semitones']}st)"
+        if self.case == "trombone" and hit_idx == 0:
+            return f"slide pos {1.0 + frac * 6.0:.1f} (-{frac * 6.0:.1f}st)"
+        return f"embouchure/body (x={frac:.2f})"
+
+    def interact(self, hit_idx: int, frac: float, my_norm: float, *, is_drag: bool) -> str:
+        """Left-click/drag plays live: vertical cursor controls aero jet speed, horizontal controls keys/slide."""
+        now = time.perf_counter()
+        # Higher cursor (smaller my_norm) = stronger aero blowing jet!
+        jet_scale = float(np.clip(1.65 - 1.25 * my_norm, 0.65, 2.05))
+        u_jet = self.solver.spec.nominal_jet_speed * jet_scale
+        with self._lock:
+            self._demo_notes.clear()
+            self.blowing = True
+            self.auto_until = now + 0.30
+            self._target_jet = u_jet
+            if self.keys_meta and 0 <= hit_idx < len(self.keys_meta):
+                self._active_key = hit_idx
+                hz = float(self.keys_meta[hit_idx]["pitch_hz"])
+                self.solver.set_pitch(hz)
+                return f"Blow {self.keys_meta[hit_idx]['name']} ({hz:.1f} Hz)  |  jet={u_jet:.1f} m/s"
+            if self.valves_meta and 0 <= hit_idx < len(self.valves_meta) and not is_drag:
+                self.valves[hit_idx] = not self.valves[hit_idx]
+                hz = self.solver.set_valves(*self.valves, partial=self.partial)
+                v_str = "".join(str(i + 1) for i, v in enumerate(self.valves) if v) or "open"
+                return f"Valves [{v_str}] partial #{self.partial} ({hz:.1f} Hz)  |  jet={u_jet:.1f} m/s"
+            if self.case == "trombone" and hit_idx == 0:
+                self.slide_semi = float(np.clip(frac * 6.0, 0.0, 6.0))
+                hz = self.solver.set_slide(self.slide_semi, partial=self.partial)
+                return f"Trombone slide pos {1.0 + self.slide_semi:.1f} ({hz:.1f} Hz)  |  jet={u_jet:.1f} m/s"
+            hz = self.solver.pitch_hz
+        return f"Blow {self.case} ({hz:.1f} Hz)  |  jet={u_jet:.1f} m/s"
+
+    def release_breath(self) -> None:
+        with self._lock:
+            self.blowing = False
+
+    def start_demo(self) -> str:
+        now = time.perf_counter()
+        if self.case == "flute":
+            # Concert flute melody + physical 2x aero jet octave overblow on final note!
+            seq = [
+                (0.00, 0.55, 523.25, 1.00, None),
+                (0.58, 1.00, 587.33, 1.00, None),
+                (1.03, 1.50, 659.25, 1.05, None),
+                (1.53, 2.20, 783.99, 1.08, None),
+                (2.26, 2.95, 440.00, 1.00, None),  # A4 (1st octave)
+                (2.96, 3.85, 440.00, 2.10, None),  # SAME fingering, 2x aero jet -> A5 overblow!
+            ]
+        elif self.case == "clarinet":
+            seq = [
+                (0.00, 0.62, 293.66, 1.00, None),
+                (0.65, 1.12, 349.23, 1.00, None),
+                (1.15, 1.68, 440.00, 1.04, None),
+                (1.71, 2.45, 587.33, 1.08, None),
+                (2.50, 3.25, 440.00, 0.96, None),
+            ]
+        elif self.case == "oboe":
+            seq = [
+                (0.00, 0.65, 440.00, 1.00, None),
+                (0.68, 1.15, 493.88, 1.02, None),
+                (1.18, 1.72, 523.25, 1.04, None),
+                (1.75, 2.35, 587.33, 1.06, None),
+                (2.40, 3.25, 440.00, 0.98, None),
+            ]
+        elif self.case == "trumpet":
+            seq = [
+                (0.00, 0.55, 466.16, 0.85, None),  # pp warm
+                (0.58, 0.98, 466.16, 1.25, None),  # mf bright
+                (1.01, 1.48, 587.33, 1.32, None),  # D5
+                (1.51, 2.35, 698.46, 1.55, None),  # F5 blazing fortissimo!
+            ]
+        elif self.case == "french_horn":
+            seq = [
+                (0.00, 0.65, 174.61, 1.00, None),
+                (0.68, 1.22, 261.63, 1.05, None),
+                (1.25, 1.85, 349.23, 1.12, None),
+                (1.88, 2.85, 392.00, 1.18, None),
+            ]
+        else:
+            # Trombone bold Bb3 + smooth telescopic slide glissando down to F3 and back!
+            seq = [
+                (0.00, 0.65, 233.08, 1.10, 0.0),
+                (0.65, 1.85, 174.61, 1.18, 5.0),
+                (1.85, 2.85, 233.08, 1.25, 0.0),
+            ]
+        with self._lock:
+            self._demo_notes = seq
+            self._demo_start = now
+        return f"Playing aero-coupled {self.case} demo..."
+
+    def step_visuals(self, dt: float) -> None:
+        """Advance the real 3D MACGrid aero solver at 60 FPS and exchange flow <-> bell exhaust."""
+        now = time.perf_counter()
+        with self._lock:
+            jet_cmd = 0.0
+            if self._demo_notes:
+                t_rel = now - self._demo_start
+                for t0, t1, hz, j_mul, sl in self._demo_notes:
+                    if t0 <= t_rel <= t1:
+                        env = min(1.0, (t_rel - t0) / 0.05) * min(1.0, (t1 - t_rel) / 0.06)
+                        jet_cmd = self.solver.spec.nominal_jet_speed * j_mul * max(env, 0.15)
+                        if sl is not None and self.case == "trombone":
+                            frac = (t_rel - t0) / max(t1 - t0, 1e-4)
+                            if t0 > 0.1 and t0 < 1.5:
+                                self.slide_semi = 5.0 * frac
+                            elif t0 >= 1.5:
+                                self.slide_semi = 5.0 * (1.0 - frac)
+                            else:
+                                self.slide_semi = 0.0
+                            self.solver.set_slide(self.slide_semi, partial=4)
+                        else:
+                            self.solver.set_pitch(hz)
+                        break
+                if t_rel > self._demo_notes[-1][1] + 0.15:
+                    self._demo_notes.clear()
+            elif self.blowing or now < self.auto_until:
+                jet_cmd = self._target_jet
+                if not self.blowing:
+                    rem = max(0.0, self.auto_until - now)
+                    jet_cmd *= min(1.0, rem / 0.07)
+
+            cw = 9.5 if self.crosswind_on else 0.0
+            bell_exh = float(self.solver.bell_exhaust_speed)
+
+        # Advance Eden's real 3D MACGrid outside the audio lock!
+        self.coupler.set_mouth_jet(jet_cmd * 1.35)
+        self.coupler.set_crosswind(cw, direction=(0.0, 1.0, 0.0))
+        self.coupler._last_bell_exhaust = 0.65 * self.coupler._last_bell_exhaust + 0.35 * bell_exh
+        mp_pos, mp_dir, bell_pos, bell_dir = self.coupler._world_ports()
+        self.coupler._sync_sources(mp_pos, mp_dir, bell_pos, bell_dir)
+        self.coupler.grid.commit(self.coupler.grid.advance(min(max(dt, 1.0 / 120.0), 1.0 / 40.0)))
+        flow = self.coupler._sample_mouth_flow(mp_pos, mp_dir)
+        vels = self.coupler.sample_flow_vectors(self._slice_pts)
+
+        with self._lock:
+            self._live_flow = flow
+            self._slice_vels = vels
+
+    def audio_callback(self, n_samples: int) -> np.ndarray:
+        with self._lock:
+            flow = self._live_flow
+            return self.solver.step(n_samples, aero=flow)
+
+    def draw_overlay(self, bgr: np.ndarray, K: np.ndarray, T_ext: np.ndarray, hover_idx: int | None) -> np.ndarray:
+        """Render live 3D MACGrid airflow arrows (mouth jet + bell exhaust plume) and interactive controls."""
+        out = bgr.copy()
+        with self._lock:
+            vels = self._slice_vels.copy()
+            flow = self._live_flow
+            act_k = self._active_key
+            valves = list(self.valves)
+            slide_s = self.slide_semi
+
+        # 1. Live 3D MACGrid velocity vector arrows (cyan jet -> warm orange bell plume -> violet crosswind!)
+        speeds = np.linalg.norm(vels, axis=1)
+        active = np.flatnonzero(speeds > 0.25)
+        if len(active):
+            p0s = self._slice_pts[active]
+            v_act = vels[active]
+            sp_act = speeds[active]
+            # Scale arrow length smoothly with log(1 + speed) so both subtle wakes and 20 m/s jets stay crisp
+            scale = (0.018 * np.log1p(sp_act)) / np.maximum(sp_act, 1e-4)
+            p1s = p0s + v_act * scale[:, None]
+            uv0, _ = project_points(p0s, K, T_ext)
+            uv1, _ = project_points(p1s, K, T_ext)
+            bell_x = float(self.bell_pos[0])
+            for i_a, (u0, u1, sp) in enumerate(zip(uv0, uv1, sp_act, strict=True)):
+                x0, y0 = round(float(u0[0])), round(float(u0[1]))
+                x1, y1 = round(float(u1[0])), round(float(u1[1]))
+                if x0 == x1 and y0 == y1:
+                    continue
+                is_plume = float(p0s[i_a, 0]) >= bell_x - 0.04
+                t_c = min(1.0, float(sp) / 14.0)
+                if is_plume:
+                    col = (40, int(155 + 95 * t_c), 255)  # Warm golden-orange bell exhaust plume!
+                elif abs(float(v_act[i_a, 1])) > 0.45 * float(sp):
+                    col = (240, 120, 210)  # Violet aero crosswind shear!
+                else:
+                    col = (255, int(195 + 55 * t_c), int(60 + 90 * t_c))  # Cyan-blue breath jet!
+                cv2.arrowedLine(out, (x0, y0), (x1, y1), col, 1 + int(t_c > 0.45), cv2.LINE_AA, tipLength=0.32)
+
+        # 2. Highlight mouthpiece & bell acoustic ports
+        uv_ports, _ = project_points(np.vstack([self.mp_pos, self.bell_pos]), K, T_ext)
+        mx, my = round(float(uv_ports[0, 0])), round(float(uv_ports[0, 1]))
+        bx, by = round(float(uv_ports[1, 0])), round(float(uv_ports[1, 1]))
+        if flow.jet_speed > 0.5:
+            cv2.circle(out, (mx, my), 7 + round(min(flow.jet_speed * 0.4, 10)), (255, 225, 80), 2, cv2.LINE_AA)
+        if self.solver.bell_exhaust_speed > 0.4:
+            cv2.circle(
+                out, (bx, by), 10 + round(min(self.solver.bell_exhaust_speed * 2.2, 16)), (55, 195, 255), 2, cv2.LINE_AA
+            )
+
+        # 3. Interactive key / valve / slide markers
+        if self.keys_meta:
+            pts = np.array([k["xyz"] for k in self.keys_meta], dtype=float)
+            uvs, _ = project_points(pts, K, T_ext)
+            for idx, (u, v) in enumerate(uvs):
+                ix, iy = round(float(u)), round(float(v))
+                if idx == hover_idx:
+                    cv2.circle(out, (ix, iy), 8, (60, 225, 255), 2, cv2.LINE_AA)
+                elif idx == act_k and flow.jet_speed > 0.5:
+                    cv2.circle(out, (ix, iy), 6, (50, 210, 255), -1, cv2.LINE_AA)
+        elif self.valves_meta:
+            pts = np.array([v["xyz"] for v in self.valves_meta], dtype=float)
+            uvs, _ = project_points(pts, K, T_ext)
+            for idx, (u, v) in enumerate(uvs):
+                ix, iy = round(float(u)), round(float(v))
+                if valves[idx]:
+                    cv2.circle(out, (ix, iy), 8, (50, 195, 255), -1, cv2.LINE_AA)
+                if idx == hover_idx:
+                    cv2.circle(out, (ix, iy), 11, (60, 230, 255), 2, cv2.LINE_AA)
+        elif self.slide_p0 is not None and self.slide_p1 is not None:
+            p_cur = self.slide_p0 + (slide_s / 6.0) * (self.slide_p1 - self.slide_p0)
+            uv_s, _ = project_points(np.vstack([self.slide_p0, self.slide_p1, p_cur]), K, T_ext)
+            cv2.line(
+                out,
+                (round(float(uv_s[0, 0])), round(float(uv_s[0, 1]))),
+                (round(float(uv_s[1, 0])), round(float(uv_s[1, 1]))),
+                (90, 195, 255),
+                2,
+                cv2.LINE_AA,
+            )
+            cv2.circle(out, (round(float(uv_s[2, 0])), round(float(uv_s[2, 1]))), 7, (50, 215, 255), -1, cv2.LINE_AA)
+        return out
+
+
 def compute_pad_rects(labels: list[str]) -> list[tuple[int, int, int, int, str]]:
     """Compute clickable quick-play pad rectangles along the bottom HUD bar."""
     n = len(labels)
@@ -1655,9 +2103,9 @@ def run_interactive(args) -> None:
     head_mat = get_membrane_material(args.head_material)
 
     if args.case == "drums":
-        instrument: InteractiveDrums | InteractiveStrings | InteractiveBowed | InteractiveTunedPercussion = (
-            InteractiveDrums(cymbal_mat, head_mat)
-        )
+        instrument: (
+            InteractiveDrums | InteractiveStrings | InteractiveBowed | InteractiveTunedPercussion | InteractiveWindBrass
+        ) = InteractiveDrums(cymbal_mat, head_mat)
         default_cam = {"yaw": 0.52, "pitch": 0.42, "dist": 2.25, "look": np.array([0.0, 0.02, 0.62])}
         pad_labels = [f"{i + 1}:{n[:5]}" for i, n in enumerate(KIT_ORDER)]
     elif args.case in ("violin", "cello"):
@@ -1678,6 +2126,18 @@ def run_interactive(args) -> None:
         }
         default_cam = cam_presets[args.case]
         pad_labels = [f"{i + 1}:{instrument.names[bi]}" for i, bi in enumerate(instrument.pad_bar_indices)]
+    elif args.case in WIND_BRASS_CASES:
+        instrument = InteractiveWindBrass(args.case)
+        wind_cams = {
+            "flute": {"yaw": 0.06, "pitch": 0.22, "dist": 0.96, "look": np.array([0.02, 0.0, 0.32])},
+            "clarinet": {"yaw": 0.06, "pitch": 0.22, "dist": 0.98, "look": np.array([0.02, 0.0, 0.32])},
+            "oboe": {"yaw": 0.06, "pitch": 0.22, "dist": 0.96, "look": np.array([0.02, 0.0, 0.32])},
+            "trumpet": {"yaw": 0.06, "pitch": 0.16, "dist": 0.86, "look": np.array([0.02, 0.0, 0.32])},
+            "french_horn": {"yaw": 0.06, "pitch": 0.16, "dist": 0.96, "look": np.array([0.02, 0.0, 0.35])},
+            "trombone": {"yaw": 0.06, "pitch": 0.18, "dist": 1.38, "look": np.array([0.06, 0.0, 0.36])},
+        }
+        default_cam = wind_cams[args.case]
+        pad_labels = [f"{i + 1}:{nm}" for i, (nm, _hz) in enumerate(instrument.pad_notes)]
     else:
         instrument = InteractiveStrings(args.case, device)
         default_cam = (
@@ -1733,7 +2193,9 @@ def run_interactive(args) -> None:
 
         bg_bgr, K_mat, K_inv, T_ext = render_backdrop()
 
-        if isinstance(instrument, (InteractiveStrings, InteractiveBowed, InteractiveTunedPercussion)):
+        if isinstance(
+            instrument, (InteractiveStrings, InteractiveBowed, InteractiveTunedPercussion, InteractiveWindBrass)
+        ):
             # Warm up real-time audio solver once before starting the live audio thread.
             instrument.audio_callback(1024)
             stream_cb = instrument.audio_callback
@@ -1765,6 +2227,8 @@ def run_interactive(args) -> None:
                 ui_state["status"] = instrument.bow_open(idx)
             elif isinstance(instrument, InteractiveTunedPercussion) and 0 <= idx < len(instrument.pad_bar_indices):
                 ui_state["status"] = instrument.strike(instrument.pad_bar_indices[idx])
+            elif isinstance(instrument, InteractiveWindBrass) and 0 <= idx < len(instrument.pad_notes):
+                ui_state["status"] = instrument.play_note(idx)
             elif isinstance(instrument, InteractiveStrings) and 0 <= idx < len(instrument.names):
                 ui_state["status"] = instrument.pluck(idx, 0.20)
 
@@ -1804,6 +2268,11 @@ def run_interactive(args) -> None:
                     if not is_drag or (now - ui_state["last_hit_time"].get(idx, 0.0) > 0.085):
                         ui_state["last_hit_time"][idx] = now
                         ui_state["status"] = instrument.strike(idx, pos, pt)
+            elif isinstance(instrument, InteractiveWindBrass):
+                hit = instrument.pick(ro, rd)
+                if hit is not None:
+                    idx, frac, _ = hit
+                    ui_state["status"] = instrument.interact(idx, frac, my / max(H, 1), is_drag=is_drag)
             else:
                 hit = instrument.pick(ro, rd)
                 if hit is not None:
@@ -1826,6 +2295,8 @@ def run_interactive(args) -> None:
                     ui_state["left_down"] = False
                     if isinstance(instrument, InteractiveBowed):
                         instrument.release_bow()
+                    elif isinstance(instrument, InteractiveWindBrass):
+                        instrument.release_breath()
                 elif event == cv2.EVENT_RBUTTONDOWN:
                     ui_state["right_down"] = True
                 elif event == cv2.EVENT_RBUTTONUP:
@@ -1858,6 +2329,9 @@ def run_interactive(args) -> None:
                             elif isinstance(instrument, (InteractiveBowed, InteractiveTunedPercussion)):
                                 ui_state["hover"] = h[0]
                                 ui_state["hover_zone"] = instrument.zone_label(h[1])
+                            elif isinstance(instrument, InteractiveWindBrass):
+                                ui_state["hover"] = h[0]
+                                ui_state["hover_zone"] = instrument.zone_label(h[0], h[1])
                             else:
                                 ui_state["hover"] = h[0]
                                 ui_state["hover_zone"] = f"x={h[1]:.2f}"
@@ -1894,7 +2368,7 @@ def run_interactive(args) -> None:
                 _, item_idx = demo_queue.pop(0)
                 trigger_index(item_idx)
 
-            if isinstance(instrument, (InteractiveDrums, InteractiveTunedPercussion)):
+            if isinstance(instrument, (InteractiveDrums, InteractiveTunedPercussion, InteractiveWindBrass)):
                 instrument.step_visuals(max(dt_s, 1 / 60))
             if not interactive:
                 audio.step_offline(1024)
@@ -1934,6 +2408,23 @@ def run_interactive(args) -> None:
                     else:
                         hint = "L-click/drag: strike/gliss (center/node/end)  |  M: mallet  |  A-K/1-8: scale  |  Space: demo  |  R: reset cam  |  Q: quit"
                     hover_txt = f"[Hover: {instrument.names[hover_val]} ({hz})]" if isinstance(hover_val, int) else ""
+                elif isinstance(instrument, InteractiveWindBrass):
+                    fl = instrument._live_flow
+                    cw_s = "ON" if instrument.crosswind_on else "OFF"
+                    title = (
+                        f"Eden 3D {args.case.replace('_', ' ').title()}  |  Live 3D MACGrid Aero: "
+                        f"jet={fl.jet_speed:4.1f} m/s  bell={instrument.solver.bell_exhaust_speed:3.1f} m/s  "
+                        f"vort={fl.vorticity:4.0f}/s  crosswind={cw_s}"
+                    )
+                    if args.case == "trombone":
+                        hint = "L-drag slide: glissando + jet  |  W: crosswind  |  O: ff boost  |  [ / ]: partial  |  1-8: notes  |  Space: demo  |  Q: quit"
+                    elif args.case == "french_horn":
+                        hint = "L-click valves / drag: blow  |  W: crosswind  |  O: ff  |  P: hand-stop  |  [ / ]: partial  |  Space: horn call  |  Q: quit"
+                    elif args.case == "trumpet":
+                        hint = "L-click valves / drag: blow  |  W: crosswind  |  O: ff brassy  |  [ / ]: partial  |  1-8: notes  |  Space: fanfare  |  Q: quit"
+                    else:
+                        hint = "L-click/drag keys: play + jet  |  W: crosswind  |  O: overblow/ff  |  V: vibrato  |  A-K/1-8: scale  |  Space: demo  |  Q: quit"
+                    hover_txt = f"[Hover: {hz}]" if hz else ""
                 else:
                     title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Quadrants VibrationSolver"
                     hint = "L-click/drag: pluck/strum  |  R-drag: orbit  |  1-6: strings  |  Space: strum  |  Q: quit"
@@ -1961,7 +2452,7 @@ def run_interactive(args) -> None:
                 if key in (ord("q"), ord("Q"), 27):
                     break
                 elif key == ord(" "):
-                    if isinstance(instrument, (InteractiveBowed, InteractiveTunedPercussion)):
+                    if isinstance(instrument, (InteractiveBowed, InteractiveTunedPercussion, InteractiveWindBrass)):
                         ui_state["status"] = instrument.start_demo()
                     else:
                         base = time.perf_counter()
@@ -1988,6 +2479,24 @@ def run_interactive(args) -> None:
                 elif isinstance(instrument, InteractiveBowed) and key in (ord("p"), ord("P")):
                     s_i = hover_val if isinstance(hover_val, int) else instrument.active_string
                     ui_state["status"] = instrument.pluck_pizz(s_i)
+                elif isinstance(instrument, InteractiveWindBrass) and key in (ord("w"), ord("W")):
+                    ui_state["status"] = instrument.toggle_crosswind()
+                elif isinstance(instrument, InteractiveWindBrass) and key in (ord("o"), ord("O")):
+                    ui_state["status"] = instrument.toggle_boost()
+                elif isinstance(instrument, InteractiveWindBrass) and key in (ord("v"), ord("V")):
+                    ui_state["status"] = instrument.toggle_vibrato()
+                elif (
+                    isinstance(instrument, InteractiveWindBrass)
+                    and args.case == "french_horn"
+                    and key in (ord("p"), ord("P"))
+                ):
+                    ui_state["status"] = instrument.toggle_hand_stop()
+                elif isinstance(instrument, InteractiveWindBrass) and key in (ord("["), ord(",")):
+                    ui_state["status"] = instrument.step_partial(-1)
+                elif isinstance(instrument, InteractiveWindBrass) and key in (ord("]"), ord(".")):
+                    ui_state["status"] = instrument.step_partial(1)
+                elif isinstance(instrument, InteractiveWindBrass) and key in InteractiveWindBrass.SCALE_KEYS:
+                    ui_state["status"] = instrument.play_scale_semitone(InteractiveWindBrass.SCALE_KEYS[key])
                 elif isinstance(instrument, InteractiveTunedPercussion) and key in (ord("m"), ord("M")):
                     ui_state["status"] = instrument.cycle_mallet()
                 elif (
@@ -2059,7 +2568,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--case",
-        choices=("drums", "guitar", "bass", "violin", "cello", "glockenspiel", "marimba", "vibraphone", "timpani"),
+        choices=(
+            "drums",
+            "guitar",
+            "bass",
+            "violin",
+            "cello",
+            "glockenspiel",
+            "marimba",
+            "vibraphone",
+            "timpani",
+            "flute",
+            "clarinet",
+            "oboe",
+            "trumpet",
+            "french_horn",
+            "trombone",
+        ),
         default="drums",
         help="Instrument to play",
     )

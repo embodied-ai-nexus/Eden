@@ -8,9 +8,11 @@ a single patch per rigid step, using linear link inverse-mass compliance (omitti
 inertia and operational-space articulated inertia) and no continuous collision detection.
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 from genesis.engine.entities.rigid_entity.rigid_entity import RigidEntity
 from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
 from genesis.engine.scene import Scene
@@ -18,12 +20,16 @@ from genesis.engine.simulator import Simulator
 from scipy.optimize import brentq
 
 from eden.engine._surface import require_members
+from eden.engine.solvers.aero.air import MACGrid
+from eden.engine.solvers.aero.coupling import Interface
+from eden.engine.solvers.aero.options import AeroOptions, AirSource
 from eden.engine.solvers.vibration.body import modal_transition
 from eden.engine.solvers.vibration.bowed import BowContact, BowedStringSolver, FingerContact
 from eden.engine.solvers.vibration.percussion import BarDamper, PercussionStrike, TunedPercussionSolver
 from eden.engine.solvers.vibration.regions import Patch
 from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 from eden.engine.solvers.vibration.surfaces import _positive
+from eden.engine.solvers.vibration.wind import AeroFlowState, WindInstrumentSolver
 
 require_members(
     __name__,
@@ -510,3 +516,264 @@ class TunedPercussionCoupler:
             sustain_pedal=sustain_pedal,
             motor_on=motor_on,
         )
+
+
+def _orthonormal_basis(axis: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return a right-handed orthonormal triad ``(a, t1, t2)`` aligned with ``axis``."""
+    a = np.asarray(axis, dtype=float)
+    n = float(np.linalg.norm(a))
+    if not math.isfinite(n) or n < 1.0e-12:
+        raise ValueError(f"Expected nonzero finite 3D direction vector, got {axis!r}.")
+    a = a / n
+    ref = np.array([0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    t1 = np.cross(ref, a)
+    t1 = t1 / float(np.linalg.norm(t1))
+    t2 = np.cross(a, t1)
+    return a, t1, t2
+
+
+class AeroWindCoupler:
+    """Two-way coupler between Eden's 3D ``MACGrid`` aero solver and :class:`WindInstrumentSolver`.
+
+    **Forward (Aero -> Acoustics)**: Samples the 3D fluid velocity (axial blowing jet +
+    tangential crosswind) via :class:`~eden.engine.solvers.aero.coupling.Interface` and
+    computes local 3D fluid vorticity ``|curl(u)|`` at the embouchure/mouthpiece cell,
+    passing an :class:`AeroFlowState` into :meth:`WindInstrumentSolver.step`.
+
+    **Backward (Acoustics -> Aero)**: Feeds the instrument's radiated bell exhaust airflow
+    back into ``MACGrid`` as a physical jet actuator at the bell opening, creating a live
+    3D exhaust plume and vortex wake downstream of the bell.
+    """
+
+    def __init__(
+        self,
+        solver: WindInstrumentSolver,
+        *,
+        mouthpiece_pos: tuple[float, float, float] | np.ndarray,
+        mouthpiece_dir: tuple[float, float, float] | np.ndarray,
+        bell_pos: tuple[float, float, float] | np.ndarray,
+        bell_dir: tuple[float, float, float] | np.ndarray,
+        grid: MACGrid | None = None,
+        instrument_link: RigidLink | None = None,
+        dt: float = 1.0 / 60.0,
+        spacing: float = 0.045,
+        margin: float = 0.24,
+        bell_radius: float | None = None,
+        speed_of_sound: float = 343.0,
+        env_idx: int = 0,
+        device: str | torch.device = "cpu",
+    ) -> None:
+        if not isinstance(solver, WindInstrumentSolver):
+            raise TypeError(f"Expected WindInstrumentSolver, got {type(solver).__name__}.")
+        _positive(dt=dt, spacing=spacing, margin=margin, speed_of_sound=speed_of_sound)
+        self.solver = solver
+        self.instrument_link = instrument_link
+        self.dt = float(dt)
+        self.samples = max(1, round(self.dt * SAMPLE_RATE))
+        self.speed_of_sound = float(speed_of_sound)
+        self.env_idx = int(env_idx)
+
+        self._mp_pos_local = np.asarray(mouthpiece_pos, dtype=float).reshape(3)
+        self._mp_dir_local, _, _ = _orthonormal_basis(np.asarray(mouthpiece_dir, dtype=float))
+        self._bell_pos_local = np.asarray(bell_pos, dtype=float).reshape(3)
+        self._bell_dir_local, _, _ = _orthonormal_basis(np.asarray(bell_dir, dtype=float))
+        if not (np.isfinite(self._mp_pos_local).all() and np.isfinite(self._bell_pos_local).all()):
+            raise ValueError("Mouthpiece and bell coordinates must be finite 3D vectors.")
+
+        if grid is None:
+            pts = np.vstack([self._mp_pos_local, self._bell_pos_local])
+            lo = pts.min(axis=0) - margin
+            hi = pts.max(axis=0) + margin
+            res = tuple(max(8, math.ceil(float(span) / spacing)) for span in (hi - lo))
+            opts = AeroOptions(
+                resolution=res,  # type: ignore[arg-type]
+                spacing=spacing,
+                origin=(float(lo[0]), float(lo[1]), float(lo[2])),
+                boundaries=("open", "open", "open", "open", "open", "open"),
+                max_subcycles=32,
+            )
+            self.grid = MACGrid(opts, batch=1, device=device, dtype=torch.float32)
+            self._owns_grid = True
+        else:
+            if not isinstance(grid, MACGrid):
+                raise TypeError(f"Expected MACGrid or None, got {type(grid).__name__}.")
+            self.grid = grid
+            self._owns_grid = False
+
+        dx = float(self.grid.dx)
+        self.jet_radius = max(dx * 1.15, 0.04)
+        self.bell_radius = max(dx * 1.15, 0.045 if bell_radius is None else float(bell_radius))
+        self._mouth_jet_speed = 0.0
+        self._crosswind_speed = 0.0
+        self._crosswind_dir = np.array([0.0, 1.0, 0.0], dtype=float)
+        self._last_bell_exhaust = 0.0
+        self._last_sources_sig: tuple[float, float, float] | None = None
+        self.last_flow: AeroFlowState = AeroFlowState()
+
+    def _world_ports(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        if self.instrument_link is None:
+            return self._mp_pos_local, self._mp_dir_local, self._bell_pos_local, self._bell_dir_local
+        pos = np.asarray(self.instrument_link.get_pos(), dtype=float).reshape(-1, 3)[0]
+        quat = np.asarray(self.instrument_link.get_quat(), dtype=float).reshape(-1, 4)[0]
+        w, x, y, z = quat
+        rot = np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+            ],
+            dtype=float,
+        )
+        return (
+            pos + rot @ self._mp_pos_local,
+            rot @ self._mp_dir_local,
+            pos + rot @ self._bell_pos_local,
+            rot @ self._bell_dir_local,
+        )
+
+    def _in_grid(self, pt: np.ndarray) -> bool:
+        lo = np.asarray(self.grid.options.origin, dtype=float)
+        hi = lo + np.asarray(self.grid.options.resolution, dtype=float) * self.grid.dx
+        return bool(np.all((pt >= lo + 1.0e-4) & (pt < hi - 1.0e-4)))
+
+    def set_mouth_jet(self, speed_mps: float) -> None:
+        """Set player blowing jet velocity (m/s) injected upstream of the mouthpiece in ``MACGrid``."""
+        if not math.isfinite(speed_mps) or speed_mps < 0.0:
+            raise ValueError(f"Expected nonnegative finite speed_mps, got {speed_mps!r}.")
+        self._mouth_jet_speed = float(speed_mps)
+
+    def set_crosswind(
+        self, speed_mps: float, direction: tuple[float, float, float] | np.ndarray = (0.0, 1.0, 0.0)
+    ) -> None:
+        """Set ambient crosswind fan speed (m/s) blowing across the embouchure inside ``MACGrid``."""
+        if not math.isfinite(speed_mps) or speed_mps < 0.0:
+            raise ValueError(f"Expected nonnegative finite speed_mps, got {speed_mps!r}.")
+        d, _, _ = _orthonormal_basis(np.asarray(direction, dtype=float))
+        self._crosswind_speed = float(speed_mps)
+        self._crosswind_dir = d
+
+    def _sync_sources(self, mp_pos: np.ndarray, mp_dir: np.ndarray, bell_pos: np.ndarray, bell_dir: np.ndarray) -> None:
+        if not self._owns_grid:
+            return
+        sig = (
+            round(self._mouth_jet_speed, 2),
+            round(self._crosswind_speed, 2),
+            round(self._last_bell_exhaust, 1),
+        )
+        if sig == self._last_sources_sig and self.instrument_link is None:
+            return
+        self._last_sources_sig = sig
+
+        sources: list[AirSource] = []
+        dx = float(self.grid.dx)
+        if self._mouth_jet_speed > 0.08:
+            # Place player lip nozzle slightly upwind of the embouchure probe point
+            nozzle = mp_pos - mp_dir * (0.9 * dx)
+            if not self._in_grid(nozzle):
+                nozzle = mp_pos
+            if self._in_grid(nozzle):
+                sources.append(
+                    AirSource(
+                        kind="jet",
+                        center=(float(nozzle[0]), float(nozzle[1]), float(nozzle[2])),
+                        direction=(float(mp_dir[0]), float(mp_dir[1]), float(mp_dir[2])),
+                        radius=self.jet_radius,
+                        speed=self._mouth_jet_speed,
+                    )
+                )
+        if self._crosswind_speed > 0.08:
+            fan_pos = mp_pos - self._crosswind_dir * (2.2 * dx)
+            if not self._in_grid(fan_pos):
+                fan_pos = mp_pos
+            if self._in_grid(fan_pos):
+                sources.append(
+                    AirSource(
+                        kind="fan",
+                        center=(float(fan_pos[0]), float(fan_pos[1]), float(fan_pos[2])),
+                        direction=(
+                            float(self._crosswind_dir[0]),
+                            float(self._crosswind_dir[1]),
+                            float(self._crosswind_dir[2]),
+                        ),
+                        radius=max(self.jet_radius * 1.4, 2.0 * dx),
+                        speed=self._crosswind_speed,
+                    )
+                )
+        if self._last_bell_exhaust > 0.15 and self._in_grid(bell_pos):
+            # Backward acoustic -> aero coupling: radiated bell airflow drives a real 3D exhaust plume!
+            sources.append(
+                AirSource(
+                    kind="jet",
+                    center=(float(bell_pos[0]), float(bell_pos[1]), float(bell_pos[2])),
+                    direction=(float(bell_dir[0]), float(bell_dir[1]), float(bell_dir[2])),
+                    radius=self.bell_radius,
+                    speed=min(self._last_bell_exhaust, 16.0),
+                )
+            )
+        self.grid.set_sources(sources)
+
+    @torch.no_grad()
+    def sample_flow_vectors(self, points_world: np.ndarray) -> np.ndarray:
+        """Sample exact 3D air velocity vectors ``(N, 3)`` from ``MACGrid`` at world points."""
+        pts_np = np.asarray(points_world, dtype=float).reshape(-1, 3)
+        n = len(pts_np)
+        if n == 0:
+            return np.zeros((0, 3), dtype=np.float32)
+        u = self.grid.velocity[self.env_idx : self.env_idx + 1]
+        pts_t = torch.as_tensor(pts_np, device=u.device, dtype=u.dtype).unsqueeze(0)
+        out = np.zeros((n, 3), dtype=np.float32)
+        for ax in range(3):
+            nrm = torch.zeros_like(pts_t)
+            nrm[..., ax] = 1.0
+            out[:, ax] = Interface(self.grid, pts_t, nrm, check_bounds=False).sample(u)[0].detach().cpu().numpy()
+        return out
+
+    @torch.no_grad()
+    def _sample_mouth_flow(self, mp_pos: np.ndarray, mp_dir: np.ndarray) -> AeroFlowState:
+        a, t1, t2 = _orthonormal_basis(mp_dir)
+        dx = float(self.grid.dx)
+        # Probe center + 6 finite-difference neighbors (±dx along world axes) for 3D vorticity |curl(u)|
+        probes = np.array(
+            [
+                mp_pos,
+                mp_pos + np.array([dx, 0.0, 0.0]),
+                mp_pos - np.array([dx, 0.0, 0.0]),
+                mp_pos + np.array([0.0, dx, 0.0]),
+                mp_pos - np.array([0.0, dx, 0.0]),
+                mp_pos + np.array([0.0, 0.0, dx]),
+                mp_pos - np.array([0.0, 0.0, dx]),
+            ],
+            dtype=float,
+        )
+        vels = self.sample_flow_vectors(probes).astype(float)
+        u0 = vels[0]
+        u_axial = float(u0 @ a)
+        u_cross = math.hypot(float(u0 @ t1), float(u0 @ t2))
+        inv2dx = 0.5 / dx
+        du_dx = (vels[1] - vels[2]) * inv2dx
+        du_dy = (vels[3] - vels[4]) * inv2dx
+        du_dz = (vels[5] - vels[6]) * inv2dx
+        curl = np.array([du_dy[2] - du_dz[1], du_dz[0] - du_dx[2], du_dx[1] - du_dy[0]], dtype=float)
+        vorticity = float(np.linalg.norm(curl))
+        return AeroFlowState(
+            jet_speed=max(0.0, u_axial),
+            cross_speed=u_cross,
+            vorticity=vorticity,
+            air_density=float(self.grid.options.density),
+            speed_of_sound=self.speed_of_sound,
+        )
+
+    def step(self, *, advance_grid: bool | None = None, samples: int | None = None) -> np.ndarray:
+        """Advance coupled 3D ``MACGrid`` aero flow and 48 kHz wind/brass waveguide by one step."""
+        mp_pos, mp_dir, bell_pos, bell_dir = self._world_ports()
+        self._sync_sources(mp_pos, mp_dir, bell_pos, bell_dir)
+        do_adv = self._owns_grid if advance_grid is None else bool(advance_grid)
+        if do_adv:
+            self.grid.commit(self.grid.advance(self.dt))
+        flow = self._sample_mouth_flow(mp_pos, mp_dir)
+        self.last_flow = flow
+        n_samp = self.samples if samples is None else int(samples)
+        audio = self.solver.step(n_samp, aero=flow)
+        # Smooth bell exhaust velocity for backward coupling into MACGrid on next fluid step
+        self._last_bell_exhaust = 0.65 * self._last_bell_exhaust + 0.35 * self.solver.bell_exhaust_speed
+        return audio

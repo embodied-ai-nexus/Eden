@@ -705,3 +705,205 @@ def get_bowed_kernels() -> dict[str, Any]:
 
     _BOWED_KERNELS = {"step": _step_bowed_qd, "corpus": _corpus_svf_qd}
     return _BOWED_KERNELS
+
+
+_WIND_KERNELS: dict[str, Any] | None = None
+
+
+def _get_wind_kernels() -> dict[str, Any]:
+    """Lazily compile Quadrants CPU kernels for real-time woodwind & brass waveguides."""
+    global _WIND_KERNELS
+    if _WIND_KERNELS is not None:
+        return _WIND_KERNELS
+    import quadrants as qd
+
+    @qd.func
+    def _read_ring_qd(buf: qd.types.ndarray(dtype=qd.f64, ndim=1), idx_f: qd.f64, mask: qd.i32) -> qd.f64:
+        i0 = qd.cast(qd.floor(idx_f), qd.i32)
+        frac = idx_f - qd.cast(i0, qd.f64)
+        return (1.0 - frac) * buf[i0 & mask] + frac * buf[(i0 + 1) & mask]
+
+    @qd.kernel
+    def _step_wind_qd(
+        p_fwd: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        p_bwd: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        jet_buf: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        state: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        rng_state: qd.types.ndarray(dtype=qd.u32, ndim=1),
+        params: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        ctrl: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        out_rad: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        out_exhaust: qd.types.ndarray(dtype=qd.f64, ndim=1),
+        n_samples: qd.i32,
+        t_start: qd.i32,
+        exciter_kind: qd.i32,
+    ):
+        """2x-oversampled (96 kHz) digital waveguide woodwind/brass exciter + bore kernel.
+
+        exciter_kind: 0=flute (jet-edge), 1=clarinet (single-reed cyl),
+                      2=oboe (double-reed cone), 3=brass (2nd-order lip valve + flared bell).
+        """
+        for _ in range(1):
+            t_cur = t_start
+            inv_total = 1.0 / qd.cast(qd.max(n_samples * 2, 1), qd.f64)
+            dt_sub = 1.0 / 96000.0
+
+            # Unpack fixed bore/exciter parameters
+            r_bell = params[0]
+            a_bell = params[1]
+            a_cone = params[2]
+            r_emb = params[3]
+            reed_off = params[4]
+            reed_slope = params[5]
+            lip_q = params[6]
+            lip_drive = params[7]
+            lip_y0 = params[8]
+            lip_gain = params[9]
+            beta_brass = params[10]
+            rad_leak = params[11]
+            breath_gain = params[12]
+            jet_gain = params[13]
+            delay_slew = params[14]
+
+            # Unpack control start/end targets for click-free linear block ramping
+            pm0 = ctrl[0]
+            pm1 = ctrl[1]
+            dh0 = ctrl[2]
+            dh1 = ctrl[3]
+            dj0 = ctrl[4]
+            dj1 = ctrl[5]
+            wl0 = ctrl[6]
+            wl1 = ctrl[7]
+            turb0 = ctrl[8]
+            turb1 = ctrl[9]
+            uj0 = ctrl[10]
+            uj1 = ctrl[11]
+
+            # Persistent filter & mechanical states
+            bell_lp = state[0]
+            cone_lp = state[1]
+            dc_lp = state[2]
+            prev_pf = state[3]
+            lip_y = state[4]
+            lip_v = state[5]
+            d_cur = state[6]
+            noise_lp = state[7]
+            noise_hp = state[8]
+            prev_rad = state[9]
+
+            for samp in range(n_samples):
+                rad_acc = qd.f64(0.0)
+                exh_acc = qd.f64(0.0)
+                for sub in range(2):
+                    frac = qd.cast(samp * 2 + sub + 1, qd.f64) * inv_total
+                    pm = pm0 + frac * (pm1 - pm0)
+                    d_tgt = dh0 + frac * (dh1 - dh0)
+                    d_jet = dj0 + frac * (dj1 - dj0)
+                    w_lip = wl0 + frac * (wl1 - wl0)
+                    turb = turb0 + frac * (turb1 - turb0)
+                    u_jet = uj0 + frac * (uj1 - uj0)
+
+                    d_cur += delay_slew * (d_tgt - d_cur)
+                    t_idx = t_cur & 4095
+
+                    # PRNG bandpass-shaped aero turbulence / breath noise
+                    r = rng_state[0]
+                    r ^= r << 13
+                    r ^= r >> 17
+                    r ^= r << 5
+                    rng_state[0] = r
+                    rnd = qd.cast(r, qd.f64) * (1.0 / 2147483648.0) - 1.0
+                    noise_lp += 0.24 * (rnd - noise_lp)
+                    noise_hp += 0.045 * (noise_lp - noise_hp)
+                    n_breath = (noise_lp - noise_hp) * turb * breath_gain
+
+                    # 1. Read forward wave arriving at bell / open end
+                    pf_raw = _read_ring_qd(p_fwd, qd.cast(t_cur, qd.f64) - d_cur, 4095)
+
+                    # 2. Nonlinear brass wave steepening ("cuivre" brightening at fortissimo)
+                    dp_f = pf_raw - prev_pf
+                    prev_pf = pf_raw
+                    pf = pf_raw
+                    if beta_brass > 0.0:
+                        pf = pf_raw + beta_brass * qd.tanh(pf_raw * dp_f * 8.0) * 0.42
+
+                    # 3. Bell low-pass reflection + high-pass acoustic radiation
+                    bell_lp += a_bell * (pf - bell_lp)
+                    p_rad = (pf - bell_lp) + rad_leak * bell_lp
+                    if exciter_kind == 2:
+                        # Conical double-reed bell radiation asymmetry enriches even + odd harmonics without shifting reed DC
+                        p_rad = p_rad + 0.65 * pf * pf
+
+                    if exciter_kind == 0 or exciter_kind == 1:
+                        # Open-end inverting reflection (flute open-open & clarinet closed-open)
+                        p_bwd[t_idx] = -r_bell * bell_lp
+                    else:
+                        # Conical / flared spherical-wave reflection: zero DC + zero-phase-error AC harmonics
+                        cone_lp += a_cone * (bell_lp - cone_lp)
+                        p_bwd[t_idx] = r_bell * (bell_lp - cone_lp)
+
+                    # 4. Read backward wave returning to mouthpiece / embouchure
+                    pb = _read_ring_qd(p_bwd, qd.cast(t_cur, qd.f64) - d_cur, 4095)
+                    p_out_fwd = qd.f64(0.0)
+
+                    if exciter_kind == 0:
+                        # Flute: Coltman/Verge air-jet delay line across labium edge
+                        jet_in = pb * 0.85 + n_breath * 0.35
+                        jet_buf[t_cur & 1023] = qd.tanh(jet_in * 1.4)
+                        xj = _read_ring_qd(jet_buf, qd.cast(t_cur, qd.f64) - d_jet, 1023)
+                        # Asymmetric labium offset (+0.15) produces realistic even + odd flute harmonics
+                        xc = qd.min(1.18, qd.max(-1.18, xj * 1.35 + 0.15))
+                        jet_exc = pm * jet_gain * (xc - 0.68 * xc * xc * xc - 0.148)
+                        raw_f = -r_emb * pb + jet_exc + n_breath * (0.45 + 0.55 * pm)
+                        dc_lp += 0.0025 * (raw_f - dc_lp)
+                        p_out_fwd = qd.tanh((raw_f - dc_lp) * 1.1) / 1.1
+                        p_rad = p_rad + 0.38 * (jet_exc + n_breath * 0.85)
+                    elif exciter_kind == 1 or exciter_kind == 2:
+                        # Clarinet (single reed) / Oboe (double reed): MSW nonlinear Bernoulli valve
+                        pm_eff = pm * (1.0 + 0.14 * n_breath)
+                        dp = pb - pm_eff
+                        r_reed = qd.min(1.0, qd.max(-1.0, reed_off + reed_slope * dp))
+                        raw_f = pm_eff + r_reed * dp + n_breath * 0.18 * pm
+                        p_out_fwd = qd.tanh(raw_f * 0.92) / 0.92
+                    else:
+                        # Brass: 2nd-order frequency-normalized outward-striking lip reed + Bernoulli slit flow
+                        pb_ac = pb - dc_lp
+                        dc_lp += 0.0015 * (pb - dc_lp)
+                        dp = pm - 0.72 * pb_ac
+                        lip_a = (w_lip * w_lip) * (dp * lip_drive - lip_y) - (w_lip / lip_q) * lip_v
+                        lip_v += dt_sub * lip_a
+                        lip_y += dt_sub * lip_v
+                        if lip_y < -lip_y0:
+                            lip_y = -lip_y0 + 0.25 * (lip_y + lip_y0)
+                            lip_v *= 0.60
+                        lip_y = qd.min(1.4, qd.max(-1.4, lip_y))
+                        y_open = qd.max(0.0, lip_y + lip_y0)
+                        sgn = 1.0 if dp >= 0.0 else -1.0
+                        u_lip = lip_gain * y_open * sgn * qd.sqrt(qd.abs(dp) + 1.0e-5)
+                        raw_f = r_emb * pb_ac + u_lip + n_breath * 0.16 * pm
+                        p_out_fwd = qd.tanh(raw_f * 0.88) / 0.88
+
+                    p_fwd[t_idx] = p_out_fwd
+                    # Subtle radiation DC-block + accumulate to 48 kHz
+                    prev_rad += 0.003 * (p_rad - prev_rad)
+                    rad_acc += p_rad - prev_rad
+                    # Instantaneous bell exhaust particle velocity estimate (steady aero + acoustic flux)
+                    exh_acc += 0.22 * u_jet + 1.6 * qd.abs(p_rad - prev_rad)
+                    t_cur += 1
+
+                out_rad[samp] = 0.5 * rad_acc
+                out_exhaust[samp] = 0.5 * exh_acc
+
+            state[0] = bell_lp
+            state[1] = cone_lp
+            state[2] = dc_lp
+            state[3] = prev_pf
+            state[4] = lip_y
+            state[5] = lip_v
+            state[6] = d_cur
+            state[7] = noise_lp
+            state[8] = noise_hp
+            state[9] = prev_rad
+
+    _WIND_KERNELS = {"step": _step_wind_qd, "corpus": get_bowed_kernels()["corpus"]}
+    return _WIND_KERNELS

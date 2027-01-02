@@ -35,6 +35,7 @@ from .percussion import (
 from .regions import Asset, Patch, Region
 from .solver import SAMPLE_RATE, LinkTip, String, StringTrace, VibrationSolver
 from .surfaces import Surface, drumhead, mesh_plate, soundboard
+from .wind import WIND_INSTRUMENTS, AeroFlowState, WindInstrumentSolver, WindSpec, get_wind_spec
 
 __all__ = [
     "BOWED_INSTRUMENTS",
@@ -43,6 +44,8 @@ __all__ = [
     "SAMPLE_RATE",
     "SHEET_MATERIALS",
     "TUNED_PERCUSSION",
+    "WIND_INSTRUMENTS",
+    "AeroFlowState",
     "Asset",
     "BarDamper",
     "BowContact",
@@ -67,12 +70,15 @@ __all__ = [
     "TunedPercussionSolver",
     "TunedPercussionSpec",
     "VibrationSolver",
+    "WindInstrumentSolver",
+    "WindSpec",
     "drumhead",
     "get_bowed_instrument",
     "get_mallet_material",
     "get_membrane_material",
     "get_sheet_material",
     "get_tuned_percussion",
+    "get_wind_spec",
     "mesh_plate",
     "modal_transition",
     "render_body",
