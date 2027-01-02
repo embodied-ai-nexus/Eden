@@ -2137,6 +2137,82 @@ def test_source_lift_only_follows_demonstrated_face_contact():
     torch.testing.assert_close(out[..., 3:], pose[..., 3:], atol=0, rtol=0)
 
 
+def test_short_reach_preserves_lift_direction_and_separate_pickup():
+    from eden.extensions.retargeting.surface.support import guide
+
+    pose = torch.zeros(2, 180, 7)
+    pose[..., 3] = 1
+    pose[:, 2:42, 2] = torch.linspace(0, 0.4, 40)
+    pose[:, 42:62, 2] = 0.4
+    pose[:, 62:102, 2] = torch.linspace(0.4, 0, 40)
+    pose[:, 130:, 2] = 0.28
+    valid = torch.arange(180) < torch.tensor([[180], [105]])
+    strength = torch.zeros_like(pose[..., 0])
+    strength[:, 50:57] = 1
+    offset = torch.zeros_like(pose[..., :3])
+    offset[..., 2] = -0.42
+    out = guide(pose, offset, strength, valid, 30)
+    assert torch.all(out[:, 2:42, 2].diff(dim=1) > 0)
+    assert torch.all(out[:, 62:102, 2].diff(dim=1) < 0)
+    assert torch.equal(out[0, :105], out[1, :105])
+    assert torch.equal(out[:, 101:], pose[:, 101:])
+    assert torch.equal(out[..., 3:], pose[..., 3:])
+    assert torch.all((out[:, 52, 2] > 0) & (out[:, 52, 2] < 0.4))
+
+
+def test_short_reach_guide_isolates_nearby_lifts():
+    from eden.extensions.retargeting.surface.support import guide
+
+    pose = torch.zeros(1, 50, 7)
+    pose[..., 3] = 1
+    pose[0, 5:15, 2] = 0.25
+    pose[0, 18:27, 2] = 0.3
+    pose[0, 32:43, 2] = 0.25
+    valid = torch.ones_like(pose[..., 0], dtype=torch.bool)
+    strength = torch.zeros_like(pose[..., 0])
+    strength[0, 20:26] = 1
+    delta = torch.zeros_like(pose[..., :3])
+    delta[..., 2] = -0.35
+    out, limited = guide(pose, delta, strength, valid, 30, return_limited=True)
+    # Both unrelated lifts are within a second of the face interaction.
+    assert torch.equal(limited, pose[..., 2] > 0.25)
+    assert torch.equal(out[~limited], pose[~limited])
+
+
+def test_short_reach_pickup_releases_without_reversing_the_lift():
+    import trimesh
+
+    from eden.extensions.retargeting.surface.support import guide, supported_poses
+
+    # Two identical demonstrations, only the first rig needs a shorter lift.
+    pose = torch.zeros(2, 90, 7)
+    pose[..., 3] = 1
+    pose[..., 2] = 0.05
+    pose[:, 10:70, 2] += torch.linspace(0, 0.7, 60)
+    pose[:, 70:, 2] += 0.7
+    valid = torch.ones_like(pose[..., 0], dtype=torch.bool)
+    strength = torch.zeros_like(pose[..., 0])
+    strength[:, 70:] = 1
+    offset = torch.zeros_like(pose[..., :3])
+    offset[:, :, 0] = 0.08
+    offset[0, :, 2] = -0.72
+    offset[1, :, 2] = -0.5
+    fitted, limited = guide(pose, offset, strength, valid, 30, return_limited=True)
+    assert limited[0, 11:].all() and not limited[1].any()
+    # A smaller correction still reaches the original face target.
+    torch.testing.assert_close(fitted[1, 70:, 2], pose[1, 70:, 2] - 0.5)
+    box = trimesh.creation.box([0.1] * 3)
+    args = ("box", {"box": (pose, None, False)}, {"box": [box, box]}, 0, valid, 30, fitted)
+    ordinary, _ = supported_poses(*args, preserve_pickup=True)
+    fixed, _ = supported_poses(*args, preserve_pickup=True, limited_lift=limited)
+    assert (ordinary[0, 10:70, 2].diff() < 0).any()
+    assert (fixed[0, 10:70, 2].diff() > 0).all()
+    assert torch.equal(fixed[:, :, :2], ordinary[:, :, :2])
+    assert torch.equal(fixed[1], ordinary[1])
+    torch.testing.assert_close(fixed[0, :11], pose[0, :11])
+    torch.testing.assert_close(fixed[0, 70:], fitted[0, 70:])
+
+
 def test_bounded_motion_tracks_shared_slip():
     from eden.extensions.retargeting.surface.adjust import follow, project, shift_limit
 
@@ -2912,6 +2988,50 @@ def test_settle_uses_same_material_vertex_and_respects_release():
     torch.testing.assert_close(shift[:, 3:6], torch.zeros_like(offset[:, 3:6]))
     assert weight[0, :2].min() > 0
     assert not weight[0, [2, 4, 6]].any()
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_wrap_recovery_requires_a_missed_pickup_and_a_later_opposed_grasp(fps):
+    from eden.extensions.retargeting.surface.wrap import _pickup
+
+    t = torch.arange(2 * fps)
+    valid = (t < 1.8 * fps).expand(7, -1).clone()
+    held = (t >= 0.1 * fps).expand_as(valid).clone()
+    lost = (t >= 0.2 * fps) & (t < 0.35 * fps)
+    spread = lost.expand_as(valid).clone()
+    depth = torch.zeros(*held.shape, 5)
+    depth[:, lost, 0] = -0.025
+    opposed = torch.ones(*held.shape, 4, dtype=torch.bool)
+    opposed[:, lost] = False
+    # Open fingers alone, a brief gap, and a still-opposed thumb are distinct cases.
+    depth[1, :, 0] = 0
+    spread[2] = False
+    spread[3] = t == round(0.25 * fps)
+    opposed[4, :, 0] = True
+    # A single opposing digit cannot provide a wrap. Neither can a short grasp.
+    opposed[5, :, 1:] = False
+    held[6, fps:] = False
+    peak, refs, wrap, _ = _pickup(held, spread, depth, opposed, valid, fps)
+    assert lost[peak[0, 0]]
+    assert refs[0, fps] and not refs[1:].any()
+    assert not refs[0, : round(0.3 * fps)].any()
+    assert not (refs & ~valid).any()
+    assert not wrap[0, lost].any() and not wrap[5].any()
+
+
+def test_wrap_recovery_never_borrows_a_reference_across_release():
+    from eden.extensions.retargeting.surface.wrap import _pickup
+
+    t = torch.arange(90)
+    held = (t >= 3) & (t != 44)
+    spread = (t >= 6) & (t < 14)
+    depth = torch.zeros(1, 90, 5)
+    depth[:, spread, 0] = -0.027
+    opposed = torch.zeros(1, 90, 4, dtype=torch.bool)
+    opposed[:, 45:] = True
+    _, refs, _, hold = _pickup(held[None], spread[None], depth, opposed, torch.ones_like(held[None]), 30)
+    assert hold[0, 43] and not hold[0, 44:].any()
+    assert not refs.any()
 
 
 @pytest.mark.parametrize("fps", [30, 60])

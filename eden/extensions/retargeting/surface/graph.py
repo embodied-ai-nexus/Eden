@@ -176,7 +176,7 @@ def build(mapping, clips, poses, field, valid, clearance, *, maps=None):
 
 
 def adapt(mapping, graph, goal, obj, smoother, clips, *, valid=None):
-    """Shift the free-prop prior toward the target surface before seeding arms."""
+    """Adapt the prop before seeding arms and flag reach-limited frames on prescribed paths."""
     poses = obj.poses.clone()
     R = quat_to_R(poses[..., 3:])
     center = goal.points.index_select(2, graph.patches).mean(-2)
@@ -198,7 +198,8 @@ def adapt(mapping, graph, goal, obj, smoother, clips, *, valid=None):
     if obj.prescribed:
         from eden.extensions.retargeting.surface.support import guide
 
-        obj.poses = guide(poses, delta, graph.strength[..., 0], valid, clips[0].fps)
-    else:
-        poses[..., :3] += delta * 0.72
-        obj.poses = poses
+        obj.poses, limited = guide(poses, delta, graph.strength[..., 0], valid, clips[0].fps, return_limited=True)
+        return limited
+    poses[..., :3] += delta * 0.72
+    obj.poses = poses
+    return None

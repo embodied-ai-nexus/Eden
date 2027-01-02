@@ -559,12 +559,14 @@ def refine_contacts(
         q = follow(mapping, replace(result, qpos=q), clips, tracks, wrists, fps, floor, cuda_graphs)
         if persistent and approach and state is not None and mapping.wrist_branches is not None:
             from eden.extensions.retargeting.surface.balance import balance
+            from eden.extensions.retargeting.surface.wrap import recover_wrap
 
             if before_balance is not None:
                 # Retry ranking must see the same trajectory even if the
                 # posture projection changes jerk or a contact threshold.
                 before_balance(evaluate(q, checked.clone()))
             q, checked = balance(mapping, clips, state, q, cuda_graphs)
+            q, checked = recover_wrap(mapping, state, q, checked)
     return evaluate(q, checked)
 
 

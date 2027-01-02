@@ -944,7 +944,12 @@ The fingers can release independently. The following path corrections are availa
   require separate checks.
 - An active lower-face interaction can shift the lift to reach the
   robot's face. The translation fades out as the prop returns to its
-  lowest height. Set `adapt_lift=False` or `--no-adapt-lift` to keep only
+  lowest height. When the face adjustment would cancel the entire
+  reference lift, the guide limits its downward correction on the
+  affected lift. With pickup preservation enabled, only the initial
+  vertical support offset fades out on that lift. This keeps the
+  upward motion but can leave a larger gap to the face.
+  Set `adapt_lift=False` or `--no-adapt-lift` to keep only
   the vertical support correction when the other options are off. A shorter robot can lose its stance
   when forced to reach the original human drinking height.
 - An optional height fit can bring an overhead tool into the robot's
@@ -1366,6 +1371,19 @@ applies to the whole clip and checks joint step, RMS and peak jerk,
 clearance, contact loss and collision depth. These checks use the solver's
 own samples. A denser mesh check can still find deeper contact, and
 individual fingers may slide even when total travel improves.
+
+For a compact prop on a table, a Wuji hand can miss the pickup while
+the human keeps a full grip. The final arm fit checks for a sustained
+thumb gap above 15 mm with no opposing finger and unusually large
+index-to-middle finger spread. It looks for a later pose in the same
+uninterrupted hold where the thumb and at least two opposing fingers
+are within 5 mm of the prop. It uses that hand's own pose and the
+human surface targets in object coordinates to refit the arm and
+fingers through pickup. The table, prop, torso and legs stay fixed.
+The solver accepts the entire correction only if it gains wrapped
+frames, keeps existing wraps and passes clearance, travel, joint
+motion and penetration checks. This geometric test cannot guarantee
+a stable grasp under gravity.
 
 Set `persistent_grasps=True, grasp_approach=False` to retain persistent
 holds without the compact-prop approach or these final passes.

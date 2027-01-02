@@ -235,7 +235,7 @@ def _anticipate(lift, valid, fps):
     return torch.maximum(x, value).masked_fill(~valid, 0)
 
 
-def _pickup_path(source, fitted, meshes, floor, table, valid, fps):
+def _pickup_path(source, fitted, meshes, floor, table, valid, fps, limited_lift=None):
     """Follow a supported start, then release the anchor once as the source departs."""
     first = torch.zeros(len(source), dtype=torch.long, device=source.device)
     gap, vertical, _ = _support_gap(source, meshes, table, floor, first)
@@ -252,11 +252,28 @@ def _pickup_path(source, fitted, meshes, floor, table, valid, fps):
     target[..., 2] -= torch.where(resting, gap / vertical, 0)[:, None]
     out = fitted.clone()
     out[..., :3] = torch.lerp(fitted[..., :3], target, weight[..., None])
+    if limited_lift is not None:
+        # Release the initial support offset, not the full human rise.
+        # Blending that larger rise back in can reverse the guided lift.
+        start_offset = out[:, :1, 2] - fitted[:, :1, 2]
+        vertical = fitted[..., 2] + weight * start_offset
+        out[..., 2] = torch.where(limited_lift, vertical, out[..., 2])
     return out, weight
 
 
 def supported_poses(
-    name, objects, meshes, floor, valid, fps, poses=None, *, scale=None, adaptive=False, preserve_pickup=False
+    name,
+    objects,
+    meshes,
+    floor,
+    valid,
+    fps,
+    poses=None,
+    *,
+    scale=None,
+    adaptive=False,
+    preserve_pickup=False,
+    limited_lift=None,
 ):
     """Optionally anchor the pickup, then lift the rotated mesh to clear its support.
 
@@ -271,7 +288,7 @@ def supported_poses(
         return poses, torch.full_like(poses[..., 0], torch.inf)
     slab = tabletop(table[0], meshes["table"]) if on_table else None
     if preserve_pickup:
-        poses, anchor = _pickup_path(objects[name][0], poses, meshes[name], floor, slab, valid, fps)
+        poses, anchor = _pickup_path(objects[name][0], poses, meshes[name], floor, slab, valid, fps, limited_lift)
     pos, rot = poses[..., :3], quat_to_R(poses[..., 3:])
     if on_table:
         origin, normal, basis, half = slab
@@ -340,8 +357,8 @@ def supported_poses(
     return result, torch.stack(gaps)
 
 
-def guide(source, delta, strength, valid, fps):
-    # Transfer a single head offset to the lift, anchoring the endpoints.
+def guide(source, delta, strength, valid, fps, *, return_limited=False):
+    """Transfer a single head offset to the lift, optionally returning its reach-limited frames."""
     z = source[..., 2]
     lift = z - z.masked_fill(~valid, torch.inf).amin(1, keepdim=True)
     weight = strength.square().masked_fill(~valid, 0)
@@ -359,7 +376,8 @@ def guide(source, delta, strength, valid, fps):
     if pad:
         weight = weight[:, :-pad]
         lift = lift[:, :-pad]
-    fraction = (lift / high.clamp_min(0.20)).clamp(0, 1)
+    height = high.clamp_min(0.20)
+    fraction = (lift / height).clamp(0, 1)
     amount = fraction.square() * (3 - 2 * fraction)
     # An unrelated lift in the same recording must not inherit this offset.
     radius = max(1, round(fps))
@@ -369,4 +387,20 @@ def guide(source, delta, strength, valid, fps):
     amount = amount * fade[:, 0] * valid
     out = source.clone()
     out[..., :3] += amount[..., None] * delta
-    return out
+
+    # A short rig can put the face target at or below the starting
+    # height. Limit only these collapsed lifts. Smaller corrections keep
+    # the original timing and contact fit.
+    collapsed = -delta[..., 2] >= height
+    travel = (lift - 0.004).clamp_min(0)
+    airborne = valid & (travel > 0)
+    segment = (~airborne).long().cumsum(1).clamp_max(z.shape[1] - 1)
+    contact = torch.zeros_like(weight).scatter_reduce_(1, segment, weight * airborne, "amax")
+    limited = collapsed & airborne & (contact.gather(1, segment) > 0)
+    # Leave 30 mm of rise per reference lift, easing in over the first
+    # centimetre. Keep the same positive slope above the contact height
+    # so the final tilt does not force the robot up off its feet.
+    ramp = 0.010
+    shift = (1 - 0.030 / height) * (travel - 0.5 * ramp + (ramp - travel).relu().square() / (2 * ramp))
+    out[..., 2] = torch.where(collapsed, z - shift * limited, out[..., 2])
+    return (out, limited) if return_limited else out

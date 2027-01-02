@@ -816,8 +816,9 @@ class SurfaceMap:
                             table=table_support,
                             prepared=prepared,
                         )
+                    limited_lift = None
                     if adapt_lift and name in graphs:
-                        adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
+                        limited_lift = adapt(self, graphs[name], goal, obj, smoother, clips, valid=valid)
                     if fit_tool_height and self.tool_reach is not None and sum(not v[2] for v in objects.values()) == 1:
                         from eden.extensions.retargeting.surface.swing import fit_height
 
@@ -833,6 +834,7 @@ class SurfaceMap:
                         scale=motion_scale,
                         adaptive=motion_scale is not None,
                         preserve_pickup=preserve_pickup,
+                        limited_lift=limited_lift,
                     )
                     support_gaps[name] = gap
                     if object_motion == "bounded" and max_object_shift > 0:
