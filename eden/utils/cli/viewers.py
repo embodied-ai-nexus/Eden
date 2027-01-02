@@ -141,7 +141,7 @@ def view_splat(ply_path: str, multiplier: float = 1.0, env_brightness: float = 0
                     viewer.update()
                     if not viewer.is_alive():
                         break
-            elif image_window is not None:
+            if viewer_window is None and image_window is not None:
                 if sys.platform != "win32":
                     pyglet.app.platform_event_loop.step(0.0)
                 image_window.dispatch_events()

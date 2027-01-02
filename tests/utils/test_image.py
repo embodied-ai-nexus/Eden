@@ -118,6 +118,15 @@ def test_resize_uint8_resizes_without_cv2_and_preserves_matching_size():
     resized_ro = resize_uint8(readonly, (6, 8))
     assert resized_ro.flags.writeable and resized_ro.flags.c_contiguous
 
+    readonly_f32 = np.full((4, 6, 3), 12.6, dtype=np.float32)
+    readonly_f32.flags.writeable = False
+    same_ro_f32 = resize_uint8(readonly_f32, (4, 6))
+    assert same_ro_f32.flags.writeable and same_ro_f32.flags.c_contiguous and (same_ro_f32 == 13).all()
+
+    huge_f64 = np.full((4, 6, 3), 1e300, dtype=np.float64)
+    assert (resize_uint8(huge_f64, (4, 6)) == 255).all()
+    assert (resize_uint8(huge_f64, (2, 3)) == 255).all()
+
     # Non-finite float inputs (NaN / inf) fail fast on both same-size and resize paths.
     for bad in (np.nan, np.inf, -np.inf):
         bad_arr = np.full((4, 4, 3), bad, dtype=np.float32)

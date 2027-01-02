@@ -116,8 +116,7 @@ def _options_use_mochi(entity_options: Any) -> bool:
     if isinstance(getattr(entity_options, "material", None), MochiMaterialOptions):
         return True
     if isinstance(entity_options, CompositeEntityOptions):
-        sub_entities, _ = entity_options.expand()
-        return any(_options_use_mochi(sub) for sub in sub_entities.values())
+        return any(_options_use_mochi(sub) for sub in entity_options.entity_options().values())
     return any(_options_use_mochi(sub) for sub in (getattr(entity_options, "grouped_entities", ()) or ()))
 
 

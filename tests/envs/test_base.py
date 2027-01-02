@@ -2381,7 +2381,7 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
             material_pairs=[MaterialPairOptions(material_a="ice", friction=0.05)],
         )
 
-    # Imperative set_material_pair rejects Mochi scenes (explicit mochi_options, lazy Mochi entity, or grouped Mochi),
+    # Imperative set_material_pair rejects Mochi scenes (explicit mochi_options, plain lazy Mochi, or composite Mochi),
     # declarative material_pairs + lazy Mochi fails before constructing gs.Scene (no leak), and _install_mochi_solver
     # rejects installing Mochi after material pairs were registered.
     mochi_env = EnvBase(env_options=EnvOptions(num_envs=1, mochi_options=MochiOptions()), scene_options=SceneOptions())
@@ -2399,11 +2399,7 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
         scene_created = True
         return orig_scene(*args, **kwargs)
 
-    from typing import ClassVar
-
     class _MochiComposite(CompositeEntityOptions):
-        primary_name: ClassVar[str] = "mochi_part"
-
         def entity_parts(self):
             return [("mochi_part", BoxOptions(size=(0.1, 0.1, 0.1), material=MochiRigidMaterialOptions()))]
 
@@ -2512,14 +2508,17 @@ def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path
         with pytest.raises(Exception, match="built"):
             env.set_material_pair("ice", "ground", gs.options.RigidContact(friction=0.5))
 
-        # Verify the imperative (0.02, 0.001, 0.0002) landed in the exact (ice_box, ground) contact-group slot.
+        # Verify the imperative (0.02, 0.001, 0.0002) landed in the exact (ice_box, ground) contact-group slot, AND
+        # the declarative-only wildcard ("ice", None) with friction=0.03 landed in the (ice_box, rough_box) slot.
         import numpy as np
 
         geom_groups = env.rigid_solver.data_manager.dyn_info.geoms.contact_group_idx.to_numpy()
         ice_group = int(geom_groups[env.entities["ice_box"]._entity.geoms[0].idx])
         ground_group = int(geom_groups[env.entities["ground"]._entity.geoms[0].idx])
+        rough_group = int(geom_groups[env.entities["rough_box"]._entity.geoms[0].idx])
         contact_table = env.rigid_solver.data_manager.rigid_info.contact_groups_friction.to_numpy()
         np.testing.assert_allclose(contact_table[ice_group, ground_group], [0.02, 0.001, 0.0002], rtol=1e-5)
+        assert contact_table[ice_group, rough_group, 0] == pytest.approx(0.03)
 
         # Launch both boxes horizontally with the same velocity: the ice box slides much farther than the rough box
         # even though the ground itself has friction=1.5 (which would dominate under max(0.05, 1.5) without the pair).

@@ -74,7 +74,8 @@ def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarra
             return image_np
         return np.clip(np.rint(image_np), 0, 255).astype(np.uint8, order="C")
 
-    arr = np.array(image_np, dtype=np.float32, copy=True, order="C")
+    work_dtype = np.float64 if image_np.dtype == np.float64 else np.float32
+    arr = np.array(image_np, dtype=work_dtype, copy=True, order="C")
     if arr.ndim == 2:
         tensor = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)
         resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
