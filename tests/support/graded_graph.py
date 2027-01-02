@@ -325,7 +325,8 @@ def _masked_reset() -> dict:
         and item.kind == DataKind.STATE
         and item.name in env.reset_state.solvers["RigidSolver"].arrays
     }
-    live["steps"] = env.scene.sim._steps
+    live["steps"] = qd_to_torch(env.scene.sim.sim_state.steps, copy=False)
+    live["errno"] = qd_to_torch(solver._errno, copy=False)
     live["dynamic"] = qd_to_torch(solver.dyn_info.equalities.n_dynamic_constraints, copy=False)
     collider = solver.collider.collider_state
     live["contacts"] = qd_to_torch(collider.n_contacts, copy=False)

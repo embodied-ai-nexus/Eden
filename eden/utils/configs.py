@@ -288,6 +288,7 @@ class EdenConfig(ConfigurableOptions):
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
+        A default rasterizer recording follows env 0. Set ``env_separate_rigid=True`` for one video per env.
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
         would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
         it lacks are named in a warning.
@@ -296,7 +297,20 @@ class EdenConfig(ConfigurableOptions):
             self.cameras_options = CamerasOptions()
         declared = getattr(self.cameras_options, "rec", None)
         if declared is None:
-            self.cameras_options.rec = self.recording_camera()
+            camera = self.recording_camera()
+            # Genesis 1.8 batches ordinary rasterizer cameras even when split_envs is off. Keep a single
+            # recording by default without changing observation cameras or explicitly batched recordings.
+            renderer = self.renderer_options
+            uses_rasterizer = renderer is None or type(renderer) is RendererOptions or isinstance(renderer, Rasterizer)
+            if (
+                uses_rasterizer
+                and not self.env_options.env_separate_rigid
+                and camera.sensor_options is None
+                and camera.env_idx is None
+                and not camera.debug
+            ):
+                camera = camera.model_copy(update={"env_idx": 0})
+            self.cameras_options.rec = camera
             return
         # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
         # declared types again, so a tuple is not a list).

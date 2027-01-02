@@ -642,7 +642,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         Accepts a single ``(4, 4)`` transform or a batched ``(n_rendered, 4, 4)`` stack for
         per-env camera mounts (camera-extrinsics domain randomization): Genesis composes the
         attached pose as ``link_T @ offset_T``, which broadcasts over a batched offset. A
-        batched offset requires a batched camera (batch renderer or ``env_separate_rigid``)
+        batched offset requires a batched camera (e.g. a non-debug rasterizer camera without ``env_idx``)
         and one transform per rendered env — anything else would only crash later, deep
         inside the next render, so it is rejected here.
 
@@ -818,8 +818,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         ``camera.start_recording`` instead captures inside ``scene.step()``, which would
         record nothing for a replay script.
 
-        A camera that renders several environments at once (batch renderer, or
-        ``env_separate_rigid``) records one video per environment, named
+        A camera that renders several environments at once records one video per environment, named
         ``{stem}_{i}{ext}`` after the environment's position in the rendered batch.
 
         Parameters

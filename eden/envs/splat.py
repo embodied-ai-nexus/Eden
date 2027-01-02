@@ -141,11 +141,11 @@ class _SplatEnvMixin:
             minibatch=self.splat_options.minibatch,
         )
 
-    def _read_splat_body_poses(self):
-        """Stack the current per-env world poses of every dynamic splat body."""
+    def _read_splat_body_poses(self, envs_idx: torch.Tensor):
+        """Stack the current world poses of every dynamic splat body in the camera's frame order."""
         n_bodies = max(self._splat_renderer.n_bodies, 1)
-        pos = torch.zeros(self.num_envs, n_bodies, 3, device=self.device)
-        quat = torch.zeros(self.num_envs, n_bodies, 4, device=self.device)
+        pos = torch.zeros(len(envs_idx), n_bodies, 3, device=self.device)
+        quat = torch.zeros(len(envs_idx), n_bodies, 4, device=self.device)
         quat[..., 0] = 1.0
         for body_row, entity_name, link_idx in self._splat_body_bindings:
             entity = self.entities[entity_name]
@@ -154,21 +154,19 @@ class _SplatEnvMixin:
             # default_root_pos, which places the authored frame (relative=True); for a fixed or
             # articulated body the two coincide. Either frame is rigid with the body, so the splat tracks it
             # as long as PCDOptions.pos/quat are calibrated in the frame read here.
-            pos[:, body_row] = entity.get_links_pos(ls_idx_local=[link_idx]).reshape(self.num_envs, 3)
-            quat[:, body_row] = entity.get_links_quat(ls_idx_local=[link_idx]).reshape(self.num_envs, 4)
+            pos[:, body_row] = entity.get_links_pos(ls_idx_local=[link_idx], envs_idx=envs_idx).reshape(-1, 3)
+            quat[:, body_row] = entity.get_links_quat(ls_idx_local=[link_idx], envs_idx=envs_idx).reshape(-1, 4)
         return pos, quat
 
-    def _refresh_splat_gaussians(self):
-        """Refresh per-env Gaussians from the *current* sim poses (per-env mode; no-op otherwise).
+    def _refresh_splat_gaussians(self, envs_idx: torch.Tensor):
+        """Refresh the rendered environments' Gaussians from the *current* sim poses.
 
         Called on every ``render_rgb`` rather than cached per control step: renders are pull-based
         and a caller may move entities between renders (e.g. ``set_pos`` outside ``step()``), so
         keying on the step counter would render a stale background. The update is a per-body pose
         read plus a rigid transform — far cheaper than the rasterization it precedes.
         """
-        if not self.splat_options.per_env_gaussians:
-            return
-        pos, quat = self._read_splat_body_poses()
+        pos, quat = self._read_splat_body_poses(envs_idx)
         self._splat_renderer.update(pos, quat)
 
     def splat_debug_points(self):

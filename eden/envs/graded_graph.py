@@ -712,11 +712,15 @@ class MaskedSceneResetFastPath:
             self._pairs.append((live, saved.contiguous(), mask_shape))
             self._arrays.append(item.array)
 
+        # Both buffers must alias Genesis storage for the graphed masked fills to reset the live scene.
+        steps = misc.qd_to_torch(self._sim.sim_state.steps, copy=False)
         errno = misc.qd_to_torch(self._rigid_solver._errno, copy=False)
-        if not gs.use_zerocopy or errno is None or not errno.is_cuda or errno.shape != (self._num_envs,):
+        if not gs.use_zerocopy or any(
+            buf is None or not buf.is_cuda or buf.shape != (self._num_envs,) for buf in (steps, errno)
+        ):
             self._supported = False
             return
-        self._zero_1d = (self._sim._steps, errno)
+        self._zero_1d = (steps, errno)
 
     @property
     def supported(self) -> bool:

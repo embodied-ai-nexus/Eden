@@ -13,6 +13,7 @@ pytest.importorskip("gsplat")
 plyfile = pytest.importorskip("plyfile")
 
 from eden.entities.camera import BatchSplatCamera, SplatCamera  # noqa: E402
+from eden.entities.camera_overlays import SplatComposite  # noqa: E402
 from eden.envs.base import env_class_for_config  # noqa: E402
 from eden.managers.observation_manager import OBSERVATION_TERM_REGISTRY  # noqa: E402
 from eden.options import BoxOptions, EnvOptions, SceneOptions, SplatOptions  # noqa: E402
@@ -68,6 +69,39 @@ def test_each_camera_gets_the_splat_camera_its_mode_calls_for(config_cls, mode, 
     try:
         assert type(env.cameras["fixed"]) is fixed_cls
         assert type(env.cameras["attached"]) is attached_cls
+    finally:
+        env.destroy()
+
+
+def test_bound_camera_renders_only_its_environments_dynamic_splat(tmp_path, monkeypatch):
+    """The body poses and camera poses must select the same environment at the gsplat boundary."""
+    from eden.utils.batch_splat_renderer import batch_rasterization
+
+    means = []
+
+    def rasterize(*, width, height, **kwargs):
+        means.append(kwargs["means"].clone())
+        return torch.zeros((*kwargs["viewmats"].shape[:2], height, width, 4)), None, {}
+
+    monkeypatch.setattr(batch_rasterization, "rasterization", rasterize)
+    _write_ply(tmp_path / "box.ply")
+    camera = FIXED.model_copy(update={"overlays": [SplatComposite.configure(entities=["box"])]})
+    config = EdenSplatConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(box=BoxOptions(size=(0.2, 0.2, 0.2))),
+        cameras_options=CamerasOptions(both=camera, bound=camera.model_copy(update={"env_idx": 1})),
+        splat_options=SplatOptions(
+            per_env_gaussians=True, pcds={"box": PCDOptions(path=str(tmp_path / "box.ply"), attach_entity="box")}
+        ),
+    )
+    env = env_class_for_config(config).from_config(config, show_viewer=False)
+    try:
+        env.build()
+        env.entities["box"].set_pos(torch.tensor([[0.0, 0.0, 0.3], [0.5, 0.0, 0.3]]))
+        assert env.cameras["both"].render_rgb().shape == (2, 24, 32, 3)
+        assert env.cameras["bound"].render_rgb().shape == (24, 32, 3)
+        assert not torch.equal(means[0][0], means[0][1])
+        torch.testing.assert_close(means[1], means[0][1:2])
     finally:
         env.destroy()
 

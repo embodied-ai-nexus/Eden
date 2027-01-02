@@ -123,7 +123,6 @@ def env(tmp_path_factory):
     env.cameras["splat_default"] = SplatCamera("splat_default", env, CameraOptions(**LOOK, debug=True))
     env.build()
     env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     try:
         env.cameras["cam"].render_rgb()
     except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
@@ -605,7 +604,6 @@ def shadowed(tmp_path_factory):
             pytest.skip(f"background shadows need a GPU-backed OpenGL context: {e}")
         raise
     env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     env.entities["cube"].set_pos(torch.tensor([[0.0, 0.0, 0.4], [0.0, 20.0, 0.4]], device=env.device))
     env.scene.visualizer.update()
     try:
@@ -903,6 +901,26 @@ def test_link_level_mask_covers_every_link_of_a_background_entity(batched, tmp_p
     robot_ids = batched.entity_segmentation_ids[batched.entities["robot"].idx]
     assert len(robot_ids) > 1
     assert set(composite.background_ids) == {0, *robot_ids}
+
+
+def test_default_rasterizer_recording_writes_one_video_for_parallel_envs(tmp_path):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
+    )
+    config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    env = _build_or_skip(config)
+    try:
+        camera = env.cameras["rec"]
+        path = tmp_path / "rollout.mp4"
+        camera.start_recording(str(path), fps=30)
+        assert camera.render_rgb().shape == (RES[1], RES[0], 3)
+        camera.stop_recording()
+        assert list(tmp_path.glob("*.mp4")) == [path]
+        assert len(_decode(path)[0]) == 1
+    finally:
+        env.destroy()
 
 
 def test_batched_camera_records_one_video_per_env(batched, tmp_path):

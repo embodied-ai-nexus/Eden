@@ -66,9 +66,9 @@ On a built env, a camera renders on demand:
 | `render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)` | The raw multi-output pass, `(rgb, depth, segmentation, normal)`. No overlays. |
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
-A camera that renders several environments at once (the batch renderer, the sensor backend, or a scene with
-`EnvOptions.env_separate_rigid=True`) returns one image per environment, with a leading batch dimension. A plain
-rasterizer camera returns the image of the one environment it is bound to.
+Ordinary rasterizer cameras return a batch of images, one per rendered environment. Set
+`CameraOptions(env_idx=0)` to get a single image of environment 0. Debug cameras show the viewer's shared
+layout unless `EnvOptions.env_separate_rigid=True`. The batch renderer and sensor backend render every environment.
 
 The pose can be read and moved after the build: `get_pos()`, `get_quat()`, `get_lookat()`, `get_up()`,
 `get_transform()`, `set_pose(transform=None, pos=None, lookat=None, up=None)`, `set_pos(pos)`, `set_quat(quat)`,
@@ -426,7 +426,9 @@ The contract:
 
 `eden inference --rec` records a run without any code: it calls `config.add_recording_camera()`, which adds
 `config.recording_camera()` as a camera named `rec`, and records it every step to the run's log directory. The default
-recording camera follows the `robot` entity from 1.5 m out; a task whose subject is elsewhere, or that paints state
+recording camera follows the `robot` entity from 1.5 m out. With the rasterizer, Eden binds this camera to
+environment 0 by default. Set `EnvOptions.env_separate_rigid=True` for one video per environment.
+A task whose subject is elsewhere, or that paints state
 through an overlay, overrides `recording_camera()`. A `rec` camera the config already declares is kept; if it lacks
 the overlays of the task's own recording camera, Eden warns and names them. The recording camera is a method rather
 than a `cameras_options` entry so that training runs never pay for it.

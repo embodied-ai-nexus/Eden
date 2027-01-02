@@ -887,9 +887,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         renderer = getattr(getattr(self.scene, "visualizer", None), "renderer", None)
         br = renderer if isinstance(renderer, BatchRendererBackend) else None
         br_lights = getattr(br, "lights", None) or ()
-        declared_br_lights = (
-            self.renderer_options.lights if isinstance(self.renderer_options, BatchRendererOptions) else ()
-        )
+        effective_renderer = self.scene.options.renderer
+        declared_br_lights = effective_renderer.lights if isinstance(effective_renderer, BatchRendererOptions) else ()
         if br_lights or declared_br_lights:
             n_br_lights = len(br_lights) or len(declared_br_lights)
             raise ValueError(
@@ -944,6 +943,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             friction_torsional=options.friction_torsional,
             friction_rolling=options.friction_rolling,
             source="set_material_pair",
+            rigid_options=self.scene.options.rigid,
         )
 
         resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []

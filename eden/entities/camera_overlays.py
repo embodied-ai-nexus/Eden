@@ -762,18 +762,16 @@ class SplatComposite(BackgroundComposite):
     def background(self, rgb: torch.Tensor, envs_idx: torch.Tensor) -> torch.Tensor:
         env = self._env
         renderer = env._splat_renderer
-        # Per-env mode: refresh the animated Gaussians from sim poses (once per render).
-        env._refresh_splat_gaussians()
-
-        # Per-env camera poses: a free camera reports one (4,4), an attached one (N,4,4); in per-env Gaussian mode a
-        # single shared pose is broadcast to num_envs so every env's (independently animated) Gaussians are rendered.
+        # Genesis gives the camera poses in frame order. Animate only the matching bodies, in that same order.
         cam_T = torch.as_tensor(self._camera.get_transform(), dtype=torch.float32, device=env.device)
         if cam_T.ndim == 2:
             cam_T = cam_T.unsqueeze(0)
         cam_pos, cam_rot = cam_T[:, :3, 3], cam_T[:, :3, :3]
-        if renderer.per_env_gaussians and cam_pos.shape[0] == 1:
-            cam_pos = cam_pos.expand(env.num_envs, 3)
-            cam_rot = cam_rot.expand(env.num_envs, 3, 3)
+        if renderer.per_env_gaussians:
+            env._refresh_splat_gaussians(envs_idx)
+            if cam_pos.shape[0] == 1:
+                cam_pos = cam_pos.expand(len(envs_idx), 3)
+                cam_rot = cam_rot.expand(len(envs_idx), 3, 3)
         if self._camera.splat_single_view:
             cam_pos, cam_rot = cam_pos[:1], cam_rot[:1]  # one view, used for every image
 

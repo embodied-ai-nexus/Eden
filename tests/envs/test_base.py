@@ -2182,6 +2182,22 @@ def test_env_add_light_rejects_invalid_and_deprecated_light_inputs():
         env.destroy()
 
 
+def test_rasterizer_override_disables_the_batch_renderer_light_conflict():
+    from eden.options import BatchRendererOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1, lights=[gs.lights.DirectionalLight()]),
+        scene_options=SceneOptions(),
+        renderer_options=BatchRendererOptions(lights=[{"pos": (0.5, 0.5, 2.0), "dir": (0.0, 0.0, -1.0)}]),
+        renderer=gs.renderers.Rasterizer(),
+    )
+    try:
+        env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0)))
+        assert len(env.lights) == 2
+    finally:
+        env.destroy()
+
+
 def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
     """Combining ``EnvOptions.lights`` / ``env.add_light`` with ``BatchRendererOptions.lights`` fails fast."""
     from eden.options import BatchRendererOptions
@@ -2348,6 +2364,33 @@ def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
             scene_options=SceneOptions(),
             renderer_options=_CustomRendererOptions(),
         )
+
+
+def test_material_pairs_use_the_effective_rigid_options():
+    from eden.options import MaterialPairOptions
+
+    with pytest.raises(ValueError, match=r"RigidOptions\.enable_torsional_friction is False"):
+        EnvBase(
+            env_options=EnvOptions(
+                num_envs=1,
+                enable_torsional_friction=True,
+                material_pairs=[MaterialPairOptions(friction_torsional=0.01)],
+            ),
+            scene_options=SceneOptions(),
+            rigid_options=gs.options.RigidOptions(enable_torsional_friction=False),
+        )
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=1),
+        scene_options=SceneOptions(),
+        rigid_options=gs.options.RigidOptions(enable_torsional_friction=True),
+    )
+    try:
+        env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_torsional=0.01))
+        with pytest.raises(ValueError, match=r"RigidOptions\.enable_rolling_friction=True"):
+            env.set_material_pair("ice", "ground", gs.options.RigidContact(friction_rolling=0.01))
+    finally:
+        env.destroy()
 
 
 def test_material_pairs_override_sliding_friction_and_validate_switches(tmp_path, monkeypatch):

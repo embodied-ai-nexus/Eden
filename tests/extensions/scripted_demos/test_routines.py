@@ -40,6 +40,7 @@ def env():
     # _run does not re-start a routine the env auto-resets; the task's 10 s RL episode would reset the
     # scene under the longer routines here (a pick, a lift and a 6 s guarded descent end past 10 s).
     config.env_options.episode_length_s = 60.0
+    config.cameras_options.agentview.debug = True  # Keep one shared view for the single-view refusal test.
     return build_env(config, reset=True)
 
 

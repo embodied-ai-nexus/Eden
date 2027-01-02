@@ -258,7 +258,9 @@ def test_a_bad_shared_option_fails_at_configure():
 
 
 def test_a_camera_shared_by_several_envs_is_refused():
-    env = build_env(grasp_scene_config(num_envs=2))
+    config = grasp_scene_config(num_envs=2)
+    config.cameras_options.camera.debug = True  # A debug camera sees both envs side by side.
+    env = build_env(config)
     with pytest.raises(ValueError, match=r"renders 1 view\(s\) for 2 envs.*env_separate_rigid=True"):
         make_sampler(env)
     # A surface cloud reads no camera, so it samples each env's own copy.

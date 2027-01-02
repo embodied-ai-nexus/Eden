@@ -991,8 +991,17 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     """
     config = EdenConfig(cameras_options=None)
     config.add_recording_camera()
-    assert config.cameras_options.rec == EdenConfig().recording_camera()
+    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(update={"env_idx": 0})
     assert config.cameras_options.rec.follow_entity_name == "robot"
+
+
+def test_recording_keeps_batched_renderers_and_explicit_split_views_unbound():
+    for config in (
+        EdenConfig(renderer_options=gs.renderers.BatchRenderer()),
+        EdenConfig(env_options=EnvOptions(env_separate_rigid=True)),
+    ):
+        config.add_recording_camera()
+        assert config.cameras_options.rec.env_idx is None
 
 
 @pytest.mark.parametrize("config_class", [EdenSplatConfig, EdenSplatRLConfig])
@@ -1011,6 +1020,7 @@ def test_add_recording_camera_keeps_a_rec_camera_the_config_declares():
     config = EdenConfig(cameras_options=CamerasOptions(rec=CameraOptions(cam_pos=(9.0, 0.0, 1.0))))
     config.add_recording_camera()
     assert tuple(config.cameras_options.rec.cam_pos) == (9.0, 0.0, 1.0)
+    assert config.cameras_options.rec.env_idx is None
 
 
 def test_a_declared_rec_camera_that_drops_the_tasks_overlays_is_warned_about(eden_caplog):

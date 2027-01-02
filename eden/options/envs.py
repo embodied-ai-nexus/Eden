@@ -379,20 +379,26 @@ class EnvOptions(ConfigurableOptions):
         friction_torsional: float | None,
         friction_rolling: float | None,
         source: str,
+        rigid_options: gs.options.RigidOptions | None = None,
     ) -> None:
         """Fail fast when a material pair sets torsional/rolling friction whose solver switch is off."""
-        if friction_torsional is not None and not self.enable_torsional_friction:
+        # Explicit scene kwargs can override the switches after EnvOptions has been validated.
+        switches = self if rigid_options is None else rigid_options
+        owner = "EnvOptions" if rigid_options is None else "RigidOptions"
+        if friction_torsional is not None and not switches.enable_torsional_friction:
             raise ValueError(
                 f"{source} sets friction_torsional={friction_torsional}, but "
-                "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
-                "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
+                f"{owner}.enable_torsional_friction is False (the solver would ignore it). "
+                f"Set enable_torsional_friction=True on {owner}, or leave friction_torsional=None."
             )
-        if friction_rolling is not None and not (self.enable_rolling_friction and self.enable_torsional_friction):
+        if friction_rolling is not None and not (
+            switches.enable_rolling_friction and switches.enable_torsional_friction
+        ):
             raise ValueError(
                 f"{source} sets friction_rolling={friction_rolling}, but "
-                "rolling friction requires both EnvOptions.enable_rolling_friction=True and "
-                "EnvOptions.enable_torsional_friction=True (the solver would ignore it). "
-                "Enable both switches on EnvOptions, or leave friction_rolling=None."
+                f"rolling friction requires both {owner}.enable_rolling_friction=True and "
+                f"{owner}.enable_torsional_friction=True (the solver would ignore it). "
+                f"Enable both switches on {owner}, or leave friction_rolling=None."
             )
 
     def model_post_init(self, context):

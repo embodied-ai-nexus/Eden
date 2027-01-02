@@ -268,7 +268,6 @@ def env(tmp_path_factory):
     env.cameras["splat"] = SplatCamera("splat", env, CameraOptions(**LOOK, debug=True, overlays=splat))
     env.build()
     env._splat_renderer = _FlatSplatRenderer()
-    env._refresh_splat_gaussians = lambda: None
     try:
         env.cameras["plain"].render_rgb()
     except Exception as e:  # noqa: BLE001 - an offscreen-render failure is a skip, not a test failure
