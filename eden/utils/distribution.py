@@ -155,6 +155,7 @@ GENESIS_SOURCE: str | None = None
 #: ordinary requirement of the extra).
 UNPUBLISHED_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "metaquest": ("televuer @ git+https://github.com/Kashu7100/televuer@a1d8d6a0784fb289ddcde9aa108b92c7cf52f41b",),
+    "rlinf": ("rlinf @ git+https://github.com/RLinf/RLinf.git@ce1128578c8beaeb17f46dff9e77c2ddeeceab52",),
     "flashsac": (
         "rsl-rl-flashsac @ git+https://github.com/Holiday-Robot/rsl_rl_flashsac@9822b1b7e0b5cce45e7f79d6b3e2c169fa042faa",
     ),

@@ -306,7 +306,8 @@ class MetricManager(FlatManagerBase[MetricManagerOptions]):
         # report: omit the keys rather than log a 0/0 that reads as a real 0% success rate.
         if self._num_success_terms > 0:
             success_val = (self._progress_buf >= self._num_success_terms).float()
-            progress_val = self._progress_buf / self._num_success_terms
+            # Integer division would inherit the physics default dtype, unlike the float32 metric buffers.
+            progress_val = self._progress_buf.float() / self._num_success_terms
             extras["Metrics/Success"] = self._mean_over_healthy(success_val, envs_idx, num_healthy)
             extras["Metrics/Progress"] = self._mean_over_healthy(progress_val, envs_idx, num_healthy)
             normalized = torch.cat([normalized, success_val[:, None], progress_val[:, None]], dim=1)

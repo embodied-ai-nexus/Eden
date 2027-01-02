@@ -250,6 +250,19 @@ def test_last_episode_holds_the_rows_a_reset_logged_the_mean_of(mixed, envs_idx,
     assert healthy.tolist() == [row in rows for row in range(NUM_ENVS)]
 
 
+def test_masked_reset_keeps_metric_precision_with_double_physics(mixed):
+    mixed.compute()
+    dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        extras = mixed.reset(torch.tensor([True, False, False, False]))
+    finally:
+        torch.set_default_dtype(dtype)
+    values, healthy = mixed.last_episode()
+    assert healthy.tolist() == [True, False, False, False]
+    assert values["Metrics/Progress"].dtype == extras["Metrics/Progress"].dtype == torch.float32
+
+
 def test_get_value_is_a_live_view_through_compute_and_reset(mixed):
     """``metric_reward`` / ``metric_observation`` hold the buffer once and read it every step."""
     held = mixed.get_value("cum_lib")

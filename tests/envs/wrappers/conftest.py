@@ -95,6 +95,23 @@ def gym_pendulum_config(pendulum_file: str, *, num_envs: int = 3):
     )
 
 
+@pytest.fixture
+def registered_pendulum(pendulum_file, task_registry_alias):
+    from eden.utils.configs import EdenRLConfig
+
+    defaults = gym_pendulum_config(pendulum_file)
+
+    class GymPendulumConfig(EdenRLConfig):
+        env_options: type(defaults.env_options) = defaults.env_options
+        scene_options: type(defaults.scene_options) = defaults.scene_options
+        action_options: type(defaults.action_options) = defaults.action_options
+        observation_options: type(defaults.observation_options) = defaults.observation_options
+        reward_options: type(defaults.reward_options) = defaults.reward_options
+        termination_options: type(defaults.termination_options) = defaults.termination_options
+
+    return task_registry_alias(GymPendulumConfig, "gym_pendulum_test")
+
+
 def built_gym_pendulum_env(pendulum_file: str, *, num_envs: int = 3, record_final_observations: bool = True):
     """``gym_pendulum_config``'s env, built, for a wrapper to wrap; the caller destroys it."""
     from eden.envs.base import RLEnvBase

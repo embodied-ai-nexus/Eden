@@ -90,23 +90,11 @@ def test_make_vec_refuses_a_non_positive_num_envs_before_building():
 
 
 @pytest.mark.requires_genesis
-def test_make_vec_builds_the_registered_task_with_num_envs(pendulum_file, task_registry_alias):
-    from eden.utils.configs import EdenRLConfig
-
-    defaults = gym_pendulum_config(pendulum_file)
-
-    class GymPendulumConfig(EdenRLConfig):
-        env_options: type(defaults.env_options) = defaults.env_options
-        scene_options: type(defaults.scene_options) = defaults.scene_options
-        action_options: type(defaults.action_options) = defaults.action_options
-        observation_options: type(defaults.observation_options) = defaults.observation_options
-        reward_options: type(defaults.reward_options) = defaults.reward_options
-        termination_options: type(defaults.termination_options) = defaults.termination_options
-
-    task_registry_alias(GymPendulumConfig, "gym_pendulum_test")
+def test_make_vec_builds_the_registered_task_with_num_envs(registered_pendulum):
+    task_id = f"Eden/{registered_pendulum}"
     try:
-        assert "Eden/gym_pendulum_test" in register_gymnasium_envs()
-        envs = gym.make_vec("Eden/gym_pendulum_test", num_envs=2, clip_actions=1.0)
+        assert task_id in register_gymnasium_envs()
+        envs = gym.make_vec(task_id, num_envs=2, clip_actions=1.0)
         try:
             assert isinstance(envs, GymnasiumVecEnvWrapper)
             assert envs.num_envs == envs.env.num_envs == 2
@@ -116,7 +104,7 @@ def test_make_vec_builds_the_registered_task_with_num_envs(pendulum_file, task_r
         finally:
             envs.close()
     finally:
-        gym.registry.pop("Eden/gym_pendulum_test", None)
+        gym.registry.pop(task_id, None)
 
 
 def _row(value, i):

@@ -111,6 +111,7 @@ OPTIONAL_DEPS = {
     "nyx": OptionalDep("gs_nyx_plugin", install_hint("nyx")),
     "onnx": OptionalDep("onnxruntime", f"CPU: {install_hint('onnx')}; GPU: {install_hint('onnx-gpu')}"),
     "sb3": OptionalDep("stable_baselines3", install_hint("sb3")),
+    "rlinf": OptionalDep("rlinf.envs.vector_env", install_hint("rlinf")),
     "skrl": OptionalDep("skrl", install_hint("skrl")),
     "metamotivo": OptionalDep(
         "metamotivo", "pip install 'metamotivo[huggingface] @ git+https://github.com/facebookresearch/metamotivo.git'"
