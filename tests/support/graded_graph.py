@@ -346,15 +346,20 @@ def _masked_reset() -> dict:
     live["n_rows_equality"].fill_(2)
     live["errno"].fill_(1)  # Genesis 1.6 keeps errors in the solver until each row resets.
     before = {k: v.clone() for k, v in live.items()}
+    light = env.lights[0]
     for mask in (ids < 0, ids % 2 == 0, ids >= 0):
         for key, value in live.items():
             value.copy_(before[key])
+        light.set_dimmer(0.25)
         if mask.any():
             env.scene.reset(state=env.reset_state, envs_idx=ids[mask])
+        expected_dimmer = light.get_dimmer().clone()
         expected = {k: v.clone() for k, v in live.items()}
         for key, value in live.items():
             value.copy_(before[key])
+        light.set_dimmer(0.25)
         fast(mask)
+        torch.testing.assert_close(light.get_dimmer(), expected_dimmer)
         torch.testing.assert_close(live, expected, rtol=0, atol=0, equal_nan=True)
     assert fast._graph is not None
     return {"masks": 3}

@@ -15,12 +15,13 @@ Usage:
 
 from argparse import ArgumentParser
 
+import eden as en  # must be imported before genesis
 import genesis as gs
 
-import eden as en
 from eden.envs.base import env_class_for_config
 from eden.tasks import TASK_REGISTRY
 from eden.utils.devices.keyboard import SE3Keyboard
+from eden.utils.image import to_uint8_hwc
 
 
 def main():
@@ -62,6 +63,7 @@ def main():
 
     external_camera = env.cameras["external_camera"]
     wrist_camera = env.cameras["wrist_camera"]
+    viewer = env.scene.visualizer.viewer
 
     if args.record:
         external_camera.start_recording(f"out/{args.task}_external_camera.mp4")
@@ -69,21 +71,13 @@ def main():
 
     # `max_episode_length` is an RLEnvBase attribute; SplatEnvBase is not an RL env.
     for _ in range(int(cfg.env_options.episode_length_s / env.dt)):
-        if args.vis and env.scene._visualizer.has_display:
-            # Postpone import of OpenCV at runtime to reduce hard system dependencies
-            import cv2
-
-            rgb = external_camera.render_rgb()
-            if rgb.ndim == 4:
-                rgb = rgb[0]
-            cv2.imshow("Eden - External Camera", rgb[..., ::-1])
-            cv2.waitKey(1)
-
-            rgb = wrist_camera.render_rgb()
-            if rgb.ndim == 4:
-                rgb = rgb[0]
-            cv2.imshow("Eden - Wrist Camera", rgb[..., ::-1])
-            cv2.waitKey(1)
+        if viewer is not None and not viewer.is_alive():
+            break
+        if viewer is not None or args.record:
+            for title, camera in (("Eden - External Camera", external_camera), ("Eden - Wrist Camera", wrist_camera)):
+                rgb = camera.render_rgb()
+                if viewer is not None:
+                    viewer._window.show_image(title, to_uint8_hwc(rgb[0] if rgb.ndim == 4 else rgb))
 
         action = keyboard.get_command()
         action = {

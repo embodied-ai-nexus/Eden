@@ -675,11 +675,19 @@ def test_torch_frames_are_shaded_like_numpy_frames(shadowed, monkeypatch):
     np.testing.assert_array_equal(from_torch.numpy(), from_numpy)
 
 
-def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
+@pytest.mark.parametrize(
+    ("rasterizer_shadows", "light_shadows", "match"),
+    [(False, True, "rasterizer_shadows=True"), (True, False, "enable_shadows=True")],
+)
+def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path, rasterizer_shadows, light_shadows, match):
     Image.new("RGB", (32, 24), GREY).save(tmp_path / "grey.png")
     env = EnvBase.from_config(
         EdenConfig(
-            env_options=EnvOptions(num_envs=1, rasterizer_shadows=False),
+            env_options=EnvOptions(
+                num_envs=1,
+                rasterizer_shadows=rasterizer_shadows,
+                lights=[gs.lights.DirectionalLight(enable_shadows=light_shadows)],
+            ),
             scene_options=SceneOptions(floor=PlaneOptions(), box=BoxOptions(size=(0.2, 0.2, 0.2))),
             cameras_options=CamerasOptions(
                 cam=CameraOptions(
@@ -692,7 +700,7 @@ def test_a_shadow_strength_with_no_shadows_to_carry_fails_at_build(tmp_path):
         show_viewer=False,
     )
     try:
-        with pytest.raises(ValueError, match="rasterizer_shadows=True"):
+        with pytest.raises(ValueError, match=match):
             env.build()
     finally:
         env.destroy()
@@ -1184,6 +1192,37 @@ def test_legacy_thinlens_camera_translates_to_pinhole_with_thin_lens(monkeypatch
         assert isinstance(cam.lens, gs.options.ThinLens)
         assert cam.lens.aperture == pytest.approx(4.0)
         assert not any("thinlens" in w or "aperture" in w for w in warnings_logged), warnings_logged
+    finally:
+        env.destroy()
+
+
+def test_bound_debug_camera_needs_split_views_and_only_renders_its_environment():
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2, env_spacing=(0.0, 0.0)),
+        scene_options=SceneOptions(
+            floor=PlaneOptions(), box=BoxOptions(size=(0.4, 0.4, 0.4), default_root_pos=(0.0, 0.0, 0.5))
+        ),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, debug=True, env_idx=1)),
+    )
+    env = EnvBase.from_config(config, show_viewer=False)
+    try:
+        with pytest.raises(ValueError, match="env_idx=1.*env_separate_rigid=True"):
+            env.build()
+    finally:
+        env.destroy()
+
+    config.env_options.env_separate_rigid = True
+    env = _build_or_skip(config)
+    try:
+        cam = env.cameras["cam"]
+        box = env.entities["box"]
+        box.set_pos(torch.tensor([[0.0, 0.0, 0.5], [0.0, 5.0, 0.5]]))
+        before = np.asarray(cam.render_rgb()).copy()
+        assert before.shape == (RES[1], RES[0], 3)
+        box.set_pos(torch.tensor([[0.0, 6.0, 0.5]]), envs_idx=torch.tensor([0]))
+        np.testing.assert_array_equal(cam.render_rgb(), before)
+        box.set_pos(torch.tensor([[0.0, 0.0, 0.5]]), envs_idx=torch.tensor([1]))
+        assert np.any(np.asarray(cam.render_rgb()) != before)
     finally:
         env.destroy()
 

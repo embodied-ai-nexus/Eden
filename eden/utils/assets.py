@@ -511,36 +511,74 @@ def _resolve_hf_hub_cache_dir() -> str | None:
     return None
 
 
+def _genesis_asset_bundle(rel_posix: str, manifest: frozenset[str]) -> list[str]:
+    """Mirror Genesis 1.8's ``_asset_download_pattern`` without importing Genesis during offline checks."""
+    parts = rel_posix.split("/")
+    if len(parts) <= 2:
+        # Top-level model files share sibling meshes, but are independent of other models.
+        if len(parts) == 2 and parts[0] in ("xml", "urdf") and rel_posix.endswith((".xml", ".urdf")):
+            siblings = (
+                path
+                for path in manifest
+                if path.startswith(parts[0] + "/") and path.count("/") == 1 and not path.endswith((".xml", ".urdf"))
+            )
+            return [rel_posix, *sorted(siblings)]
+        return [rel_posix]
+
+    subtree = "/".join(parts[:2])
+    if subtree in ("meshes/dex", "meshes/glb", "meshes/ipc", "textures/ci_assets"):
+        return [rel_posix]
+    if subtree == "meshes/yup_zup_coverage":
+        prefix = os.path.splitext(rel_posix)[0] + "."
+    elif len(parts) >= 4 and subtree in (
+        "urdf/table_bussing",
+        "usd/Lightwheel_Kitchen",
+        "usd/UniversalRobots",
+        "xml/mujoco_models",
+    ):
+        prefix = "/".join(parts[:3]) + "/"
+    else:
+        prefix = subtree + "/"
+    return sorted(path for path in manifest if path.startswith(prefix))
+
+
 def _inspect_genesis_asset_cache(file: str, local_dir: str) -> dict[str, object] | None:
     """Read-only cache check for an absolute path under ``get_gs_assets_dir()`` without importing Genesis."""
     located = _genesis_asset_relpath(file)
     if located is None:
         return None
     gs_assets_dir, rel_posix = located
+    if rel_posix.startswith("tower/"):
+        rel_posix = "urdf/" + rel_posix
     cached_path: str | None = None
+    missing_files = [file]
     manifest_info = _read_genesis_assets_manifest(gs_assets_dir)
     if manifest_info is not None:
         revision, manifest = manifest_info
         if rel_posix in manifest:
-            cached = try_to_load_from_cache(
-                repo_id=_GENESIS_HF_ASSETS_REPO,
-                filename=rel_posix,
-                repo_type="dataset",
-                revision=revision,
-                cache_dir=_resolve_hf_hub_cache_dir(),
-            )
-            if isinstance(cached, str) and os.path.isfile(cached):
-                cached_path = os.path.abspath(cached)
+            cache_dir = _resolve_hf_hub_cache_dir()
+            missing_files = []
+            for path in _genesis_asset_bundle(rel_posix, manifest):
+                cached = try_to_load_from_cache(
+                    repo_id=_GENESIS_HF_ASSETS_REPO,
+                    filename=path,
+                    repo_type="dataset",
+                    revision=revision,
+                    cache_dir=cache_dir,
+                )
+                if not isinstance(cached, str) or not os.path.isfile(cached) or os.path.getsize(cached) == 0:
+                    missing_files.append(file if path == rel_posix else os.path.join(gs_assets_dir, path))
+                elif path == rel_posix:
+                    cached_path = os.path.abspath(cached)
     return {
-        "status": "ok" if cached_path is not None else "missing",
+        "status": "missing" if missing_files else "ok",
         "file": file,
         "repo_id": _GENESIS_HF_ASSETS_REPO,
         "local_dir": local_dir,
         "expected_path": cached_path if cached_path is not None else file,
-        "missing_files": [] if cached_path is not None else [file],
+        "missing_files": missing_files,
         "missing_dependencies": [],
-        # Only the root file is checked in Genesis's HF snapshot cache; transitive
-        # mesh/texture dependencies are not walked here.
+        # Genesis checks its manifest bundle without parsing the model's references.
         "transitive_deps_status": "unknown",
     }
 

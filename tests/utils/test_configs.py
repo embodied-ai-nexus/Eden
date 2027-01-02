@@ -296,6 +296,16 @@ def test_load_refuses_retired_rasterizer_camera_lights_with_migration_hint(tmp_p
         RoundtripConfig.load_from_file(saved)
 
 
+def test_untagged_surface_override_keeps_the_deferred_eden_surface():
+    from eden.options.surfaces import SurfaceOptions
+
+    config = EdenConfig(scene_options=SceneOptions(box=BoxOptions()))
+    changed = config.with_overrides_from_dict({"scene_options": {"box": {"surface": {"color": [1, 0, 0]}}}})
+    surface = changed.scene_options.box.surface
+    assert isinstance(surface, SurfaceOptions)
+    np.testing.assert_array_equal(surface.color, [1, 0, 0])
+
+
 def test_an_untagged_genesis_option_in_an_override_refuses_a_key_its_field_type_lacks(tmp_path):
     """An override's keys are what the user just typed: one the field's declared class lacks raises, saying how to name
     the subclass, rather than leave a bare ``BaseCouplerOptions`` that fails only at scene build.

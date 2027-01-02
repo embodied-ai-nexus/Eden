@@ -15,12 +15,13 @@ Usage:
 
 from argparse import ArgumentParser
 
+import eden as en  # must be imported before genesis
 import genesis as gs
 
-import eden as en
 from eden.envs.base import RLEnvBase
 from eden.tasks import TASK_REGISTRY
 from eden.utils.devices.keyboard import SE3Keyboard
+from eden.utils.image import to_uint8_hwc
 
 SIMPLER_TASKS = [
     "simpler_put_carrot_on_plate",
@@ -55,17 +56,12 @@ def main():
 
     render_camera = env.cameras["camera"]
     render_camera.snapshot()
+    viewer = env.scene.visualizer.viewer
 
-    while True:
-        if args.vis and env.scene._visualizer.has_display:
-            # Postpone import of OpenCV at runtime to reduce hard system dependencies
-            import cv2
-
+    while viewer is None or viewer.is_alive():
+        if viewer is not None:
             rgb = render_camera.render_rgb()
-            if rgb.ndim == 4:
-                rgb = rgb[0]
-            cv2.imshow("Genesis - Camera", rgb[..., ::-1])
-            cv2.waitKey(1)
+            viewer._window.show_image("Genesis - Camera", to_uint8_hwc(rgb[0] if rgb.ndim == 4 else rgb))
 
         action = keyboard.get_command()
         action = {

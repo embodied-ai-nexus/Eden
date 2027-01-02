@@ -31,6 +31,7 @@ import numpy as np
 import torch
 import yaml
 from genesis.options.renderers import Rasterizer, RendererOptions
+from genesis.options.surfaces import Surface
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import eden as en
@@ -55,6 +56,7 @@ from eden.options._metadata import OPTION_METADATA_KEYS
 from eden.options._retired_fields import retired_fields
 from eden.options.options import ConfigurableOptions, Options, unknown_fields_message
 from eden.options.splat import NyxSplatOptions, SplatOptions
+from eden.options.surfaces import SurfaceOptions
 from eden.utils.misc import describe_provenance_change, get_eden_provenance, get_package_provenance
 
 
@@ -1054,6 +1056,10 @@ def _option_class_from_annotation(annotation, value=None):
         winners = [cls for cls, score in scores if score == best]
         if len(winners) == 1:
             return winners[0]
+        # Untagged entity surfaces have always accepted shared fields such as color.
+        # Keep them deferred until build, when Genesis can construct the surface.
+        if set(winners) == {SurfaceOptions, Surface} and keys <= SurfaceOptions.model_fields.keys():
+            return SurfaceOptions
         modules = {cls.__module__ for cls in winners}
         names = ", ".join(cls.__name__ for cls in winners)
         if len(modules) == 1:

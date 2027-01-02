@@ -143,7 +143,8 @@ class CameraOptions(ConfigurableOptions):
     env_idx: NonNegativeInt | None = None
     """Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
     from that environment instead of a batched ``(N, H, W, 3)`` frame. Required by Genesis's ``RayTracer`` when
-    several environments are rendered; unsupported on sensor-backed cameras. Defaults to ``None``."""
+    several environments are rendered. Debug cameras need ``EnvOptions(env_separate_rigid=True)`` to bind
+    one of several visible environments. Sensor-backed cameras do not support this option. Defaults to ``None``."""
 
     follow_entity_name: str = ""
     attach_entity_name: str = ""

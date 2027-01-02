@@ -343,6 +343,16 @@ class Camera(ConfigurableMixin[CameraOptions]):
         if not isinstance(lens, FisheyeLens):
             extra_kwargs["fov"] = self.cam_fov
         if self.env_idx is not None:
+            # A debug camera follows the viewer layout. In a shared view Genesis accepts
+            # env_idx but still draws every visible environment into the same frame.
+            vis = self._env.scene.options.vis
+            n_rendered = self._env.num_envs if vis.rendered_envs_idx is None else len(vis.rendered_envs_idx)
+            if self.debug and not vis.split_envs and n_rendered > 1:
+                raise ValueError(
+                    f"Camera {self.display_name} sets env_idx={self.env_idx} on a shared debug view. "
+                    "Set EnvOptions(env_separate_rigid=True) or debug=False to isolate one environment, "
+                    "or omit env_idx for the shared view."
+                )
             extra_kwargs["env_idx"] = self.env_idx
         self._cam = self._env.scene.add_camera(
             model=model,

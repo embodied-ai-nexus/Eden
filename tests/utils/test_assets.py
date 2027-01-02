@@ -821,6 +821,53 @@ def test_genesis_assets_path_delegates_to_genesis_resolver_when_not_bundled(tmp_
     assert seen == [legacy_path, missing_under_gs]
 
 
+def test_inspect_asset_cache_requires_the_whole_genesis_bundle(tmp_path, monkeypatch):
+    gs_dir = tmp_path / "assets"
+    gs_dir.mkdir()
+    revision = "a" * 40
+    (gs_dir / "manifest.txt").write_text(
+        f"# revision: {revision}\nmeshes/duck/duck.obj\nmeshes/duck/material.mtl\nmeshes/other/other.obj\n"
+    )
+    monkeypatch.setattr(assets, "get_gs_assets_dir", lambda: str(gs_dir))
+    hub = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    bundle = hub / "datasets--Genesis-Intelligence--assets" / "snapshots" / revision / "meshes" / "duck"
+    bundle.mkdir(parents=True)
+    (bundle / "duck.obj").write_text("mtllib material.mtl\n")
+    model = str(gs_dir / "meshes/duck/duck.obj")
+    material = bundle / "material.mtl"
+
+    for empty_file in (False, True):
+        if empty_file:
+            material.touch()
+        report = assets.inspect_asset_cache(model)
+        assert report["status"] == "missing"
+        assert report["missing_files"] == [str(gs_dir / "meshes/duck/material.mtl")]
+
+    material.write_text("newmtl yellow\n")
+    assert assets.inspect_asset_cache(model)["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "meshes/cloth.obj",
+        "xml/ant.xml",
+        "meshes/glb/chopper.glb",
+        "meshes/yup_zup_coverage/cannon_y_-z.obj",
+        "urdf/table_bussing/bread/bread.glb",
+        "meshes/duck/duck.obj",
+    ],
+)
+def test_offline_bundle_selection_matches_the_pinned_genesis_resolver(path):
+    from genesis.utils import assets as gs_assets
+
+    pattern = gs_assets._asset_download_pattern(path)
+    assert pattern is not None
+    expected = gs_assets._match_manifest(gs_assets._normalize_patterns(pattern))
+    assert sorted(assets._genesis_asset_bundle(path, gs_assets.get_assets_manifest())) == expected
+
+
 def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, monkeypatch):
     """``inspect_asset_cache`` checks Genesis's manifest + HF cache without downloading or importing Genesis."""
     gs_assets_dir = tmp_path / "gs_assets"

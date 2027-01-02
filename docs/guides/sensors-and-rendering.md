@@ -68,7 +68,8 @@ On a built env, a camera renders on demand:
 
 Ordinary rasterizer cameras return a batch of images, one per rendered environment. Set
 `CameraOptions(env_idx=0)` to get a single image of environment 0. Debug cameras show the viewer's shared
-layout unless `EnvOptions.env_separate_rigid=True`. The batch renderer and sensor backend render every environment.
+layout by default. To bind a debug camera to one of several visible environments, set
+`EnvOptions(env_separate_rigid=True)`. The batch renderer and sensor backend render every environment.
 
 The pose can be read and moved after the build: `get_pos()`, `get_quat()`, `get_lookat()`, `get_up()`,
 `get_transform()`, `set_pose(transform=None, pos=None, lookat=None, up=None)`, `set_pos(pos)`, `set_quat(quat)`,
@@ -374,7 +375,8 @@ darken the background wherever the sim pass shows a shadow on the composite's `e
 entity, since the shadows are read from them.
 
 - **Rasterizer:** the camera renders the view a second time with shadows off and compares each pixel with itself, so
-  any surface works. `EnvOptions.rasterizer_shadows` must stay on, and the OpenGL context must be GPU-backed.
+  any surface works. Keep `EnvOptions.rasterizer_shadows` on, set `enable_shadows=True` on at least one scene
+  light, and use a GPU-backed OpenGL context.
 - **Batch renderer:** shadows cannot be switched off per render, so the unshadowed brightness of each background
   entity is estimated from its brightest pixels in view. This is exact for a flat, untextured surface under
   directional lights. An image-textured background entity is refused, and Genesis' plane is one by default (a
