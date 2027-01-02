@@ -1,4 +1,4 @@
-"""Interactive 60 FPS 3D drum kit, guitar, bass, violin, and cello playground with live audio.
+"""Interactive 60 FPS 3D instrument playground (drums, strings, bowed strings, tuned percussion).
 
 ---
 tier: recipe
@@ -9,11 +9,12 @@ run: uv run python examples/recipes/physics/interactive_instruments.py
 ---
 
 Left-click or drag across the 3D instrument (or bottom quick pads) to strike drumheads/cymbals,
-pluck/strum guitar/bass strings, or draw a live bow across violin/cello strings (drag horizontally
-near the bridge/bow zone for sul ponticello to sul tasto, or drag along the ebony fingerboard to
-stop notes with continuous glissando). Right-drag to orbit, scroll (+/-) to zoom, Space for a
-demo fill/strum/melody, 1-8 for parts/strings, A-K for scale notes + V vibrato + P pizzicato
-(violin/cello), M/H to swap materials (drums), R to reset camera, and Q or Esc to quit.
+pluck/strum guitar/bass strings, draw a live bow across violin/cello strings, or strike tuned
+percussion bars and timpani kettles at any position (center / nodal pin / end on bars; playing
+zone / center / rim on timpani). Right-drag to orbit, scroll (+/-) to zoom, Space for a demo
+fill/strum/melody/fanfare, 1-8 for parts/notes, A-K for scale notes, M to cycle mallet/cymbal
+material, V for vibrato/tremolo, P for pizzicato/sustain pedal, [ / ] for timpani pedal pitch bend,
+R to reset camera, and Q or Esc to quit.
 """
 
 import argparse
@@ -35,6 +36,7 @@ from scipy.signal import butter, lfilter, sosfilt
 
 import eden as en
 from eden.engine.solvers.vibration import (
+    MALLET_MATERIALS,
     MEMBRANE_MATERIALS,
     SAMPLE_RATE,
     SHEET_MATERIALS,
@@ -46,6 +48,7 @@ from eden.engine.solvers.vibration import (
     Region,
     SheetMaterial,
     String,
+    TunedPercussionSolver,
     VibrationSolver,
     get_membrane_material,
     get_sheet_material,
@@ -57,6 +60,8 @@ W, H = 960, 560
 FOV_DEG = 40.0
 CYMBAL_CYCLE = ("brass_cuzn37", "bronze_b20", "bronze_b8", "steel", "titanium")
 HEAD_CYCLE = ("mylar_coated", "mylar_clear", "mylar_2ply", "calfskin")
+MALLET_CYCLE = ("brass", "acrylic", "rubber_hard", "yarn_medium", "felt_soft")
+TUNED_PERCUSSION_CASES = ("glockenspiel", "marimba", "vibraphone", "timpani")
 KIT_ORDER = ("kick", "hat", "snare", "highTom", "midTom", "floorTom", "crash", "ride")
 CYMBAL_GEOMETRY = {
     # name -> (thickness_m, damping_scale, shimmer_scale, pan, mix_gain)
@@ -689,6 +694,15 @@ class InteractiveDrums:
                 * np.sin(np.float32(2.0 * np.pi * 1.92 * f0) * t)
                 * np.exp(-t / np.float32(s["decay_tau"] * 0.65))
             )
+            # Air-column-coupled bottom resonant head (warmer, singing two-headed maple tom / snare swell)
+            res_ratio = np.float32(1.36 if s["wires_w"] > 0.0 else 1.075)
+            t_res = np.maximum(t - np.float32(0.0014), np.float32(0.0))
+            res_env = (
+                (t >= np.float32(0.0014)).astype(np.float32)
+                * (np.float32(1.0) - np.exp(-t_res / np.float32(0.0045)))
+                * np.exp(-t_res / np.float32(s["decay_tau"] * 1.22))
+            )
+            body += np.float32(shell_w * 0.85) * np.sin(phase_base * res_ratio) * res_env
         body *= np.float32(1.0) - np.exp(-t / np.float32(0.0011))
         body /= np.float32(max(float(np.abs(body).max()), 1e-9))
 
@@ -724,8 +738,22 @@ class InteractiveDrums:
         st[:, 0] = sig_l * np.float32(np.cos(pan * np.pi * 0.5))
         st[:, 1] = sig_r * np.float32(np.sin(pan * np.pi * 0.5))
         st = np.tanh(st / np.float32(max(float(np.abs(st).max()), 1e-9)) * np.float32(1.25))
+        # Subtle 4-tap wooden studio room early reflections glue the kit into a cohesive acoustic space
+        st = self._add_studio_room(st, wet=0.14 if name != "kick" else 0.07)
         pk = max(float(np.abs(st).max()), 1e-9)
         return (st / np.float32(pk)) * np.float32(s["mix_gain"])
+
+    @staticmethod
+    def _add_studio_room(st: np.ndarray, *, wet: float = 0.12) -> np.ndarray:
+        """Fast 4-tap stereo early-reflection wooden room sheen (<0.2 ms)."""
+        n = len(st)
+        out = st.copy()
+        for delay_ms, g_l, g_r in ((6.8, 0.45, 0.25), (12.4, 0.22, 0.40), (19.6, 0.28, 0.18), (28.5, 0.14, 0.22)):
+            d = int(delay_ms * 1e-3 * SAMPLE_RATE)
+            if d < n:
+                out[d:, 0] += st[:-d, 1] * np.float32(wet * g_l)
+                out[d:, 1] += st[:-d, 0] * np.float32(wet * g_r)
+        return out
 
     def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[str, np.ndarray] | None:
         best_dist, best_hit = 1e9, None
@@ -1256,6 +1284,300 @@ class InteractiveBowed:
         return out
 
 
+class InteractiveTunedPercussion:
+    """Real-time 48 kHz tuned percussion (glockenspiel, marimba, vibraphone, timpani) with 3D strike picking."""
+
+    SCALE_KEYS: ClassVar[dict[int, int]] = {
+        ord("a"): 0,
+        ord("s"): 2,
+        ord("d"): 4,
+        ord("f"): 5,
+        ord("g"): 7,
+        ord("h"): 9,
+        ord("j"): 11,
+        ord("k"): 12,
+    }
+
+    def __init__(self, case: str):
+        self.case = case
+        self.is_timpani = case == "timpani"
+        self.structure_glb = get_asset_path(f"objects/instruments/{case}/structure.glb")
+        self.active_glb: str | None = None
+        spec = load_spec(case)
+        self.bars_meta: list[dict[str, Any]] = spec["bars"]
+        self.solver = TunedPercussionSolver(case)
+        self.names = [b["name"] for b in self.bars_meta]
+        self.p0 = [np.asarray(b["p0_xyz"], dtype=float) for b in self.bars_meta]
+        self.p1 = [np.asarray(b["p1_xyz"], dtype=float) for b in self.bars_meta]
+        self.centers = [np.asarray(b["center_xyz"], dtype=float) for b in self.bars_meta]
+        self.widths = [float(b.get("width_m", 0.04)) for b in self.bars_meta]
+        self.radii = [float(b.get("radius_m", 0.35)) for b in self.bars_meta]
+
+        default_m = self.solver.spec.default_mallet
+        self.mallet_idx = MALLET_CYCLE.index(default_m) if default_m in MALLET_CYCLE else 0
+        self.tremolo_on = case == "vibraphone"
+        self.sustain_on = True
+        self.active_kettle = 0
+        self.kettle_semi = [0.0] * len(self.bars_meta)
+        self.base_pitches = self.solver.pitches.copy()
+        self._lock = threading.Lock()
+        self._impacts: list[dict[str, Any]] = []
+        self._bar_glow = np.zeros(len(self.bars_meta), dtype=float)
+        # (t_sec, bar_idx, pos, velocity, pitch_semi_or_None)
+        self._demo_events: list[tuple[float, int, float, float, float | None]] = []
+        self._demo_start = 0.0
+        self._demo_idx = 0
+
+        if self.is_timpani:
+            self.pad_bar_indices = list(range(len(self.bars_meta)))
+        else:
+            major = (0, 2, 4, 5, 7, 9, 11, 12)
+            self.pad_bar_indices = [min(s, len(self.bars_meta) - 1) for s in major]
+
+    @property
+    def mallet_name(self) -> str:
+        return MALLET_CYCLE[self.mallet_idx]
+
+    def cycle_mallet(self) -> str:
+        self.mallet_idx = (self.mallet_idx + 1) % len(MALLET_CYCLE)
+        m = MALLET_MATERIALS[self.mallet_name]
+        return f"Mallet: {m.name} (contact={m.contact_ms:.2f} ms)"
+
+    def toggle_tremolo(self) -> str:
+        with self._lock:
+            self.tremolo_on = not self.tremolo_on
+        return f"Vibraphone motor tremolo {'ON (5.4 Hz)' if self.tremolo_on else 'OFF'}"
+
+    def toggle_sustain(self) -> str:
+        with self._lock:
+            self.sustain_on = not self.sustain_on
+        return f"Sustain pedal {'DOWN (ring)' if self.sustain_on else 'UP (damped)'}"
+
+    def bend_timpani_pedal(self, delta_semi: float) -> str:
+        if not self.is_timpani:
+            return ""
+        with self._lock:
+            k = self.active_kettle
+            self.kettle_semi[k] = float(np.clip(self.kettle_semi[k] + delta_semi, -4.0, 5.0))
+            new_hz = float(self.base_pitches[k]) * (2.0 ** (self.kettle_semi[k] / 12.0))
+            self.solver.set_pitch(k, new_hz)
+        return f"Timpano {self.names[k]} pedal: {self.kettle_semi[k]:+.1f} st ({new_hz:.1f} Hz)"
+
+    def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[int, float, np.ndarray] | None:
+        if abs(ray_d[2]) < 1e-6:
+            return None
+        best_t = float("inf")
+        best: tuple[int, float, np.ndarray] | None = None
+        if self.is_timpani:
+            for idx, (c, r) in enumerate(zip(self.centers, self.radii, strict=True)):
+                t = float((c[2] - ray_o[2]) / ray_d[2])
+                if t <= 0.0 or t >= best_t:
+                    continue
+                pt = ray_o + t * ray_d
+                dist = math.hypot(float(pt[0] - c[0]), float(pt[1] - c[1]))
+                if dist <= r * 1.03:
+                    best_t = t
+                    best = (idx, float(np.clip(dist / max(r, 1e-4), 0.0, 0.95)), pt)
+            return best
+        for idx, (p0, p1, c, w) in enumerate(zip(self.p0, self.p1, self.centers, self.widths, strict=True)):
+            t = float((c[2] - ray_o[2]) / ray_d[2])
+            if t <= 0.0 or t >= best_t:
+                continue
+            pt = ray_o + t * ray_d
+            if abs(float(pt[0] - c[0])) <= 0.56 * w:
+                span_y = float(p1[1] - p0[1])
+                y_frac = float((pt[1] - p0[1]) / max(abs(span_y), 1e-6))
+                if -0.04 <= y_frac <= 1.04:
+                    best_t = t
+                    best = (idx, float(np.clip(y_frac, 0.02, 0.98)), pt)
+        return best
+
+    def zone_label(self, pos: float) -> str:
+        if self.is_timpani:
+            if pos < 0.25:
+                return "center (muffled)"
+            if 0.55 <= pos <= 0.82:
+                return "playing zone"
+            if pos > 0.82:
+                return "rim (bright)"
+            return "mid-head"
+        if 0.36 <= pos <= 0.64:
+            return "center (pure)"
+        if (0.15 <= pos <= 0.30) or (0.70 <= pos <= 0.85):
+            return "nodal pin (muted)"
+        return "end (bright)"
+
+    def strike(
+        self, bar_idx: int, pos: float | None = None, hit_pt: np.ndarray | None = None, velocity: float = 0.92
+    ) -> str:
+        if pos is None:
+            pos = 0.72 if self.is_timpani else 0.50
+        if hit_pt is None:
+            if self.is_timpani:
+                hit_pt = self.centers[bar_idx] + np.array([0.0, -pos * self.radii[bar_idx], 0.0])
+            else:
+                hit_pt = self.p0[bar_idx] * (1.0 - pos) + self.p1[bar_idx] * pos
+        with self._lock:
+            self._demo_events.clear()
+            self.active_kettle = bar_idx
+            self.solver.strike(bar_idx, position=pos, impulse=velocity, mallet=self.mallet_name)
+            self._bar_glow[bar_idx] = 1.0
+            self._impacts.append({"pt": hit_pt.copy(), "t": 0.0, "bar": bar_idx})
+            hz = float(self.solver.pitches[bar_idx])
+        return f"Strike {self.names[bar_idx]} ({hz:.1f} Hz) [{self.zone_label(pos)}]  |  mallet={self.mallet_name}"
+
+    def start_demo(self) -> str:
+        now = time.perf_counter()
+        if self.case == "glockenspiel":
+            notes = [0, 4, 7, 12, 16, 19, 24, 19, 16, 12, 14, 17, 21, 24, 28, 31]
+            ev: list[tuple[float, int, float, float, float | None]] = [
+                (i * 0.14, n, 0.50, 0.88, None) for i, n in enumerate(notes)
+            ]
+            ev.append((len(notes) * 0.14 + 0.10, 12, 0.224, 0.85, None))
+            ev.append((len(notes) * 0.14 + 0.45, 12, 0.50, 0.95, None))
+        elif self.case == "marimba":
+            notes = [0, 7, 12, 16, 19, 23, 19, 16, 12, 14, 17, 21, 24, 19, 12, 0]
+            ev = [(i * 0.15, n, 0.50 if i % 4 != 3 else 0.08, 0.92, None) for i, n in enumerate(notes)]
+        elif self.case == "vibraphone":
+            ev = [
+                (0.00, 0, 0.50, 0.90, None),
+                (0.18, 7, 0.50, 0.82, None),
+                (0.36, 11, 0.50, 0.85, None),
+                (0.54, 14, 0.50, 0.85, None),
+                (0.72, 16, 0.50, 0.88, None),
+                (1.65, 19, 0.50, 0.82, None),
+                (1.85, 23, 0.50, 0.85, None),
+                (2.05, 24, 0.50, 0.92, None),
+            ]
+        else:
+            ev = [
+                (0.00, 0, 0.72, 0.95, 0.0),
+                (0.36, 1, 0.72, 0.90, 0.0),
+                (0.72, 2, 0.72, 0.90, 0.0),
+                (1.08, 3, 0.72, 0.96, 0.0),
+                (1.48, 0, 0.08, 0.88, 0.0),
+                (1.92, 0, 0.72, 1.00, 0.0),
+            ]
+            for step_k in range(1, 17):
+                ev.append((2.05 + step_k * 0.07, 0, -1.0, 0.0, step_k * (5.0 / 16.0)))
+            ev.append((3.45, 0, 0.72, 0.95, 0.0))
+        with self._lock:
+            self._demo_events = ev
+            self._demo_start = now
+            self._demo_idx = 0
+        return f"Playing live {self.case} demo phrase..."
+
+    def audio_callback(self, n_samples: int) -> np.ndarray:
+        now = time.perf_counter()
+        with self._lock:
+            if self._demo_events:
+                t_rel = now - self._demo_start
+                while self._demo_idx < len(self._demo_events) and t_rel >= self._demo_events[self._demo_idx][0]:
+                    _, b_i, pos, vel, semi = self._demo_events[self._demo_idx]
+                    self._demo_idx += 1
+                    if semi is not None and self.is_timpani:
+                        self.kettle_semi[b_i] = semi
+                        new_hz = float(self.base_pitches[b_i]) * (2.0 ** (semi / 12.0))
+                        self.solver.set_pitch(b_i, new_hz)
+                        self.active_kettle = b_i
+                    if vel > 0.0 and pos >= 0.0:
+                        self.solver.strike(b_i, position=pos, impulse=vel, mallet=self.mallet_name)
+                        self._bar_glow[b_i] = 1.0
+                        pt = (
+                            self.centers[b_i] + np.array([0.0, -pos * self.radii[b_i], 0.0])
+                            if self.is_timpani
+                            else self.p0[b_i] * (1.0 - pos) + self.p1[b_i] * pos
+                        )
+                        self._impacts.append({"pt": pt.copy(), "t": 0.0, "bar": b_i})
+                if self._demo_idx >= len(self._demo_events):
+                    self._demo_events.clear()
+            return self.solver.step(n_samples, sustain_pedal=self.sustain_on, motor_on=self.tremolo_on)
+
+    def step_visuals(self, dt: float) -> None:
+        with self._lock:
+            self._bar_glow *= math.exp(-dt * (2.2 if self.case == "vibraphone" else 3.8))
+            for imp in self._impacts:
+                imp["t"] += dt
+            self._impacts = [imp for imp in self._impacts if imp["t"] < 0.42]
+
+    def draw_overlay(self, bgr: np.ndarray, K: np.ndarray, T_ext: np.ndarray, hover_idx: int | None) -> np.ndarray:
+        out = bgr.copy()
+        with self._lock:
+            glows = self._bar_glow.copy()
+            impacts = [{"pt": imp["pt"].copy(), "t": imp["t"]} for imp in self._impacts]
+            k_pitches = [float(self.solver.pitches[i]) for i in range(len(self.bars_meta))] if self.is_timpani else []
+            act_k = self.active_kettle
+
+        if self.is_timpani:
+            angs = np.linspace(0.0, 2.0 * np.pi, 40, endpoint=False)
+            for idx, (c, r) in enumerate(zip(self.centers, self.radii, strict=True)):
+                g = float(glows[idx])
+                if g > 0.04 or idx == hover_idx or idx == act_k:
+                    ring_w = np.column_stack(
+                        [c[0] + r * np.cos(angs), c[1] + r * np.sin(angs), np.full_like(angs, c[2])]
+                    )
+                    uv, _ = project_points(ring_w, K, T_ext)
+                    poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+                    if idx == hover_idx:
+                        cv2.polylines(out, [poly], True, (60, 215, 255), 2, cv2.LINE_AA)
+                        sw = np.column_stack(
+                            [c[0] + 0.72 * r * np.cos(angs), c[1] + 0.72 * r * np.sin(angs), np.full_like(angs, c[2])]
+                        )
+                        uv_s, _ = project_points(sw, K, T_ext)
+                        cv2.polylines(
+                            out,
+                            [np.round(uv_s).astype(np.int32).reshape(-1, 1, 2)],
+                            True,
+                            (90, 235, 165),
+                            1,
+                            cv2.LINE_AA,
+                        )
+                    elif g > 0.04:
+                        cv2.polylines(out, [poly], True, (50, int(170 + 80 * g), 255), 2 + int(g > 0.4), cv2.LINE_AA)
+                uv_c, _ = project_points(c.reshape(1, 3), K, T_ext)
+                lx, ly = round(float(uv_c[0, 0])), round(float(uv_c[0, 1]))
+                lbl = f"{self.names[idx]} ({k_pitches[idx]:.1f}Hz)"
+                col = (90, 235, 255) if idx == act_k else (215, 222, 232)
+                cv2.putText(out, lbl, (lx - 42, ly + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (18, 20, 26), 3, cv2.LINE_AA)
+                cv2.putText(out, lbl, (lx - 42, ly + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, col, 1, cv2.LINE_AA)
+        else:
+            for idx, (p0, p1, w) in enumerate(zip(self.p0, self.p1, self.widths, strict=True)):
+                g = float(glows[idx])
+                if g <= 0.05 and idx != hover_idx:
+                    continue
+                hw = 0.5 * w
+                corners = np.array(
+                    [
+                        [p0[0] - hw, p0[1], p0[2] + 0.001],
+                        [p0[0] + hw, p0[1], p0[2] + 0.001],
+                        [p1[0] + hw, p1[1], p1[2] + 0.001],
+                        [p1[0] - hw, p1[1], p1[2] + 0.001],
+                    ],
+                    dtype=float,
+                )
+                uv, _ = project_points(corners, K, T_ext)
+                poly = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+                if g > 0.05:
+                    fill = out.copy()
+                    cv2.fillPoly(fill, [poly], (45, 185, 255) if self.case != "vibraphone" else (255, 210, 75))
+                    cv2.addWeighted(fill, min(0.45, 0.45 * g), out, 1.0 - min(0.45, 0.45 * g), 0, out)
+                if idx == hover_idx:
+                    cv2.polylines(out, [poly], True, (60, 225, 255), 2, cv2.LINE_AA)
+                    for sn in (0.224, 0.776):
+                        pn = p0 * (1.0 - sn) + p1 * sn
+                        uv_n, _ = project_points(pn.reshape(1, 3), K, T_ext)
+                        cv2.circle(
+                            out, (round(float(uv_n[0, 0])), round(float(uv_n[0, 1]))), 4, (70, 90, 255), -1, cv2.LINE_AA
+                        )
+
+        for imp in impacts:
+            uv_i, _ = project_points(imp["pt"].reshape(1, 3), K, T_ext)
+            ix, iy = round(float(uv_i[0, 0])), round(float(uv_i[0, 1]))
+            rad_px = max(4, round(6 + imp["t"] * 68))
+            cv2.circle(out, (ix, iy), rad_px, (60, 210, 255), 2, cv2.LINE_AA)
+        return out
+
+
 def compute_pad_rects(labels: list[str]) -> list[tuple[int, int, int, int, str]]:
     """Compute clickable quick-play pad rectangles along the bottom HUD bar."""
     n = len(labels)
@@ -1333,7 +1655,9 @@ def run_interactive(args) -> None:
     head_mat = get_membrane_material(args.head_material)
 
     if args.case == "drums":
-        instrument: InteractiveDrums | InteractiveStrings | InteractiveBowed = InteractiveDrums(cymbal_mat, head_mat)
+        instrument: InteractiveDrums | InteractiveStrings | InteractiveBowed | InteractiveTunedPercussion = (
+            InteractiveDrums(cymbal_mat, head_mat)
+        )
         default_cam = {"yaw": 0.52, "pitch": 0.42, "dist": 2.25, "look": np.array([0.0, 0.02, 0.62])}
         pad_labels = [f"{i + 1}:{n[:5]}" for i, n in enumerate(KIT_ORDER)]
     elif args.case in ("violin", "cello"):
@@ -1344,6 +1668,16 @@ def run_interactive(args) -> None:
             else {"yaw": 0.14, "pitch": 0.06, "dist": 1.92, "look": np.array([0.0, 0.0, 0.72])}
         )
         pad_labels = [f"{i + 1}:{note}" for i, note in enumerate(instrument.notes)]
+    elif args.case in TUNED_PERCUSSION_CASES:
+        instrument = InteractiveTunedPercussion(args.case)
+        cam_presets = {
+            "glockenspiel": {"yaw": 0.03, "pitch": 0.78, "dist": 0.94, "look": np.array([0.0, 0.02, 0.08])},
+            "marimba": {"yaw": 0.03, "pitch": 0.64, "dist": 1.82, "look": np.array([0.0, 0.02, 0.64])},
+            "vibraphone": {"yaw": 0.03, "pitch": 0.64, "dist": 1.70, "look": np.array([0.0, 0.02, 0.64])},
+            "timpani": {"yaw": 0.0, "pitch": 0.56, "dist": 3.05, "look": np.array([0.0, 0.02, 0.58])},
+        }
+        default_cam = cam_presets[args.case]
+        pad_labels = [f"{i + 1}:{instrument.names[bi]}" for i, bi in enumerate(instrument.pad_bar_indices)]
     else:
         instrument = InteractiveStrings(args.case, device)
         default_cam = (
@@ -1399,8 +1733,8 @@ def run_interactive(args) -> None:
 
         bg_bgr, K_mat, K_inv, T_ext = render_backdrop()
 
-        if isinstance(instrument, (InteractiveStrings, InteractiveBowed)):
-            # Warm up Quadrants string kernel once before starting the real-time audio thread.
+        if isinstance(instrument, (InteractiveStrings, InteractiveBowed, InteractiveTunedPercussion)):
+            # Warm up real-time audio solver once before starting the live audio thread.
             instrument.audio_callback(1024)
             stream_cb = instrument.audio_callback
         else:
@@ -1429,6 +1763,8 @@ def run_interactive(args) -> None:
                 ui_state["status"] = instrument.strike(KIT_ORDER[idx], None, audio)
             elif isinstance(instrument, InteractiveBowed) and 0 <= idx < len(instrument.names):
                 ui_state["status"] = instrument.bow_open(idx)
+            elif isinstance(instrument, InteractiveTunedPercussion) and 0 <= idx < len(instrument.pad_bar_indices):
+                ui_state["status"] = instrument.strike(instrument.pad_bar_indices[idx])
             elif isinstance(instrument, InteractiveStrings) and 0 <= idx < len(instrument.names):
                 ui_state["status"] = instrument.pluck(idx, 0.20)
 
@@ -1461,6 +1797,13 @@ def run_interactive(args) -> None:
                 if hit is not None:
                     idx, frac_br, _ = hit
                     ui_state["status"] = instrument.interact(idx, frac_br, dx, is_drag=is_drag)
+            elif isinstance(instrument, InteractiveTunedPercussion):
+                hit = instrument.pick(ro, rd)
+                if hit is not None:
+                    idx, pos, pt = hit
+                    if not is_drag or (now - ui_state["last_hit_time"].get(idx, 0.0) > 0.085):
+                        ui_state["last_hit_time"][idx] = now
+                        ui_state["status"] = instrument.strike(idx, pos, pt)
             else:
                 hit = instrument.pick(ro, rd)
                 if hit is not None:
@@ -1512,7 +1855,7 @@ def run_interactive(args) -> None:
                                 ui_state["hover_zone"] = instrument.strike_zone(
                                     h[0], instrument.radial_fraction(h[0], h[1])
                                 )
-                            elif isinstance(instrument, InteractiveBowed):
+                            elif isinstance(instrument, (InteractiveBowed, InteractiveTunedPercussion)):
                                 ui_state["hover"] = h[0]
                                 ui_state["hover_zone"] = instrument.zone_label(h[1])
                             else:
@@ -1551,7 +1894,7 @@ def run_interactive(args) -> None:
                 _, item_idx = demo_queue.pop(0)
                 trigger_index(item_idx)
 
-            if isinstance(instrument, InteractiveDrums):
+            if isinstance(instrument, (InteractiveDrums, InteractiveTunedPercussion)):
                 instrument.step_visuals(max(dt_s, 1 / 60))
             if not interactive:
                 audio.step_offline(1024)
@@ -1572,6 +1915,24 @@ def run_interactive(args) -> None:
                     vib_s = "ON" if instrument.vibrato else "OFF"
                     title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Helmholtz Bowing  |  Vibrato: {vib_s}"
                     hint = "L-drag: bow / stop fingerboard  |  A-K: scale  |  V: vibrato  |  P: pizz  |  1-4: strings  |  Space: melody  |  Q: quit"
+                    hover_txt = f"[Hover: {instrument.names[hover_val]} ({hz})]" if isinstance(hover_val, int) else ""
+                elif isinstance(instrument, InteractiveTunedPercussion):
+                    extra = (
+                        f"Motor: {'ON' if instrument.tremolo_on else 'OFF'}  |  Pedal: {'DOWN' if instrument.sustain_on else 'UP'}"
+                        if args.case == "vibraphone"
+                        else (
+                            f"Active: {instrument.names[instrument.active_kettle]} ({instrument.kettle_semi[instrument.active_kettle]:+.1f}st)"
+                            if args.case == "timpani"
+                            else f"Bars: {len(instrument.names)}"
+                        )
+                    )
+                    title = f"Eden 3D {args.case.title()}  |  Mallet: {instrument.mallet_name}  |  {extra}"
+                    if args.case == "timpani":
+                        hint = "L-click/drag: strike (zone/center/rim)  |  [ / ]: foot pedal pitch  |  M: mallet  |  1-4: kettles  |  Space: fanfare  |  Q: quit"
+                    elif args.case == "vibraphone":
+                        hint = "L-click/drag: strike/gliss (center/node/end)  |  M: mallet  |  V: motor  |  P: pedal  |  A-K/1-8: scale  |  Space: jazz chord  |  Q: quit"
+                    else:
+                        hint = "L-click/drag: strike/gliss (center/node/end)  |  M: mallet  |  A-K/1-8: scale  |  Space: demo  |  R: reset cam  |  Q: quit"
                     hover_txt = f"[Hover: {instrument.names[hover_val]} ({hz})]" if isinstance(hover_val, int) else ""
                 else:
                     title = f"Eden 3D {args.case.title()}  |  Live 48 kHz Quadrants VibrationSolver"
@@ -1600,7 +1961,7 @@ def run_interactive(args) -> None:
                 if key in (ord("q"), ord("Q"), 27):
                     break
                 elif key == ord(" "):
-                    if isinstance(instrument, InteractiveBowed):
+                    if isinstance(instrument, (InteractiveBowed, InteractiveTunedPercussion)):
                         ui_state["status"] = instrument.start_demo()
                     else:
                         base = time.perf_counter()
@@ -1627,6 +1988,39 @@ def run_interactive(args) -> None:
                 elif isinstance(instrument, InteractiveBowed) and key in (ord("p"), ord("P")):
                     s_i = hover_val if isinstance(hover_val, int) else instrument.active_string
                     ui_state["status"] = instrument.pluck_pizz(s_i)
+                elif isinstance(instrument, InteractiveTunedPercussion) and key in (ord("m"), ord("M")):
+                    ui_state["status"] = instrument.cycle_mallet()
+                elif (
+                    isinstance(instrument, InteractiveTunedPercussion)
+                    and args.case == "vibraphone"
+                    and key in (ord("v"), ord("V"))
+                ):
+                    ui_state["status"] = instrument.toggle_tremolo()
+                elif (
+                    isinstance(instrument, InteractiveTunedPercussion)
+                    and args.case == "vibraphone"
+                    and key in (ord("p"), ord("P"))
+                ):
+                    ui_state["status"] = instrument.toggle_sustain()
+                elif (
+                    isinstance(instrument, InteractiveTunedPercussion)
+                    and instrument.is_timpani
+                    and key in (ord("["), ord(","))
+                ):
+                    ui_state["status"] = instrument.bend_timpani_pedal(-0.5)
+                elif (
+                    isinstance(instrument, InteractiveTunedPercussion)
+                    and instrument.is_timpani
+                    and key in (ord("]"), ord("."))
+                ):
+                    ui_state["status"] = instrument.bend_timpani_pedal(0.5)
+                elif (
+                    isinstance(instrument, InteractiveTunedPercussion)
+                    and not instrument.is_timpani
+                    and key in InteractiveTunedPercussion.SCALE_KEYS
+                ):
+                    semi = InteractiveTunedPercussion.SCALE_KEYS[key]
+                    ui_state["status"] = instrument.strike(min(semi, len(instrument.names) - 1))
                 elif key in (ord("m"), ord("M")) and isinstance(instrument, InteractiveDrums):
                     cymbal_idx = (cymbal_idx + 1) % len(CYMBAL_CYCLE)
                     instrument.cymbal_material = get_sheet_material(CYMBAL_CYCLE[cymbal_idx])
@@ -1665,7 +2059,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--case",
-        choices=("drums", "guitar", "bass", "violin", "cello"),
+        choices=("drums", "guitar", "bass", "violin", "cello", "glockenspiel", "marimba", "vibraphone", "timpani"),
         default="drums",
         help="Instrument to play",
     )

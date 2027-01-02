@@ -448,6 +448,11 @@ class Patch:
 
             if mem.shell_boost > 0.0:
                 body += mem.shell_boost * np.sin(2.0 * np.pi * (1.92 * f0) * t) * np.exp(-t / (decay_tau * 0.65))
+                # Air-column-coupled bottom resonant head (slightly detuned above batter -> rich two-head swell).
+                res_ratio = 1.36 if wires_w > 0.0 else 1.075
+                t_res = np.maximum(t - 0.0014, 0.0)
+                res_env = (t >= 0.0014) * (1.0 - np.exp(-t_res / 0.0045)) * np.exp(-t_res / (decay_tau * 1.18))
+                body += (mem.shell_boost * 0.72) * np.sin(phase_base * res_ratio) * res_env
             body *= 1.0 - np.exp(-t / 0.0012)
 
             click = np.zeros(rem, dtype=float)

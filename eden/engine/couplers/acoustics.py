@@ -20,6 +20,7 @@ from scipy.optimize import brentq
 from eden.engine._surface import require_members
 from eden.engine.solvers.vibration.body import modal_transition
 from eden.engine.solvers.vibration.bowed import BowContact, BowedStringSolver, FingerContact
+from eden.engine.solvers.vibration.percussion import BarDamper, PercussionStrike, TunedPercussionSolver
 from eden.engine.solvers.vibration.regions import Patch
 from eden.engine.solvers.vibration.solver import SAMPLE_RATE
 from eden.engine.solvers.vibration.surfaces import _positive
@@ -380,3 +381,132 @@ class BowedCoupler:
         self.last_bow_contacts = tuple(bow_contacts)
         self.last_finger_contacts = tuple(finger_contacts)
         return self.solver.step(self.samples, bow_contacts=bow_contacts, finger_contacts=finger_contacts)
+
+
+class TunedPercussionCoupler:
+    """Couple Genesis rigid/articulated mallets and dampers to a :class:`TunedPercussionSolver`.
+
+    Tracks per-mallet contact entry on each bar/kettle segment in the instrument link frame so each
+    approaching blow triggers one :class:`PercussionStrike` at the exact longitudinal strike station
+    ``position in [0, 1]`` with impulse scaled by approach speed and mallet mass.
+    """
+
+    def __init__(
+        self,
+        solver: TunedPercussionSolver,
+        instrument_link,
+        bar_segments: np.ndarray,
+        *,
+        bar_radius: float = 0.018,
+        env: int = 0,
+        min_speed: float = 0.08,
+        impulse_scale: float = 1.6,
+    ) -> None:
+        if not isinstance(solver, TunedPercussionSolver):
+            raise TypeError(f"Expected a TunedPercussionSolver instance, got {type(solver).__name__}.")
+        _positive(bar_radius=bar_radius, min_speed=min_speed, impulse_scale=impulse_scale)
+        segs = np.asarray(bar_segments, dtype=float)
+        if segs.shape != (solver.n_bars, 2, 3) or not np.isfinite(segs).all():
+            raise ValueError(f"Expected finite bar_segments of shape ({solver.n_bars}, 2, 3), got {segs.shape}.")
+        scene = instrument_link.entity.scene
+        if not scene.is_built:
+            raise RuntimeError("Build the Genesis scene before constructing TunedPercussionCoupler.")
+        self.parallel = bool(scene.n_envs)
+        if type(env) is not int or not 0 <= env < max(1, scene.n_envs):
+            raise ValueError("Choose a valid scene environment.")
+        samples = scene.sim.dt * SAMPLE_RATE
+        if round(samples) < 1 or not np.isclose(samples, round(samples), rtol=0, atol=1.0e-6):
+            raise ValueError("Choose a rigid timestep equal to an integer number of 48 kHz samples.")
+        self.solver = solver
+        self.link = instrument_link
+        self.env = env
+        self.samples = round(samples)
+        self.bar_segments = segs.copy()
+        self.bar_radius = float(bar_radius)
+        self.min_speed = float(min_speed)
+        self.impulse_scale = float(impulse_scale)
+        self._in_contact: set[tuple[int, int]] = set()
+        self.last_strikes: tuple[PercussionStrike, ...] = ()
+
+    def reset(self) -> None:
+        self._in_contact.clear()
+        self.last_strikes = ()
+        self.solver.reset()
+
+    def _read(self, tensor) -> np.ndarray:
+        return (tensor[self.env] if self.parallel else tensor).detach().cpu().numpy().astype(float)
+
+    def _pose(self, link) -> tuple[np.ndarray, np.ndarray]:
+        from eden.utils.geom import quat_to_R
+
+        return self._read(link.get_pos()), self._read(quat_to_R(link.get_quat()))
+
+    def step(
+        self,
+        mallet_tips: tuple[tuple[object, tuple[float, float, float], float, str | None], ...] = (),
+        *,
+        damper_tips: tuple[tuple[object, tuple[float, float, float], float], ...] = (),
+        sustain_pedal: bool = True,
+        motor_on: bool = False,
+    ) -> np.ndarray:
+        """Detect mallet strikes and damper contacts in Genesis and advance the tuned percussion solver."""
+        inst_pos, inst_rot = self._pose(self.link)
+        inst_v = self._read(self.link.get_vel())
+        inst_w = self._read(self.link.get_ang())
+
+        strikes: list[PercussionStrike] = []
+        active_pairs: set[tuple[int, int]] = set()
+        for tip_i, entry in enumerate(mallet_tips):
+            m_link, m_off, m_rad = entry[0], entry[1], float(entry[2])
+            m_mat = entry[3] if len(entry) > 3 else None
+            _positive(m_rad=m_rad)
+            m_pos, m_rot = self._pose(m_link)
+            arm = m_rot @ np.asarray(m_off, dtype=float)
+            tip_w = m_pos + arm
+            tip_l = (tip_w - inst_pos) @ inst_rot
+            tip_v = self._read(m_link.get_vel()) + np.cross(self._read(m_link.get_ang()), arm)
+            inst_pt_v = inst_v + np.cross(inst_w, tip_w - inst_pos)
+            rel_v = tip_v - inst_pt_v
+            thresh = m_rad + self.bar_radius
+
+            for b_idx in range(self.solver.n_bars):
+                p0, p1 = self.bar_segments[b_idx, 0], self.bar_segments[b_idx, 1]
+                seg = p1 - p0
+                seg2 = float(seg @ seg)
+                t_bar = float(np.clip(((tip_l - p0) @ seg) / max(seg2, 1.0e-12), 0.0, 1.0))
+                closest = p0 + t_bar * seg
+                diff_l = tip_l - closest
+                dist = float(np.linalg.norm(diff_l))
+                if dist < thresh:
+                    pair = (tip_i, b_idx)
+                    active_pairs.add(pair)
+                    if pair not in self._in_contact:
+                        speed = float(np.linalg.norm(rel_v))
+                        if speed >= self.min_speed:
+                            imp = min(2.5, speed * self.impulse_scale)
+                            strikes.append(PercussionStrike(bar=b_idx, impulse=imp, position=t_bar, mallet=m_mat))
+        self._in_contact = active_pairs
+
+        dampers: list[BarDamper] = []
+        for d_link, d_off, d_rad in damper_tips:
+            _positive(d_rad=d_rad)
+            d_pos, d_rot = self._pose(d_link)
+            tip_w = d_pos + d_rot @ np.asarray(d_off, dtype=float)
+            tip_l = (tip_w - inst_pos) @ inst_rot
+            thresh = d_rad + self.bar_radius
+            for b_idx in range(self.solver.n_bars):
+                p0, p1 = self.bar_segments[b_idx, 0], self.bar_segments[b_idx, 1]
+                seg = p1 - p0
+                t_bar = float(np.clip(((tip_l - p0) @ seg) / max(float(seg @ seg), 1.0e-12), 0.0, 1.0))
+                dist = float(np.linalg.norm(tip_l - (p0 + t_bar * seg)))
+                if dist < thresh:
+                    dampers.append(BarDamper(bar=b_idx, force=max(0.2, (thresh - dist) / thresh * 3.0)))
+
+        self.last_strikes = tuple(strikes)
+        return self.solver.step(
+            self.samples,
+            strikes=strikes,
+            dampers=dampers,
+            sustain_pedal=sustain_pedal,
+            motor_on=motor_on,
+        )

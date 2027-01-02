@@ -20,16 +20,31 @@ from .materials import (
     get_membrane_material,
     get_sheet_material,
 )
+from .percussion import (
+    MALLET_MATERIALS,
+    TUNED_PERCUSSION,
+    BarDamper,
+    MalletMaterial,
+    PercussionStrike,
+    TunedPercussionSolver,
+    TunedPercussionSpec,
+    get_mallet_material,
+    get_tuned_percussion,
+    timoshenko_bar_modes,
+)
 from .regions import Asset, Patch, Region
 from .solver import SAMPLE_RATE, LinkTip, String, StringTrace, VibrationSolver
 from .surfaces import Surface, drumhead, mesh_plate, soundboard
 
 __all__ = [
     "BOWED_INSTRUMENTS",
+    "MALLET_MATERIALS",
     "MEMBRANE_MATERIALS",
     "SAMPLE_RATE",
     "SHEET_MATERIALS",
+    "TUNED_PERCUSSION",
     "Asset",
+    "BarDamper",
     "BowContact",
     "BowedInstrumentSpec",
     "BowedStringSolver",
@@ -37,9 +52,11 @@ __all__ = [
     "Cavity",
     "FingerContact",
     "LinkTip",
+    "MalletMaterial",
     "MembraneMaterial",
     "Modes",
     "Patch",
+    "PercussionStrike",
     "Region",
     "Response",
     "SheetMaterial",
@@ -47,11 +64,15 @@ __all__ = [
     "String",
     "StringTrace",
     "Surface",
+    "TunedPercussionSolver",
+    "TunedPercussionSpec",
     "VibrationSolver",
     "drumhead",
     "get_bowed_instrument",
+    "get_mallet_material",
     "get_membrane_material",
     "get_sheet_material",
+    "get_tuned_percussion",
     "mesh_plate",
     "modal_transition",
     "render_body",
@@ -59,5 +80,6 @@ __all__ = [
     "solve_modes",
     "soundboard",
     "strike",
+    "timoshenko_bar_modes",
     "write_wav",
 ]
