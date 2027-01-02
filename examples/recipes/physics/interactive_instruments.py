@@ -151,7 +151,7 @@ class StereoAudioEngine:
         enabled: bool,
         record: bool,
         stream_callback: Callable[[int], np.ndarray] | None = None,
-        block_samples: int = 1024,
+        block_samples: int = 512,
     ):
         self.block_samples = block_samples
         self.record = record
@@ -186,6 +186,10 @@ class StereoAudioEngine:
                 "error",
                 "-nodisp",
                 "-autoexit",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
                 "-fflags",
                 "nobuffer",
                 "-flags",
@@ -1619,12 +1623,15 @@ class InteractiveWindBrass:
             mouthpiece_dir=self.mp_dir,
             bell_pos=self.bell_pos,
             bell_dir=self.bell_dir,
-            dt=1.0 / 60.0,
-            spacing=0.068,
-            margin=0.26,
+            dt=1.0 / 30.0,
+            spacing=0.075,
+            margin=0.22,
             bell_radius=self.bell_radius,
+            nozzle_gain=4.0,
             device="cpu",
         )
+        self._aero_tick = 0
+        self._cmd_jet = 0.0
 
         # Build a 2D slice of 3D probe points in the instrument's Y=0 midplane for live aero arrow overlay!
         x_lo = float(min(self.mp_pos[0], self.bell_pos[0]) - 0.14)
@@ -1735,7 +1742,7 @@ class InteractiveWindBrass:
                 hz = self.solver.set_valves(*self.valves, partial=self.partial)
         return f"Brass lip partial #{self.partial} ({hz:.1f} Hz)"
 
-    def play_note(self, idx: int, duration: float = 0.65) -> str:
+    def play_note(self, idx: int, duration: float = 0.85) -> str:
         idx = int(np.clip(idx, 0, len(self.pad_notes) - 1))
         name, hz = self.pad_notes[idx]
         now = time.perf_counter()
@@ -1747,7 +1754,7 @@ class InteractiveWindBrass:
             self.auto_until = now + duration
         return f"Blow {self.case} {name} ({hz:.1f} Hz)  |  jet={self._target_jet:.1f} m/s"
 
-    def play_scale_semitone(self, semi: int, duration: float = 0.60) -> str:
+    def play_scale_semitone(self, semi: int, duration: float = 0.80) -> str:
         base_hz = self.solver.spec.default_pitch_hz
         hz = float(
             np.clip(base_hz * (2.0 ** (semi / 12.0)), self.solver.spec.min_pitch_hz, self.solver.spec.max_pitch_hz)
@@ -1763,7 +1770,7 @@ class InteractiveWindBrass:
     def pick(self, ray_o: np.ndarray, ray_d: np.ndarray) -> tuple[int, float, np.ndarray] | None:
         """Pick keys (woodwinds), valves (trumpet/horn), or continuous slide (trombone)."""
         if self.keys_meta:
-            best_d = 0.055
+            best_d = 0.085
             best: tuple[int, float, np.ndarray] | None = None
             for idx, km in enumerate(self.keys_meta):
                 pt = np.asarray(km["xyz"], dtype=float)
@@ -1772,9 +1779,10 @@ class InteractiveWindBrass:
                 if d < best_d:
                     best_d = d
                     best = (idx, 0.5, pt)
-            return best
+            if best is not None:
+                return best
         if self.valves_meta:
-            best_d = 0.055
+            best_d = 0.085
             best = None
             for idx, vm in enumerate(self.valves_meta):
                 pt = np.asarray(vm["xyz"], dtype=float)
@@ -1787,11 +1795,11 @@ class InteractiveWindBrass:
                 return best
         if self.slide_p0 is not None and self.slide_p1 is not None:
             dist, t_seg, pt = ray_segment_distance(ray_o, ray_d, self.slide_p0, self.slide_p1)
-            if dist < 0.09:
+            if dist < 0.14:
                 return (0, t_seg, pt)
-        # Fallback: dragging anywhere on the instrument body adjusts blowing jet
+        # Generous fallback around instrument body so clicking/dragging anywhere nearby plays immediately
         dist, t_seg, pt = ray_segment_distance(ray_o, ray_d, self.mp_pos, self.bell_pos)
-        if dist < 0.14:
+        if dist < 0.24:
             return (-1, t_seg, pt)
         return None
 
@@ -1808,12 +1816,12 @@ class InteractiveWindBrass:
         """Left-click/drag plays live: vertical cursor controls aero jet speed, horizontal controls keys/slide."""
         now = time.perf_counter()
         # Higher cursor (smaller my_norm) = stronger aero blowing jet!
-        jet_scale = float(np.clip(1.65 - 1.25 * my_norm, 0.65, 2.05))
+        jet_scale = float(np.clip(1.85 - 1.35 * my_norm, 0.72, 2.15))
         u_jet = self.solver.spec.nominal_jet_speed * jet_scale
         with self._lock:
             self._demo_notes.clear()
             self.blowing = True
-            self.auto_until = now + 0.30
+            self.auto_until = now + 0.85
             self._target_jet = u_jet
             if self.keys_meta and 0 <= hit_idx < len(self.keys_meta):
                 self._active_key = hit_idx
@@ -1890,57 +1898,81 @@ class InteractiveWindBrass:
             self._demo_start = now
         return f"Playing aero-coupled {self.case} demo..."
 
+    def _eval_breath_cmd(self, now: float) -> float:
+        """Compute instantaneous breath jet target (must be called under ``self._lock``)."""
+        jet_cmd = 0.0
+        if self._demo_notes:
+            t_rel = now - self._demo_start
+            for t0, t1, hz, j_mul, sl in self._demo_notes:
+                if t0 <= t_rel <= t1:
+                    env = min(1.0, (t_rel - t0) / 0.05) * min(1.0, (t1 - t_rel) / 0.06)
+                    jet_cmd = self.solver.spec.nominal_jet_speed * j_mul * max(env, 0.15)
+                    if sl is not None and self.case == "trombone":
+                        frac = (t_rel - t0) / max(t1 - t0, 1e-4)
+                        if 0.1 < t0 < 1.5:
+                            self.slide_semi = 5.0 * frac
+                        elif t0 >= 1.5:
+                            self.slide_semi = 5.0 * (1.0 - frac)
+                        else:
+                            self.slide_semi = 0.0
+                        self.solver.set_slide(self.slide_semi, partial=4)
+                    else:
+                        self.solver.set_pitch(hz)
+                    break
+            if t_rel > self._demo_notes[-1][1] + 0.15:
+                self._demo_notes.clear()
+        elif self.blowing or now < self.auto_until:
+            jet_cmd = self._target_jet
+            if not self.blowing:
+                rem = max(0.0, self.auto_until - now)
+                jet_cmd *= min(1.0, rem / 0.08)
+        self._cmd_jet = jet_cmd
+        return jet_cmd
+
     def step_visuals(self, dt: float) -> None:
-        """Advance the real 3D MACGrid aero solver at 60 FPS and exchange flow <-> bell exhaust."""
+        """Advance the real 3D MACGrid aero solver at 30 Hz (~1.2 ms/step) with zero UI stutter."""
+        self._aero_tick += 1
+        if self._aero_tick % 2 != 0:
+            return
         now = time.perf_counter()
         with self._lock:
-            jet_cmd = 0.0
-            if self._demo_notes:
-                t_rel = now - self._demo_start
-                for t0, t1, hz, j_mul, sl in self._demo_notes:
-                    if t0 <= t_rel <= t1:
-                        env = min(1.0, (t_rel - t0) / 0.05) * min(1.0, (t1 - t_rel) / 0.06)
-                        jet_cmd = self.solver.spec.nominal_jet_speed * j_mul * max(env, 0.15)
-                        if sl is not None and self.case == "trombone":
-                            frac = (t_rel - t0) / max(t1 - t0, 1e-4)
-                            if t0 > 0.1 and t0 < 1.5:
-                                self.slide_semi = 5.0 * frac
-                            elif t0 >= 1.5:
-                                self.slide_semi = 5.0 * (1.0 - frac)
-                            else:
-                                self.slide_semi = 0.0
-                            self.solver.set_slide(self.slide_semi, partial=4)
-                        else:
-                            self.solver.set_pitch(hz)
-                        break
-                if t_rel > self._demo_notes[-1][1] + 0.15:
-                    self._demo_notes.clear()
-            elif self.blowing or now < self.auto_until:
-                jet_cmd = self._target_jet
-                if not self.blowing:
-                    rem = max(0.0, self.auto_until - now)
-                    jet_cmd *= min(1.0, rem / 0.07)
-
+            jet_cmd = self._eval_breath_cmd(now)
             cw = 9.5 if self.crosswind_on else 0.0
             bell_exh = float(self.solver.bell_exhaust_speed)
 
-        # Advance Eden's real 3D MACGrid outside the audio lock!
-        self.coupler.set_mouth_jet(jet_cmd * 1.35)
+        # Advance Eden's real 3D MACGrid outside the audio lock (nozzle_gain=4 -> 1-2 CFL subcycles!)
+        self.coupler.set_mouth_jet(jet_cmd)
         self.coupler.set_crosswind(cw, direction=(0.0, 1.0, 0.0))
         self.coupler._last_bell_exhaust = 0.65 * self.coupler._last_bell_exhaust + 0.35 * bell_exh
         mp_pos, mp_dir, bell_pos, bell_dir = self.coupler._world_ports()
         self.coupler._sync_sources(mp_pos, mp_dir, bell_pos, bell_dir)
-        self.coupler.grid.commit(self.coupler.grid.advance(min(max(dt, 1.0 / 120.0), 1.0 / 40.0)))
+        self.coupler.grid.commit(self.coupler.grid.advance(min(max(dt * 2.0, 1.0 / 60.0), 1.0 / 25.0)))
         flow = self.coupler._sample_mouth_flow(mp_pos, mp_dir)
-        vels = self.coupler.sample_flow_vectors(self._slice_pts)
+        vels = self.coupler.sample_flow_vectors(self._slice_pts, cache=True) * float(self.coupler.nozzle_gain)
 
         with self._lock:
             self._live_flow = flow
             self._slice_vels = vels
 
     def audio_callback(self, n_samples: int) -> np.ndarray:
+        """Runs in the 48 kHz audio thread: fuses instant player breath with live 3D MACGrid flow."""
+        now = time.perf_counter()
         with self._lock:
-            flow = self._live_flow
+            jet_cmd = self._eval_breath_cmd(now)
+            mac = self._live_flow
+            if jet_cmd > 0.1:
+                # Instant crisp attack from breath command, modulated smoothly by live 3D MACGrid flow
+                u_eff = 0.62 * jet_cmd + 0.38 * min(mac.jet_speed, 1.35 * jet_cmd)
+            else:
+                # Natural acoustic tail carried by decaying residual MACGrid airflow
+                u_eff = min(mac.jet_speed, 0.35 * self.solver.spec.nominal_jet_speed)
+            flow = AeroFlowState(
+                jet_speed=u_eff,
+                cross_speed=mac.cross_speed,
+                vorticity=mac.vorticity,
+                air_density=mac.air_density,
+                speed_of_sound=mac.speed_of_sound,
+            )
             return self.solver.step(n_samples, aero=flow)
 
     def draw_overlay(self, bgr: np.ndarray, K: np.ndarray, T_ext: np.ndarray, hover_idx: int | None) -> np.ndarray:
@@ -2273,6 +2305,9 @@ def run_interactive(args) -> None:
                 if hit is not None:
                     idx, frac, _ = hit
                     ui_state["status"] = instrument.interact(idx, frac, my / max(H, 1), is_drag=is_drag)
+                elif is_drag and instrument.blowing:
+                    # Keep blowing smoothly if cursor drifts vertically while swelling dynamics!
+                    ui_state["status"] = instrument.interact(-1, 0.5, my / max(H, 1), is_drag=True)
             else:
                 hit = instrument.pick(ro, rd)
                 if hit is not None:

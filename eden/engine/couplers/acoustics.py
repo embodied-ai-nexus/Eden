@@ -560,17 +560,19 @@ class AeroWindCoupler:
         margin: float = 0.24,
         bell_radius: float | None = None,
         speed_of_sound: float = 343.0,
+        nozzle_gain: float = 1.0,
         env_idx: int = 0,
         device: str | torch.device = "cpu",
     ) -> None:
         if not isinstance(solver, WindInstrumentSolver):
             raise TypeError(f"Expected WindInstrumentSolver, got {type(solver).__name__}.")
-        _positive(dt=dt, spacing=spacing, margin=margin, speed_of_sound=speed_of_sound)
+        _positive(dt=dt, spacing=spacing, margin=margin, speed_of_sound=speed_of_sound, nozzle_gain=nozzle_gain)
         self.solver = solver
         self.instrument_link = instrument_link
         self.dt = float(dt)
         self.samples = max(1, round(self.dt * SAMPLE_RATE))
         self.speed_of_sound = float(speed_of_sound)
+        self.nozzle_gain = float(nozzle_gain)
         self.env_idx = int(env_idx)
 
         self._mp_pos_local = np.asarray(mouthpiece_pos, dtype=float).reshape(3)
@@ -608,6 +610,7 @@ class AeroWindCoupler:
         self._crosswind_dir = np.array([0.0, 1.0, 0.0], dtype=float)
         self._last_bell_exhaust = 0.0
         self._last_sources_sig: tuple[float, float, float] | None = None
+        self._iface_cache: dict[tuple[int, bytes], tuple[Interface, Interface, Interface]] = {}
         self.last_flow: AeroFlowState = AeroFlowState()
 
     def _world_ports(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -667,7 +670,9 @@ class AeroWindCoupler:
         sources: list[AirSource] = []
         dx = float(self.grid.dx)
         if self._mouth_jet_speed > 0.08:
-            # Place player lip nozzle slightly upwind of the embouchure probe point
+            # Place player lip nozzle slightly upwind of the embouchure probe point.
+            # Scale macroscopic grid jet speed by 1 / nozzle_gain (continuity A_room / A_slit).
+            macro_speed = max(0.05, self._mouth_jet_speed / self.nozzle_gain)
             nozzle = mp_pos - mp_dir * (0.9 * dx)
             if not self._in_grid(nozzle):
                 nozzle = mp_pos
@@ -678,7 +683,7 @@ class AeroWindCoupler:
                         center=(float(nozzle[0]), float(nozzle[1]), float(nozzle[2])),
                         direction=(float(mp_dir[0]), float(mp_dir[1]), float(mp_dir[2])),
                         radius=self.jet_radius,
-                        speed=self._mouth_jet_speed,
+                        speed=macro_speed,
                     )
                 )
         if self._crosswind_speed > 0.08:
@@ -696,7 +701,7 @@ class AeroWindCoupler:
                             float(self._crosswind_dir[2]),
                         ),
                         radius=max(self.jet_radius * 1.4, 2.0 * dx),
-                        speed=self._crosswind_speed,
+                        speed=max(0.05, self._crosswind_speed / self.nozzle_gain),
                     )
                 )
         if self._last_bell_exhaust > 0.15 and self._in_grid(bell_pos):
@@ -707,32 +712,45 @@ class AeroWindCoupler:
                     center=(float(bell_pos[0]), float(bell_pos[1]), float(bell_pos[2])),
                     direction=(float(bell_dir[0]), float(bell_dir[1]), float(bell_dir[2])),
                     radius=self.bell_radius,
-                    speed=min(self._last_bell_exhaust, 16.0),
+                    speed=min(max(0.08, self._last_bell_exhaust / self.nozzle_gain), 12.0),
                 )
             )
         self.grid.set_sources(sources)
 
     @torch.no_grad()
-    def sample_flow_vectors(self, points_world: np.ndarray) -> np.ndarray:
+    def sample_flow_vectors(self, points_world: np.ndarray, *, cache: bool = False) -> np.ndarray:
         """Sample exact 3D air velocity vectors ``(N, 3)`` from ``MACGrid`` at world points."""
-        pts_np = np.asarray(points_world, dtype=float).reshape(-1, 3)
+        pts_np = np.ascontiguousarray(points_world, dtype=np.float64).reshape(-1, 3)
         n = len(pts_np)
         if n == 0:
             return np.zeros((0, 3), dtype=np.float32)
         u = self.grid.velocity[self.env_idx : self.env_idx + 1]
-        pts_t = torch.as_tensor(pts_np, device=u.device, dtype=u.dtype).unsqueeze(0)
-        out = np.zeros((n, 3), dtype=np.float32)
+        ifaces: tuple[Interface, Interface, Interface] | None = None
+        key: tuple[int, bytes] | None = None
+        if cache:
+            key = (n, pts_np.tobytes())
+            ifaces = self._iface_cache.get(key)
+        if ifaces is None:
+            pts_t = torch.as_tensor(pts_np, device=u.device, dtype=u.dtype).unsqueeze(0)
+            built = []
+            for ax in range(3):
+                nrm = torch.zeros_like(pts_t)
+                nrm[..., ax] = 1.0
+                built.append(Interface(self.grid, pts_t, nrm, check_bounds=False))
+            ifaces = (built[0], built[1], built[2])
+            if cache and key is not None:
+                if len(self._iface_cache) > 8:
+                    self._iface_cache.clear()
+                self._iface_cache[key] = ifaces
+        out = np.empty((n, 3), dtype=np.float32)
         for ax in range(3):
-            nrm = torch.zeros_like(pts_t)
-            nrm[..., ax] = 1.0
-            out[:, ax] = Interface(self.grid, pts_t, nrm, check_bounds=False).sample(u)[0].detach().cpu().numpy()
+            out[:, ax] = ifaces[ax].sample(u)[0].detach().cpu().numpy()
         return out
 
     @torch.no_grad()
     def _sample_mouth_flow(self, mp_pos: np.ndarray, mp_dir: np.ndarray) -> AeroFlowState:
         a, t1, t2 = _orthonormal_basis(mp_dir)
         dx = float(self.grid.dx)
-        # Probe center + 6 finite-difference neighbors (±dx along world axes) for 3D vorticity |curl(u)|
         probes = np.array(
             [
                 mp_pos,
@@ -745,11 +763,11 @@ class AeroWindCoupler:
             ],
             dtype=float,
         )
-        vels = self.sample_flow_vectors(probes).astype(float)
-        u0 = vels[0]
+        vels = self.sample_flow_vectors(probes, cache=self.instrument_link is None).astype(float)
+        u0 = vels[0] * self.nozzle_gain
         u_axial = float(u0 @ a)
         u_cross = math.hypot(float(u0 @ t1), float(u0 @ t2))
-        inv2dx = 0.5 / dx
+        inv2dx = 0.5 * self.nozzle_gain / dx
         du_dx = (vels[1] - vels[2]) * inv2dx
         du_dy = (vels[3] - vels[4]) * inv2dx
         du_dz = (vels[5] - vels[6]) * inv2dx

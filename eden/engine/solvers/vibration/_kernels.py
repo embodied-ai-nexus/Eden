@@ -830,7 +830,10 @@ def _get_wind_kernels() -> dict[str, Any]:
                     # 3. Bell low-pass reflection + high-pass acoustic radiation
                     bell_lp += a_bell * (pf - bell_lp)
                     p_rad = (pf - bell_lp) + rad_leak * bell_lp
-                    if exciter_kind == 2:
+                    if beta_brass > 0.0:
+                        # Radiated fortissimo brass shock-wave brilliance ("cuivre") out of the flared bell
+                        p_rad = p_rad + 0.55 * beta_brass * qd.tanh(pf_raw * dp_f * 20.0)
+                    elif exciter_kind == 2:
                         # Conical double-reed bell radiation asymmetry enriches even + odd harmonics without shifting reed DC
                         p_rad = p_rad + 0.65 * pf * pf
 

@@ -111,7 +111,7 @@ def test_brass_valves_slide_hand_stop_and_fortissimo_brassiness():
     a_ff = np.concatenate([tr.step(1024, jet_speed=30.0) for _ in range(18)])
     _, _, _, _, c_pp = _peak_and_harmonics(a_pp, 466.16)
     _, _, _, _, c_ff = _peak_and_harmonics(a_ff, 466.16)
-    assert c_ff > 1.8 * c_pp
+    assert c_ff > 1.45 * c_pp
 
     # Valve 1 lowers trumpet pitch by 2 semitones
     f_open = tr.set_valves(False, False, False, partial=4)

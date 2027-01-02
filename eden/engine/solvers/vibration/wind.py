@@ -618,7 +618,9 @@ class WindInstrumentSolver:
 
                 bell_lp += a_bell * (pf - bell_lp)
                 p_rad = (pf - bell_lp) + rad_leak * bell_lp
-                if exc == 2:
+                if beta_brass > 0.0:
+                    p_rad = p_rad + 0.55 * beta_brass * math.tanh(pf_raw * dp_f * 20.0)
+                elif exc == 2:
                     p_rad = p_rad + 0.65 * pf * pf
 
                 if exc == 0 or exc == 1:
@@ -763,21 +765,31 @@ class WindInstrumentSolver:
         u_pos = max(0.0, flow.jet_speed)
         q_nom = 0.5 * 1.2 * (self.spec.nominal_jet_speed**2)
         q_dyn = 0.5 * flow.air_density * (u_pos**2)
-        # Smooth root-like perceptual compression above mf so ff builds cleanly without hard clipping
         pm_raw = q_dyn / max(q_nom, 1.0e-6)
-        pm_tgt = float(np.clip(0.74 * (pm_raw**0.68), 0.0, 1.28))
+        # Smoothly saturate driving pressure inside each exciter's active oscillation band so high
+        # blowing velocities (ff blasts or flute overblow) brighten timbre instead of choking silent.
+        if self._exciter_id == 0:
+            pm_tgt = float(1.06 * math.tanh(0.95 * (pm_raw**0.68)))
+        elif self._exciter_id in (1, 2):
+            pm_tgt = float(0.84 * math.tanh(1.18 * (pm_raw**0.68)))
+        else:
+            pm_tgt = float(0.92 * math.tanh(1.08 * (pm_raw**0.68)))
+            # Fortissimo nonlinear brass wave steepening ("cuivre") grows quadratically with dynamic pressure:
+            # warm & round at pp (pm_raw < 0.6), blazing harmonic brilliance at ff (pm_raw > 1.5)!
+            self._params[10] = float(self.spec.beta_brass * np.clip(0.12 + 0.95 * (pm_raw**1.8), 0.08, 3.2))
 
         # Crosswind across a flute embouchure perturbs jet efficiency & boosts turbulent breath chiff!
         cross_ratio = flow.cross_speed / max(self.spec.nominal_jet_speed, 1.0)
         if self._exciter_id == 0 and cross_ratio > 0.05:
-            pm_tgt *= max(0.35, 1.0 - 0.35 * min(cross_ratio, 1.5))
+            pm_tgt *= max(0.40, 1.0 - 0.30 * min(cross_ratio, 1.5))
 
         # Aero turbulence scales with jet Reynolds speed + local fluid vorticity + crosswind shear
         turb_tgt = float(
             np.clip(
-                (u_pos / max(self.spec.nominal_jet_speed, 1.0)) * (1.0 + 0.012 * flow.vorticity + 0.85 * cross_ratio),
+                (u_pos / max(self.spec.nominal_jet_speed, 1.0))
+                * (1.0 + 0.008 * min(flow.vorticity, 80.0) + 0.75 * cross_ratio),
                 0.0,
-                3.5,
+                2.4,
             )
         )
 
@@ -811,6 +823,14 @@ class WindInstrumentSolver:
             ],
             dtype=np.float64,
         )
+        # Natural tonguing release ("ta!") on fresh breath onset so reeds & brass lips speak crisply (<30 ms)
+        if self._prev_pm < 0.15 and pm_tgt > 0.30:
+            if self._exciter_id in (1, 2):
+                n_puff = min(40, max(10, round(0.5 * d_half_tgt)))
+                for k_p in range(n_puff):
+                    self._p_fwd[(self._t_cur - 1 - k_p) & _RING_MASK] += 0.10 * math.sin(math.pi * k_p / n_puff)
+            elif self._exciter_id == 3:
+                self._state[5] += 0.06 * w_lip_tgt
         self._prev_pm = pm_tgt
         self._prev_d_half = d_half_tgt
         self._prev_d_jet = d_jet_tgt
