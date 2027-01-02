@@ -60,6 +60,22 @@ def test_ray_tracer_lights_have_genesis_attributes_even_in_legacy_configs(tmp_pa
     assert legacy.renderer_options.lights == [SphereLight(**light)]
 
 
+def test_native_ray_tracer_overrides_restore_typed_lights(tmp_path):
+    from genesis.datatypes import List as GenesisList
+    from genesis.options.renderers import RayTracer, SphereLight
+
+    from eden.utils.configs import EdenConfig
+
+    config = EdenConfig(renderer_options=RayTracer(env_surface=None))
+    light = {"pos": [1.0, 2.0, 3.0], "color": [0.5, 1.0, 0.5], "intensity": 4.0, "radius": 0.5}
+    changed = config.with_overrides_from_dict({"renderer_options": {"lights": [light]}})
+    path = tmp_path / "native_ray.json"
+    changed.save_as_file(str(path))
+    for cfg in (changed, EdenConfig.load_from_file(str(path))):
+        assert isinstance(cfg.renderer_options.lights, GenesisList)
+        assert cfg.renderer_options.lights == [SphereLight(**light)]
+
+
 def test_env_surface_none_skips_loading_default_texture(monkeypatch):
     """Passing ``env_surface=None`` constructs offline without touching Genesis's default environment map."""
     import genesis as gs

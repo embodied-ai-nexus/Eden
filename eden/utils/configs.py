@@ -30,7 +30,8 @@ from typing import Annotated, Any, Union, get_args, get_origin
 import numpy as np
 import torch
 import yaml
-from genesis.options.renderers import Rasterizer, RendererOptions
+from genesis.datatypes import List as GenesisList
+from genesis.options.renderers import Rasterizer, RendererOptions, SphereLight
 from genesis.options.surfaces import Surface
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
@@ -290,8 +291,8 @@ class EdenConfig(ConfigurableOptions):
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
-        A default rasterizer recording follows the first rendered env (normally env 0).
-        Set ``env_separate_rigid=True`` for one video per env.
+        A default rasterizer or ray tracer recording follows the first rendered env (normally env 0).
+        Set ``env_separate_rigid=True`` on the rasterizer for one video per env.
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
         would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
         it lacks are named in a warning.
@@ -301,18 +302,9 @@ class EdenConfig(ConfigurableOptions):
         declared = getattr(self.cameras_options, "rec", None)
         if declared is None:
             camera = self.recording_camera()
-            # Genesis 1.8 batches ordinary rasterizer cameras even when split_envs is off. Keep a single
-            # recording by default without changing observation cameras or explicitly batched recordings.
-            renderer = self.renderer_options
-            uses_rasterizer = renderer is None or type(renderer) is RendererOptions or isinstance(renderer, Rasterizer)
-            if (
-                uses_rasterizer
-                and not self.env_options.env_separate_rigid
-                and camera.sensor_options is None
-                and camera.env_idx is None
-                and not camera.debug
-            ):
-                camera = camera.model_copy(update={"env_idx": "first_rendered"})
+            # The scene can override both the renderer and split_envs after this config is saved.
+            if camera.sensor_options is None and camera.env_idx is None and not camera.debug:
+                camera = camera.model_copy(update={"env_idx": "auto"})
             self.cameras_options.rec = camera
             return
         # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their
@@ -1086,7 +1078,7 @@ def _item_annotation_from_arms(arms: tuple[Any, ...], index: int | None = None):
     elem_arms: list[Any] = []
     for arm in arms:
         origin = get_origin(arm)
-        if origin not in (list, tuple):
+        if origin not in (list, GenesisList, tuple):
             continue
         args = get_args(arm)
         if not args:
@@ -1192,7 +1184,9 @@ def _convert_value(value, target_annotation=None):
             uniform_ann = _item_annotation_from_arms(arms)
             items = [_convert_at(f"[{i}]", item, uniform_ann) for i, item in enumerate(value)]
         origins = {get_origin(arm) or arm for arm in arms}
-        return tuple(items) if (tuple in origins and list not in origins) else items
+        if origins == {GenesisList}:
+            return GenesisList(items)
+        return tuple(items) if (tuple in origins and list not in origins and GenesisList not in origins) else items
     # Coerce serialized enum values (dumped as their ``.value``) back to the enum instance. Load
     # reconstructs options via ``model_construct`` (validators skipped — see ``_safe_model_construct``),
     # so declared enum fields would otherwise come back as bare ``str``. Lenient (strict=False): an
@@ -1296,7 +1290,7 @@ def _safe_model_construct(cls: type, data: dict, *, recorded: bool = True):
     # normalization (``dir`` / ``quat``), and float->unit wrapping in ``model_post_init`` (which
     # requires ``int`` -> ``float`` coercion first). Validate them so saved configs and overrides
     # fail fast on bad ranges and never leave raw ints in ``intensity`` or unnormalized directions.
-    if any(base.__module__ == "genesis.options.lights" for base in cls.__mro__):
+    if cls is SphereLight or any(base.__module__ == "genesis.options.lights" for base in cls.__mro__):
         return cls.model_validate(data)
     return cls.model_construct(**data)
 

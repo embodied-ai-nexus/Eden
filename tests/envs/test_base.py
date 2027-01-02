@@ -2182,7 +2182,7 @@ def test_env_add_light_rejects_invalid_and_deprecated_light_inputs():
         env.destroy()
 
 
-def test_rasterizer_override_disables_the_batch_renderer_light_conflict():
+def test_rasterizer_override_disables_the_batch_renderer_light_conflict(tmp_path):
     from eden.options import BatchRendererOptions
 
     env = EnvBase(
@@ -2192,10 +2192,19 @@ def test_rasterizer_override_disables_the_batch_renderer_light_conflict():
         renderer=gs.renderers.Rasterizer(),
     )
     try:
+        path = tmp_path / "renderer.json"
+        env.config.save_as_file(str(path))
         env.add_light(gs.lights.PointLight(pos=(0.0, 0.0, 2.0)))
         assert len(env.lights) == 2
     finally:
         env.destroy()
+
+    restored = EnvBase.from_config(EdenConfig.load_from_file(str(path)))
+    try:
+        assert isinstance(restored.scene.options.renderer, gs.renderers.Rasterizer)
+        assert len(restored.lights) == 1
+    finally:
+        restored.destroy()
 
 
 def test_env_lights_and_batch_renderer_lights_cannot_be_combined():
@@ -2325,16 +2334,13 @@ def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
     """
     from genesis.options.renderers import Rasterizer, RendererOptions
 
-    env = EnvBase(
-        env_options=EnvOptions(num_envs=1),
-        scene_options=SceneOptions(),
-        renderer_options=RendererOptions(),
-    )
-    try:
-        assert isinstance(env.renderer_options, Rasterizer)
-        assert isinstance(env.scene.options.renderer, Rasterizer)
-    finally:
-        env.destroy()
+    for key in ("renderer_options", "renderer"):
+        env = EnvBase(env_options=EnvOptions(num_envs=1), scene_options=SceneOptions(), **{key: RendererOptions()})
+        try:
+            assert isinstance(env.config.renderer_options, Rasterizer)
+            assert isinstance(env.scene.options.renderer, Rasterizer)
+        finally:
+            env.destroy()
 
     # Legacy serialized JSON file carrying bare RendererOptions loads and builds cleanly via from_config.
     cfg = EdenConfig(
@@ -2364,6 +2370,45 @@ def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
             scene_options=SceneOptions(),
             renderer_options=_CustomRendererOptions(),
         )
+
+
+def test_class_pair_defaults_only_fill_axes_unset_by_links_or_variants():
+    from eden.options import BoxOptions, GroupedEntityOptions, MaterialPairOptions, PlaneOptions
+    from eden.options.materials import RigidMaterialOptions
+
+    env = EnvBase(
+        env_options=EnvOptions(
+            num_envs=2,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+            material_pairs=[MaterialPairOptions(friction=0.02, friction_torsional=0.01, friction_rolling=0.005)],
+        ),
+        scene_options=SceneOptions(
+            ground=PlaneOptions(),
+            block=BoxOptions(default_geoms_friction={"*": 1.5}, default_geoms_friction_torsional={"*": 0.0}),
+            variants=GroupedEntityOptions(
+                grouped_entities=[
+                    BoxOptions(material=RigidMaterialOptions(friction=1.2), default_geoms_friction_rolling={"*": 0.03}),
+                    BoxOptions(),
+                ],
+            ),
+        ),
+    )
+    try:
+        env.build()
+        data = env.rigid_solver.data_manager
+        groups = data.dyn_info.geoms.contact_group_idx.to_numpy()
+        table = data.rigid_info.contact_groups_friction.to_numpy()
+        ground = groups[env.entities["ground"].geoms[0].idx]
+        block = env.entities["block"].geoms[0]
+        first, second = env.entities["variants"].geoms
+        # A negative table entry tells Genesis to combine the actual geom coefficients.
+        assert table[ground, groups[block.idx]].tolist() == pytest.approx([-1.0, -1.0, 0.005])
+        assert table[ground, groups[first.idx]].tolist() == pytest.approx([-1.0, 0.01, -1.0])
+        assert table[ground, groups[second.idx]].tolist() == pytest.approx([0.02, 0.01, 0.005])
+        assert env.rigid_solver.get_geoms_friction([block.idx, first.idx]).tolist() == pytest.approx([1.5, 1.2])
+    finally:
+        env.destroy()
 
 
 def test_material_pairs_edited_after_config_creation_still_reject_reversed_duplicates():

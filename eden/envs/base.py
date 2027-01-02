@@ -31,7 +31,7 @@ import genesis as gs
 import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
-from genesis.options.renderers import BatchRenderer, Rasterizer, RendererOptions
+from genesis.options.renderers import BatchRenderer, Rasterizer, RayTracer, RendererOptions, SphereLight
 from genesis.repr_base import RBC
 from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
@@ -107,6 +107,36 @@ if TYPE_CHECKING:
     from eden.managers import CommandManager, CurriculumManager, MetricManager
     from eden.options.entities import EntityOptionsLike
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
+
+
+def _ray_tracer_vis_options(
+    vis: gs.options.VisOptions, cameras: CamerasOptions, num_envs: int
+) -> gs.options.VisOptions:
+    """Limit the shared ray tracer scene to the requested environment before Genesis copies its visibility list.
+
+    Genesis uses a ray camera's env_idx for its pose, but draws every visible environment into both
+    the traced image and the rasterized depth and segmentation passes.
+    """
+    visible = range(num_envs) if vis.rendered_envs_idx is None else vis.rendered_envs_idx
+    selected = None
+    for name in cameras.keys():
+        camera: CameraOptions = getattr(cameras, name)
+        if camera.debug or camera.sensor_options is not None or camera.env_idx is None:
+            continue
+        if not len(visible):
+            raise ValueError(f"Camera {name} needs at least one entry in VisOptions.rendered_envs_idx.")
+        idx = int(visible[0]) if camera.env_idx in ("auto", "first_rendered") else camera.env_idx
+        if idx not in visible or not 0 <= idx < num_envs:
+            raise ValueError(f"Camera {name} needs env_idx={idx} to be visible in VisOptions.rendered_envs_idx.")
+        if selected is not None and selected != idx:
+            raise ValueError(
+                f"RayTracer cameras share one scene and must select the same environment. "
+                f"Camera {name} selects env_idx={idx} but another camera selects env_idx={selected}."
+            )
+        selected = idx
+    if selected is None or len(visible) == 1:
+        return vis
+    return vis.model_copy(update={"rendered_envs_idx": (selected,)})
 
 
 def _options_use_mochi(entity_options: Any) -> bool:
@@ -439,12 +469,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self.recorder_options = recorder_options or RecorderManagerOptions()
         self.cameras_options = cameras_options or CamerasOptions()
         self.sensors_options = sensors_options or SensorsOptions()
-        # Legacy saved configs from before Genesis PR #4262 serialized a bare ``RendererOptions()`` sentinel for
-        # the default rasterizer; Genesis now dispatches renderers through ``RENDERERS_MAP``, which only registers
-        # concrete subclasses. Normalize the bare base class to ``Rasterizer()`` while passing subclasses through.
-        self.renderer_options = (
-            Rasterizer() if renderer_options is None or type(renderer_options) is RendererOptions else renderer_options
-        )
 
         if self.env_options.cuda_graph_options is not None and not self._HAS_GRADED_PHASE:
             raise ValueError(
@@ -551,7 +575,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
             profiling_options=gs.options.ProfilingOptions(
                 show_FPS=self.env_options.show_FPS,
             ),
-            renderer=self.renderer_options,
+            renderer=renderer_options,
             show_viewer=show_viewer,
         )
 
@@ -565,11 +589,26 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         # Explicit kwargs take highest priority
         scene_kwargs.update(kwargs)
 
-        effective_renderer = scene_kwargs.get("renderer")
+        # Legacy configs used the bare base class for the default rasterizer. Genesis registers only
+        # concrete renderers. Normalize after overrides so env.config also saves the renderer we use.
+        effective_renderer = scene_kwargs["renderer"]
+        vis_opt = scene_kwargs.get("vis_options")
+        if effective_renderer is None or type(effective_renderer) is RendererOptions:
+            effective_renderer = Rasterizer()
+        elif isinstance(effective_renderer, RayTracer):
+            scene_kwargs["vis_options"] = _ray_tracer_vis_options(
+                vis_opt if vis_opt is not None else gs.options.VisOptions(), self.cameras_options, self.num_envs
+            )
+            # Appending a light to the mutable list bypasses the renderer's constructor validation.
+            if any(isinstance(light, dict) for light in effective_renderer.lights):
+                lights = [SphereLight.model_validate(light) for light in effective_renderer.lights]
+                if isinstance(effective_renderer.lights, gs.List):
+                    lights = gs.List(lights)
+                effective_renderer = effective_renderer.model_copy(update={"lights": lights})
+        self.renderer_options = scene_kwargs["renderer"] = effective_renderer
         has_batch_renderer_lights = isinstance(effective_renderer, BatchRendererOptions) and bool(
             effective_renderer.lights
         )
-        vis_opt = scene_kwargs.get("vis_options")
         vis_lights = getattr(vis_opt, "lights", None) or ()
         if has_batch_renderer_lights:
             for other_lights, other_name, detail, alt in (

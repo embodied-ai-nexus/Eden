@@ -1001,19 +1001,18 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     """
     config = EdenConfig(cameras_options=None)
     config.add_recording_camera()
-    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(
-        update={"env_idx": "first_rendered"}
-    )
+    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(update={"env_idx": "auto"})
     assert config.cameras_options.rec.follow_entity_name == "robot"
 
 
-def test_recording_keeps_batched_renderers_and_explicit_split_views_unbound():
+def test_recording_defers_binding_until_the_scene_renderer_and_split_are_known():
     for config in (
         EdenConfig(renderer_options=gs.renderers.BatchRenderer()),
+        EdenConfig(renderer_options=gs.renderers.RayTracer(env_surface=None)),
         EdenConfig(env_options=EnvOptions(env_separate_rigid=True)),
     ):
         config.add_recording_camera()
-        assert config.cameras_options.rec.env_idx is None
+        assert config.cameras_options.rec.env_idx == "auto"
 
 
 @pytest.mark.parametrize("config_class", [EdenSplatConfig, EdenSplatRLConfig])

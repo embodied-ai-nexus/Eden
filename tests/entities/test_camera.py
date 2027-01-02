@@ -935,6 +935,7 @@ def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
     config = EdenConfig(
         env_options=EnvOptions(num_envs=3),
         scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
+        renderer_options=gs.renderers.BatchRenderer(),
     )
     config.add_recording_camera()
     config.cameras_options.rec.cam_resolution = RES
@@ -945,6 +946,8 @@ def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
         env_options=loaded.env_options,
         scene_options=loaded.scene_options,
         cameras_options=loaded.cameras_options,
+        renderer_options=loaded.renderer_options,
+        renderer=gs.renderers.Rasterizer(),
         vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 1)),
         show_viewer=False,
     )
@@ -953,9 +956,78 @@ def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
         rec = env.cameras["rec"]
         assert rec._cam.env_idx == 2
         assert rec.render_rgb().shape == (RES[1], RES[0], 3)
-        assert loaded.cameras_options.rec.env_idx == "first_rendered"
+        assert loaded.cameras_options.rec.env_idx == "auto"
     finally:
         env.destroy()
+
+
+@pytest.mark.parametrize("batch", [True, False])
+def test_recording_stays_unbound_with_batch_or_split_scene_overrides(batch):
+    config = EdenConfig(env_options=EnvOptions(num_envs=2), scene_options=SceneOptions(robot=BoxOptions()))
+    config.add_recording_camera()
+    env = EnvBase(
+        env_options=config.env_options,
+        scene_options=config.scene_options,
+        cameras_options=config.cameras_options,
+        renderer=gs.renderers.BatchRenderer() if batch else gs.renderers.Rasterizer(),
+        vis_options=gs.options.VisOptions(split_envs=not batch),
+        show_viewer=False,
+    )
+    try:
+        # Camera registration precedes the GPU-only Madrona build.
+        env.pre_build_setup()
+        assert env.cameras["rec"]._cam.env_idx is None
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_ray_tracer_scene_shows_only_the_bound_environment(monkeypatch, automatic):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    # Stand in for the optional LuisaRender backend. The scene, visibility and camera registration are real.
+    monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock()))
+    config = EdenConfig(env_options=EnvOptions(num_envs=3), scene_options=SceneOptions(robot=BoxOptions()))
+    if automatic:
+        config.add_recording_camera()
+    else:
+        config.cameras_options = CamerasOptions(rec=CameraOptions(**LOOK, env_idx=1))
+    vis = gs.options.VisOptions(rendered_envs_idx=(2, 1))
+    renderer = gs.renderers.RayTracer(env_surface=None)
+    renderer.lights.append({"intensity": 3.0})
+    env = EnvBase(
+        env_options=config.env_options,
+        scene_options=config.scene_options,
+        cameras_options=config.cameras_options,
+        renderer=renderer,
+        vis_options=vis,
+        show_viewer=False,
+    )
+    try:
+        env.pre_build_setup()
+        expected = 2 if automatic else 1
+        assert env.cameras["rec"]._cam.env_idx == expected
+        assert tuple(env.scene.options.vis.rendered_envs_idx) == (expected,)
+        assert tuple(vis.rendered_envs_idx) == (2, 1)
+        assert env.scene.options.renderer.lights[-1].intensity == 3.0
+        assert renderer.lights[-1] == {"intensity": 3.0}
+    finally:
+        env.destroy()
+
+
+def test_ray_tracer_refuses_conflicting_or_hidden_camera_bindings():
+    for idx, message in ((1, "same environment"), (2, "rendered_envs_idx")):
+        with pytest.raises(ValueError, match=message):
+            EnvBase(
+                env_options=EnvOptions(num_envs=3),
+                scene_options=SceneOptions(),
+                cameras_options=CamerasOptions(a=CameraOptions(env_idx=0), b=CameraOptions(env_idx=idx)),
+                renderer_options=gs.renderers.RayTracer(env_surface=None),
+                vis_options=gs.options.VisOptions(rendered_envs_idx=(0, 1)),
+                show_viewer=False,
+            )
 
 
 def test_batched_camera_records_one_video_per_env(batched, tmp_path):

@@ -190,7 +190,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
-    env_idx: int | Literal["first_rendered"] | None = None
+    env_idx: int | Literal["first_rendered", "auto"] | None = None
     follow_entity_name: str = ""
     attach_entity_name: str = ""
     attach_link_name: str = ""
@@ -343,11 +343,22 @@ class Camera(ConfigurableMixin[CameraOptions]):
             extra_kwargs["lens"] = lens
         if not isinstance(lens, FisheyeLens):
             extra_kwargs["fov"] = self.cam_fov
+        vis = self._env.scene.options.vis
+        renderer = self._env.scene.options.renderer
+        if self.env_idx == "auto":
+            single_view = isinstance(renderer, RayTracerOptionsBase) or (
+                isinstance(renderer, gs.renderers.Rasterizer) and not vis.split_envs
+            )
+            self.env_idx = "first_rendered" if single_view else None
         if self.env_idx is not None:
             # A debug camera follows the viewer layout. In a shared view Genesis accepts
             # env_idx but still draws every visible environment into the same frame.
-            vis = self._env.scene.options.vis
             n_rendered = self._env.num_envs if vis.rendered_envs_idx is None else len(vis.rendered_envs_idx)
+            if isinstance(renderer, RayTracerOptionsBase) and not self.debug and n_rendered > 1:
+                raise ValueError(
+                    f"Camera {self.display_name} cannot isolate a RayTracer view after scene creation. "
+                    "Declare the camera in cameras_options or select a single VisOptions.rendered_envs_idx."
+                )
             if self.env_idx == "first_rendered":
                 if not n_rendered:
                     raise ValueError(

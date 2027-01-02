@@ -1631,8 +1631,7 @@ def test_a_declaration_the_asset_contradicts_raises_at_build(mjcf_assets, asset,
 def _solver_by_link(env, entity, attr) -> dict[str, float]:
     """``{link: coefficient}`` read from the solver's per-geom info, where the contact kernels look.
 
-    The per-link maps are written after ``scene.build()``; the geom's own python-side getter would
-    agree even if the solver write were skipped.
+    Check the values Genesis built from the per-link maps, including any material defaults.
     """
     values = getattr(env.rigid_solver.dyn_info.geoms, attr).to_numpy()
     return {geom.link.name: float(values[geom.idx]) for geom in entity.geoms}
