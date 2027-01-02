@@ -1001,7 +1001,9 @@ def test_add_recording_camera_adds_the_configs_own_recording_camera():
     """
     config = EdenConfig(cameras_options=None)
     config.add_recording_camera()
-    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(update={"env_idx": 0})
+    assert config.cameras_options.rec == EdenConfig().recording_camera().model_copy(
+        update={"env_idx": "first_rendered"}
+    )
     assert config.cameras_options.rec.follow_entity_name == "robot"
 
 

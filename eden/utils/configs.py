@@ -290,7 +290,8 @@ class EdenConfig(ConfigurableOptions):
     def add_recording_camera(self) -> None:
         """Add :meth:`recording_camera` to this config as its ``rec`` camera, in place, unless it already has one.
 
-        A default rasterizer recording follows env 0. Set ``env_separate_rigid=True`` for one video per env.
+        A default rasterizer recording follows the first rendered env (normally env 0).
+        Set ``env_separate_rigid=True`` for one video per env.
         A ``rec`` camera the config already has (a ``cameras_options: {rec: {...}}`` override) is kept: replacing it
         would silently discard the override. It replaces the task's camera whole, overlays included, so the overlays
         it lacks are named in a warning.
@@ -311,7 +312,7 @@ class EdenConfig(ConfigurableOptions):
                 and camera.env_idx is None
                 and not camera.debug
             ):
-                camera = camera.model_copy(update={"env_idx": 0})
+                camera = camera.model_copy(update={"env_idx": "first_rendered"})
             self.cameras_options.rec = camera
             return
         # By value: an overlay read back from a saved config is equal to the one written (its parameters are given their

@@ -604,6 +604,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         self._mochi_solver: MochiSolver | None = None
         self._has_material_pairs = False
         self.entities: dict[str, Entity] = {}
+        # The list is mutable, and registering the same pair twice replaces the first contact.
+        self.env_options.validate_unique_material_pairs()
         if self.env_options.material_pairs and self._is_mochi_scene():
             raise ValueError(
                 "EnvOptions.material_pairs is not supported on a Mochi scene: Mochi scenes do not use Genesis's "

@@ -6,7 +6,7 @@ from typing import Any
 import genesis as gs
 from genesis.typing import Vec3FType
 from genesis.options.surfaces import Surface
-from genesis.options.renderers import BatchRenderer, RayTracer
+from genesis.options.renderers import BatchRenderer, RayTracer, SphereLight
 from pydantic import Field
 
 
@@ -49,8 +49,8 @@ class RayTracerOptions(RayTracer):
         Environment position.
     env_euler : array-like[float, float, float], optional
         The euler angles of the environment, in degrees.
-    lights : list of dict, optional
-        List of lights. Each light is a dictionary with keys: ['pos', 'color', 'intensity', 'radius'].
+    lights : list of SphereLight or dict, optional
+        Each light is a Genesis sphere light or a dictionary with these fields.
         - 'pos': array-like[float, float, float]
         - 'color': array-like[float, float, float]
         - 'intensity': float
@@ -66,13 +66,8 @@ class RayTracerOptions(RayTracer):
     env_radius: float = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_euler: Vec3FType = (0, 0, 180)
-    lights: list[dict[str, Any]] = [
-        {
-            "pos": (0.0, 0.0, 10.0),
-            "radius": 2.0,
-            "color": (15.0, 15.0, 15.0),
-            "intensity": 10.0,
-        },
+    lights: list[SphereLight] = [
+        SphereLight(pos=(0.0, 0.0, 10.0), radius=2.0, color=(15.0, 15.0, 15.0), intensity=10.0),
     ]
 
 

@@ -140,9 +140,10 @@ class CameraOptions(ConfigurableOptions):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
-    env_idx: NonNegativeInt | None = None
+    env_idx: NonNegativeInt | Literal["first_rendered"] | None = None
     """Environment index to bind a legacy ``scene.add_camera()`` camera to, returning a single ``(H, W, 3)`` frame
-    from that environment instead of a batched ``(N, H, W, 3)`` frame. Required by Genesis's ``RayTracer`` when
+    from that environment instead of a batched ``(N, H, W, 3)`` frame. Use ``"first_rendered"`` to select the
+    first visible environment at build time (normally env 0). Required by Genesis's ``RayTracer`` when
     several environments are rendered. Debug cameras need ``EnvOptions(env_separate_rigid=True)`` to bind
     one of several visible environments. Sensor-backed cameras do not support this option. Defaults to ``None``."""
 

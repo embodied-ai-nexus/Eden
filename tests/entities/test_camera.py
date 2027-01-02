@@ -931,6 +931,33 @@ def test_default_rasterizer_recording_writes_one_video_for_parallel_envs(tmp_pat
         env.destroy()
 
 
+def test_default_recording_binds_at_build_when_env_zero_is_hidden(tmp_path):
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=3),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.2, 0.2, 0.2))),
+    )
+    config.add_recording_camera()
+    config.cameras_options.rec.cam_resolution = RES
+    path = tmp_path / "recording.json"
+    config.save_as_file(str(path))
+    loaded = EdenConfig.load_from_file(str(path))
+    env = EnvBase(
+        env_options=loaded.env_options,
+        scene_options=loaded.scene_options,
+        cameras_options=loaded.cameras_options,
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 1)),
+        show_viewer=False,
+    )
+    try:
+        env.build()
+        rec = env.cameras["rec"]
+        assert rec._cam.env_idx == 2
+        assert rec.render_rgb().shape == (RES[1], RES[0], 3)
+        assert loaded.cameras_options.rec.env_idx == "first_rendered"
+    finally:
+        env.destroy()
+
+
 def test_batched_camera_records_one_video_per_env(batched, tmp_path):
     """A camera rendering several envs writes ``{stem}_{i}.mp4`` for each, env ``i``'s image going to video ``i``."""
     cam, out = batched.cameras["cam"], tmp_path / "batched.mp4"
@@ -959,6 +986,36 @@ def test_batched_attach_offsets_give_per_env_poses(batched):
     pos = cam.get_pos()
     # The two mounts differ by 1 m along the hand's z; the composed poses must too, wherever that axis points.
     assert float((pos[1] - pos[0]).norm()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_camera_pose_selectors_use_scene_ids_in_a_reordered_subset():
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=3),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK)),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 0)),
+        show_viewer=False,
+    )
+    try:
+        env.build()
+        cam = env.cameras["cam"]
+        cam.set_pos((3.0, 0.0, 1.0), envs_idx=[0])
+        before = cam.get_pos().clone()
+        assert before[:, 0].tolist() == [1.5, 3.0]
+        cam.set_quat((1.0, 0.0, 0.0, 0.0), envs_idx=[2])
+        cam.set_quat((0.0, 1.0, 0.0, 0.0), envs_idx=torch.tensor([True, False, False]))
+        torch.testing.assert_close(cam.get_pos(), before)
+        assert abs(cam.get_quat(2)[0].item()) == pytest.approx(1.0)
+        assert abs(cam.get_quat(0)[1].item()) == pytest.approx(1.0)
+        for read in (cam.get_pos, cam.get_quat, cam.get_lookat, cam.get_up, cam.get_transform):
+            torch.testing.assert_close(read(2), read()[0])
+            torch.testing.assert_close(read([0, 2]), read()[[1, 0]])
+            with pytest.raises(IndexError, match="rendered_envs_idx"):
+                read([1])
+        with pytest.raises(IndexError, match="rendered_envs_idx"):
+            cam.set_quat((1.0, 0.0, 0.0, 0.0), envs_idx=[1])
+    finally:
+        env.destroy()
 
 
 @pytest.mark.parametrize("envs_idx_form", ["int", "slice", "list", "index_tensor", "bool_mask"])

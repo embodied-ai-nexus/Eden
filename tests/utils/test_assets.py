@@ -842,7 +842,9 @@ def test_inspect_asset_cache_requires_the_whole_genesis_bundle(tmp_path, monkeyp
             material.touch()
         report = assets.inspect_asset_cache(model)
         assert report["status"] == "missing"
-        assert report["missing_files"] == [str(gs_dir / "meshes/duck/material.mtl")]
+        assert report["local_dir"] == str(hub)
+        assert report["expected_path"] == str(bundle / "duck.obj")
+        assert report["missing_files"] == [str(material)]
 
     material.write_text("newmtl yellow\n")
     assert assets.inspect_asset_cache(model)["status"] == "ok"

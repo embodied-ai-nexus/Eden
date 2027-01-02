@@ -67,7 +67,10 @@ On a built env, a camera renders on demand:
 | `snapshot(image_path=None)` | Writes `render_rgb()` of the first image to a PNG (default `{log_dir}/snapshot_<time>.png`). |
 
 Ordinary rasterizer cameras return a batch of images, one per rendered environment. Set
-`CameraOptions(env_idx=0)` to get a single image of environment 0. Debug cameras show the viewer's shared
+`CameraOptions(env_idx=0)` to get a single image of environment 0. The default recording camera uses
+`env_idx="first_rendered"` to follow the first entry in `VisOptions.rendered_envs_idx` (normally 0).
+Pose getters and setters take scene environment IDs even when the rendered views are reordered or filtered.
+Debug cameras show the viewer's shared
 layout by default. To bind a debug camera to one of several visible environments, set
 `EnvOptions(env_separate_rigid=True)`. The batch renderer and sensor backend render every environment.
 

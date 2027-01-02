@@ -2366,6 +2366,20 @@ def test_bare_renderer_options_normalizes_to_rasterizer(tmp_path):
         )
 
 
+def test_material_pairs_edited_after_config_creation_still_reject_reversed_duplicates():
+    from eden.options import MaterialPairOptions
+
+    config = EdenConfig(env_options=EnvOptions(num_envs=1, enable_torsional_friction=True))
+    config.env_options.material_pairs.extend(
+        [
+            MaterialPairOptions(material_a="floor", material_b="box", friction=0.08),
+            MaterialPairOptions(material_a="box", material_b="floor", friction_torsional=0.01),
+        ]
+    )
+    with pytest.raises(ValueError, match=r"material_pairs\[1\] duplicates.*material_pairs\[0\]"):
+        EnvBase.from_config(config)
+
+
 def test_material_pairs_use_the_effective_rigid_options():
     from eden.options import MaterialPairOptions
 

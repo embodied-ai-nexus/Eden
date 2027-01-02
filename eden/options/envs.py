@@ -401,6 +401,21 @@ class EnvOptions(ConfigurableOptions):
                 f"Enable both switches on {owner}, or leave friction_rolling=None."
             )
 
+    def validate_unique_material_pairs(self) -> None:
+        """Reject duplicate declarative pairs, including edits made after config construction."""
+        seen_pairs: dict[frozenset[str | None], int] = {}
+        for i, pair in enumerate(self.material_pairs):
+            pair_key = frozenset((pair.material_a, pair.material_b))
+            if pair_key in seen_pairs:
+                prev = seen_pairs[pair_key]
+                raise ValueError(
+                    f"EnvOptions.material_pairs[{i}] duplicates the unordered material pair "
+                    f"({pair.material_a!r}, {pair.material_b!r}) already declared at material_pairs[{prev}]. "
+                    "Genesis replaces the entire RigidContact on a repeated pair, which would silently drop earlier "
+                    "coefficients; combine all coefficients for a pair into one MaterialPairOptions entry."
+                )
+            seen_pairs[pair_key] = i
+
     def model_post_init(self, context):
         super().model_post_init(context)
 
@@ -418,18 +433,8 @@ class EnvOptions(ConfigurableOptions):
                 "material_pairs and configure friction on each Mochi material instead."
             )
 
-        seen_pairs: dict[frozenset[str | None], int] = {}
+        self.validate_unique_material_pairs()
         for i, pair in enumerate(self.material_pairs):
-            pair_key = frozenset((pair.material_a, pair.material_b))
-            if pair_key in seen_pairs:
-                prev = seen_pairs[pair_key]
-                raise ValueError(
-                    f"EnvOptions.material_pairs[{i}] duplicates the unordered material pair "
-                    f"({pair.material_a!r}, {pair.material_b!r}) already declared at material_pairs[{prev}]. "
-                    "Genesis replaces the entire RigidContact on a repeated pair, which would silently drop earlier "
-                    "coefficients; combine all coefficients for a pair into one MaterialPairOptions entry."
-                )
-            seen_pairs[pair_key] = i
             self.validate_material_pair_friction(
                 friction_torsional=pair.friction_torsional,
                 friction_rolling=pair.friction_rolling,

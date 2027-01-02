@@ -494,6 +494,44 @@ def test_the_marks_are_read_for_the_painted_envs_only(batched):
     assert metric.asked[-1] == [0, 1]
 
 
+def test_custom_batched_renderer_paints_only_the_selected_env_in_render_order():
+    from genesis.options.renderers import RendererOptions
+    from genesis.vis.base_renderer import Renderer
+
+    class PassThroughOptions(RendererOptions):
+        pass
+
+    class PassThroughRenderer(Renderer[PassThroughOptions]):
+        is_batched = True
+
+        def add_camera(self, camera):
+            self._visualizer.rasterizer.add_camera(camera)
+
+        def update_camera(self, camera):
+            self._visualizer.rasterizer.update_camera(camera)
+
+        def render_camera(self, *args, **kwargs):
+            return self._visualizer.rasterizer.render_camera(*args, **kwargs)
+
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=3),
+        scene_options=SceneOptions(floor=PlaneOptions()),
+        renderer_options=PassThroughOptions(),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=(2, 0)),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK, overlays=[TintAllTestOverlay.configure(envs=[2])])),
+        show_viewer=False,
+    )
+    try:
+        env.build()
+        assert isinstance(env.scene.visualizer.renderer, PassThroughRenderer)
+        frames = np.asarray(env.cameras["cam"].render_rgb())
+        assert frames.shape == (2, RES[1], RES[0], 3)
+        assert (frames[0] == GREEN).all()
+        assert not (frames[1] == GREEN).all()
+    finally:
+        env.destroy()
+
+
 def test_the_batch_renderer_shows_every_env_and_a_count_it_cannot_explain_is_refused(batched, monkeypatch):
     """The batch renderer renders each env of the scene, whatever ``rendered_envs_idx`` says; the rasterizer renders
     ``rendered_envs_idx``. A frame whose image count matches neither cannot be painted, and is refused.

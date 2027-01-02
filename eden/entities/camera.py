@@ -190,7 +190,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
     cam_near: float | None = None
     cam_far: float | None = None
     debug: bool = False
-    env_idx: int | None = None
+    env_idx: int | Literal["first_rendered"] | None = None
     follow_entity_name: str = ""
     attach_entity_name: str = ""
     attach_link_name: str = ""
@@ -274,6 +274,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Determine backend: sensor (add_sensor) vs legacy (add_camera)
         self._sensor_options = self._options.sensor_options
         self._cam = None  # Legacy camera object (set in pre_build)
+        self._pose_row_by_env: np.ndarray | None = None
         self._sensor = None  # Sensor object (set in pre_build)
         # A following sensor camera's offset from its entity and its view direction, both (3,), measured in
         # post_build(), and the simulation step _follow_sensor() last moved it at.
@@ -347,6 +348,12 @@ class Camera(ConfigurableMixin[CameraOptions]):
             # env_idx but still draws every visible environment into the same frame.
             vis = self._env.scene.options.vis
             n_rendered = self._env.num_envs if vis.rendered_envs_idx is None else len(vis.rendered_envs_idx)
+            if self.env_idx == "first_rendered":
+                if not n_rendered:
+                    raise ValueError(
+                        f"Camera {self.display_name} needs at least one entry in VisOptions.rendered_envs_idx."
+                    )
+                self.env_idx = 0 if vis.rendered_envs_idx is None else int(vis.rendered_envs_idx[0])
             if self.debug and not vis.split_envs and n_rendered > 1:
                 raise ValueError(
                     f"Camera {self.display_name} sets env_idx={self.env_idx} on a shared debug view. "
@@ -699,13 +706,41 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def segmentation_idx_dict(self):
         return self._env.scene.segmentation_idx_dict
 
+    def _pose_rows(self, envs_idx):
+        """Translate scene IDs to the rows Genesis stores in rendered-environment order.
+
+        Genesis's set_pose performs this translation itself. Its getters and the host
+        position buffer used by set_quat index the pose rows directly.
+        """
+        if envs_idx is None:
+            return None
+        if not self._cam._is_batched:
+            raise ValueError(f"Camera {self.display_name} has a single pose. Omit envs_idx.")
+        if self._pose_row_by_env is None:
+            rendered = self._env.scene.visualizer.context.rendered_envs_idx
+            rows = np.full(self._env.num_envs, -1, dtype=np.intp)
+            rows[rendered] = np.arange(len(rendered))
+            self._pose_row_by_env = rows
+        ids = tensor_to_array(sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False))
+        if ids.dtype == np.bool_:
+            ids = np.flatnonzero(ids)
+        rows = self._pose_row_by_env[ids]
+        if (rows < 0).any():
+            raise IndexError(
+                f"Camera {self.display_name} cannot select environments {ids[rows < 0].tolist()} "
+                "outside VisOptions.rendered_envs_idx."
+            )
+        if isinstance(envs_idx, (int, np.integer)) or getattr(envs_idx, "ndim", None) == 0:
+            return int(rows[0])
+        return rows
+
     def get_pos(self, envs_idx=None):
         """Return the current position of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError(
                 "get_pos() is not supported with the sensor backend. Use sensor.read() to get rendered data."
             )
-        return self._cam.get_pos(envs_idx=envs_idx)
+        return self._cam.get_pos(envs_idx=self._pose_rows(envs_idx))
 
     def get_quat(self, envs_idx=None):
         """Return the current quaternion of the camera."""
@@ -713,25 +748,25 @@ class Camera(ConfigurableMixin[CameraOptions]):
             raise NotImplementedError(
                 "get_quat() is not supported with the sensor backend. Use sensor.read() to get rendered data."
             )
-        return self._cam.get_quat(envs_idx=envs_idx)
+        return self._cam.get_quat(envs_idx=self._pose_rows(envs_idx))
 
     def get_lookat(self, envs_idx=None):
         """Return the current lookat point of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_lookat() is not supported with the sensor backend.")
-        return self._cam.get_lookat(envs_idx=envs_idx)
+        return self._cam.get_lookat(envs_idx=self._pose_rows(envs_idx))
 
     def get_up(self, envs_idx=None):
         """Return the current up vector of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_up() is not supported with the sensor backend.")
-        return self._cam.get_up(envs_idx=envs_idx)
+        return self._cam.get_up(envs_idx=self._pose_rows(envs_idx))
 
     def get_transform(self, envs_idx=None):
         """Return the current transform matrix of the camera."""
         if self._uses_sensor_backend:
             raise NotImplementedError("get_transform() is not supported with the sensor backend.")
-        return self._cam.get_transform(envs_idx=envs_idx)
+        return self._cam.get_transform(envs_idx=self._pose_rows(envs_idx))
 
     def set_pose(self, transform=None, pos=None, lookat=None, up=None, envs_idx=None):
         """Set the camera pose.
@@ -795,17 +830,9 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Genesis keeps the camera pose on the host in float64 numpy
         # (https://github.com/Genesis-Embodied-AI/Genesis/pull/3571), so the quaternion and the env index join it there.
         quat = tensor_to_array(quat, dtype=np.float64)
-        if envs_idx is None:
-            idx = ()
-        else:
-            # Raises on a malformed or out-of-range index, naming it; any accepted form becomes an index tensor, a mask
-            # stays a mask.
-            envs_idx = sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False)
-            # A device index costs one sync whatever is done here, since Genesis' set_pose brings envs_idx to the host
-            # too: this copy waits for the queued work, and the one in set_pose finds none left.
-            idx = tensor_to_array(envs_idx)
         # Use internal _pos (without envs_offset) to match set_pose's coordinate space
-        pos = self._cam._pos[idx]
+        rows = self._pose_rows(envs_idx)
+        pos = self._cam._pos if rows is None else self._cam._pos[rows]
         T = trans_quat_to_T(pos, quat)
         self._cam.set_pose(transform=T, envs_idx=envs_idx)
 
@@ -978,20 +1005,18 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """The env each of the ``n_images`` images of a rendered frame shows.
 
         A single image shows the env the rasterizer camera is bound to (Genesis binds it to
-        ``rendered_envs_idx[0]``). A batched frame holds one image per env the backend renders: the rasterizer
-        renders ``rendered_envs_idx``, while the batch renderer and the sensor backend render every env of the
+        ``rendered_envs_idx[0]``). A batched legacy camera follows ``rendered_envs_idx``, including custom
+        renderers, while the batch renderer and the sensor backend render every env of the
         scene. Raises rather than guess when the count disagrees, since painting env k's state onto env j's image
         would be silently wrong.
         """
-        # A rasterizer, ray tracer, or custom-renderer camera can bind to one env via env_idx; a batched rasterizer /
-        # ray tracer renders rendered_envs_idx, which has no public accessor in Genesis (it reads it the same way).
         kind = self.renderer_kind
         if not batched:
             envs = [self._cam.env_idx or 0] if kind != "sensor" else [0]
             source = "the env the camera is bound to"
-        elif kind in ("rasterizer", "raytracer"):
-            envs = [int(i) for i in self._env.scene.visualizer._context.rendered_envs_idx]
-            source = "the rasterizer's rendered_envs_idx"
+        elif kind in ("rasterizer", "raytracer", "custom"):
+            envs = [int(i) for i in self._env.scene.visualizer.context.rendered_envs_idx]
+            source = "VisOptions.rendered_envs_idx"
         else:
             envs = list(range(self._env.num_envs))
             source = "every env of the scene, which the batch renderer and the sensor backend render"

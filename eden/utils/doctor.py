@@ -26,7 +26,7 @@ from eden.utils.distribution import (
     install_hint,
     installed_version,
 )
-from eden.utils.misc import get_assets_dir, get_eden_run_provenance
+from eden.utils.misc import ASSETS_DIR_ENV_VAR, get_assets_dir, get_eden_run_provenance
 
 #: Built-in renderer names accepted by ``eden doctor --renderer``.
 SUPPORTED_RENDERERS = ("rasterizer", "raytracer", "batch", "nyx")
@@ -436,7 +436,13 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
     }
 
     if missing_entries:
-        first = missing_entries[0]
+        caches = dict.fromkeys((m.get("cache_env_var", ASSETS_DIR_ENV_VAR), m["local_dir"]) for m in missing_entries)
+        actions = [
+            NextAction(
+                summary=f"Pre-fetch assets while online into {directory!r} or point {variable} at an existing populated cache."
+            )
+            for variable, directory in caches
+        ]
         summary_parts = [
             f"{m['entity']}: file={m['file']!r}, dataset={m['repo_id']!r}, cache={m['local_dir']!r} "
             f"(transitive_deps={m['transitive_deps_status']})"
@@ -454,14 +460,7 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
                     ),
                     "details": details,
                 },
-                [
-                    NextAction(
-                        summary=(
-                            f"Pre-fetch assets while online into {first['local_dir']!r} or point "
-                            "EDEN_ASSETS_DIR at an existing populated cache."
-                        )
-                    )
-                ],
+                actions,
             )
         return (
             {
@@ -474,7 +473,7 @@ def check_task_assets(task: str, *, offline: bool) -> tuple[dict[str, Any], list
                 ),
                 "details": details,
             },
-            [NextAction(summary="Pre-fetch assets or export EDEN_ASSETS_DIR before offline runs")],
+            actions,
         )
 
     return (
