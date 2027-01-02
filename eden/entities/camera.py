@@ -8,6 +8,7 @@ import math
 import os
 import types
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Literal, Union, get_args, get_origin
 
 import genesis as gs
@@ -994,7 +995,7 @@ class Camera(ConfigurableMixin[CameraOptions]):
         frames = as_batch(rgb)
         buffers = OverlayBuffers(segmentation=None if segmentation is None else as_batch(segmentation))
         if any(overlay._needs_pointcloud for overlay in self._overlays):
-            pointcloud, valid = self._cam.render_pointcloud(world_frame=True)
+            pointcloud, valid = self.render_pointcloud(world_frame=True)
             buffers = dataclasses.replace(
                 buffers, pointcloud=as_batch(pointcloud, dtype=torch.float32), pointcloud_valid=as_batch(valid)
             )
@@ -1070,6 +1071,31 @@ class Camera(ConfigurableMixin[CameraOptions]):
         for row, env_idx in enumerate(envs):
             rows[env_idx] = row
         return tuple(rows)
+
+    @cached_property
+    def _observation_rows(self) -> torch.Tensor | None:
+        """Device indices for reordered views only. The usual scene-order batch needs no gather."""
+        rows = self.frame_rows_by_env()
+        if rows == tuple(range(self._env.num_envs)):
+            return None
+        return torch.tensor(rows, dtype=torch.long, device=self._env.device)
+
+    def as_observation(self, frame: np.ndarray | torch.Tensor) -> torch.Tensor:
+        """Put a rendered image buffer in scene order with one row per simulated environment.
+
+        Raw camera frames and video files keep their render order. Policy inputs must align with
+        the state, action and reset buffers, including when a single camera view has no batch axis.
+        """
+        rows = self._observation_rows
+        images = numpy_to_tensor(frame, device=self._env.device)
+        if not self._uses_sensor_backend and not self._cam._is_batched:
+            images = images.unsqueeze(0)
+        if images.shape[0] != self._env.num_envs:
+            raise ValueError(
+                f"Camera {self.display_name} returned {images.shape[0]} images for {self._env.num_envs} "
+                "environments. Observations need one image per environment."
+            )
+        return images if rows is None else images.index_select(0, rows)
 
     def _record_frame(self, rgb, *, may_alias: bool = False) -> None:
         """Append one rendered RGB frame to the active recording, if any.

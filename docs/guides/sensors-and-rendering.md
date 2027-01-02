@@ -74,9 +74,17 @@ To keep a custom view order or split layout across saves, pass `gs.options.VisOp
 `EnvOptions.vis_options` or `EnvBase(vis_options=...)`. Both routes save the override in `env.config`.
 For cameras that show every environment, `camera.frame_rows_by_env()[env_id]` gives the corresponding
 row in the RGB, depth, segmentation and point cloud buffers.
+Camera observation terms always return tensors in scene order so a policy sees the image that belongs
+to each environment. They require one view per environment, even when a recording uses a single view.
 Debug cameras show the viewer's shared
 layout by default. To bind a debug camera to one of several visible environments, set
-`EnvOptions(env_separate_rigid=True)`. The batch renderer and sensor backend render every environment.
+`EnvOptions(env_separate_rigid=True)`.
+
+Madrona pairs camera poses with worlds in scene order. Leave `rendered_envs_idx=None` for its scene
+cameras. With the viewer open, `RasterizerCameraOptions` sensors also need every environment in scene
+order because they share the viewer's rasterizer. To use them with reordered views or a ray tracer
+recording that selects one of several environments, pass `show_viewer=False`. Headless rasterizer
+sensors render all environments independently.
 
 The pose can be read and moved after the build: `get_pos()`, `get_quat()`, `get_lookat()`, `get_up()`,
 `get_transform()`, `set_pose(transform=None, pos=None, lookat=None, up=None)`, `set_pos(pos)`, `set_quat(quat)`,

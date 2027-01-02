@@ -26,7 +26,13 @@ from eden.entities.camera import (
     _rasterizer_shadows_off,
     resolved_cam_fov,
 )
-from eden.entities.camera_overlays import BackgroundImageComposite, PlanePaintOverlay, SplatComposite
+from eden.entities.camera_overlays import (
+    CAMERA_OVERLAY_REGISTRY,
+    BackgroundImageComposite,
+    CameraOverlay,
+    PlanePaintOverlay,
+    SplatComposite,
+)
 from eden.envs.base import EnvBase
 from eden.options import BoxOptions, EntityOptions, EnvOptions, PlaneOptions, SceneOptions
 from eden.options.camera import CameraOptions, CamerasOptions
@@ -144,6 +150,13 @@ def _stop_dangling_recordings(request):
 
 
 # ============================================ pose ============================================
+
+
+def test_unbatched_view_has_one_observation_row(env):
+    cam = env.cameras["cam"]
+    frame = cam.render_rgb()
+    assert frame.shape == (48, 64, 3)
+    assert cam.as_observation(frame).shape == (1, 48, 64, 3)
 
 
 def test_is_attached_reports_the_mount(env):
@@ -991,6 +1004,49 @@ def test_recording_stays_unbound_with_batch_or_split_scene_overrides(batch):
         env.destroy()
 
 
+@pytest.mark.parametrize("visible", [(1, 0), (0,)])
+def test_batch_renderer_refuses_camera_poses_misaligned_with_worlds(visible):
+    env = EnvBase(
+        env_options=EnvOptions(num_envs=2),
+        cameras_options=CamerasOptions(cam=CameraOptions(**LOOK)),
+        renderer=gs.renderers.BatchRenderer(),
+        vis_options=gs.options.VisOptions(rendered_envs_idx=visible),
+    )
+    try:
+        with pytest.raises(ValueError, match="BatchRenderer.*scene order.*rendered_envs_idx=None"):
+            env.pre_build_setup()
+    finally:
+        env.destroy()
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_viewer_sensor_refuses_reordered_views_or_a_single_ray_tracer_recording(monkeypatch, record):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    config = EdenConfig(
+        env_options=EnvOptions(num_envs=2),
+        scene_options=SceneOptions(robot=BoxOptions()),
+        cameras_options=CamerasOptions(sensor=CameraOptions(**LOOK, sensor_options=RasterizerCameraOptions())),
+    )
+    if record:
+        monkeypatch.setitem(sys.modules, "genesis.vis.raytracer", SimpleNamespace(Raytracer=Mock()))
+        config.renderer_options = gs.renderers.RayTracer(env_surface=None)
+        config.add_recording_camera()
+    else:
+        config.env_options.vis_options = gs.options.VisOptions(rendered_envs_idx=(1, 0))
+    env = EnvBase.from_config(config)
+    try:
+        # Only the viewer is absent. The sensor and the final visibility list are Genesis's.
+        with monkeypatch.context() as viewer:
+            viewer.setattr(gs.Scene, "viewer", property(lambda self: object()))
+            with pytest.raises(ValueError, match="RasterizerCameraOptions.*show_viewer=False"):
+                env.pre_build_setup()
+    finally:
+        env.destroy()
+
+
 @pytest.mark.parametrize("automatic", [True, False])
 def test_ray_tracer_scene_shows_only_the_bound_environment(monkeypatch, automatic):
     import sys
@@ -1027,6 +1083,15 @@ def test_ray_tracer_scene_shows_only_the_bound_environment(monkeypatch, automati
         env.destroy()
 
 
+@CAMERA_OVERLAY_REGISTRY.register()
+class WorldPointsTestOverlay(CameraOverlay):
+    _needs_pointcloud = True
+
+    def paint(self, rgb, buffers, envs_idx):
+        self.points = buffers.pointcloud[buffers.pointcloud_valid].cpu().numpy()
+        return rgb
+
+
 @pytest.mark.parametrize("rec_first", [True, False])
 def test_ray_tracer_recording_follows_an_explicit_view_and_preserves_local_pose(monkeypatch, rec_first):
     import sys
@@ -1040,7 +1105,7 @@ def test_ray_tracer_recording_follows_an_explicit_view_and_preserves_local_pose(
     )
     if rec_first:
         config.add_recording_camera()
-    config.cameras_options.observer = CameraOptions(**LOOK, env_idx=1)
+    config.cameras_options.observer = CameraOptions(**LOOK, env_idx=1, overlays=[WorldPointsTestOverlay.configure()])
     if not rec_first:
         config.add_recording_camera()
     config.cameras_options.rec.cam_resolution = RES
@@ -1063,6 +1128,8 @@ def test_ray_tracer_recording_follows_an_explicit_view_and_preserves_local_pose(
         before = cam.render_depth().copy()
         points, valid = cam.render_pointcloud(world_frame=True)
         assert valid.any() and np.abs(points[valid, 1]).max() < 0.21
+        cam.render_rgb()
+        np.testing.assert_allclose(cam._overlays[0].points, points[valid], atol=1e-5)
         cam.set_pose(transform=cam.get_transform())
         np.testing.assert_allclose(cam.get_pos().cpu(), LOOK["cam_pos"], atol=1e-6)
         np.testing.assert_allclose(cam.render_depth(), before, atol=1e-4)

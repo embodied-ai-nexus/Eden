@@ -167,6 +167,9 @@ class RandomizeCameraMountPitch(EventTerm):
             )
         self._camera = camera
         num_envs, device = self.num_envs, self.device
+        # Reset selectors index the scene, while Genesis composes the mounts in rendered order.
+        rows = camera.frame_rows_by_env()
+        self._mount_envs = None if rows == tuple(range(num_envs)) else torch.tensor(rows, device=device).argsort()
         self._nominal_pos = torch.tensor(options.attach_offset, device=device).repeat(num_envs, 1)
         self._nominal_quat = torch.tensor(options.attach_quat, device=device).expand(num_envs, 4)
         self._pitch_range_rad = tuple(math.radians(v) for v in self.pitch_range_deg)
@@ -178,6 +181,9 @@ class RandomizeCameraMountPitch(EventTerm):
         deltas = sample_uniform(*self._pitch_range_rad, (self.num_envs,), device=self.device)
         self._pitch_delta[envs_idx] = deltas[envs_idx]
         zeros = torch.zeros_like(self._pitch_delta)
-        pitch_quat = quat_from_euler_xyz(zeros, self._pitch_delta, zeros)
+        pitch = self._pitch_delta if self._mount_envs is None else self._pitch_delta[self._mount_envs]
+        pitch_quat = quat_from_euler_xyz(zeros, pitch, zeros)
         mount_quat = quat_mul(pitch_quat, self._nominal_quat)
-        self._camera.set_attach_transform(trans_quat_to_T(self._nominal_pos, mount_quat))
+        mounts = trans_quat_to_T(self._nominal_pos, mount_quat)
+        # A single transform also works for a camera explicitly bound to the only environment.
+        self._camera.set_attach_transform(mounts[0] if self.num_envs == 1 else mounts)

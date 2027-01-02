@@ -32,6 +32,7 @@ import genesis.engine.solvers  # noqa: F401
 import numpy as np
 import torch
 from genesis.options.renderers import BatchRenderer, Rasterizer, RayTracer, RendererOptions, SphereLight
+from genesis.options.sensors import RasterizerCameraOptions
 from genesis.repr_base import RBC
 from genesis.vis.batch_renderer import BatchRenderer as BatchRendererBackend
 from genesis.engine.couplers.sap_coupler import SAP_ERROR_CODE
@@ -1242,6 +1243,33 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
         for hook in self._pre_build_hooks:
             hook()
+        self._validate_camera_views()
+
+    def _validate_camera_views(self) -> None:
+        """Check the effective view selection after all cameras and sensors have registered."""
+        scene = self.scene
+        visible = scene.options.vis.rendered_envs_idx
+        if visible is None or tuple(visible) == tuple(range(self.num_envs)):
+            return
+        # Madrona takes geometry in scene order, but Genesis stacks legacy camera poses in viewer order.
+        # A permutation pairs the wrong poses with the worlds and a subset supplies too few poses.
+        if isinstance(scene.visualizer.renderer, BatchRendererBackend) and any(
+            not cam.debug for cam in scene.visualizer.cameras
+        ):
+            raise ValueError(
+                f"BatchRenderer cameras need all {self.num_envs} environments in scene order, got "
+                f"VisOptions.rendered_envs_idx={tuple(visible)}. Leave rendered_envs_idx=None or use "
+                "gs.renderers.Rasterizer() for reordered or filtered views."
+            )
+        # A headless rasterizer sensor has its own context. With a viewer it copies the visible
+        # images into a full-scene buffer, silently broadcasting a single image across every row.
+        if scene.viewer is not None and any(isinstance(s.options, RasterizerCameraOptions) for s in scene.sensors):
+            raise ValueError(
+                f"RasterizerCameraOptions shares the viewer and needs all {self.num_envs} environments "
+                f"in scene order, got VisOptions.rendered_envs_idx={tuple(visible)}. Set show_viewer=False "
+                "to render sensors independently, or leave rendered_envs_idx=None and use "
+                "gs.renderers.Rasterizer() instead of a ray tracer that selects a single view."
+            )
 
     @assert_built
     def post_build_setup(self):

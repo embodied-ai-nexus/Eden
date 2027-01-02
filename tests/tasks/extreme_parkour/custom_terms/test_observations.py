@@ -8,13 +8,18 @@ rate-limited scan to a ``ParkourScanDots`` probe that refreshes every step, and 
 
 from __future__ import annotations
 
+import genesis as gs
 import pytest
 import torch
 
 from eden.envs.base import RLEnvBase
+from eden.options import BoxOptions, CameraOptions, CamerasOptions, EnvOptions, SceneOptions
+from eden.tasks.extreme_parkour.custom_terms.events import RandomizeCameraMountPitch
 from eden.tasks.extreme_parkour.custom_terms.observations import (
     ParkourDeltaYawOk,
+    ParkourDepthImage,
     ParkourProprioHistory,
+    _DEPTH_RAW_RESOLUTION,
     process_parkour_depth,
 )
 from eden.utils.geom import quat_from_euler_xyz
@@ -84,6 +89,54 @@ def _yaw_robot(env, envs_idx: list[int], offset: float):
     yaw = command.target_yaw[idx] - offset
     zeros = torch.zeros_like(yaw)
     env.entities["robot"].set_quat(quat_from_euler_xyz(zeros, zeros, yaw), envs_idx=idx)
+
+
+# ---------------------------------------------------------------------------
+# Depth camera ordering
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("visible", [(2, 0, 1), (0,)])
+def test_parkour_depth_and_mount_pitch_follow_scene_ids(visible):
+    bound = 0 if len(visible) == 1 else None
+    env = RLEnvBase(
+        env_options=EnvOptions(num_envs=len(visible), vis_options=gs.options.VisOptions(rendered_envs_idx=visible)),
+        scene_options=SceneOptions(robot=BoxOptions(size=(0.4, 0.4, 0.4), default_root_pos=(0.0, 0.0, 0.4))),
+        cameras_options=CamerasOptions(
+            depth=CameraOptions(
+                cam_pos=(1.5, 0.0, 1.0), cam_lookat=(0.0, 0.0, 0.3), cam_resolution=_DEPTH_RAW_RESOLUTION, env_idx=bound
+            ),
+            mount=CameraOptions(
+                attach_entity_name="robot",
+                attach_link_name="box_baselink",
+                attach_offset=(0.5, 0.0, 0.5),
+                attach_quat=(1.0, 0.0, 0.0, 0.0),
+                env_idx=bound,
+            ),
+        ),
+    )
+    try:
+        env.build()
+        if env.num_envs > 1:
+            env.entities["robot"].set_pos(torch.tensor([[0.0, 4.0, 0.4]], device=env.device), envs_idx=[1])
+        depth = ParkourDepthImage(env, ParkourDepthImage.configure(camera_name="depth"))
+        depth.build()
+        depth.reset()
+        depth.post_reset(slice(None))
+        assert depth.compute()[0].min() < 0.3
+        if env.num_envs > 1:
+            assert depth.compute()[1].min() > 0.49
+
+        pitch = RandomizeCameraMountPitch(
+            env, RandomizeCameraMountPitch.configure(camera_name="mount", pitch_range_deg=(8.0, 9.0))
+        )
+        pitch.build()
+        pitch.compute(torch.tensor([0], device=env.device))
+        mounts = env.cameras["mount"].attach_T.reshape(-1, 4, 4)
+        for row, scene_id in enumerate(visible):
+            assert (abs(mounts[row, 0, 2].item()) > 0.1) == (scene_id == 0)
+    finally:
+        env.destroy()
 
 
 # ---------------------------------------------------------------------------
