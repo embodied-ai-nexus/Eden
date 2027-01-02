@@ -6,14 +6,14 @@ bread, cereal box and soda can; ``bin2`` at ``(0.1, 0.28)`` is split by two divi
 quadrants, one per object (milk -x/-y, bread +x/-y, cereal -x/+y, can +x/+y). The Panda stands on its
 pedestal at ``(-0.5, -0.1)``. The mesh objects are robosuite's own MJCFs (``objects/milk.xml`` ...).
 
-Reward, per object, from robosuite's ``staged_rewards`` multipliers (robosuite ``max``-es the stages
-over the not-yet-placed objects; here every object carries its own set and the terms are summed):
+Reward rates per object. The unfinished stages add up to at most 0.70. On placement only the
+1.0 in-bin reward remains, so holding over the destination never beats releasing there.
 
-* ``reach_<obj>``  — ``0.1 (1 - tanh(10 d))`` from the grasp point to the object.
-* ``grasp_<obj>``  — 0.35 while both fingerpads touch it (``_check_grasp``).
-* ``lift_<obj>``   — 0.5 once the object is 10 cm above its resting height, which clears the bin walls
-  for every object (robosuite: a tanh ramp towards ``bin2_z + 0.25``).
-* ``hover_<obj>``  — ``0.7 [lifted] (1 - tanh(10 d_xy))`` to the centre of its target quadrant.
+* ``reach_<obj>``  — ``0.1 (1 - tanh(10 d))`` from the grasp point to the unplaced object.
+* ``grasp_<obj>``  — 0.25 for two-pad contact. The can bonus favors a releasable side grasp.
+* ``lift_<obj>``   — 0.15 once the object is 10 cm above its resting height.
+* ``hover_<obj>``  — ``0.2 [lifted] (1 - tanh(3 d_xy))`` towards the quadrant centre. The wider
+  distance scale gives a carry signal all the way from the source bin.
 * ``in_bin_<obj>`` — 1.0 for robosuite's ``objects_in_bins[i]``: root inside the quadrant box (z from
   0.8 up to the object's ``lift_<obj>`` threshold, see :func:`target_region`) **and released**.
   robosuite tests release as ``r_reach < 0.6`` (grasp point more than 4.24 cm away); here it is
@@ -46,10 +46,20 @@ from eden.options.managers.events import EventTermOptions
 from eden.options.managers.metrics import MetricTermOptions
 from eden.options.managers.rewards import RewardTermOptions
 from eden.options.managers.terminations import TerminationTermOptions
+from eden.options.objects.robosuite import (
+    RobosuiteBread,
+    RobosuiteCan,
+    RobosuiteCereal,
+    RobosuiteMilk,
+    RobosuiteObjectOptions,
+    RobosuitePickPlaceBin1,
+    RobosuitePickPlaceBin2,
+)
 from eden.options.robots import ManipulatorOptions
 from eden.tasks.registry import TASK_REGISTRY, TaskMod
-from eden.tasks.robosuite.rigs import panda_rig, RobosuiteRobotMod
 from eden.tasks.robosuite.common import (
+    ROBOT_BASE_Z,
+    RobosuiteTaskConfig,
     agentview_camera,
     arena_entities,
     arm_actions,
@@ -62,20 +72,11 @@ from eden.tasks.robosuite.common import (
     proprio_observations,
     rethink_mount,
     robosuite_env_options,
-    RobosuiteTaskConfig,
-    ROBOT_BASE_Z,
 )
+from eden.tasks.robosuite.pick_place.custom_terms import CanSideGrasp, ReachUnplaced
+from eden.tasks.robosuite.rigs import RobosuiteRobotMod, panda_rig
 from eden.tasks.robosuite.staged_objects import staged_object_metrics, staged_object_rewards
 from eden.tasks.robosuite.variants import drop_object
-from eden.options.objects.robosuite import (
-    RobosuiteBread,
-    RobosuiteCan,
-    RobosuiteCereal,
-    RobosuiteMilk,
-    RobosuiteObjectOptions,
-    RobosuitePickPlaceBin1,
-    RobosuitePickPlaceBin2,
-)
 from eden.terms import DoneTerm, EventTerm, MetricTerm, ObsTerm
 from eden.utils.configs import (
     ActionManagerOptions,
@@ -210,8 +211,24 @@ def _object_metrics(name: str) -> dict[str, MetricTermOptions]:
 
 
 def _object_rewards(name: str) -> dict[str, RewardTermOptions]:
+    weights = {"reach": 0.10, "grasp": 0.25, "lift": 0.15, "hover": 0.20, "placed": 1.0}
+    placed_key = f"in_bin_{name}"
     return staged_object_rewards(
-        _RIG, name, target_xy=target_xy(name), lift_height=_lift_height(name), placed_key=f"in_bin_{name}"
+        _RIG,
+        name,
+        target_xy=target_xy(name),
+        lift_height=_lift_height(name),
+        placed_key=placed_key,
+        weights=weights,
+        reach=ReachUnplaced.configure(
+            rig=_RIG.arm_name, object_name=name, placed_key=placed_key, weight=weights["reach"]
+        ),
+        grasp=CanSideGrasp.configure(
+            rig=_RIG.arm_name, object_name=name, metric_name=f"grasping_{name}", weight=weights["grasp"]
+        )
+        if name == "can"
+        else None,
+        hover_coef=3.0,
     )
 
 

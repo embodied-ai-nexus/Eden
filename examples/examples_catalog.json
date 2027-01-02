@@ -905,6 +905,21 @@
     "optional_deps": []
   },
   {
+    "key": "recipes/heterogeneous/multitask_ppo",
+    "path": "examples/recipes/heterogeneous/multitask_ppo.py",
+    "tier": "recipe",
+    "purpose": "Train one goal-conditioned PPO policy to lift a cube and place a can.",
+    "capabilities": [
+      "scene.heterogeneous",
+      "task.manipulation",
+      "robot.franka",
+      "rl.rsl_rl"
+    ],
+    "hardware": "cpu",
+    "run": "uv run python examples/recipes/heterogeneous/multitask_ppo.py -c -b 8 -s 2",
+    "optional_deps": []
+  },
+  {
     "key": "recipes/mochi/articulated_arm",
     "path": "examples/recipes/mochi/articulated_arm.py",
     "tier": "recipe",
