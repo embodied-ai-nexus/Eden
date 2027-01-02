@@ -56,8 +56,8 @@ class TemporalFilter:
             if key in cache:
                 self.matrix = cache[key]
                 return
-        I = torch.eye(t, dtype=dtype, device=valid.device)
-        A = I.expand(len(valid), -1, -1)
+        identity = torch.eye(t, dtype=dtype, device=valid.device)
+        A = identity.expand(len(valid), -1, -1)
         for order, k in ((1, velocity), (2, acceleration), (3, jerk)):
             if not k:
                 continue
@@ -66,7 +66,7 @@ class TemporalFilter:
                 # without changing inactive clips in a mixed bucket.
                 if order == 2 and boost is not None:
                     k = k * (1 + boost[:, None, None].to(dtype))
-                D = I.diff(n=order, dim=0)
+                D = identity.diff(n=order, dim=0)
                 A = A + k * (fps / 30.0) ** (2 * order) * (D.T @ (D * valid[:, order:, None]))
         self.matrix = torch.linalg.inv_ex(A, check_errors=False).inverse
         if key is not None and len(cache) < 34:

@@ -3275,9 +3275,9 @@ def test_scale_search_clamps_bend_and_preserves_original_on_ties():
     from eden.extensions.retargeting.surface.selection import _arms, _choose
 
     v = torch.tensor([[[1.0, 0, 0], [0.0, 0, 0]], [[0.4, 0, 0], [0, 0.4, 0]]])
-    l = torch.full((2,), 0.25)
-    elbow, angle, shortfall = _arms(v, v, (l, l, l * 2, l * 8))
-    torch.testing.assert_close(elbow.norm(dim=-1), l.expand(2, 2))
+    length = torch.full((2,), 0.25)
+    elbow, angle, shortfall = _arms(v, v, (length, length, length * 2, length * 8))
+    torch.testing.assert_close(elbow.norm(dim=-1), length.expand(2, 2))
     assert torch.all((angle >= 0.5) & (angle <= 2.0))
     assert shortfall[0, 0] < 0 and shortfall[0, 1] > 0
     scales = torch.tensor([[1.0, 0.9, 0.8]]).expand(3, -1)

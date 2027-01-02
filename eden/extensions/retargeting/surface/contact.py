@@ -23,8 +23,8 @@ class SelfCollision:
             link_body=kin.link_rigid_root,
             excluded_pairs=kin.link_contact_exclusions,
         )
-        lookup = {int(l): i for i, l in enumerate(links)}
-        self.columns = rig.index([lookup[int(l)] for l in capsules.link])
+        lookup = {int(link_id): i for i, link_id in enumerate(links)}
+        self.columns = rig.index([lookup[int(link_id)] for link_id in capsules.link])
         self.pairs = rig.index(capsules.pairs)
         self.a = rig.tensor(capsules.a)
         self.b = rig.tensor(capsules.b)

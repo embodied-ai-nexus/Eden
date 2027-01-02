@@ -6,6 +6,9 @@ import torch
 import triton
 import triton.language as tl
 
+# Triton consumes num_warps and enable_fp_fusion at launch. The inferred
+# kernel signatures omit these options, so ignore just those keyword errors.
+
 
 @triton.jit
 def _value(grid, x, y, z, Y: tl.constexpr, Z: tl.constexpr):
@@ -31,7 +34,7 @@ def _dot3(matrix, x, y, z, stride: tl.constexpr):
 
 
 @triton.jit
-def _support(G, A, Z, FLOOR, D, I, LINKS: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr):
+def _support(G, A, Z, FLOOR, D, INDICES, LINKS: tl.constexpr, K: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
     i = tl.arange(0, BLOCK)
     p = G + ((row % LINKS) * K + i) * 3
@@ -42,7 +45,7 @@ def _support(G, A, Z, FLOOR, D, I, LINKS: tl.constexpr, K: tl.constexpr, BLOCK: 
         dot = (dot + tl.load(Z + row)) - FLOOR
     val, idx = tl.min(tl.where(i < K, dot, float("inf")), axis=0, return_indices=True)
     tl.store(D + row, val)
-    tl.store(I + row, idx)
+    tl.store(INDICES + row, idx)
 
 
 def support(guards, direction, z=None, floor=0.0):
@@ -61,7 +64,7 @@ def support(guards, direction, z=None, floor=0.0):
             links,
             k,
             triton.next_power_of_2(k),
-            num_warps=2,
+            num_warps=2,  # ty: ignore[unknown-argument]
         )
     return value, which
 
@@ -73,11 +76,11 @@ def _deepest(
     LO,
     HI,
     D,
-    I,
+    INDICES,
     N,
     C,
     R,
-    O,
+    ORIGIN,
     Q,
     CLIPS,
     ACTIVE,
@@ -96,8 +99,8 @@ def _deepest(
         # A lane that has accepted its step cannot accept a later trial.
         if tl.load(ACTIVE + row // ROWS_PER_LANE) == 0:
             tl.store(D + row, -float("inf"))
-            if I is not None:
-                tl.store(I + row, 0)
+            if INDICES is not None:
+                tl.store(INDICES + row, 0)
             return
     if ROWS_PER_CLIP:
         if CLIPS is None:
@@ -120,9 +123,9 @@ def _deepest(
     if L:
         r = R + row * 9
         t = row // L
-        u = (_dot3(r, a, b, c, 1) + tl.load(C + row * 3)) - tl.load(O + t * 3)
-        v = (_dot3(r + 3, a, b, c, 1) + tl.load(C + row * 3 + 1)) - tl.load(O + t * 3 + 1)
-        w = (_dot3(r + 6, a, b, c, 1) + tl.load(C + row * 3 + 2)) - tl.load(O + t * 3 + 2)
+        u = (_dot3(r, a, b, c, 1) + tl.load(C + row * 3)) - tl.load(ORIGIN + t * 3)
+        v = (_dot3(r + 3, a, b, c, 1) + tl.load(C + row * 3 + 1)) - tl.load(ORIGIN + t * 3 + 1)
+        w = (_dot3(r + 6, a, b, c, 1) + tl.load(C + row * 3 + 2)) - tl.load(ORIGIN + t * 3 + 2)
         q = Q + t * 9
         a = _dot3(q, u, v, w, 3)
         b = _dot3(q + 1, u, v, w, 3)
@@ -136,8 +139,8 @@ def _deepest(
     # interpolating hundreds of masked samples.
     if tl.max(valid.to(tl.int32), axis=0) == 0:
         tl.store(D + row, -float("inf"))
-        if I is not None:
-            tl.store(I + row, 0)
+        if INDICES is not None:
+            tl.store(INDICES + row, 0)
         if N is not None:
             for channel in tl.static_range(3):
                 tl.store(N + row * 3 + channel, tl.load(G + (channel + 1) * X * Y * Z))
@@ -146,12 +149,12 @@ def _deepest(
     y = tl.minimum(tl.maximum(tl.where(valid, v, 0.0) * (Y - 1), 0.0), Y - 1.0001)
     z = tl.minimum(tl.maximum(tl.where(valid, w, 0.0) * (Z - 1), 0.0), Z - 1.0001)
     d = tl.where(valid, _value(G, x, y, z, Y, Z), float("inf"))
-    if I is None:
+    if INDICES is None:
         tl.store(D + row, -tl.min(d, axis=0))
     else:
         minimum, idx = tl.min(d, axis=0, return_indices=True)
         tl.store(D + row, -minimum)
-        tl.store(I + row, idx)
+        tl.store(INDICES + row, idx)
     if N is not None:
         sx = tl.sum(tl.where(i == idx, x, 0.0), 0)
         sy = tl.sum(tl.where(i == idx, y, 0.0), 0)
@@ -272,7 +275,7 @@ def capsule_gaps(a, b, pairs, radius):
             a.shape[1],
             len(pairs),
             256,
-            enable_fp_fusion=False,
+            enable_fp_fusion=False,  # ty: ignore[unknown-argument]
         )
     return gap
 
@@ -443,7 +446,7 @@ def _normal_rows(
     JW,
     P,
     N,
-    O,
+    OUT,
     D: tl.constexpr,
     W: tl.constexpr,
     BLOCK: tl.constexpr,
@@ -471,7 +474,7 @@ def _normal_rows(
     wy = tl.load(JW + j + D, col < D, 0.0)
     wz = tl.load(JW + j + 2 * D, col < D, 0.0)
     v = a * (vx - y * wz + z * wy) + b * (vy - z * wx + x * wz) + c * (vz - x * wy + y * wx)
-    tl.store(O + row * W + col, tl.where(col < D, v, 0.0), col < W)
+    tl.store(OUT + row * W + col, tl.where(col < D, v, 0.0), col < W)
 
 
 def normal_rows(jv, jw, offset, normal, width, *, head=None):
@@ -494,7 +497,7 @@ def normal_rows(jv, jw, offset, normal, width, *, head=None):
             links,
             rows,
             head,
-            num_warps=2,
+            num_warps=2,  # ty: ignore[unknown-argument]
         )
     return out
 
@@ -520,7 +523,7 @@ def add_gram(H, weighted, J):
     n, rows, dim = J.shape
     tiles = triton.cdiv(dim, 32)
     with torch.cuda.device(H.device):
-        _add_gram[(tiles, tiles, n)](weighted, J, H, dim, rows, 32, 16, num_warps=1)
+        _add_gram[(tiles, tiles, n)](weighted, J, H, dim, rows, 32, 16, num_warps=1)  # ty: ignore[unknown-argument]
 
 
 @triton.jit
@@ -589,8 +592,8 @@ def rig_rows(v, w, moves, x, base):
             dim,
             dim + 6,
             triton.next_power_of_2(dim + 6),
-            num_warps=2,
-            enable_fp_fusion=False,
+            num_warps=2,  # ty: ignore[unknown-argument]
+            enable_fp_fusion=False,  # ty: ignore[unknown-argument]
         )
     return jv, jw
 
@@ -636,8 +639,8 @@ def anchor_rows(jv, jw, links, offset):
             sites,
             dim,
             triton.next_power_of_2(dim),
-            num_warps=2,
-            enable_fp_fusion=False,
+            num_warps=2,  # ty: ignore[unknown-argument]
+            enable_fp_fusion=False,  # ty: ignore[unknown-argument]
         )
     return out
 
@@ -658,16 +661,18 @@ def _point_velocity(V, W, C, P, link, pair, col, D: tl.constexpr):
 
 
 @triton.jit
-def _pair_rows(V, W, C, X, Y, I, J, N, O, L: tl.constexpr, K: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr):
+def _pair_rows(
+    V, W, C, X, Y, LEFT, RIGHT, N, OUT, L: tl.constexpr, K: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr
+):
     row = tl.program_id(0)
     col = tl.arange(0, BLOCK)
     base = (row // K) * L
-    i = base + tl.load(I + row).to(tl.int32)
-    j = base + tl.load(J + row).to(tl.int32)
+    i = base + tl.load(LEFT + row).to(tl.int32)
+    j = base + tl.load(RIGHT + row).to(tl.int32)
     ax, ay, az = _point_velocity(V, W, C, X, i, row, col, D)
     bx, by, bz = _point_velocity(V, W, C, Y, j, row, col, D)
     v = tl.load(N + row * 3) * (ax - bx) + tl.load(N + row * 3 + 1) * (ay - by) + tl.load(N + row * 3 + 2) * (az - bz)
-    tl.store(O + row * D + col, v, col < D)
+    tl.store(OUT + row * D + col, v, col < D)
 
 
 def pair_rows(jv, jw, c, x, y, i, j, normal):
@@ -690,6 +695,6 @@ def pair_rows(jv, jw, c, x, y, i, j, normal):
             count,
             dim,
             triton.next_power_of_2(dim),
-            num_warps=2,
+            num_warps=2,  # ty: ignore[unknown-argument]
         )
     return out

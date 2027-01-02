@@ -1184,5 +1184,5 @@ def wuji_hand_preset(side: str, entity_name="robot"):
     groups = tuple((h, r) for h, r in G1_WUJI.correspondences if all(n.startswith(prefix) for n in r))
     root = side + "_wrist"
     style = {prefix + "wrist": root}
-    style.update({l: j for l, j in G1_WUJI.style_links.items() if l.startswith(prefix)})
+    style.update({link_name: j for link_name, j in G1_WUJI.style_links.items() if link_name.startswith(prefix)})
     return RigPreset((entity_name,), {}, groups, style, root, joint_limits=G1_WUJI.joint_limits)

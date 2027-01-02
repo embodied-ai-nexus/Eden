@@ -101,11 +101,11 @@ class SurfaceRig:
             from eden.extensions.retargeting.surface._cuda import lift
 
             return lift(self, q, D, shift, quat_to_R(q[:, 3:7]) if self.floating else self.eye)
-        I = self.eye.expand(n, 1, 3, 3)
+        identity = self.eye.expand(n, 1, 3, 3)
         zero = q.new_zeros((n, 1, 3))
-        R = self.R0 @ torch.cat((D, I), 1).index_select(1, self.joint_of)
+        R = self.R0 @ torch.cat((D, identity), 1).index_select(1, self.joint_of)
         p = self.p0 + mv(self.R0, torch.cat((shift, zero), 1).index_select(1, self.joint_of))
-        R, p = torch.cat((R, I), 1), torch.cat((p, zero), 1)
+        R, p = torch.cat((R, identity), 1), torch.cat((p, zero), 1)
         for parent in self.ancestors:
             Rp = R.index_select(1, parent)
             p = p.index_select(1, parent) + mv(Rp, p)
