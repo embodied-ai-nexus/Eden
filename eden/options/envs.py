@@ -1,6 +1,6 @@
 """Top-level environment configuration options (sim, solvers, batching)."""
 
-from typing import ClassVar, Literal, TypeAlias
+from typing import ClassVar, Literal, TypeAlias, get_args
 
 import genesis as gs
 from genesis.typing import UnitIntervalVec3Type, Vec2FType, Vec3FType
@@ -11,6 +11,7 @@ from eden.options.materials import MaterialPairOptions
 from eden.options.options import ConfigurableOptions
 
 LightOption: TypeAlias = gs.lights.DirectionalLight | gs.lights.PointLight | gs.lights.SpotLight | gs.lights.AreaLight
+LIGHT_OPTION_TYPES: tuple[type, ...] = get_args(LightOption)
 
 
 class CudaGraphOptions(ConfigurableOptions):
@@ -372,6 +373,28 @@ class EnvOptions(ConfigurableOptions):
                 changed.append(name)
         return changed
 
+    def validate_material_pair_friction(
+        self,
+        *,
+        friction_torsional: float | None,
+        friction_rolling: float | None,
+        source: str,
+    ) -> None:
+        """Fail fast when a material pair sets torsional/rolling friction whose solver switch is off."""
+        if friction_torsional is not None and not self.enable_torsional_friction:
+            raise ValueError(
+                f"{source} sets friction_torsional={friction_torsional}, but "
+                "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
+                "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
+            )
+        if friction_rolling is not None and not (self.enable_rolling_friction and self.enable_torsional_friction):
+            raise ValueError(
+                f"{source} sets friction_rolling={friction_rolling}, but "
+                "rolling friction requires both EnvOptions.enable_rolling_friction=True and "
+                "EnvOptions.enable_torsional_friction=True (the solver would ignore it). "
+                "Enable both switches on EnvOptions, or leave friction_rolling=None."
+            )
+
     def model_post_init(self, context):
         super().model_post_init(context)
 
@@ -401,21 +424,11 @@ class EnvOptions(ConfigurableOptions):
                     "coefficients; combine all coefficients for a pair into one MaterialPairOptions entry."
                 )
             seen_pairs[pair_key] = i
-            if pair.friction_torsional is not None and not self.enable_torsional_friction:
-                raise ValueError(
-                    f"EnvOptions.material_pairs[{i}] sets friction_torsional={pair.friction_torsional}, but "
-                    "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
-                    "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
-                )
-            if pair.friction_rolling is not None and not (
-                self.enable_rolling_friction and self.enable_torsional_friction
-            ):
-                raise ValueError(
-                    f"EnvOptions.material_pairs[{i}] sets friction_rolling={pair.friction_rolling}, but "
-                    "rolling friction requires both EnvOptions.enable_rolling_friction=True and "
-                    "EnvOptions.enable_torsional_friction=True (the solver would ignore it). "
-                    "Enable both switches on EnvOptions, or leave friction_rolling=None."
-                )
+            self.validate_material_pair_friction(
+                friction_torsional=pair.friction_torsional,
+                friction_rolling=pair.friction_rolling,
+                source=f"EnvOptions.material_pairs[{i}]",
+            )
 
         if isinstance(self.coupler_options, gs.options.IPCCouplerOptions):
             if self.batch_dofs_info:

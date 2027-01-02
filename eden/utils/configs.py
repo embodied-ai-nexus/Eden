@@ -935,17 +935,13 @@ def _collapse_annotation_arms(arms: list[Any]):
 def _union_arms(annotation) -> tuple[Any, ...]:
     """Flatten ``Annotated``, ``Union``, and ``_AnnotationChoices`` wrappers into unique leaf type arms."""
     if isinstance(annotation, _AnnotationChoices):
-        arms: list[Any] = []
-        for arg in annotation.arms:
-            arms.extend(_union_arms(arg))
-        return _dedupe_annotations(arms)
-    annotation = _unwrap_annotated(annotation)
-    if get_origin(annotation) in (Union, UnionType):
-        arms = []
-        for arg in get_args(annotation):
-            arms.extend(_union_arms(arg))
-        return _dedupe_annotations(arms)
-    return (annotation,)
+        children = annotation.arms
+    else:
+        annotation = _unwrap_annotated(annotation)
+        if get_origin(annotation) not in (Union, UnionType):
+            return (annotation,)
+        children = get_args(annotation)
+    return _dedupe_annotations([leaf for arg in children for leaf in _union_arms(arg)])
 
 
 def _enum_class_from_annotation(annotation):
@@ -1002,18 +998,16 @@ def _validate_enum_choices(value, choices: _AnnotationChoices):
     next so valid sibling values (e.g. ``bool``/``int``/``float``/``str``) keep their exact type
     without lax cross-coercion or spurious warnings.
     """
-    enum_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is not None]
-    other_arms = [arm for arm in choices.arms if _enum_class_from_annotation(arm) is None]
-    for arm in enum_arms:
-        try:
-            return _type_adapter(arm).validate_python(value)
-        except (ValidationError, ValueError, TypeError):
-            continue
-    for arm in other_arms:
-        try:
-            return _type_adapter(arm).validate_python(value, strict=True)
-        except (ValidationError, ValueError, TypeError):
-            continue
+    enum_arms: list[Any] = []
+    other_arms: list[Any] = []
+    for arm in choices.arms:
+        (enum_arms if _enum_class_from_annotation(arm) is not None else other_arms).append(arm)
+    for strict, arms in ((None, enum_arms), (True, other_arms)):
+        for arm in arms:
+            try:
+                return _type_adapter(arm).validate_python(value, strict=strict)
+            except (ValidationError, ValueError, TypeError):
+                continue
     en.logger.warning(f"Could not validate {value!r} against {choices.arms!r}; leaving value as-is.")
     return value
 
@@ -1032,10 +1026,7 @@ def _option_class_from_annotation(annotation, value=None):
     # ``quat=None`` then clobbers the entity default).
     if isinstance(value, dict) and any(arm is dict or get_origin(arm) is dict for arm in arms):
         return None
-    option_classes = []
-    for arm in arms:
-        if _is_options_class(arm) and arm not in option_classes:
-            option_classes.append(arm)
+    option_classes = [arm for arm in arms if _is_options_class(arm)]
     if len(option_classes) == 1:
         return option_classes[0]
     # Multiple candidates (e.g. `SurfaceOptions | Surface`, `LightOption`, `AreaShape`): a dict
@@ -1063,26 +1054,23 @@ def _option_class_from_annotation(annotation, value=None):
     return None
 
 
-def _expects_tuple(annotation) -> bool:
-    """True when ``annotation`` accepts a ``tuple`` sequence and not a ``list`` (e.g. Genesis vector types)."""
-    if annotation is None:
+def _is_fixed_tuple_arm(arm) -> bool:
+    if get_origin(arm) is not tuple:
         return False
-    origins = {get_origin(arm) or arm for arm in _union_arms(annotation)}
-    return tuple in origins and list not in origins
+    args = get_args(arm)
+    return bool(args) and (len(args) != 2 or args[1] is not Ellipsis)
 
 
-def _item_annotation(annotation, index: int | None = None):
-    if annotation is None:
-        return None
+def _item_annotation_from_arms(arms: tuple[Any, ...], index: int | None = None):
     elem_arms: list[Any] = []
-    for arm in _union_arms(annotation):
+    for arm in arms:
         origin = get_origin(arm)
         if origin not in (list, tuple):
             continue
         args = get_args(arm)
         if not args:
             continue
-        if origin is tuple and (len(args) != 2 or args[1] is not Ellipsis):
+        if _is_fixed_tuple_arm(arm):
             if index is not None:
                 if 0 <= index < len(args):
                     elem_arms.append(args[index])
@@ -1093,22 +1081,18 @@ def _item_annotation(annotation, index: int | None = None):
     return _collapse_annotation_arms(elem_arms)
 
 
-def _value_annotation(annotation):
+def _dict_annotations(annotation) -> tuple[Any, Any]:
     if annotation is None:
-        return None
-    val_arms = [
-        get_args(arm)[1] for arm in _union_arms(annotation) if get_origin(arm) is dict and len(get_args(arm)) == 2
-    ]
-    return _collapse_annotation_arms(val_arms)
-
-
-def _key_annotation(annotation):
-    if annotation is None:
-        return None
-    key_arms = [
-        get_args(arm)[0] for arm in _union_arms(annotation) if get_origin(arm) is dict and len(get_args(arm)) == 2
-    ]
-    return _collapse_annotation_arms(key_arms)
+        return None, None
+    key_arms: list[Any] = []
+    val_arms: list[Any] = []
+    for arm in _union_arms(annotation):
+        if get_origin(arm) is dict:
+            args = get_args(arm)
+            if len(args) == 2:
+                key_arms.append(args[0])
+                val_arms.append(args[1])
+    return _collapse_annotation_arms(key_arms), _collapse_annotation_arms(val_arms)
 
 
 def _coerce_dict_key(key, key_type):
@@ -1172,18 +1156,22 @@ def _convert_value(value, target_annotation=None):
 
     # Handle dicts (may contain dynamic configs)
     elif isinstance(value, dict):
-        nested_annotation = _value_annotation(target_annotation)
-        kt = _key_annotation(target_annotation)
+        kt, nested_annotation = _dict_annotations(target_annotation)
         return {_coerce_dict_key(k, kt): _convert_at(f"[{k!r}]", v, nested_annotation) for k, v in value.items()}
     # Handle lists (may contain nested dynamic configs; NamedTuple and tuple-annotated fields load via target_annotation)
     elif isinstance(value, (list, tuple)):
         # A NamedTuple field, or an Optional/Union one with a NamedTuple arm (``TemperatureGrid.default_properties``)
-        arms = _union_arms(target_annotation)
+        arms = _union_arms(target_annotation) if target_annotation is not None else ()
         rows = [arm for arm in arms if _is_namedtuple_class(arm) and len(arm._fields) == len(value)]
         if len(rows) == 1:
             return rows[0](*(_convert_at(f"[{i}]", v, None) for i, v in enumerate(value)))
-        items = [_convert_at(f"[{i}]", item, _item_annotation(target_annotation, i)) for i, item in enumerate(value)]
-        return tuple(items) if _expects_tuple(target_annotation) else items
+        if any(_is_fixed_tuple_arm(arm) for arm in arms):
+            items = [_convert_at(f"[{i}]", item, _item_annotation_from_arms(arms, i)) for i, item in enumerate(value)]
+        else:
+            uniform_ann = _item_annotation_from_arms(arms)
+            items = [_convert_at(f"[{i}]", item, uniform_ann) for i, item in enumerate(value)]
+        origins = {get_origin(arm) or arm for arm in arms}
+        return tuple(items) if (tuple in origins and list not in origins) else items
     # Coerce serialized enum values (dumped as their ``.value``) back to the enum instance. Load
     # reconstructs options via ``model_construct`` (validators skipped — see ``_safe_model_construct``),
     # so declared enum fields would otherwise come back as bare ``str``. Lenient (strict=False): an

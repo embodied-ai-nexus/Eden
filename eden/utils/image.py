@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 
 def to_uint8_hwc(image: torch.Tensor | np.ndarray) -> np.ndarray:
@@ -61,8 +62,6 @@ def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarra
     array when resizing (or converting dtype); returns ``image_np`` unchanged when size and ``uint8``
     dtype already match.
     """
-    import torch.nn.functional as F
-
     if image_np.ndim not in (2, 3):
         raise ValueError(f"Expected a 2D (H, W) or 3D (H, W, C) image, got shape {image_np.shape}.")
     if np.issubdtype(image_np.dtype, np.floating) and not np.isfinite(image_np).all():
@@ -76,15 +75,12 @@ def resize_uint8(image_np: np.ndarray, image_size: tuple[int, int]) -> np.ndarra
 
     work_dtype = np.float64 if image_np.dtype == np.float64 else np.float32
     arr = np.array(image_np, dtype=work_dtype, copy=True, order="C")
-    if arr.ndim == 2:
-        tensor = torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)
-        resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
-        out = resized[0, 0]
-    else:
-        tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
-        resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
-        out = resized[0].permute(1, 2, 0)
-    return out.round().clamp(0, 255).to(torch.uint8).contiguous().numpy()
+    tensor = torch.from_numpy(arr)
+    tensor = tensor[None, None] if arr.ndim == 2 else tensor.permute(2, 0, 1)[None]
+    resized = F.interpolate(tensor, size=(h, w), mode="bilinear", align_corners=False, antialias=False)
+    out = resized[0].round_().clamp_(0, 255).to(torch.uint8)
+    out = out[0] if arr.ndim == 2 else out.permute(1, 2, 0).contiguous()
+    return out.numpy()
 
 
 def resize_with_pad(images: np.ndarray, height: int, width: int) -> np.ndarray:

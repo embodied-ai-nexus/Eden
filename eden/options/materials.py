@@ -27,6 +27,7 @@ def _validate_particle_sampler(value: str) -> str:
 
 
 ParticleSampler: TypeAlias = Annotated[str, AfterValidator(_validate_particle_sampler)]
+MaterialName: TypeAlias = Annotated[StrictStr, Field(min_length=1)]
 
 
 class MaterialOptions(ConfigurableOptions):
@@ -47,7 +48,7 @@ class MaterialOptions(ConfigurableOptions):
         ``scene.build()``. Default is False.
     """
 
-    name: Annotated[StrictStr, Field(min_length=1)] | None = None
+    name: MaterialName | None = None
     """Optional name identifying this material in ``EnvOptions.material_pairs`` or ``env.set_material_pair(...)``
     (Genesis 1.8.0+). Entities whose materials share a name match the same material pairs and must use the same
     material class. Default is None."""
@@ -182,9 +183,9 @@ class MaterialPairOptions(ConfigurableOptions):
     ``max(geom_a, geom_b)``.
     """
 
-    material_a: Annotated[StrictStr, Field(min_length=1)] | None = None
+    material_a: MaterialName | None = None
     """First material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
-    material_b: Annotated[StrictStr, Field(min_length=1)] | None = None
+    material_b: MaterialName | None = None
     """Second material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
     friction: Annotated[float, Field(ge=0.0, le=5.0, allow_inf_nan=False)] | None = None
     """Sliding friction coefficient in ``[0.0, 5.0]``. Default is None."""

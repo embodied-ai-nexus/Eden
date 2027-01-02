@@ -82,7 +82,8 @@ from eden.options import (
     TerrainOptions,
 )
 from eden.options._metadata import OPTION_METADATA_KEYS
-from eden.options.envs import LightOption
+from eden.options.envs import LIGHT_OPTION_TYPES, LightOption
+from eden.options.materials import MaterialOptions, MochiMaterialOptions, RigidMaterialOptions
 from eden.types import VecEnvReset, VecEnvStep
 from eden.utils.configs import EdenConfig, EdenMimicConfig, EdenRLConfig
 from eden.utils.misc import (
@@ -105,14 +106,11 @@ if TYPE_CHECKING:
     from eden.entities.camera import Camera
     from eden.managers import CommandManager, CurriculumManager, MetricManager
     from eden.options.entities import EntityOptionsLike
-    from eden.options.materials import RigidMaterialOptions
     from eden.utils.configs import EdenMimicConfig, EdenRLConfig
 
 
 def _options_use_mochi(entity_options: Any) -> bool:
     """Whether an entity options object (including composites and grouped entities) uses a Mochi material."""
-    from eden.options.materials import MochiMaterialOptions
-
     if isinstance(getattr(entity_options, "material", None), MochiMaterialOptions):
         return True
     if isinstance(entity_options, CompositeEntityOptions):
@@ -571,28 +569,27 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         has_batch_renderer_lights = isinstance(effective_renderer, BatchRendererOptions) and bool(
             effective_renderer.lights
         )
-        if has_batch_renderer_lights and self.env_options.lights:
-            raise ValueError(
-                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
-                f"({len(effective_renderer.lights)} light(s)) and EnvOptions(lights=[...]) "
-                f"({len(self.env_options.lights)} light(s)). Genesis's BatchRenderer merges scene lights into "
-                "its own light list at build(), so setting both would silently double lights (or fail at build on "
-                "unsupported AreaLight/range/texture/attached lights or runtime mutations). Declare lights in one "
-                "place only: either EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or "
-                "BatchRendererOptions(lights=[...]) with EnvOptions(lights=[])."
-            )
-
         vis_opt = scene_kwargs.get("vis_options")
         vis_lights = getattr(vis_opt, "lights", None) or ()
-        if has_batch_renderer_lights and vis_lights:
-            raise ValueError(
-                f"Lights were configured on both BatchRendererOptions(lights=[...]) "
-                f"({len(effective_renderer.lights)} light(s)) and vis_options.lights "
-                f"({len(vis_lights)} light(s)). Genesis's BatchRenderer merges scene lights into its own light list "
-                "at build(), so setting both would silently double lights. Declare lights in one place only: either "
-                "EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or BatchRendererOptions(lights=[...]) "
-                "without scene lights."
-            )
+        if has_batch_renderer_lights:
+            for other_lights, other_name, detail, alt in (
+                (
+                    self.env_options.lights,
+                    "EnvOptions(lights=[...])",
+                    " (or fail at build on unsupported AreaLight/range/texture/attached lights or runtime mutations)",
+                    "with EnvOptions(lights=[])",
+                ),
+                (vis_lights, "vis_options.lights", "", "without scene lights"),
+            ):
+                if other_lights:
+                    raise ValueError(
+                        f"Lights were configured on both BatchRendererOptions(lights=[...]) "
+                        f"({len(effective_renderer.lights)} light(s)) and {other_name} ({len(other_lights)} light(s)). "
+                        "Genesis's BatchRenderer merges scene lights into its own light list at build(), so setting "
+                        f"both would silently double lights{detail}. Declare lights in one place only: either "
+                        f"EnvOptions(lights=[...]) with BatchRendererOptions(lights=[]), or "
+                        f"BatchRendererOptions(lights=[...]) {alt}."
+                    )
 
         if isinstance(effective_renderer, BatchRenderer):
             en.logger.info(f"You are using {type(effective_renderer).__name__} as the renderer options.")
@@ -603,23 +600,15 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                     "`BatchRendererOptions(lights=[...])`."
                 )
 
-        if self.env_options.material_pairs and (
-            self.env_options.mochi_options is not None
-            or any(
-                _options_use_mochi(getattr(self.scene_options, k))
-                for k in self.scene_options.keys()
-                if k != "attachments_dict"
-            )
-        ):
-            raise ValueError(
-                "EnvOptions.material_pairs is not supported on a Mochi scene: Mochi scenes do not use Genesis's "
-                "RigidSolver. Remove material_pairs and configure friction on each Mochi material instead."
-            )
-
         # Genesis ships no MochiSolver: Eden hosts one, installed on the scene's first Mochi entity.
         self._mochi_solver: MochiSolver | None = None
         self._has_material_pairs = False
         self.entities: dict[str, Entity] = {}
+        if self.env_options.material_pairs and self._is_mochi_scene():
+            raise ValueError(
+                "EnvOptions.material_pairs is not supported on a Mochi scene: Mochi scenes do not use Genesis's "
+                "RigidSolver. Remove material_pairs and configure friction on each Mochi material instead."
+            )
         self.scene = gs.Scene(**scene_kwargs)
         for light_options in self.env_options.lights:
             self.add_light(light_options)
@@ -888,14 +877,8 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         Light
             The created Genesis light handle.
         """
-        concrete_types = (
-            gs.lights.DirectionalLight,
-            gs.lights.PointLight,
-            gs.lights.SpotLight,
-            gs.lights.AreaLight,
-        )
-        if not isinstance(options, concrete_types):
-            valid_names = ", ".join(f"gs.lights.{cls.__name__}" for cls in concrete_types)
+        if not isinstance(options, LIGHT_OPTION_TYPES):
+            valid_names = ", ".join(f"gs.lights.{cls.__name__}" for cls in LIGHT_OPTION_TYPES)
             raise TypeError(
                 f"EnvBase.add_light(options) expects a concrete light option ({valid_names}), "
                 f"got {type(options).__name__!r}. Migrate deprecated gs.options.vis.*Light classes to gs.lights.*, "
@@ -947,8 +930,6 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
         options : gs.options.RigidContact
             Pairwise friction overrides (at least one of ``friction``, ``friction_torsional``, ``friction_rolling``).
         """
-        from eden.options.materials import MaterialOptions, RigidMaterialOptions
-
         if self._is_mochi_scene():
             raise ValueError(
                 "EnvBase.set_material_pair is not supported on a Mochi scene: Mochi scenes "
@@ -959,20 +940,11 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 f"EnvBase.set_material_pair(..., options) expects gs.options.RigidContact, "
                 f"got {type(options).__name__!r}."
             )
-        if options.friction_torsional is not None and not self.env_options.enable_torsional_friction:
-            raise ValueError(
-                f"set_material_pair sets friction_torsional={options.friction_torsional}, but "
-                "EnvOptions.enable_torsional_friction is False (the solver would ignore it). "
-                "Set enable_torsional_friction=True on EnvOptions, or leave friction_torsional=None."
-            )
-        if options.friction_rolling is not None and not (
-            self.env_options.enable_rolling_friction and self.env_options.enable_torsional_friction
-        ):
-            raise ValueError(
-                f"set_material_pair sets friction_rolling={options.friction_rolling}, but rolling friction requires "
-                "both EnvOptions.enable_rolling_friction=True and EnvOptions.enable_torsional_friction=True (the "
-                "solver would ignore it). Enable both switches on EnvOptions, or leave friction_rolling=None."
-            )
+        self.env_options.validate_material_pair_friction(
+            friction_torsional=options.friction_torsional,
+            friction_rolling=options.friction_rolling,
+            source="set_material_pair",
+        )
 
         resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []
         for label, side in (("material_a", material_a), ("material_b", material_b)):
@@ -1468,9 +1440,13 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
 
     def _is_mochi_scene(self) -> bool:
         """Whether this env uses Mochi (via explicit ``mochi_options``, an installed solver, or any Mochi entity)."""
-        from eden.options.materials import MochiMaterialOptions
-
         if self.env_options.mochi_options is not None or self._mochi_solver is not None:
+            return True
+        if any(
+            _options_use_mochi(getattr(self.scene_options, k))
+            for k in self.scene_options.keys()
+            if k != "attachments_dict"
+        ):
             return True
         for entity in self.entities.values():
             if isinstance(getattr(entity, "material", None), MochiMaterialOptions):

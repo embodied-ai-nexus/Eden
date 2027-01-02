@@ -894,12 +894,19 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             [geom.entity.material.friction if geom.desc.friction is None else geom.desc.friction for geom in geoms],
             dtype=gs.np_float,
         )
-        geoms_friction_torsional, geoms_friction_rolling = (
-            np.array([default if value is None else value for value in values], dtype=gs.np_float)
-            for values, default in (
-                ([geom.desc.friction_torsional for geom in geoms], DEFAULT_FRICTION_TORSIONAL),
-                ([geom.desc.friction_rolling for geom in geoms], DEFAULT_FRICTION_ROLLING),
-            )
+        geoms_friction_torsional = np.array(
+            [
+                DEFAULT_FRICTION_TORSIONAL if geom.desc.friction_torsional is None else geom.desc.friction_torsional
+                for geom in geoms
+            ],
+            dtype=gs.np_float,
+        )
+        geoms_friction_rolling = np.array(
+            [
+                DEFAULT_FRICTION_ROLLING if geom.desc.friction_rolling is None else geom.desc.friction_rolling
+                for geom in geoms
+            ],
+            dtype=gs.np_float,
         )
         kernel_init_geom_fields(
             np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
@@ -2637,23 +2644,15 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         (and ``_resume``) returns, whereas ``Tracker`` records synchronously inside ``changelog.add`` and can
         be drained cleanly inside ``_resume``.
         """
-        if self._external_geometry_tracker is not None:
-            record = self._external_geometry_tracker.pull()
-            if record is not None:
-                if record.envs is None:
-                    self._external_state_dirty_mask[:] = True
-                    self._external_geometry_dirty_mask[:] = True
-                else:
-                    envs = tensor_to_array(record.envs)
-                    self._external_state_dirty_mask |= envs
-                    self._external_geometry_dirty_mask |= envs
-        if self._external_dynamics_tracker is not None:
-            record = self._external_dynamics_tracker.pull()
-            if record is not None:
-                if record.envs is None:
-                    self._external_state_dirty_mask[:] = True
-                else:
-                    self._external_state_dirty_mask |= tensor_to_array(record.envs)
+        for tracker, masks in (
+            (self._external_geometry_tracker, (self._external_state_dirty_mask, self._external_geometry_dirty_mask)),
+            (self._external_dynamics_tracker, (self._external_state_dirty_mask,)),
+        ):
+            if tracker is None or (record := tracker.pull()) is None:
+                continue
+            envs = True if record.envs is None else tensor_to_array(record.envs)
+            for mask in masks:
+                mask |= envs
 
     def _has_external_state_dirty(self) -> bool:
         self._pull_external_state_changes()
@@ -2672,8 +2671,7 @@ class MochiSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # State set from outside the solver invalidates the multistep history and the rotation-derivative correction
         # of the environments it touched. Untouched environments keep theirs, so that setting the state of one
         # environment leaves the trajectories of the others unchanged.
-        self._pull_external_state_changes()
-        if self._external_state_dirty_mask.any():
+        if self._has_external_state_dirty():
             envs_idx = self._dirty_envs_idx()
             kernel_reset_history(
                 envs_idx,

@@ -976,11 +976,11 @@ class Camera(ConfigurableMixin[CameraOptions]):
         """
         # A rasterizer, ray tracer, or custom-renderer camera can bind to one env via env_idx; a batched rasterizer /
         # ray tracer renders rendered_envs_idx, which has no public accessor in Genesis (it reads it the same way).
-        bound = self.renderer_kind in ("rasterizer", "raytracer")
+        kind = self.renderer_kind
         if not batched:
-            envs = [self._cam.env_idx or 0] if self.renderer_kind != "sensor" else [0]
+            envs = [self._cam.env_idx or 0] if kind != "sensor" else [0]
             source = "the env the camera is bound to"
-        elif bound:
+        elif kind in ("rasterizer", "raytracer"):
             envs = [int(i) for i in self._env.scene.visualizer._context.rendered_envs_idx]
             source = "the rasterizer's rendered_envs_idx"
         else:

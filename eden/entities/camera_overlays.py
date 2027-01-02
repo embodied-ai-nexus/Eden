@@ -648,13 +648,9 @@ class BackgroundComposite(CameraOverlay):
     def _check_sim_pass_casts_shadows(self) -> None:
         """Fail fast if ``shadow_strength`` is set but the sim pass renders no shadows to carry over."""
         camera = self._camera
+        kind = camera.renderer_kind
         name = f"Camera {camera.display_name}'s {type(self).__name__} sets shadow_strength={self.shadow_strength}, but"
-        if camera.renderer_kind == "raytracer":
-            raise ValueError(
-                f"{name} its RGB comes from the ray tracer. Background shadows need the rasterizer or the batch "
-                "renderer."
-            )
-        if camera.renderer_kind == "batch_renderer":
+        if kind == "batch_renderer":
             if not camera.batch_renderer_casts_shadows:
                 raise ValueError(
                     f"{name} no batch-renderer light casts shadows. Set enable_shadows=True on at least one light in "
@@ -662,10 +658,10 @@ class BackgroundComposite(CameraOverlay):
                 )
             self._check_background_untextured(name)
             return
-        if camera.renderer_kind != "rasterizer":
+        if kind != "rasterizer":
+            source = "the ray tracer" if kind == "raytracer" else kind
             raise ValueError(
-                f"{name} its RGB comes from {camera.renderer_kind}. Background shadows need the rasterizer or the "
-                "batch renderer."
+                f"{name} its RGB comes from {source}. Background shadows need the rasterizer or the batch renderer."
             )
         visualizer = self._env.scene.visualizer
         if not visualizer.context.shadow:
