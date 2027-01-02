@@ -822,19 +822,16 @@ def test_genesis_assets_path_delegates_to_genesis_resolver_when_not_bundled(tmp_
 
 
 def test_inspect_asset_cache_requires_the_whole_genesis_bundle(tmp_path, monkeypatch):
-    gs_dir = tmp_path / "assets"
-    gs_dir.mkdir()
-    revision = "a" * 40
-    (gs_dir / "manifest.txt").write_text(
-        f"# revision: {revision}\nmeshes/duck/duck.obj\nmeshes/duck/material.mtl\nmeshes/other/other.obj\n"
-    )
-    monkeypatch.setattr(assets, "get_gs_assets_dir", lambda: str(gs_dir))
+    from genesis.utils.assets import get_assets_revision
+
+    revision = get_assets_revision()
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     bundle = hub / "datasets--Genesis-Intelligence--assets" / "snapshots" / revision / "meshes" / "duck"
     bundle.mkdir(parents=True)
     (bundle / "duck.obj").write_text("mtllib material.mtl\n")
-    model = str(gs_dir / "meshes/duck/duck.obj")
+    (bundle / "material_0.png").write_bytes(b"texture")
+    model = os.path.join(assets.get_gs_assets_dir(), "meshes/duck/duck.obj")
     material = bundle / "material.mtl"
 
     for empty_file in (False, True):
@@ -851,32 +848,34 @@ def test_inspect_asset_cache_requires_the_whole_genesis_bundle(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize(
-    "path",
+    "path, file_count",
     [
-        "meshes/cloth.obj",
-        "xml/ant.xml",
-        "meshes/glb/chopper.glb",
-        "meshes/yup_zup_coverage/cannon_y_-z.obj",
-        "urdf/table_bussing/bread/bread.glb",
-        "meshes/duck/duck.obj",
+        ("meshes/cloth.obj", 1),
+        ("xml/ant.xml", 3),  # Includes tet.obj and thin_cube.obj.
+        ("meshes/glb/chopper.glb", 1),
+        ("meshes/yup_zup_coverage/cannon_y_-z.obj", 3),
+        ("urdf/table_bussing/bread/bread.glb", 1),
+        ("meshes/duck/duck.obj", 3),
     ],
 )
-def test_offline_bundle_selection_matches_the_pinned_genesis_resolver(path):
+def test_offline_bundle_selection_matches_the_pinned_genesis_resolver(path, file_count, tmp_path, monkeypatch):
     from genesis.utils import assets as gs_assets
 
-    pattern = gs_assets._asset_download_pattern(path)
-    assert pattern is not None
-    expected = gs_assets._match_manifest(gs_assets._normalize_patterns(pattern))
-    assert sorted(assets._genesis_asset_bundle(path, gs_assets.get_assets_manifest())) == expected
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "empty"))
+    monkeypatch.setattr(
+        gs_assets, "download_assets", lambda *a, **kw: pytest.fail("offline check attempted a download")
+    )
+    report = assets.inspect_asset_cache(os.path.join(assets.get_gs_assets_dir(), path))
+    assert report["status"] == "missing"
+    assert len(report["missing_files"]) == file_count
+    assert report["expected_path"] in report["missing_files"]
+    assert report["expected_path"].endswith(os.path.normpath(path))
+    assert not (tmp_path / "empty").exists()
 
 
 def test_inspect_asset_cache_recognizes_genesis_hf_cache_read_only(tmp_path, monkeypatch):
-    """``inspect_asset_cache`` checks Genesis's manifest + HF cache without downloading or importing Genesis."""
-    gs_assets_dir = tmp_path / "gs_assets"
-    gs_assets_dir.mkdir()
-    rev = "a" * 40
-    (gs_assets_dir / "manifest.txt").write_text(f"# revision: {rev}\nmeshes/cloth.obj\n", encoding="utf-8")
-    monkeypatch.setattr(assets, "get_gs_assets_dir", lambda: str(gs_assets_dir))
+    """Consult Genesis's pinned manifest and the local HF cache without downloading."""
+    gs_assets_dir = pathlib.Path(assets.get_gs_assets_dir())
 
     cached_file = tmp_path / "hf_cache" / "cloth.obj"
     cached_file.parent.mkdir()

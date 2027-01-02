@@ -164,8 +164,9 @@ def test_particle_materials_accept_all_genesis_samplers(options_cls, sampler):
 )
 @pytest.mark.parametrize("bad_sampler", ["bogus", "pbs-0", "pbs--4", ""])
 def test_particle_materials_reject_invalid_samplers_at_construction(options_cls, bad_sampler):
-    with pytest.raises(ValidationError, match="Invalid particle sampler"):
+    with pytest.raises(ValidationError) as exc:
         options_cls(sampler=bad_sampler)
+    assert exc.value.errors()[0]["type"] == "invalid_sampler"
 
 
 # --- Mochi (implicit multi-physics) materials -----------------------------------------------------------------
@@ -427,7 +428,7 @@ def test_material_name_forwards_to_genesis_and_material_pair_options_validates()
 
     with pytest.raises(ValidationError):
         RigidMaterialOptions(name="")
-    with pytest.raises(ValidationError, match="sets no friction coefficient"):
+    with pytest.raises(ValidationError, match="at least one coefficient"):
         MaterialPairOptions(material_a="ice", material_b="ground")
     with pytest.raises(ValidationError):
         MaterialPairOptions(material_a="", friction=0.2)

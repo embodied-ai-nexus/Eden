@@ -910,12 +910,6 @@ class _AnnotationChoices:
         self.arms = arms
 
 
-def _unwrap_annotated(annotation):
-    while get_origin(annotation) is Annotated:
-        annotation = get_args(annotation)[0]
-    return annotation
-
-
 def _annotations_equal(a: Any, b: Any) -> bool:
     if a is b:
         return True
@@ -927,6 +921,8 @@ def _annotations_equal(a: Any, b: Any) -> bool:
 
 def _dedupe_annotations(arms: list[Any]) -> tuple[Any, ...]:
     """Deduplicate annotations in order without requiring hashability (``Annotated`` metadata may be unhashable)."""
+    if len(arms) <= 1:
+        return tuple(arms)
     unique: list[Any] = []
     for arm in arms:
         if not any(_annotations_equal(existing, arm) for existing in unique):
@@ -946,8 +942,10 @@ def _union_arms(annotation) -> tuple[Any, ...]:
     if isinstance(annotation, _AnnotationChoices):
         children = annotation.arms
     else:
-        annotation = _unwrap_annotated(annotation)
-        if get_origin(annotation) not in (Union, UnionType):
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            return _union_arms(get_args(annotation)[0])
+        if origin not in (Union, UnionType):
             return (annotation,)
         children = get_args(annotation)
     return _dedupe_annotations([leaf for arg in children for leaf in _union_arms(arg)])
@@ -961,6 +959,8 @@ def _enum_class_from_annotation(annotation):
     No built-in field does this — avoid multi-enum unions in options, or the load is ambiguous
     anyway (the dump keeps only ``.value``).
     """
+    if isinstance(annotation, type):
+        return annotation if issubclass(annotation, Enum) else None
     if annotation is None:
         return None
     for arm in _union_arms(annotation):
@@ -1021,10 +1021,7 @@ def _validate_enum_choices(value, choices: _AnnotationChoices):
     return value
 
 
-def _option_class_from_annotation(annotation, value=None):
-    if annotation is None:
-        return None
-    arms = _union_arms(annotation)
+def _option_class_from_arms(arms: tuple[Any, ...], value: dict):
     # A union that explicitly admits a dict form — bare ``dict`` (e.g. the
     # ``morph: Morph | dict | None`` escape hatch) or parameterized ``dict[K, V]`` —
     # declares a plain dict to be a legal raw value for the field. Dicts that are
@@ -1033,7 +1030,7 @@ def _option_class_from_annotation(annotation, value=None):
     # via ``model_construct`` on the Options arm would fabricate every field as "set"
     # (e.g. a ``{"pos": ...}`` morph override coming back as a full ``Morph`` whose
     # ``quat=None`` then clobbers the entity default).
-    if isinstance(value, dict) and any(arm is dict or get_origin(arm) is dict for arm in arms):
+    if any(arm is dict or get_origin(arm) is dict for arm in arms):
         return None
     option_classes = [arm for arm in arms if _is_options_class(arm)]
     if len(option_classes) == 1:
@@ -1042,7 +1039,7 @@ def _option_class_from_annotation(annotation, value=None):
     # with class metadata is handled before we get here, so this one carries none (a hand-written
     # override). Disambiguate by field-key overlap when one candidate uniquely covers more keys;
     # refuse an ambiguous tie rather than silently picking declaration order.
-    if len(option_classes) > 1 and isinstance(value, dict):
+    if len(option_classes) > 1:
         keys = set(value) - set(OPTION_METADATA_KEYS)
         scores = [(cls, len(keys & set(getattr(cls, "model_fields", {})))) for cls in option_classes]
         best = max(score for _, score in scores)
@@ -1094,12 +1091,10 @@ def _item_annotation_from_arms(arms: tuple[Any, ...], index: int | None = None):
     return _collapse_annotation_arms(elem_arms)
 
 
-def _dict_annotations(annotation) -> tuple[Any, Any]:
-    if annotation is None:
-        return None, None
+def _dict_annotations(arms: tuple[Any, ...]) -> tuple[Any, Any]:
     key_arms: list[Any] = []
     val_arms: list[Any] = []
-    for arm in _union_arms(annotation):
+    for arm in arms:
         if get_origin(arm) is dict:
             args = get_args(arm)
             if len(args) == 2:
@@ -1156,20 +1151,15 @@ def _config_path(exc: BaseException) -> str:
 
 def _convert_value(value, target_annotation=None):
     """Recursively convert values, handling dynamic configs and nested structures."""
-    # Handle dynamic config instances
-    if isinstance(value, dict) and _is_dynamic_config(value):
-        option_module = value.get("_option_module_", None)
-        option_class = value.get("_option_class_", None)
-        ResolvedClass = get_options_class_from_qualname(f"{option_module}.{option_class}")
-        return _construct_options(ResolvedClass, value, recorded=True)
+    if isinstance(value, dict):
+        if _is_dynamic_config(value):
+            cls = get_options_class_from_qualname(f"{value['_option_module_']}.{value['_option_class_']}")
+            return _construct_options(cls, value, recorded=True)
 
-    target_options_cls = _option_class_from_annotation(target_annotation, value)
-    if isinstance(value, dict) and target_options_cls is not None:
-        return _construct_options(target_options_cls, value, recorded=False)
-
-    # Handle dicts (may contain dynamic configs)
-    elif isinstance(value, dict):
-        kt, nested_annotation = _dict_annotations(target_annotation)
+        arms = _union_arms(target_annotation) if target_annotation is not None else ()
+        if (cls := _option_class_from_arms(arms, value)) is not None:
+            return _construct_options(cls, value, recorded=False)
+        kt, nested_annotation = _dict_annotations(arms)
         return {_coerce_dict_key(k, kt): _convert_at(f"[{k!r}]", v, nested_annotation) for k, v in value.items()}
     # Handle lists (may contain nested dynamic configs; NamedTuple and tuple-annotated fields load via target_annotation)
     elif isinstance(value, (list, tuple)):

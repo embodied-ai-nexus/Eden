@@ -275,7 +275,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
         # Determine backend: sensor (add_sensor) vs legacy (add_camera)
         self._sensor_options = self._options.sensor_options
         self._cam = None  # Legacy camera object (set in pre_build)
-        self._pose_row_by_env: np.ndarray | None = None
         self._ray_offset: np.ndarray | None = None
         self._sensor = None  # Sensor object (set in pre_build)
         # A following sensor camera's offset from its entity and its view direction, both (3,), measured in
@@ -725,6 +724,10 @@ class Camera(ConfigurableMixin[CameraOptions]):
     def segmentation_idx_dict(self):
         return self._env.scene.segmentation_idx_dict
 
+    @cached_property
+    def _pose_row_by_env(self) -> np.ndarray:
+        return np.asarray(self._frame_rows, dtype=np.intp)
+
     def _pose_rows(self, envs_idx):
         """Translate scene IDs to the rows Genesis stores in rendered-environment order.
 
@@ -735,11 +738,6 @@ class Camera(ConfigurableMixin[CameraOptions]):
             return None
         if not self._cam._is_batched:
             raise ValueError(f"Camera {self.display_name} has a single pose. Omit envs_idx.")
-        if self._pose_row_by_env is None:
-            rendered = self._env.scene.visualizer.context.rendered_envs_idx
-            rows = np.full(self._env.num_envs, -1, dtype=np.intp)
-            rows[rendered] = np.arange(len(rendered))
-            self._pose_row_by_env = rows
         ids = tensor_to_array(sanitize_envs_idx(envs_idx, self._env.num_envs, prefer_slice=False))
         if ids.dtype == np.bool_:
             ids = np.flatnonzero(ids)
@@ -1053,30 +1051,38 @@ class Camera(ConfigurableMixin[CameraOptions]):
             )
         return envs
 
+    @cached_property
+    def frame_envs(self) -> tuple[int, ...]:
+        """Scene IDs in render order, fixed when Genesis builds the camera."""
+        return tuple(self._frame_envs_idx(None, self._uses_sensor_backend or self._cam._is_batched))
+
+    @cached_property
+    def _frame_rows(self) -> tuple[int, ...]:
+        """The inverse mapping for both images and poses. A filtered-out scene has no row."""
+        rows = [-1] * self._env.num_envs
+        for row, env_idx in enumerate(self.frame_envs):
+            rows[env_idx] = row
+        return tuple(rows)
+
     def frame_rows_by_env(self) -> tuple[int, ...]:
         """Return the image row for each scene ID when a camera renders one view per environment.
 
         Point clouds, segmentation and RGB all use the same frame order. Consumers that need every
         environment can resolve this once after the camera builds, without copying any image buffers.
         """
-        count = self._env.num_envs
-        batched = self._uses_sensor_backend or self._cam._is_batched
-        envs = self._frame_envs_idx(None, batched)
-        if sorted(envs) != list(range(count)):
+        rows = self._frame_rows
+        if len(self.frame_envs) != len(rows) or -1 in rows:
             raise ValueError(
                 f"Camera {self.display_name} must render every environment exactly once. "
-                f"Check VisOptions.rendered_envs_idx, got {envs} for {count} environments."
+                f"Check VisOptions.rendered_envs_idx, got {self.frame_envs} for {len(rows)} environments."
             )
-        rows = [0] * count
-        for row, env_idx in enumerate(envs):
-            rows[env_idx] = row
-        return tuple(rows)
+        return rows
 
     @cached_property
     def _observation_rows(self) -> torch.Tensor | None:
         """Device indices for reordered views only. The usual scene-order batch needs no gather."""
         rows = self.frame_rows_by_env()
-        if rows == tuple(range(self._env.num_envs)):
+        if rows == tuple(range(len(rows))):
             return None
         return torch.tensor(rows, dtype=torch.long, device=self._env.device)
 

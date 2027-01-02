@@ -131,10 +131,15 @@ def test_parkour_depth_and_mount_pitch_follow_scene_ids(visible):
             env, RandomizeCameraMountPitch.configure(camera_name="mount", pitch_range_deg=(8.0, 9.0))
         )
         pitch.build()
-        pitch.compute(torch.tensor([0], device=env.device))
+        pitch.compute(torch.arange(env.num_envs, device=env.device) == 0)
         mounts = env.cameras["mount"].attach_T.reshape(-1, 4, 4)
         for row, scene_id in enumerate(visible):
             assert (abs(mounts[row, 0, 2].item()) > 0.1) == (scene_id == 0)
+        if env.num_envs > 1:
+            pitch.compute(torch.tensor([1], device=env.device))
+            updated = env.cameras["mount"].attach_T
+            torch.testing.assert_close(updated[visible.index(0)], mounts[visible.index(0)])
+            assert abs(updated[visible.index(1), 0, 2].item()) > 0.1
     finally:
         env.destroy()
 

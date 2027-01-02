@@ -378,9 +378,8 @@ class EnvOptions(ConfigurableOptions):
 
     def validate_material_pair_friction(
         self,
+        pair: MaterialPairOptions | gs.options.RigidContact,
         *,
-        friction_torsional: float | None,
-        friction_rolling: float | None,
         source: str,
         rigid_options: gs.options.RigidOptions | None = None,
     ) -> None:
@@ -388,17 +387,17 @@ class EnvOptions(ConfigurableOptions):
         # Explicit scene kwargs can override the switches after EnvOptions has been validated.
         switches = self if rigid_options is None else rigid_options
         owner = "EnvOptions" if rigid_options is None else "RigidOptions"
-        if friction_torsional is not None and not switches.enable_torsional_friction:
+        if pair.friction_torsional is not None and not switches.enable_torsional_friction:
             raise ValueError(
-                f"{source} sets friction_torsional={friction_torsional}, but "
+                f"{source} sets friction_torsional={pair.friction_torsional}, but "
                 f"{owner}.enable_torsional_friction is False (the solver would ignore it). "
                 f"Set enable_torsional_friction=True on {owner}, or leave friction_torsional=None."
             )
-        if friction_rolling is not None and not (
+        if pair.friction_rolling is not None and not (
             switches.enable_rolling_friction and switches.enable_torsional_friction
         ):
             raise ValueError(
-                f"{source} sets friction_rolling={friction_rolling}, but "
+                f"{source} sets friction_rolling={pair.friction_rolling}, but "
                 f"rolling friction requires both {owner}.enable_rolling_friction=True and "
                 f"{owner}.enable_torsional_friction=True (the solver would ignore it). "
                 f"Enable both switches on {owner}, or leave friction_rolling=None."
@@ -438,11 +437,7 @@ class EnvOptions(ConfigurableOptions):
 
         self.validate_unique_material_pairs()
         for i, pair in enumerate(self.material_pairs):
-            self.validate_material_pair_friction(
-                friction_torsional=pair.friction_torsional,
-                friction_rolling=pair.friction_rolling,
-                source=f"EnvOptions.material_pairs[{i}]",
-            )
+            self.validate_material_pair_friction(pair, source=f"EnvOptions.material_pairs[{i}]")
 
         if isinstance(self.coupler_options, gs.options.IPCCouplerOptions):
             if self.batch_dofs_info:

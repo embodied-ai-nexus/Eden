@@ -995,10 +995,7 @@ class EnvBase(DrawDebugMixin, RBC, Generic[TConfig]):
                 f"got {type(options).__name__!r}."
             )
         self.env_options.validate_material_pair_friction(
-            friction_torsional=options.friction_torsional,
-            friction_rolling=options.friction_rolling,
-            source="set_material_pair",
-            rigid_options=self.scene.options.rigid,
+            options, source="set_material_pair", rigid_options=self.scene.options.rigid
         )
 
         resolved: list[str | gs.materials.Rigid | type[gs.materials.Material]] = []

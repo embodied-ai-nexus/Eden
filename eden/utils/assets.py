@@ -1,7 +1,6 @@
 """Asset download (local-first, lock-serialized) and dependency extraction from model files."""
 
 import errno
-from functools import lru_cache
 import os
 import glob
 import re
@@ -454,158 +453,64 @@ def _not_fetched_message(file: str, repo_file: str, repo_id: str, local_dir: str
     )
 
 
-_GENESIS_HF_ASSETS_REPO = "Genesis-Intelligence/assets"
-_GENESIS_MANIFEST_REV_PREFIX = "# revision: "
-
-
-@lru_cache(maxsize=4)
-def _parse_genesis_assets_manifest(manifest_path: str, mtime_ns: int, size: int) -> tuple[str, frozenset[str]] | None:
+def _genesis_asset_root(file: str) -> str | None:
+    """Only missing files inside Genesis's assets tree need its resolver."""
     try:
-        with open(manifest_path, encoding="utf-8") as handle:
-            lines = [line.rstrip("\r\n") for line in handle]
-    except OSError:
-        return None
-    if not lines or not lines[0].startswith(_GENESIS_MANIFEST_REV_PREFIX):
-        return None
-    revision = lines[0].removeprefix(_GENESIS_MANIFEST_REV_PREFIX)
-    return revision, frozenset(line for line in lines[1:] if line)
-
-
-def _read_genesis_assets_manifest(gs_assets_dir: str) -> tuple[str, frozenset[str]] | None:
-    """Read Genesis's bundled ``manifest.txt`` without importing ``genesis``."""
-    manifest_path = os.path.join(gs_assets_dir, "manifest.txt")
-    try:
-        st = os.stat(manifest_path)
-    except OSError:
-        return None
-    if not os.path.isfile(manifest_path):
-        return None
-    return _parse_genesis_assets_manifest(manifest_path, st.st_mtime_ns, st.st_size)
-
-
-def _genesis_asset_relpath(file: str) -> tuple[str, str] | None:
-    """Return ``(gs_assets_dir, rel_posix)`` when ``file`` is an absolute path inside ``get_gs_assets_dir()``."""
-    if not os.path.isabs(file):
-        return None
-    try:
-        gs_assets_dir = get_gs_assets_dir()
+        root = get_gs_assets_dir()
     except FileNotFoundError:
         return None
-    real_file, real_gs_dir = os.path.realpath(file), os.path.realpath(gs_assets_dir)
-    if not _is_within(real_file, real_gs_dir):
-        return None
-    return gs_assets_dir, os.path.relpath(real_file, real_gs_dir).replace(os.sep, "/")
+    return root if _is_within(os.path.realpath(file), os.path.realpath(root)) else None
 
 
 def _resolve_hf_hub_cache_dir() -> str | None:
-    """Resolve the HF Hub cache directory dynamically from the environment, mirroring ``huggingface_hub``."""
-    for env_var in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
-        raw = os.environ.get(env_var)
-        if raw:
-            expanded = os.path.expanduser(os.path.expandvars(raw))
-            if expanded:
-                return expanded
-    hf_home = os.environ.get("HF_HOME")
-    if hf_home:
-        expanded = os.path.expanduser(os.path.expandvars(hf_home))
-        if expanded:
-            return os.path.join(expanded, "hub")
+    """Honor changes to Hub cache settings made after huggingface_hub was imported."""
+    for key in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"):
+        path = os.path.expanduser(os.path.expandvars(os.environ.get(key, "")))
+        if path:
+            return os.path.join(path, "hub") if key == "HF_HOME" else path
     return None
 
 
-def _genesis_asset_bundle(rel_posix: str, manifest: frozenset[str]) -> list[str]:
-    """Mirror Genesis 1.8's ``_asset_download_pattern`` without importing Genesis during offline checks."""
-    parts = rel_posix.split("/")
-    if len(parts) <= 2:
-        # Top-level model files share sibling meshes, but are independent of other models.
-        if len(parts) == 2 and parts[0] in ("xml", "urdf") and rel_posix.endswith((".xml", ".urdf")):
-            siblings = (
-                path
-                for path in manifest
-                if path.startswith(parts[0] + "/") and path.count("/") == 1 and not path.endswith((".xml", ".urdf"))
-            )
-            return [rel_posix, *sorted(siblings)]
-        return [rel_posix]
+def _inspect_genesis_asset_cache(file: str, root: str) -> dict[str, object]:
+    """Check the pinned Genesis bundle without calling its download or initialization paths."""
+    from genesis.utils import assets as gs_assets
 
-    subtree = "/".join(parts[:2])
-    if subtree in ("meshes/dex", "meshes/glb", "meshes/ipc", "textures/ci_assets"):
-        return [rel_posix]
-    if subtree == "meshes/yup_zup_coverage":
-        prefix = os.path.splitext(rel_posix)[0] + "."
-    elif len(parts) >= 4 and subtree in (
-        "urdf/table_bussing",
-        "usd/Lightwheel_Kitchen",
-        "usd/UniversalRobots",
-        "xml/mujoco_models",
-    ):
-        prefix = "/".join(parts[:3]) + "/"
-    else:
-        prefix = subtree + "/"
-    return sorted(path for path in manifest if path.startswith(prefix))
+    # Genesis 1.8 exposes its manifest publicly, but only the resolver knows which files travel together.
+    rel = gs_assets._normalize_asset_rel_path(file, root)
+    try:
+        pattern = gs_assets._asset_download_pattern(rel) if rel else None
+    except (OSError, ValueError):  # Missing or invalid bundled manifest.
+        pattern = None
 
-
-def _inspect_genesis_asset_cache(file: str) -> dict[str, object] | None:
-    """Read-only cache check for an absolute path under ``get_gs_assets_dir()`` without importing Genesis."""
-    located = _genesis_asset_relpath(file)
-    if located is None:
-        return None
-    gs_assets_dir, rel_posix = located
-    if rel_posix.startswith("tower/"):
-        rel_posix = "urdf/" + rel_posix
+    repo = gs_assets.HF_ASSETS_REPO_ID
     cache_dir = _resolve_hf_hub_cache_dir()
     hub_root = os.path.abspath(cache_dir or HF_HUB_CACHE)
     expected_path = file
     missing_files = [file]
-    manifest_info = _read_genesis_assets_manifest(gs_assets_dir)
-    if manifest_info is not None:
-        revision, manifest = manifest_info
-        if rel_posix in manifest:
-            repo_dir = repo_folder_name(repo_id=_GENESIS_HF_ASSETS_REPO, repo_type="dataset")
-            snapshot = os.path.join(hub_root, repo_dir, "snapshots", revision)
-            expected_path = os.path.join(snapshot, rel_posix)
-            missing_files = []
-            for path in _genesis_asset_bundle(rel_posix, manifest):
-                cached = try_to_load_from_cache(
-                    repo_id=_GENESIS_HF_ASSETS_REPO,
-                    filename=path,
-                    repo_type="dataset",
-                    revision=revision,
-                    cache_dir=cache_dir,
-                )
-                if not isinstance(cached, str) or not os.path.isfile(cached) or os.path.getsize(cached) == 0:
-                    missing_files.append(os.path.join(snapshot, path))
-                elif path == rel_posix:
-                    expected_path = os.path.abspath(cached)
+    if pattern and rel:
+        revision = gs_assets.get_assets_revision()
+        snapshot = os.path.join(hub_root, repo_folder_name(repo_id=repo, repo_type="dataset"), "snapshots", revision)
+        expected_path = os.path.join(snapshot, rel)
+        missing_files = []
+        for path in gs_assets._match_manifest(gs_assets._normalize_patterns(pattern)):
+            cached = try_to_load_from_cache(
+                repo_id=repo, filename=path, repo_type="dataset", revision=revision, cache_dir=cache_dir
+            )
+            if not isinstance(cached, str) or not os.path.isfile(cached) or os.path.getsize(cached) == 0:
+                missing_files.append(os.path.join(snapshot, path))
+            elif path == rel:
+                expected_path = os.path.abspath(cached)
     return {
         "status": "missing" if missing_files else "ok",
         "file": file,
-        "repo_id": _GENESIS_HF_ASSETS_REPO,
+        "repo_id": repo,
         "local_dir": hub_root,
         "cache_env_var": "HF_HUB_CACHE",
         "expected_path": expected_path,
         "missing_files": missing_files,
         "missing_dependencies": [],
-        # Genesis checks its manifest bundle without parsing the model's references.
         "transitive_deps_status": "unknown",
     }
-
-
-def _resolve_genesis_asset(file: str) -> tuple[bool, str | None]:
-    """Resolve an absolute path under Genesis's ``assets/`` directory via Genesis's on-demand asset store.
-
-    Genesis moved its non-internal built-in assets out of ``genesis/assets/`` onto Hugging Face
-    (``Genesis-Intelligence/assets``) and kept compatibility for callers passing
-    ``os.path.join(get_gs_assets_dir(), ...)`` through ``genesis.utils.assets.resolve_asset_path``.
-    Delegate only when ``file`` points inside the installed ``genesis/assets/`` tree so arbitrary
-    missing absolute paths still fail fast without importing Genesis.
-
-    Returns ``(is_under_gs_assets, resolved_path)``.
-    """
-    if _genesis_asset_relpath(file) is None:
-        return False, None
-    from genesis.utils.assets import resolve_asset_path
-
-    return True, resolve_asset_path(file)
 
 
 def get_asset_path(
@@ -647,13 +552,14 @@ def get_asset_path(
     elif os.path.exists(file):
         return file
     elif os.path.isabs(file):
-        under_gs_assets, resolved_gs = _resolve_genesis_asset(file)
-        if resolved_gs is not None:
-            return resolved_gs
-        if under_gs_assets:
+        if _genesis_asset_root(file) is not None:
+            from genesis.utils.assets import HF_ASSETS_REPO_ID, resolve_asset_path
+
+            if (resolved := resolve_asset_path(file)) is not None:
+                return resolved
             raise FileNotFoundError(
                 f"No such local file: {file!r}. It is neither bundled in Genesis's assets directory nor present "
-                f"in Genesis's on-demand asset manifest (`{_GENESIS_HF_ASSETS_REPO}`)."
+                f"in Genesis's on-demand asset manifest (`{HF_ASSETS_REPO_ID}`)."
             )
         raise FileNotFoundError(
             f"No such local file: {file!r}. An absolute path is read from disk, never fetched; only a path "
@@ -790,9 +696,8 @@ def inspect_asset_cache(
         expected_path = file_abs
         repo_file = None
     elif os.path.isabs(file):
-        gs_report = _inspect_genesis_asset_cache(file)
-        if gs_report is not None:
-            return gs_report
+        if (root := _genesis_asset_root(file)) is not None:
+            return _inspect_genesis_asset_cache(file, root)
         return {
             "status": "missing",
             "file": file,

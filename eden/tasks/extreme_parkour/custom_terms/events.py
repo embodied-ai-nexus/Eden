@@ -26,7 +26,7 @@ from eden.managers.resets.sampling import ResetConfigSampler, resolve_reset_conf
 from eden.tasks.extreme_parkour.custom_terms.commands import ParkourCommand
 from eden.tasks.extreme_parkour.custom_terms.curricula import TerrainLevelCurriculum
 from eden.utils.geom import quat_from_euler_xyz, quat_mul
-from eden.utils.misc import is_env_mask, sanitize_envs_idx
+from eden.utils.misc import assign_over_envs, is_env_mask, sanitize_envs_idx
 from eden.utils.sample import sample_uniform
 from eden.utils.string import term_subject
 
@@ -168,9 +168,10 @@ class RandomizeCameraMountPitch(EventTerm):
         self._camera = camera
         num_envs, device = self.num_envs, self.device
         # Reset selectors index the scene, while Genesis composes the mounts in rendered order.
-        rows = camera.frame_rows_by_env()
-        self._mount_envs = None if rows == tuple(range(num_envs)) else torch.tensor(rows, device=device).argsort()
-        self._nominal_pos = torch.tensor(options.attach_offset, device=device).repeat(num_envs, 1)
+        camera.frame_rows_by_env()  # Partial resets require a view for every environment.
+        order = camera.frame_envs
+        self._mount_envs = None if order == tuple(range(num_envs)) else torch.tensor(order, device=device)
+        self._nominal_pos = torch.tensor(options.attach_offset, device=device).expand(num_envs, 3)
         self._nominal_quat = torch.tensor(options.attach_quat, device=device).expand(num_envs, 4)
         self._pitch_range_rad = tuple(math.radians(v) for v in self.pitch_range_deg)
         # Persistent per-env pitch deltas so a partial-env invocation keeps the others' mounts.
@@ -179,7 +180,7 @@ class RandomizeCameraMountPitch(EventTerm):
     def compute(self, envs_idx: slice | torch.Tensor | None = None) -> None:
         envs_idx = sanitize_envs_idx(envs_idx, self.num_envs)
         deltas = sample_uniform(*self._pitch_range_rad, (self.num_envs,), device=self.device)
-        self._pitch_delta[envs_idx] = deltas[envs_idx]
+        assign_over_envs(self._pitch_delta, envs_idx, deltas)
         zeros = torch.zeros_like(self._pitch_delta)
         pitch = self._pitch_delta if self._mount_envs is None else self._pitch_delta[self._mount_envs]
         pitch_quat = quat_from_euler_xyz(zeros, pitch, zeros)

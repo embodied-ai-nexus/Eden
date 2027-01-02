@@ -3,30 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import re
 from types import MappingProxyType
 from typing import Annotated, ClassVar, Literal, TypeAlias
 
 import genesis as gs
-from pydantic import AfterValidator, Field, StrictStr, model_validator
+from genesis.engine.materials.base import SamplerType as ParticleSampler
+from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
+from pydantic import Field, StrictStr, model_validator
 
 from eden.engine.solvers.mochi import materials as mochi_materials
 from eden.options.options import ConfigurableOptions
 
-# Matches Genesis's SAMPLER_PATTERN (genesis/engine/materials/base.py).
-_PARTICLE_SAMPLER_PATTERN = re.compile(r"^(?:pbs(?:-[1-9]\d*)?|random|regular(?:-min-volume)?)$")
-
-
-def _validate_particle_sampler(value: str) -> str:
-    if not _PARTICLE_SAMPLER_PATTERN.fullmatch(value):
-        raise ValueError(
-            f"Invalid particle sampler {value!r}; expected 'pbs', 'pbs-<res>' with a positive resolution, "
-            "'random', 'regular', or 'regular-min-volume'."
-        )
-    return value
-
-
-ParticleSampler: TypeAlias = Annotated[str, AfterValidator(_validate_particle_sampler)]
 MaterialName: TypeAlias = Annotated[StrictStr, Field(min_length=1)]
 
 
@@ -187,22 +174,22 @@ class MaterialPairOptions(ConfigurableOptions):
     """First material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
     material_b: MaterialName | None = None
     """Second material name, or ``None`` for ``gs.materials.Rigid``. Default is None."""
-    friction: Annotated[float, Field(ge=0.0, le=5.0, allow_inf_nan=False)] | None = None
+    friction: FrictionType | None = None
     """Sliding friction coefficient in ``[0.0, 5.0]``. Default is None."""
-    friction_torsional: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] | None = None
+    friction_torsional: FrictionTorsionalType | None = None
     """Torsional friction coefficient in meters (requires ``EnvOptions.enable_torsional_friction=True``).
     Default is None."""
-    friction_rolling: Annotated[float, Field(ge=0.0, allow_inf_nan=False)] | None = None
+    friction_rolling: FrictionRollingType | None = None
     """Rolling friction coefficient in meters (requires ``EnvOptions.enable_rolling_friction=True`` and
     ``enable_torsional_friction=True``). Default is None."""
 
     @model_validator(mode="after")
-    def _validate_any_coefficient(self):
-        if self.friction is None and self.friction_torsional is None and self.friction_rolling is None:
-            raise ValueError(
-                "MaterialPairOptions sets no friction coefficient. Provide at least one of "
-                "`friction`, `friction_torsional`, or `friction_rolling`."
-            )
+    def _validate_contact(self):
+        # Report Genesis's cross-field checks at the material pair's path in the Eden config.
+        try:
+            self.to_genesis_contact()
+        except gs.GenesisException as exc:
+            raise ValueError(str(exc)) from exc
         return self
 
     def to_genesis_contact(self) -> gs.options.RigidContact:
